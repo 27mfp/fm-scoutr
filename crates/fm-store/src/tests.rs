@@ -1,5 +1,6 @@
 use super::*;
 use crate::ingest::insert_table;
+use fm_core::{ColumnValue, RowBatch};
 
 #[test]
 fn the_catalog_exposes_every_native_table() {
@@ -132,7 +133,13 @@ fn batches_keep_the_original_row_order_and_dictionary() {
 
     let mut writer = crate::table_writer::TableWriter::new(&transaction, table, save).unwrap();
     for batch in rows.chunks(11) {
-        writer.write(batch).unwrap();
+        writer
+            .write(fm_core::RowBatch {
+                json: batch,
+                width: 0,
+                columns: &[],
+            })
+            .unwrap();
     }
     assert_eq!(writer.finish(&transaction, table).unwrap(), rows.len());
     transaction.commit().unwrap();
@@ -148,6 +155,80 @@ fn batches_keep_the_original_row_order_and_dictionary() {
     let joined = rows.concat();
     assert_eq!(dictionary, &joined.as_bytes()[..DICTIONARY_BYTES]);
     assert_eq!(catalog.table_rows(save, table.name, 0, 100).unwrap(), rows);
+}
+
+#[test]
+fn bound_columns_write_what_json_projection_writes() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let table = schema::table("player-season-history").unwrap();
+    let rows = [
+        String::from(r#"{"player_uid":7,"club_uid":null,"season_year":2024,"kind":"league"}"#),
+        String::from(r#"{"player_uid":8,"club_uid":153,"season_year":2025,"kind":"cup"}"#),
+    ];
+    let columns = [
+        ColumnValue::Integer(7),
+        ColumnValue::Null,
+        ColumnValue::Integer(2024),
+        ColumnValue::Text("league"),
+        ColumnValue::Integer(8),
+        ColumnValue::Integer(153),
+        ColumnValue::Integer(2025),
+        ColumnValue::Text("cup"),
+    ];
+
+    let projected_in_sql = snapshot(&transaction);
+    insert_table(&transaction, table, projected_in_sql, &rows).unwrap();
+    let bound = snapshot(&transaction);
+    let mut writer = crate::table_writer::TableWriter::new(&transaction, table, bound).unwrap();
+    writer
+        .write(RowBatch {
+            json: &rows,
+            width: 4,
+            columns: &columns,
+        })
+        .unwrap();
+    writer.finish(&transaction, table).unwrap();
+    transaction.commit().unwrap();
+
+    let differing: i64 = catalog
+        .connection
+        .query_row(
+            "SELECT count(*) FROM player_season_history projected
+             JOIN player_season_history bound USING(ordinal)
+             WHERE projected.save_id = ?1 AND bound.save_id = ?2
+               AND (projected.player_uid IS NOT bound.player_uid
+                 OR projected.club_uid IS NOT bound.club_uid
+                 OR projected.season_year IS NOT bound.season_year
+                 OR projected.kind IS NOT bound.kind)",
+            params![projected_in_sql, bound],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(differing, 0);
+
+    let written: Vec<(i64, Option<i64>, i64, String)> = catalog
+        .connection
+        .prepare(
+            "SELECT player_uid, club_uid, season_year, kind FROM player_season_history
+             WHERE save_id = ?1 ORDER BY ordinal",
+        )
+        .unwrap()
+        .query_map([bound], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        written,
+        [
+            (7, None, 2024, "league".to_string()),
+            (8, Some(153), 2025, "cup".to_string()),
+        ]
+    );
 }
 
 fn snapshot(transaction: &rusqlite::Transaction<'_>) -> i64 {

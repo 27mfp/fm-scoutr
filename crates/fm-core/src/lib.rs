@@ -34,4 +34,4 @@ pub mod tables;
 
 pub use container::{Container, DirectoryEntry, Error, Result};
 pub use info::{Date, SaveInfo};
-pub use read_session::ReadSession;
+pub use read_session::{ColumnValue, ReadSession, RowBatch};

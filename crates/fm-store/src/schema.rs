@@ -357,7 +357,24 @@ impl Table {
         sql
     }
 
+    /// How many columns the catalog projects from each row.
+    pub fn width(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// The insert that projects every column out of the row's JSON in SQLite: the fallback for
+    /// tables whose reader does not project them yet.
     pub fn insert_sql(&self) -> String {
+        self.insert_sql_with(|_, column| format!("json_extract(?5, '{}')", column.path))
+    }
+
+    /// The insert that binds every projected column as its own parameter, in schema order
+    /// after the row's four positional ones: `save_id`, `ordinal`, `payload`, `payload_bytes`.
+    pub fn insert_columns_sql(&self) -> String {
+        self.insert_sql_with(|index, _| format!("?{}", index + 5))
+    }
+
+    fn insert_sql_with(&self, value: impl Fn(usize, &Column) -> String) -> String {
         let mut sql = format!(
             "INSERT INTO {} (save_id, ordinal, payload, payload_bytes",
             self.sql
@@ -366,8 +383,8 @@ impl Table {
             write!(sql, ", {}", column.name).expect("writing to a String");
         }
         sql.push_str(") VALUES (?1, ?2, ?3, ?4");
-        for column in self.columns {
-            write!(sql, ", json_extract(?5, '{}')", column.path).expect("writing to a String");
+        for (index, column) in self.columns.iter().enumerate() {
+            write!(sql, ", {}", value(index, column)).expect("writing to a String");
         }
         sql.push(')');
         sql

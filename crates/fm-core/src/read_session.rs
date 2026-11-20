@@ -13,6 +13,49 @@ use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
 
+/// The catalog's projection of one row, column by column.
+///
+/// A reader that decodes a table already holds these values before it writes the row's JSON,
+/// so it projects them directly instead of making the store parse the JSON it just encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnValue<'a> {
+    /// The row has no value here; its JSON holds `null` or omits the key.
+    Null,
+    Integer(i64),
+    Text(&'a str),
+}
+
+impl ColumnValue<'_> {
+    /// An integer column, `Null` where the row has no value.
+    pub fn integer(value: Option<impl Into<i64>>) -> Self {
+        match value {
+            Some(value) => Self::Integer(value.into()),
+            None => Self::Null,
+        }
+    }
+}
+
+/// One batch of rows as the store receives them.
+///
+/// `json` is the archive copy of each row and does not change with the projection. `columns`
+/// holds the projected values row-major, `width` per row, in the order the catalog schema
+/// declares them; a `width` of zero means this table's reader projects nothing yet, and the
+/// store keeps projecting that table's columns in SQL.
+pub struct RowBatch<'a> {
+    pub json: &'a [String],
+    pub width: usize,
+    pub columns: &'a [ColumnValue<'a>],
+}
+
+/// The columns each season table projects from one decoded line.
+pub(crate) const SEASON_COLUMNS: usize = 4;
+
+/// One season row: its JSON line and the catalog values projected from the same decode.
+pub(crate) struct SeasonRow {
+    pub json: String,
+    pub columns: [ColumnValue<'static>; SEASON_COLUMNS],
+}
+
 pub struct ReadSession<'a> {
     pub(crate) container: &'a Container,
     pub(crate) info: &'a SaveInfo,
@@ -61,16 +104,16 @@ impl<'a> ReadSession<'a> {
         crate::tables::read_from(self, name)
     }
 
-    /// Send rows in table order. Large season tables are encoded in bounded batches.
-    /// Returns false when the table has no native reader.
+    /// Send rows in table order, with the columns the reader projects from them. Large season
+    /// tables are encoded in bounded batches. Returns false when the table has no native reader.
     pub fn read_batches<E: From<Error>>(
         &self,
         name: &str,
-        mut write: impl FnMut(&[String]) -> std::result::Result<(), E>,
+        mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
         match name {
             "player-season-history" | "player-season-stats" => {
-                let mut rows = BatchRows::new(&mut write);
+                let mut rows = SeasonBatch::new(&mut write);
                 if name == "player-season-history" {
                     crate::season::visit_history_rows(self, |row| rows.push(row))?;
                 } else {
@@ -78,11 +121,29 @@ impl<'a> ReadSession<'a> {
                 }
                 rows.finish()?;
             }
+            "players" => {
+                let table = &self.players()?.table;
+                let mut json = Vec::with_capacity(table.players.len());
+                let mut columns = Vec::with_capacity(table.players.len() * players::PLAYER_COLUMNS);
+                for player in &table.players {
+                    json.push(player.json_line(table.layout));
+                    columns.extend(player.columns());
+                }
+                write(RowBatch {
+                    json: &json,
+                    width: players::PLAYER_COLUMNS,
+                    columns: &columns,
+                })?;
+            }
             _ => {
                 let Some(table) = self.read(name)? else {
                     return Ok(false);
                 };
-                write(&table.rows)?;
+                write(RowBatch {
+                    json: &table.rows,
+                    width: 0,
+                    columns: &[],
+                })?;
             }
         }
         Ok(true)
@@ -169,37 +230,50 @@ fn get_or_load<T>(slot: &OnceCell<T>, build: impl FnOnce() -> Result<T>) -> Resu
     Ok(slot.get_or_init(|| value))
 }
 
-struct BatchRows<F> {
-    write: F,
-    rows: Vec<String>,
+struct SeasonBatch<'a, F> {
+    write: &'a mut F,
+    json: Vec<String>,
+    columns: Vec<ColumnValue<'static>>,
 }
 
-impl<F, E> BatchRows<F>
+impl<F, E> SeasonBatch<'_, F>
 where
-    F: FnMut(&[String]) -> std::result::Result<(), E>,
+    F: FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
 {
     const CAPACITY: usize = 256;
 
-    fn new(write: F) -> Self {
-        Self {
+    fn new(write: &mut F) -> SeasonBatch<'_, F> {
+        SeasonBatch {
             write,
-            rows: Vec::with_capacity(Self::CAPACITY),
+            json: Vec::with_capacity(Self::CAPACITY),
+            columns: Vec::with_capacity(Self::CAPACITY * SEASON_COLUMNS),
         }
     }
 
-    fn push(&mut self, row: String) -> std::result::Result<(), E> {
-        self.rows.push(row);
-        if self.rows.len() == Self::CAPACITY {
-            (self.write)(&self.rows)?;
-            self.rows.clear();
+    fn push(&mut self, row: SeasonRow) -> std::result::Result<(), E> {
+        self.json.push(row.json);
+        self.columns.extend(row.columns);
+        if self.json.len() == Self::CAPACITY {
+            self.flush()?;
         }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::result::Result<(), E> {
+        if self.json.is_empty() {
+            return Ok(());
+        }
+        (self.write)(RowBatch {
+            json: &self.json,
+            width: SEASON_COLUMNS,
+            columns: &self.columns,
+        })?;
+        self.json.clear();
+        self.columns.clear();
         Ok(())
     }
 
     fn finish(mut self) -> std::result::Result<(), E> {
-        if !self.rows.is_empty() {
-            (self.write)(&self.rows)?;
-        }
-        Ok(())
+        self.flush()
     }
 }

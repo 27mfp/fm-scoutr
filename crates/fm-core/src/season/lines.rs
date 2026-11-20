@@ -72,16 +72,31 @@ pub(super) struct LineWriter<'a> {
     goalkeepers: Role,
 }
 
+/// One written line, with the club its `club_uid` reports.
+pub(super) struct WrittenRow {
+    pub json: String,
+    pub club_uid: Option<u32>,
+}
+
 struct Role {
     metrics: Vec<Metric>,
     rates: Rates,
+    minutes: Option<MetricReader>,
 }
 
 impl Role {
     fn new(layout: &SeasonStatsLayout, goalkeeper: bool) -> Self {
         let metrics = metrics(layout, goalkeeper);
         let rates = Rates::new(&metrics);
-        Self { metrics, rates }
+        let minutes = metrics
+            .iter()
+            .find(|metric| metric.name == "minutes")
+            .and_then(|metric| metric.reader);
+        Self {
+            metrics,
+            rates,
+            minutes,
+        }
     }
 }
 
@@ -102,10 +117,10 @@ impl<'a> LineWriter<'a> {
         kind: &str,
         line: &[u8],
         archive: Option<ArchiveTag>,
-    ) -> String {
+    ) -> WrittenRow {
+        let team = team_id.and_then(|id| self.clubs.team_to_club.get(&id));
         let mut json = String::with_capacity(1024);
         json::object(&mut json, |out| {
-            let team = team_id.and_then(|id| self.clubs.team_to_club.get(&id));
             let club = team.and_then(|(uid, _)| self.clubs.club(*uid));
             out.number("player_uid", u64::from(player.uid));
             out.optional_text("player_name", player.name.as_deref());
@@ -124,15 +139,28 @@ impl<'a> LineWriter<'a> {
                 );
             }
         });
-        json
+        WrittenRow {
+            json,
+            club_uid: team.map(|(uid, _)| *uid),
+        }
     }
 
-    fn write_metrics(&self, out: &mut JsonObject<'_>, line: &[u8], goalkeeper: bool) {
-        let role = if goalkeeper {
+    /// The minutes the row's JSON reports, read the way that JSON reads them; None where the
+    /// JSON writes `null`.
+    pub fn minutes(&self, line: &[u8], goalkeeper: bool) -> Option<i64> {
+        self.role(goalkeeper).minutes.map(|reader| reader.raw(line))
+    }
+
+    fn role(&self, goalkeeper: bool) -> &Role {
+        if goalkeeper {
             &self.goalkeepers
         } else {
             &self.outfield
-        };
+        }
+    }
+
+    fn write_metrics(&self, out: &mut JsonObject<'_>, line: &[u8], goalkeeper: bool) {
+        let role = self.role(goalkeeper);
         for metric in &role.metrics {
             if let Some(reader) = metric.reader {
                 let raw = reader.raw(line);

@@ -9,6 +9,7 @@ use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonHistoryLayout;
 use crate::players::PlayerWindow;
+use crate::read_session::{ColumnValue, SeasonRow};
 use crate::scan::MISSING_REFERENCE;
 use crate::tables::TableRead;
 
@@ -31,7 +32,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let mut rows = Vec::new();
     let summary = visit_rows(session, |row| -> Result<()> {
-        rows.push(row);
+        rows.push(row.json);
         Ok(())
     })?;
     Ok(TableRead { rows, summary })
@@ -39,7 +40,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 
 pub(crate) fn visit_rows<E: From<Error>>(
     session: &ReadSession<'_>,
-    mut write: impl FnMut(String) -> std::result::Result<(), E>,
+    mut write: impl FnMut(SeasonRow) -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
     let info = session.info;
     let container = session.container;
@@ -67,12 +68,22 @@ pub(crate) fn visit_rows<E: From<Error>>(
             let unit = &units[offset..offset + history_layout.unit_bytes as usize];
             let team_id = u32_at(unit, 1).filter(|&value| value != MISSING_REFERENCE);
             let kind = history_layout.kind_names[unit[31] as usize];
+            let season_year = u16_at(unit, 11).expect("validated archive unit");
             let tag = ArchiveTag {
-                season_year: u16_at(unit, 11).expect("validated archive unit"),
+                season_year,
                 competition_reference: u16_at(unit, 5).expect("validated archive unit"),
             };
             copy_statistics(unit, &mut line);
-            write(writer.row(&player, team_id, kind, &line, Some(tag)))?;
+            let written = writer.row(&player, team_id, kind, &line, Some(tag));
+            write(SeasonRow {
+                json: written.json,
+                columns: [
+                    ColumnValue::Integer(i64::from(player.uid)),
+                    ColumnValue::integer(written.club_uid),
+                    ColumnValue::Integer(i64::from(season_year)),
+                    ColumnValue::Text(kind),
+                ],
+            })?;
             row_count += 1;
         }
     }

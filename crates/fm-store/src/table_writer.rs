@@ -1,17 +1,28 @@
 //! Insert table batches with a stable per-snapshot dictionary.
 
-use rusqlite::{Statement, Transaction, params};
+use fm_core::{ColumnValue, RowBatch};
+use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::{Statement, ToSql, Transaction, params};
 
 use crate::schema;
 
 pub(super) struct TableWriter<'tx> {
-    insert: Statement<'tx>,
+    /// The insert for rows whose columns only exist in their JSON.
+    insert_json: Statement<'tx>,
+    /// The insert for rows whose reader projected the columns.
+    insert_columns: Statement<'tx>,
     save_id: i64,
     row_count: usize,
     dictionary: Vec<u8>,
-    pending: Vec<String>,
+    pending: Vec<PendingRow>,
     compressor: Option<zstd::bulk::Compressor<'static>>,
     payload: Vec<u8>,
+}
+
+/// A row held back until the table's dictionary is complete.
+struct PendingRow {
+    json: String,
+    columns: Vec<Value>,
 }
 
 impl<'tx> TableWriter<'tx> {
@@ -21,7 +32,8 @@ impl<'tx> TableWriter<'tx> {
         save_id: i64,
     ) -> rusqlite::Result<Self> {
         Ok(Self {
-            insert: tx.prepare(&table.insert_sql())?,
+            insert_json: tx.prepare(&table.insert_sql())?,
+            insert_columns: tx.prepare(&table.insert_columns_sql())?,
             save_id,
             row_count: 0,
             dictionary: Vec::with_capacity(crate::DICTIONARY_BYTES),
@@ -31,16 +43,21 @@ impl<'tx> TableWriter<'tx> {
         })
     }
 
-    pub(super) fn write(&mut self, rows: &[String]) -> rusqlite::Result<()> {
-        for row in rows {
+    pub(super) fn write(&mut self, batch: RowBatch<'_>) -> rusqlite::Result<()> {
+        let width = batch.width;
+        for (index, json) in batch.json.iter().enumerate() {
+            let columns = &batch.columns[index * width..(index + 1) * width];
             if self.compressor.is_some() {
-                self.insert_row(row)?;
+                self.insert_row(json, columns)?;
                 continue;
             }
             // Use the same dictionary whether the rows arrive at once or across batches.
             let needed = crate::DICTIONARY_BYTES - self.dictionary.len();
-            self.dictionary.extend(row.bytes().take(needed));
-            self.pending.push(row.clone());
+            self.dictionary.extend(json.bytes().take(needed));
+            self.pending.push(PendingRow {
+                json: json.clone(),
+                columns: columns.iter().map(owned).collect(),
+            });
             if self.dictionary.len() == crate::DICTIONARY_BYTES {
                 self.start_compressor()?;
             }
@@ -54,28 +71,67 @@ impl<'tx> TableWriter<'tx> {
                 .map_err(compression_error)?,
         );
         for row in std::mem::take(&mut self.pending) {
-            self.insert_row(&row)?;
+            self.compress(&row.json)?;
+            if row.columns.is_empty() {
+                self.execute_json(&row.json)?;
+            } else {
+                self.execute_columns(&row.json, row.columns)?;
+            }
+            self.row_count += 1;
         }
         Ok(())
     }
 
-    fn insert_row(&mut self, row: &str) -> rusqlite::Result<()> {
+    fn insert_row(&mut self, json: &str, columns: &[ColumnValue<'_>]) -> rusqlite::Result<()> {
+        self.compress(json)?;
+        if columns.is_empty() {
+            self.execute_json(json)?;
+        } else {
+            self.execute_columns(json, columns.iter().copied().map(Bound))?;
+        }
+        self.row_count += 1;
+        Ok(())
+    }
+
+    fn compress(&mut self, json: &str) -> rusqlite::Result<()> {
         self.payload.clear();
-        let capacity = zstd::zstd_safe::compress_bound(row.len());
+        let capacity = zstd::zstd_safe::compress_bound(json.len());
         self.payload.reserve(capacity);
         self.compressor
             .as_mut()
             .expect("the dictionary is ready")
-            .compress_to_buffer(row.as_bytes(), &mut self.payload)
+            .compress_to_buffer(json.as_bytes(), &mut self.payload)
             .map_err(compression_error)?;
-        self.insert.execute(params![
+        Ok(())
+    }
+
+    fn execute_json(&mut self, json: &str) -> rusqlite::Result<()> {
+        self.insert_json.execute(params![
             self.save_id,
             self.row_count as i64,
             self.payload,
-            row.len() as i64,
-            row,
+            json.len() as i64,
+            json,
         ])?;
-        self.row_count += 1;
+        Ok(())
+    }
+
+    /// Insert the compressed row, binding each projected column instead of letting SQLite
+    /// parse it back out of the JSON.
+    fn execute_columns(
+        &mut self,
+        json: &str,
+        columns: impl IntoIterator<Item = impl ToSql>,
+    ) -> rusqlite::Result<()> {
+        let statement = &mut self.insert_columns;
+        statement.raw_bind_parameter(1, self.save_id)?;
+        statement.raw_bind_parameter(2, self.row_count as i64)?;
+        statement.raw_bind_parameter(3, &self.payload[..])?;
+        statement.raw_bind_parameter(4, json.len() as i64)?;
+        for (index, column) in columns.into_iter().enumerate() {
+            statement.raw_bind_parameter(index + 5, column)?;
+        }
+        statement.raw_execute()?;
         Ok(())
     }
 
@@ -93,6 +149,27 @@ impl<'tx> TableWriter<'tx> {
             params![self.save_id, table.name, self.row_count as i64, self.dictionary],
         )?;
         Ok(self.row_count)
+    }
+}
+
+/// A projected column as a SQLite parameter.
+struct Bound<'a>(ColumnValue<'a>);
+
+impl ToSql for Bound<'_> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match &self.0 {
+            ColumnValue::Null => ToSqlOutput::Borrowed(ValueRef::Null),
+            ColumnValue::Integer(value) => ToSqlOutput::Borrowed(ValueRef::Integer(*value)),
+            ColumnValue::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
+        })
+    }
+}
+
+fn owned(column: &ColumnValue<'_>) -> Value {
+    match column {
+        ColumnValue::Null => Value::Null,
+        ColumnValue::Integer(value) => Value::Integer(*value),
+        ColumnValue::Text(text) => Value::Text(text.to_string()),
     }
 }
 

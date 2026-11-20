@@ -67,13 +67,21 @@ fn ingest_table(
 ) -> Result<(usize, Duration)> {
     let name = table.name;
     let write_error = |source| Error::TableWrite { name, source };
+    let width = table.width();
     let started = Instant::now();
     let mut writer = TableWriter::new(tx, table, save_id).map_err(write_error)?;
     let mut write_time = started.elapsed();
     let found = reader
-        .read_batches(name, |rows| {
+        .read_batches(name, |batch| {
+            let projected = batch.columns.len();
+            if batch.width != 0 && (batch.width != width || projected != batch.json.len() * width) {
+                return Err(Error::WrongCatalog(format!(
+                    "{name}: a batch of {} rows projects {projected} columns, not {width} per row",
+                    batch.json.len()
+                )));
+            }
             let started = Instant::now();
-            writer.write(rows).map_err(write_error)?;
+            writer.write(batch).map_err(write_error)?;
             write_time += started.elapsed();
             Ok(())
         })
@@ -120,7 +128,11 @@ pub(super) fn insert_table(
     rows: &[String],
 ) -> rusqlite::Result<()> {
     let mut writer = TableWriter::new(tx, table, save_id)?;
-    writer.write(rows)?;
+    writer.write(fm_core::RowBatch {
+        json: rows,
+        width: 0,
+        columns: &[],
+    })?;
     writer.finish(tx, table)?;
     Ok(())
 }

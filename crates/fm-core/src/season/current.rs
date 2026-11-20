@@ -8,6 +8,7 @@ use crate::bytes::{byte_at, starts_with, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonStatsLayout;
+use crate::read_session::{ColumnValue, SeasonRow};
 use crate::tables::TableRead;
 
 use super::{
@@ -30,7 +31,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let mut rows = Vec::new();
     let summary = visit_rows(session, |row| -> Result<()> {
-        rows.push(row);
+        rows.push(row.json);
         Ok(())
     })?;
     Ok(TableRead { rows, summary })
@@ -38,7 +39,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 
 pub(crate) fn visit_rows<E: From<Error>>(
     session: &ReadSession<'_>,
-    mut write: impl FnMut(String) -> std::result::Result<(), E>,
+    mut write: impl FnMut(SeasonRow) -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
     let info = session.info;
     let container = session.container;
@@ -74,7 +75,16 @@ pub(crate) fn visit_rows<E: From<Error>>(
             for (kind, offset) in layout.slot_kinds.iter().zip(slots) {
                 if let Some(offset) = *offset {
                     let bytes = &body[offset as usize..(offset + layout.line_bytes) as usize];
-                    write(writer.row(player, team, kind, bytes, None))?;
+                    let written = writer.row(player, team, kind, bytes, None);
+                    write(SeasonRow {
+                        json: written.json,
+                        columns: [
+                            ColumnValue::Integer(i64::from(player.uid)),
+                            ColumnValue::integer(written.club_uid),
+                            ColumnValue::Text(kind),
+                            ColumnValue::integer(writer.minutes(bytes, player.goalkeeper)),
+                        ],
+                    })?;
                     row_count += 1;
                 }
             }

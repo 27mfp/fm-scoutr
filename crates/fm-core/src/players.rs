@@ -24,7 +24,7 @@ use crate::json::{self, push_json_string};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout, fm26, fm27};
 use crate::persons::PersonDecoder;
 pub use crate::persons::{Personality, TraitCode};
-use crate::read_session::ReadSession;
+use crate::read_session::{ColumnValue, ReadSession};
 use crate::scan::{
     closing_person_header, locate_name_pools, locate_player_records, player_layouts, NamePools, PlayerRecords,
     MISSING_REFERENCE,
@@ -671,7 +671,29 @@ impl PlayerTable {
     }
 }
 
+/// The `players` columns the catalog projects: uid, name, club_uid, nation_id, age,
+/// ability.current, ability.potential, transfer_value.
+pub(crate) const PLAYER_COLUMNS: usize = 8;
+
 impl Player {
+    /// The catalog's projected columns for this row, in schema order, taken from the same
+    /// decoded values `json_line` writes.
+    pub(crate) fn columns(&self) -> [ColumnValue<'_>; PLAYER_COLUMNS] {
+        [
+            ColumnValue::Integer(i64::from(self.uid)),
+            match &self.name {
+                Some(name) => ColumnValue::Text(name),
+                None => ColumnValue::Null,
+            },
+            ColumnValue::integer(self.club_uid),
+            ColumnValue::integer(self.nation_id),
+            ColumnValue::integer(self.age),
+            ColumnValue::Integer(i64::from(self.ability.current)),
+            ColumnValue::integer(self.ability.potential),
+            ColumnValue::integer(self.transfer_value),
+        ]
+    }
+
     /// One JSON object per line, the same nested shape the reference
     /// `record_to_dict(record, json_ready=True)` produces.
     pub fn json_line(&self, layout: &PlayerRecordLayout) -> String {
