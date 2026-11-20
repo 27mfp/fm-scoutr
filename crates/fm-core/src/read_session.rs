@@ -8,6 +8,7 @@ use crate::container::{Container, Error, Result};
 use crate::fixtures::{self, CalendarRead};
 use crate::info::SaveInfo;
 use crate::layouts::{fm26, fm27};
+use crate::names::CompetitionNames;
 use crate::players::{self, Player, PlayerBatch, PlayerIndex, PlayerWindow};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
@@ -60,6 +61,7 @@ pub struct ReadSession<'a> {
     pub(crate) container: &'a Container,
     pub(crate) info: &'a SaveInfo,
     include_rules: bool,
+    competition_names: Option<&'a CompetitionNames>,
     game_db: OnceCell<GameDatabase>,
     clubs: OnceCell<IndexRead>,
     players: OnceCell<PlayerIndex>,
@@ -89,6 +91,7 @@ impl<'a> ReadSession<'a> {
             container,
             info,
             include_rules,
+            competition_names: None,
             game_db: OnceCell::new(),
             clubs: OnceCell::new(),
             players: OnceCell::new(),
@@ -97,6 +100,17 @@ impl<'a> ReadSession<'a> {
             stages: OnceCell::new(),
             calendar: OnceCell::new(),
         }
+    }
+
+    /// Name competitions from `names` while reading, as the reference does with a name map.
+    pub fn with_competition_names(mut self, names: &'a CompetitionNames) -> Self {
+        self.competition_names = Some(names);
+        self
+    }
+
+    /// The supplied competition names, if any.
+    pub(crate) fn competition_names(&self) -> Option<&CompetitionNames> {
+        self.competition_names
     }
 
     /// Decode a registered table without repeating any shared work from an earlier call.

@@ -192,13 +192,13 @@ impl StageRow {
         }
     }
 
-    fn json_line(&self) -> String {
+    fn json_line(&self, competition_name: Option<&str>) -> String {
         let mut out = String::with_capacity(192);
         let round = self.info.round_code;
         json::object(&mut out, |row| {
             row.number("id", self.id.into());
             row.optional_number("competition_id", self.info.competition_id.map(u64::from));
-            row.null("competition_name");
+            row.optional_text("competition_name", competition_name);
             row.optional_number("group_id", self.group_id.map(u64::from));
             row.optional_text("round", round.map(round_label));
             row.optional_number("round_code", round.map(u64::from));
@@ -288,8 +288,22 @@ pub(crate) fn read_stage_index(game_db: &[u8], layout: &StageTableLayout) -> Res
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let stages = session.stages()?;
+    // A stage's name comes out of the competition table's own resolution, so a build that
+    // mis-paired ids with database ids names every stage wrongly and raises nothing here.
+    let names = crate::competitions::names_by_competition(session, stages)?;
     Ok(TableRead {
-        rows: stages.rows.iter().map(StageRow::json_line).collect(),
+        rows: stages
+            .rows
+            .iter()
+            .map(|row| {
+                row.json_line(row.info.competition_id.and_then(|id| {
+                    names
+                        .as_ref()
+                        .and_then(|names| names.get(&id))
+                        .map(String::as_str)
+                }))
+            })
+            .collect(),
         summary: format!(
             "{} stages ({} gaps), game_db {:.2} ms, stage index {:.2} ms",
             stages.rows.len(),

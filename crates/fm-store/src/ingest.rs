@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+use fm_core::names::CompetitionNames;
 use fm_core::{Container, ReadSession, SaveInfo, tables};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
@@ -24,6 +25,16 @@ impl Catalog {
     pub fn ingest(
         &mut self,
         source: impl AsRef<Path>,
+        progress: impl FnMut(Progress),
+    ) -> Result<i64> {
+        self.ingest_with_names(source, None, progress)
+    }
+
+    /// Append one snapshot, naming competitions from `names` when a map is supplied.
+    pub fn ingest_with_names(
+        &mut self,
+        source: impl AsRef<Path>,
+        names: Option<&CompetitionNames>,
         mut progress: impl FnMut(Progress),
     ) -> Result<i64> {
         let source = source.as_ref().canonicalize()?;
@@ -34,7 +45,10 @@ impl Catalog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let save_id = insert_snapshot(&transaction, &source, &container, &info)?;
-        let reader = ReadSession::new(&container, &info);
+        let reader = match names {
+            Some(names) => ReadSession::new(&container, &info).with_competition_names(names),
+            None => ReadSession::new(&container, &info),
+        };
         let total = tables::IMPLEMENTED.len();
         for (index, &name) in tables::IMPLEMENTED.iter().enumerate() {
             let started = Instant::now();

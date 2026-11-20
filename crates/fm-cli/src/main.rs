@@ -17,12 +17,13 @@ Usage:
                                   per-match files the directory also lists
   fm hashes <save.fm>             sha256 of every decompressed section
   fm tables <save.fm>             the tables this reader decodes, and the ones it does not yet
-  fm table <save.fm> <name> --json [--limit N]
-                                  one table, one JSON object per line
+  fm table <save.fm> <name> --json [--limit N] [--names NAMES.csv]
+                                  one table, one JSON object per line; --names fills
+                                  competition names from a database_id,name CSV
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
-  fm import <save.fm> <catalog.sqlite>
+  fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
                                   import one snapshot and print its id
   fm catalog <catalog.sqlite>    list imported snapshots
   fm catalog-tables <catalog.sqlite> <save-id>
@@ -55,7 +56,24 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let rest = &args[1..];
-    if let Some(result) = catalog::run(command, rest) {
+    // A name map is read once, before any table: a file that does not read is a failure of the
+    // run, never a table that quietly comes out without names.
+    let names_path = rest
+        .iter()
+        .position(|arg| arg == "--names")
+        .and_then(|at| rest.get(at + 1));
+    let names = match names_path {
+        Some(names_path) => match fm_core::names::CompetitionNames::read(names_path) {
+            Ok(names) => Some(names),
+            Err(error) => {
+                eprintln!("fm: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    let names = names.as_ref();
+    if let Some(result) = catalog::run(command, rest, names) {
         return result;
     }
     let json = rest.iter().any(|arg| arg == "--json");
@@ -66,13 +84,14 @@ fn main() -> ExitCode {
         .and_then(|at| rest.get(at + 1))
         .and_then(|text| text.parse::<usize>().ok());
     // Every positional argument, which is the save and, for `fm table`, the table name. A
-    // `--limit` value is the one positional-shaped thing that is not one.
+    // `--limit` or `--names` value is the one positional-shaped thing that is not one.
     let positionals: Vec<&String> = rest
         .iter()
         .enumerate()
         .filter(|(at, arg)| {
-            let is_limit_value = *at > 0 && rest[at - 1] == "--limit";
-            !arg.starts_with("--") && !is_limit_value
+            let is_option_value =
+                *at > 0 && matches!(rest[at - 1].as_str(), "--limit" | "--names");
+            !arg.starts_with("--") && !is_option_value
         })
         .map(|(_, arg)| arg)
         .collect();
@@ -95,7 +114,7 @@ fn main() -> ExitCode {
             None => return usage_error(),
         },
         "table" => match (path, positionals.get(1)) {
-            (Some(path), Some(name)) => table(path, name, json, limit),
+            (Some(path), Some(name)) => table(path, name, json, limit, names),
             _ => return usage_error(),
         },
         "perf" => match path {
@@ -108,8 +127,8 @@ fn main() -> ExitCode {
         }
         // A ported table name is its own command: `fm players <save>` is the players table.
         name if fm_core::tables::is_implemented(name) => match path {
-            Some(path) if name == "players" => players(path, json, limit),
-            Some(path) => table(path, name, json, limit),
+            Some(path) if name == "players" => players(path, json, limit, names),
+            Some(path) => table(path, name, json, limit, names),
             None => return usage_error(),
         },
         _ => return usage_error(),
@@ -277,9 +296,14 @@ fn warn_unregistered_build(info: &SaveInfo) {
 }
 
 /// `fm players`: the players table, or the short human listing without `--json`.
-fn players(path: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> {
+fn players(
+    path: &str,
+    json: bool,
+    limit: Option<usize>,
+    names: Option<&fm_core::names::CompetitionNames>,
+) -> fm_core::Result<()> {
     if json {
-        return table(path, "players", json, limit);
+        return table(path, "players", json, limit, names);
     }
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
@@ -294,11 +318,17 @@ fn players(path: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> 
 }
 
 /// `fm table` and every ported table name: one table as JSON lines.
-fn table(path: &str, name: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> {
+fn table(
+    path: &str,
+    name: &str,
+    json: bool,
+    limit: Option<usize>,
+    names: Option<&fm_core::names::CompetitionNames>,
+) -> fm_core::Result<()> {
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
     warn_unregistered_build(&info);
-    let Some(read) = fm_core::tables::read(&container, &info, name)? else {
+    let Some(read) = fm_core::tables::read_with(&container, &info, name, names)? else {
         return Err(fm_core::Error::Corrupt(format!(
             "{name} is not a table this reader decodes yet; `fm tables {path}` lists both the \
              ported tables and the ones still missing"
