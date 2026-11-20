@@ -16,6 +16,7 @@ pub mod finances;
 pub mod fixtures;
 pub mod info;
 pub mod injuries;
+pub mod job_vacancies;
 mod json;
 pub mod layouts;
 pub mod league_tables;
