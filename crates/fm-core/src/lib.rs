@@ -10,6 +10,7 @@ pub mod info;
 pub mod layouts;
 pub mod players;
 pub mod scan;
+pub mod stadiums;
 pub mod tables;
 
 pub use container::{Container, DirectoryEntry, Error, Result};

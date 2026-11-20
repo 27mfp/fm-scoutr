@@ -9,9 +9,10 @@ use crate::clubs;
 use crate::container::{Container, Result};
 use crate::info::SaveInfo;
 use crate::players;
+use crate::stadiums;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
-pub const IMPLEMENTED: &[&str] = &["clubs", "players"];
+pub const IMPLEMENTED: &[&str] = &["clubs", "players", "stadiums"];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
@@ -40,7 +41,6 @@ pub const NOT_PORTED: &[&str] = &[
     "squad-planner",
     "staff",
     "staff-lists",
-    "stadiums",
     "stages",
     "suspensions",
     "tactics",
@@ -73,6 +73,13 @@ pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option
         }
         "players" => {
             let table = players::read_table(container, info)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
+        "stadiums" => {
+            let table = stadiums::read_table(container, info)?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
