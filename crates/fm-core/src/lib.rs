@@ -16,6 +16,7 @@ pub mod injuries;
 mod json;
 pub mod layouts;
 pub mod league_tables;
+pub mod nations;
 mod persons;
 pub mod player_matches;
 pub mod players;

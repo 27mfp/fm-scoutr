@@ -11,6 +11,7 @@ use crate::container::{Container, Result};
 use crate::info::SaveInfo;
 use crate::injuries;
 use crate::league_tables;
+use crate::nations;
 use crate::player_matches;
 use crate::season;
 use crate::staff;
@@ -28,6 +29,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "injuries",
     "injury-types",
     "league-tables",
+    "nations",
     "player-match-stats",
     "player-season-history",
     "player-season-stats",
@@ -47,7 +49,6 @@ pub const NOT_PORTED: &[&str] = &[
     "job-vacancies",
     "managed-clubs",
     "mentoring",
-    "nations",
     "officials",
     "selections",
     "set-pieces",
@@ -96,6 +97,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "league-tables" => league_tables::read_from(session)?,
+        "nations" => {
+            let table = nations::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "injuries" => injuries::read_from(session)?,
         "injury-types" => injuries::read_types(session.container, session.info)?,
         "player-match-stats" => player_matches::read_from(session)?,
