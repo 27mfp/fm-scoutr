@@ -131,33 +131,44 @@ python3 tools/differential.py --discover
 python3 tools/differential_tables.py --table players --only-fields uid --save <save> --self-check
 ```
 
-Last run: 8 unit tests pass; **88 of 88 differential checks agree with `fmsave` across all 8
+Last run: 32 unit tests pass; **88 of 88 differential checks agree with `fmsave` across all 8
 saves on this machine**, including the sha256 of all 80 decompressed sections of the live save.
 
-### Players (ported)
+### Table registry
 
-`crates/fm-core/src/scan.rs` locates name pools and player records; `players.rs` decodes them.
+`crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
+reads any of them, and `fm tables <save>` lists what is ported **and what is not** — 2 of 32
+today — so a missing table is never mistaken for an empty one. Porting a table adds a module
+and one registry entry; it does not touch the CLI.
+
+### Players and clubs (ported)
+
+`scan.rs` locates name pools and player records; `clubs.rs` builds the club index;
+`players.rs` decodes the records and joins them.
 
 ```
-python3 tools/differential_tables.py --table players $(cat in_scope_fields) <save>
-  ok players (77205 rows, 12442024 fields, 0 mismatches)
-  not compared: 5595970 fields outside --only-fields
+players  77205 rows, 13320668 fields, 0 mismatches   (current.fm)
+players  74822 rows, 12899627 fields, 0 mismatches   (older save)
+clubs    34246 rows,   766462 fields, 0 mismatches   (current.fm)
+clubs    34245 rows,   766357 fields, 0 mismatches   (older save)
 ```
 
-Verified on two saves (77,205 and 74,822 rows; 12.4M and 12.05M fields, 0 mismatches), with
-`cargo test --release` at 27 tests and zero build warnings. All 19 out-of-scope keys are
-**absent** from the output rather than null, so a partial decoder cannot be mistaken for one
-that found an empty value.
+The 7 missing player keys are exactly `contract`, `suspensions`, `on_loan`,
+`loan_parent_club_uid`, `loan_parent_club_name`, `loan_start` and `loan_end`, which need the
+contract chain. They are **absent** from the output rather than null, so a partial decoder can
+never be mistaken for one that found an empty value.
 
 | Step | Python | Rust |
 |---|---|---|
-| Locate 77,205 records | — | 157 ms |
-| Decode every field | 11.5 s (locate + decode) | 156 ms |
-| Full `players` export (208 MB JSON) | 17.8 s | 1.05 s |
+| Locate 77,205 records | — | 157–173 ms |
+| Club index (34,246 clubs) | 1.78 s | 51–55 ms |
+| Decode every player field | 9.9 s (index cached) | 216–231 ms |
+| Full `players` export (232 MB JSON) | 17.8 s | 1.74 s |
+| Full `clubs` export (15 MB JSON) | 1.78 s | 0.39 s |
 
-Scan and decode are ~36× the reference. Four full-section passes dominate what is left: the
-name-pool signature scan, the marker scan over all 232 MB, and the two per-record window
-scans. A merged single-pass variant measured slower from branch pressure and was reverted.
+Four full-section passes dominate what is left: the name-pool signature scan, the marker scan
+over all 232 MB, and the two per-record window scans. A merged single-pass variant measured
+slower from branch pressure and was reverted.
 
 
 ```
@@ -170,22 +181,23 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
 ## Roadmap
 
 1. **Done** — container, save identity, section digests, differential harness.
-2. **Done** — generated layouts, then `players`: record location and the 34 self-contained
-   fields, byte-verified against the reference on two saves.
-3. **Clubs** — the club index, which unblocks `club_name` on players and nearly every other
-   table. Also refactor the CLI to a table registry (`fm table <name>`) so later readers plug
-   in without every parallel port editing the same dispatch.
-4. **Remaining hot readers** — stadiums, contract chain, staff, injuries, season history,
-   season stats, match stats. Together they are the rest of the measured 35.3 s.
-5. **Store** — SQLite with a real schema per table, WAL, and FTS5 for names, replacing the
+2. **Done** — generated layouts, then `players`: record location and 47 of its 54 keys,
+   byte-verified against the reference on two saves.
+3. **Done** — `clubs`, the club index nearly every later table joins through, and the table
+   registry that lets a port add itself without editing the CLI.
+4. **Stadiums and staff** — next. In Python they are 7.2 s and 4.1 s of the measured 35.3 s.
+5. **Contract chain** — unlocks `contracts`, the last 7 player keys, and injury and suspension
+   links.
+6. **Rest of the hot readers** — injuries, season history, season stats, match stats.
+7. **Store** — SQLite with a real schema per table, WAL, and FTS5 for names, replacing the
    4.2 GB flattened key/value catalog. Ingest reports progress per table instead of blocking.
-6. **App** — GPUI shell with the virtualized players table, filters and CSV export, reading
+8. **App** — GPUI shell with the virtualized players table, filters and CSV export, reading
    the store. Rows appear as soon as `players` lands, not after every table does.
-7. **Save management** — discover saves across the Proton prefix and the QEMU image, show
+9. **Save management** — discover saves across the Proton prefix and the QEMU image, show
    in-game date and build, back up, restore, and diff two snapshots. Writes need an explicit
    decision first: today's acquisition path is deliberately read-only.
-8. **Fallback and honesty** — run unported tables through one long-lived `fmsave` process and
-   label them in the UI.
+10. **Fallback and honesty** — run unported tables through one long-lived `fmsave` process and
+    label them in the UI.
 
 Disk is at 96% with about 16 GB free, and a `gpui` build tree is about 2 GB. Retention for
 saves and snapshots needs a policy before the app starts copying them.
