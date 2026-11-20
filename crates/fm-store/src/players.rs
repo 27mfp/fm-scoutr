@@ -1,0 +1,172 @@
+//! The player rows the app's table reads: the projected columns plus the two fields that
+//! exist only in the archived row, its club name and its natural positions.
+//!
+//! The catalog stores a player's club as a uid and keeps the club name on the `clubs` row, so
+//! the club name comes from the join rather than from decoding the payload twice. Positions
+//! have no catalog column at all, and adding one would mean changing the schema every table
+//! version shares, so they are read back out of the payload the import already archived.
+
+use rusqlite::params;
+
+use crate::{Catalog, Error, Result, schema};
+
+/// One player as the app lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerRow {
+    pub uid: i64,
+    pub name: String,
+    pub club: Option<String>,
+    pub age: Option<i64>,
+    pub current_ability: i64,
+    pub potential_ability: Option<i64>,
+    /// Natural position codes, best rating first, as the reader derived them.
+    pub positions: Vec<String>,
+}
+
+impl PlayerRow {
+    /// The first natural position, which is the one the table shows.
+    pub fn position(&self) -> &str {
+        self.positions.first().map(String::as_str).unwrap_or("")
+    }
+}
+
+impl Catalog {
+    /// Every player of one snapshot, in the order its reader emitted them.
+    ///
+    /// The tabled columns come from the projection the import bound; the club name comes from
+    /// the snapshot's own `clubs` rows, and the positions from the archived payload. Callers
+    /// that need a name filter ask [`Catalog::search_players`] first and match the uids.
+    pub fn players(&self, save_id: i64) -> Result<Vec<PlayerRow>> {
+        self.require_snapshot(save_id)?;
+        schema::table("players")?;
+        let dictionary: Vec<u8> = self.connection.query_row(
+            "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = 'players'",
+            [save_id],
+            |row| row.get(0),
+        )?;
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        // The club names come from one scan of the snapshot's clubs, not a correlated subquery:
+        // SQLite answers that subquery from the clubs primary key and rescans every club for
+        // every player, which measured 81 s over this snapshot instead of 0.6 s.
+        let clubs = self.club_names(save_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT uid, name, age, current_ability, potential_ability, club_uid, payload,
+                    payload_bytes
+             FROM players WHERE save_id = ?1 ORDER BY ordinal",
+        )?;
+        let mut rows = statement.query([save_id])?;
+        let mut players = Vec::new();
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            let name: Option<String> = row.get(1)?;
+            let age: Option<i64> = row.get(2)?;
+            let current_ability: i64 = row.get(3)?;
+            let potential_ability: Option<i64> = row.get(4)?;
+            let club_uid: Option<i64> = row.get(5)?;
+            let compressed: &[u8] = row.get_ref(6)?.as_blob().map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(7)?;
+            if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                return Err(Error::WrongCatalog(format!(
+                    "players: invalid row length ({size} bytes)"
+                )));
+            }
+            let json = decoder.decompress(compressed, size as usize)?;
+            let json = std::str::from_utf8(&json).map_err(|error| {
+                Error::WrongCatalog(format!("players: decoded row is not UTF-8: {error}"))
+            })?;
+            players.push(PlayerRow {
+                uid,
+                name: name.unwrap_or_default(),
+                club: club_uid.and_then(|uid| clubs.get(&uid).cloned()),
+                age,
+                current_ability,
+                potential_ability,
+                positions: natural_positions(json),
+            });
+        }
+        Ok(players)
+    }
+
+    /// The snapshot's club names by uid, the join the player table needs.
+    fn club_names(&self, save_id: i64) -> Result<std::collections::HashMap<i64, String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT uid, name FROM clubs WHERE save_id = ?1")?;
+        let mut rows = statement.query([save_id])?;
+        let mut clubs = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            if let Some(name) = row.get::<_, Option<String>>(1)? {
+                clubs.insert(uid, name);
+            }
+        }
+        Ok(clubs)
+    }
+
+    /// Player uids whose name matches, with the same prefix and accent folding as
+    /// [`Catalog::search`], restricted to players.
+    ///
+    /// The app's table asks for only players, and `search` also ranks staff, club and stadium
+    /// names, which at a small limit would crowd the players out of the answer.
+    pub fn search_players(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<i64>> {
+        self.require_snapshot(save_id)?;
+        let terms = crate::fts_terms(name);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT uid FROM search_names
+             WHERE search_names MATCH ?1 AND save_id = ?2 AND kind = 'player'
+             ORDER BY rank, uid LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![terms, save_id, limit], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// Natural position codes out of an archived player row.
+///
+/// The payload is written by this project's own encoder, so the array is a run of plain
+/// lowercase codes; a row that does not hold the key, or holds something else, yields no
+/// positions rather than a guess.
+fn natural_positions(json: &str) -> Vec<String> {
+    const KEY: &str = "\"natural_positions\":[";
+    let Some(at) = json.find(KEY) else {
+        return Vec::new();
+    };
+    let mut rest = &json[at + KEY.len()..];
+    let mut positions = Vec::new();
+    loop {
+        rest = rest.trim_start_matches([' ', ',']);
+        if rest.starts_with(']') {
+            break;
+        }
+        let Some(inner) = rest.strip_prefix('"') else {
+            break;
+        };
+        let Some(end) = inner.find('"') else {
+            break;
+        };
+        positions.push(inner[..end].to_owned());
+        rest = &inner[end + 1..];
+    }
+    positions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural_positions;
+
+    #[test]
+    fn positions_are_read_from_the_archived_array() {
+        let row = r#"{"uid":1,"club_name":"A \"B\"","natural_positions":["dc","dm"],"age":20}"#;
+        assert_eq!(natural_positions(row), ["dc", "dm"]);
+
+        let empty = r#"{"uid":1,"natural_positions":[],"age":20}"#;
+        assert!(natural_positions(empty).is_empty());
+
+        // A row written before positions existed, or with the key removed, has none.
+        assert!(natural_positions(r#"{"uid":1,"age":20}"#).is_empty());
+        assert!(natural_positions(r#"{"natural_positions":null}"#).is_empty());
+    }
+}

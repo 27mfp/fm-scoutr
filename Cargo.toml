@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/fm-core", "crates/fm-cli", "crates/fm-store"]
+members = ["crates/fm-core", "crates/fm-cli", "crates/fm-store", "crates/fm-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,12 @@ license = "MIT"
 [workspace.dependencies]
 zstd = "0.13"
 memmap2 = "0.9"
+
+# `gpui` reaches `xattr` 0.2.3 through `gpui_http_client` → `async-tar`, and that crate
+# references `libc::ENOATTR`, which Linux does not define. The vendored copy uses `ENODATA`
+# on Linux and keeps the macOS constant elsewhere; see `vendor/xattr/src/sys/mod.rs`.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
 
 [profile.release]
 opt-level = 3

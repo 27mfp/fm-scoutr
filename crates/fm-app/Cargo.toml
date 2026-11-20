@@ -1,0 +1,16 @@
+[package]
+name = "fm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop app for browsing Football Manager saves and the SQLite catalog."
+
+[[bin]]
+name = "fm-scout"
+path = "src/main.rs"
+
+[dependencies]
+fm-core = { path = "../fm-core" }
+fm-store = { path = "../fm-store" }
+gpui = "0.2.2"
+gpui-component = "0.5.1"

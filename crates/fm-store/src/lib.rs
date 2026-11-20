@@ -7,10 +7,12 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 mod ingest;
+mod players;
 mod schema;
 mod table_writer;
 
 pub use ingest::Progress;
+pub use players::PlayerRow;
 
 const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 const DICTIONARY_BYTES: usize = 32 * 1024;
@@ -201,11 +203,7 @@ impl Catalog {
     /// Match each typed word as a literal FTS prefix, with case and accents folded.
     pub fn search(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<SearchResult>> {
         self.require_snapshot(save_id)?;
-        let terms = name
-            .split_whitespace()
-            .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let terms = fts_terms(name);
         if terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -233,4 +231,12 @@ impl Catalog {
             .ok_or(Error::MissingSnapshot(save_id))?;
         Ok(())
     }
+}
+
+/// An FTS5 query that matches every typed word as a literal prefix.
+fn fts_terms(name: &str) -> String {
+    name.split_whitespace()
+        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
