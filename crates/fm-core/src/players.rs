@@ -8,11 +8,15 @@
 //! inside the record's window by its personality marker and validated backwards from it;
 //! without a validating block the person fields stay None or empty, never guessed.
 //!
-//! Fields that need the club index, the contract chain or the suspension list are not part
-//! of this decoder: those keys are absent from the JSON this module emits, not nulled.
+//! The club-side fields come from the club index: a player's registered team id is joined to
+//! the club that fields that team, and a home-grown club reference is joined to its club the
+//! same way. Fields that need the contract chain or the suspension list are not part of this
+//! decoder: those keys are absent from the JSON this module emits, not nulled.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::clubs::{self, ClubIndex};
 use crate::container::{Container, Error, Result};
 use crate::info::{decode_date, Date, SaveInfo};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout};
@@ -86,9 +90,8 @@ pub struct TraitCode {
 
 /// A player record decoded from the save's game database.
 ///
-/// Person fields stay None or empty when no person block validates. Club, loan, contract
-/// and suspension fields are deliberately absent; they need the club index and the
-/// contract chain, which are later readers.
+/// Person fields stay None or empty when no person block validates. Loan, contract and
+/// suspension fields are deliberately absent; they need the contract chain, a later reader.
 #[derive(Debug, Clone)]
 pub struct Player {
     pub uid: u32,
@@ -104,10 +107,30 @@ pub struct Player {
     pub nation_id: Option<u32>,
     pub second_nation_ids: Vec<u32>,
     pub home_grown_nation_ids: Vec<u32>,
+    /// Uids of clubs the player is home grown for, in relation-list order; an entry is None
+    /// when its club index resolves to no club, but still keeps its position.
+    pub home_grown_club_uids: Vec<Option<u32>>,
+    /// Denormalised names for `home_grown_club_uids`, None wherever those are.
+    pub home_grown_club_names: Vec<Option<String>>,
     pub height_cm: u32,
     pub ability: Ability,
     pub reputation: Reputation,
+    /// The club fielding the player's registered team; for a team an affiliate club stores,
+    /// the club controlling it. None for a free agent or an unresolved team.
+    pub club_uid: Option<u32>,
+    pub club_name: Option<String>,
+    pub club_short_name: Option<String>,
+    pub club_nation_id: Option<u32>,
+    pub club_fa_nation_id: Option<u32>,
+    pub club_reputation: Option<u32>,
+    pub club_last_league_position: Option<u32>,
     pub team_id: Option<u32>,
+    /// The team's slot in `club_uid`'s team list: its own slots first, then the teams it
+    /// controls at affiliate clubs.
+    pub team_slot: Option<u32>,
+    /// The club whose record stores the player's team, when another club controls it.
+    pub team_club_uid: Option<u32>,
+    pub team_club_name: Option<String>,
     pub club_join_date: Option<Date>,
     pub natural_positions: Vec<&'static str>,
     pub accomplished_positions: Vec<&'static str>,
@@ -140,6 +163,8 @@ struct PersonBlock {
     nation_id: Option<u32>,
     second_nation_ids: Vec<u32>,
     home_grown_nation_ids: Vec<u32>,
+    home_grown_club_uids: Vec<Option<u32>>,
+    home_grown_club_names: Vec<Option<String>>,
     personality: Personality,
     trait_bits: u64,
     traits: Vec<TraitCode>,
@@ -275,14 +300,73 @@ fn trait_codes(bits: u64) -> Vec<TraitCode> {
     traits
 }
 
+/// What one registered team id resolves to: the club that fields the team, and the club
+/// whose record stores it when another club controls it.
+struct TeamFields {
+    club_uid: u32,
+    club_name: String,
+    club_short_name: String,
+    club_nation_id: Option<u32>,
+    club_fa_nation_id: u32,
+    club_reputation: Option<u32>,
+    club_last_league_position: Option<u32>,
+    team_slot: u32,
+    team_club_uid: Option<u32>,
+    team_club_name: Option<String>,
+}
+
+/// The team-to-club join of one club index: every team id, resolved once per save.
+///
+/// A team another club controls is fielded by that club, in a slot of its team list, and the
+/// club whose record stores the team is reported separately as the registration club.
+fn team_fields(club_index: &ClubIndex) -> HashMap<u32, TeamFields> {
+    let mut teams = HashMap::with_capacity(club_index.team_to_club.len());
+    for (&team_id, &(storing_club_uid, stored_slot)) in &club_index.team_to_club {
+        let (club_uid, team_slot, team_club_uid, team_club_name) =
+            match club_index.affiliate_team_to_club.get(&team_id) {
+                Some(&(fielding_club_uid, slot)) => (
+                    fielding_club_uid,
+                    slot,
+                    Some(storing_club_uid),
+                    club_index
+                        .club(storing_club_uid)
+                        .map(|club| club.name.clone()),
+                ),
+                None => (storing_club_uid, stored_slot, None, None),
+            };
+        let Some(club) = club_index.club(club_uid) else {
+            continue;
+        };
+        teams.insert(
+            team_id,
+            TeamFields {
+                club_uid,
+                club_name: club.name.clone(),
+                club_short_name: club.short_name.clone(),
+                club_nation_id: club.nation_id,
+                club_fa_nation_id: club.fa_nation_id,
+                club_reputation: club.reputation,
+                club_last_league_position: club.last_league_position,
+                team_slot,
+                team_club_uid,
+                team_club_name,
+            },
+        );
+    }
+    teams
+}
+
 /// Decodes player records for one save; built once, then `decode` per located record.
 pub struct PlayerDecoder<'a> {
     records: &'a PlayerRecordLayout,
     persons: &'a PersonBlockLayout,
     pools: &'a NamePools,
     clock: Date,
+    clubs: &'a ClubIndex,
+    teams: HashMap<u32, TeamFields>,
     second_nation_key: u32,
     home_grown_nation_key: u32,
+    home_grown_club_key: u32,
 }
 
 impl<'a> PlayerDecoder<'a> {
@@ -291,6 +375,7 @@ impl<'a> PlayerDecoder<'a> {
         persons: &'a PersonBlockLayout,
         pools: &'a NamePools,
         clock: Date,
+        clubs: &'a ClubIndex,
     ) -> Self {
         // A relation entry's kind and role are stored as one little-endian u16: kind in the
         // low byte, role in the high byte. The keys below are that pair read whole.
@@ -300,8 +385,11 @@ impl<'a> PlayerDecoder<'a> {
             persons,
             pools,
             clock,
+            clubs,
+            teams: team_fields(clubs),
             second_nation_key: pair_key(persons.second_nation_pair),
             home_grown_nation_key: pair_key(persons.home_grown_nation_pair),
+            home_grown_club_key: pair_key(persons.home_grown_club_pair),
         }
     }
 
@@ -352,6 +440,7 @@ impl<'a> PlayerDecoder<'a> {
             world: world_reputation,
         };
         let team_id = (stored_team_id != MISSING_REFERENCE).then_some(stored_team_id);
+        let fields = team_id.and_then(|team_id| self.teams.get(&team_id));
 
         let ratings = &buf[at(layout.ratings_offset)..at(layout.ratings_offset) + layout.ratings_count as usize];
         let positions = Positions {
@@ -437,6 +526,8 @@ impl<'a> PlayerDecoder<'a> {
             nation_id,
             second_nation_ids,
             home_grown_nation_ids,
+            home_grown_club_uids,
+            home_grown_club_names,
             personality,
             trait_bits,
             traits,
@@ -453,13 +544,15 @@ impl<'a> PlayerDecoder<'a> {
                 person.nation_id,
                 person.second_nation_ids,
                 person.home_grown_nation_ids,
+                person.home_grown_club_uids,
+                person.home_grown_club_names,
                 Some(person.personality),
                 Some(person.trait_bits),
                 person.traits,
             ),
             None => (
                 None, None, None, None, None, None, None, None, None, Vec::new(), Vec::new(),
-                None, None, Vec::new(),
+                Vec::new(), Vec::new(), None, None, Vec::new(),
             ),
         };
 
@@ -477,10 +570,22 @@ impl<'a> PlayerDecoder<'a> {
             nation_id,
             second_nation_ids,
             home_grown_nation_ids,
+            home_grown_club_uids,
+            home_grown_club_names,
             height_cm,
             ability,
             reputation,
+            club_uid: fields.map(|fields| fields.club_uid),
+            club_name: fields.map(|fields| fields.club_name.clone()),
+            club_short_name: fields.map(|fields| fields.club_short_name.clone()),
+            club_nation_id: fields.and_then(|fields| fields.club_nation_id),
+            club_fa_nation_id: fields.map(|fields| fields.club_fa_nation_id),
+            club_reputation: fields.and_then(|fields| fields.club_reputation),
+            club_last_league_position: fields.and_then(|fields| fields.club_last_league_position),
             team_id,
+            team_slot: fields.map(|fields| fields.team_slot),
+            team_club_uid: fields.and_then(|fields| fields.team_club_uid),
+            team_club_name: fields.and_then(|fields| fields.team_club_name.clone()),
             club_join_date,
             natural_positions,
             accomplished_positions,
@@ -711,8 +816,8 @@ impl<'a> PlayerDecoder<'a> {
             values: personality_bytes.try_into().expect("the layout's personality count"),
         };
 
-        let (second_nation_ids, home_grown_nation_ids) = if present == 0 || relation_count == 0 {
-            (Vec::new(), Vec::new())
+        let relations = if present == 0 || relation_count == 0 {
+            Relations::EMPTY
         } else {
             self.read_relation_entries(buf, birth, relation_count as usize, window_end)?
         };
@@ -769,8 +874,10 @@ impl<'a> PlayerDecoder<'a> {
             birth_date,
             age,
             nation_id: Some(nation_id),
-            second_nation_ids,
-            home_grown_nation_ids,
+            second_nation_ids: relations.second_nation_ids,
+            home_grown_nation_ids: relations.home_grown_nation_ids,
+            home_grown_club_uids: relations.home_grown_club_uids,
+            home_grown_club_names: relations.home_grown_club_names,
             personality,
             trait_bits,
             traits: trait_codes(trait_bits),
@@ -845,15 +952,19 @@ impl<'a> PlayerDecoder<'a> {
         )))
     }
 
-    /// The second-nation and home-grown-nation ids of a relation list. Home-grown club
-    /// references are skipped: resolving them needs the club index, which is out of scope.
+    /// The nation and club references of a relation list, each in list order and without
+    /// repeats.
+    ///
+    /// A home-grown club reference is a save-local club index, which resolves through the
+    /// club index; an index no club holds keeps its position as a None uid, so a caller can
+    /// still see that the player is home grown there.
     fn read_relation_entries(
         &self,
         buf: &[u8],
         birth: usize,
         relation_count: usize,
         window_end: usize,
-    ) -> Result<(Vec<u32>, Vec<u32>)> {
+    ) -> Result<Relations> {
         let layout = self.persons;
         let entries_start = birth + layout.relation_entries_offset_from_birth as usize;
         let entries_end = entries_start + layout.relation_entry_bytes as usize * relation_count;
@@ -861,24 +972,54 @@ impl<'a> PlayerDecoder<'a> {
             return Err(relation_overrun_error(entries_end, window_end));
         }
         let kind_role_offset = layout.relation_kind_role_offset_in_entry as usize;
-        let mut second_nation_ids = Vec::new();
-        let mut home_grown_nation_ids = Vec::new();
+        let mut relations = Relations::EMPTY;
         for entry in 0..relation_count {
             let at = entries_start + entry * layout.relation_entry_bytes as usize;
             let referenced = u32_at(buf, at).unwrap_or(0);
             let kind_role = u16_at(buf, at + kind_role_offset).unwrap_or(0) as u32;
             if kind_role == self.second_nation_key {
-                if !second_nation_ids.contains(&referenced) {
-                    second_nation_ids.push(referenced);
+                if !relations.second_nation_ids.contains(&referenced) {
+                    relations.second_nation_ids.push(referenced);
                 }
             } else if kind_role == self.home_grown_nation_key {
-                if !home_grown_nation_ids.contains(&referenced) {
-                    home_grown_nation_ids.push(referenced);
+                if !relations.home_grown_nation_ids.contains(&referenced) {
+                    relations.home_grown_nation_ids.push(referenced);
                 }
+            } else if kind_role == self.home_grown_club_key
+                && !relations.seen_home_grown_club_indexes.contains(&referenced)
+            {
+                relations.seen_home_grown_club_indexes.push(referenced);
+                let club_uid = self.clubs.club_uid_by_index(referenced);
+                relations.home_grown_club_uids.push(club_uid);
+                relations.home_grown_club_names.push(
+                    club_uid
+                        .and_then(|uid| self.clubs.club(uid))
+                        .map(|club| club.name.clone()),
+                );
             }
         }
-        Ok((second_nation_ids, home_grown_nation_ids))
+        Ok(relations)
     }
+}
+
+/// What one relation list contributes to a player.
+struct Relations {
+    second_nation_ids: Vec<u32>,
+    home_grown_nation_ids: Vec<u32>,
+    home_grown_club_uids: Vec<Option<u32>>,
+    home_grown_club_names: Vec<Option<String>>,
+    /// The club indexes already seen, so the same club cannot be listed twice.
+    seen_home_grown_club_indexes: Vec<u32>,
+}
+
+impl Relations {
+    const EMPTY: Relations = Relations {
+        second_nation_ids: Vec::new(),
+        home_grown_nation_ids: Vec::new(),
+        home_grown_club_uids: Vec::new(),
+        home_grown_club_names: Vec::new(),
+        seen_home_grown_club_indexes: Vec::new(),
+    };
 }
 
 /// Every player of one save, with what each stage of the read cost.
@@ -890,13 +1031,16 @@ pub struct PlayerTable {
     pub layout: &'static PlayerRecordLayout,
     pub section_ms: f64,
     pub locate_ms: f64,
+    pub clubs_ms: f64,
     pub decode_ms: f64,
 }
 
 /// Locate and decode every player of one save.
 ///
-/// One `game_db` decompression serves the pools, the record scan and every decode, which is
-/// why this takes an open container rather than a path.
+/// One `game_db` decompression serves the pools, the record scan, the club index and every
+/// decode, which is why this takes an open container rather than a path. The club index is
+/// built here rather than passed in because every club-side player field needs it, and half
+/// the read would otherwise be spent decompressing the same section twice.
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<PlayerTable> {
     let major = info
         .game
@@ -915,12 +1059,21 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<PlayerTable>
         ));
     };
     let started = Instant::now();
+    let club_layouts = clubs::club_layouts_for(info)?;
     let game_db = container.section("game_db")?;
     let section_loaded = Instant::now();
     let pools = locate_name_pools(&game_db, pool_layout)?;
     let records = locate_player_records(&game_db, pools.end_offset, record_layout)?;
     let located = Instant::now();
-    let decoder = PlayerDecoder::new(record_layout, person_layout, &pools, clock);
+    let club_read = clubs::read_index(&game_db, &club_layouts)?;
+    let clubs_built = Instant::now();
+    let decoder = PlayerDecoder::new(
+        record_layout,
+        person_layout,
+        &pools,
+        clock,
+        &club_read.index,
+    );
     let mut players = Vec::with_capacity(records.record_offsets.len());
     let last_position = records.record_offsets.len() - 1;
     for (position, &record_offset) in records.record_offsets.iter().enumerate() {
@@ -943,7 +1096,8 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<PlayerTable>
         layout: record_layout,
         section_ms: (section_loaded - started).as_secs_f64() * 1000.0,
         locate_ms: (located - section_loaded).as_secs_f64() * 1000.0,
-        decode_ms: (decoded - located).as_secs_f64() * 1000.0,
+        clubs_ms: (clubs_built - located).as_secs_f64() * 1000.0,
+        decode_ms: (decoded - clubs_built).as_secs_f64() * 1000.0,
     })
 }
 
@@ -959,12 +1113,13 @@ impl PlayerTable {
     /// The one-line report `fm` prints to stderr.
     pub fn summary(&self) -> String {
         format!(
-            "{} players ({} markerless) in {:.1} ms: locate {:.1} ms, decode {:.1} ms \
-             (game_db section {:.1} ms)",
+            "{} players ({} markerless) in {:.1} ms: locate {:.1} ms, club index {:.1} ms, \
+             decode {:.1} ms (game_db section {:.1} ms)",
             self.players.len(),
             self.markerless,
-            self.locate_ms + self.decode_ms,
+            self.locate_ms + self.clubs_ms + self.decode_ms,
             self.locate_ms,
+            self.clubs_ms,
             self.decode_ms,
             self.section_ms,
         )
@@ -980,8 +1135,8 @@ fn relation_overrun_error(needed_end: usize, window_end: usize) -> Error {
 
 impl Player {
     /// One JSON object per line, the same nested shape the reference
-    /// `record_to_dict(record, json_ready=True)` produces. Fields that need the club index,
-    /// the contract chain or suspensions are absent, not null.
+    /// `record_to_dict(record, json_ready=True)` produces. Fields that need the contract
+    /// chain or suspensions are absent, not null.
     pub fn json_line(&self, layout: &PlayerRecordLayout) -> String {
         let mut out = String::with_capacity(1024);
         out.push('{');
@@ -998,6 +1153,12 @@ impl Player {
         push_option_u32_field(&mut out, "nation_id", self.nation_id);
         push_u32_list_field(&mut out, "second_nation_ids", &self.second_nation_ids);
         push_u32_list_field(&mut out, "home_grown_nation_ids", &self.home_grown_nation_ids);
+        push_option_u32_list_field(&mut out, "home_grown_club_uids", &self.home_grown_club_uids);
+        push_option_string_list_field(
+            &mut out,
+            "home_grown_club_names",
+            &self.home_grown_club_names,
+        );
         push_u32_field(&mut out, "height_cm", self.height_cm);
         out.push_str("\"ability\":{");
         push_u32_field(&mut out, "current", self.ability.current);
@@ -1012,7 +1173,21 @@ impl Player {
         push_u32_field(&mut out, "world", self.reputation.world);
         trim_trailing_comma(&mut out);
         out.push_str("},");
+        push_option_u32_field(&mut out, "club_uid", self.club_uid);
+        push_option_string_field(&mut out, "club_name", &self.club_name);
+        push_option_string_field(&mut out, "club_short_name", &self.club_short_name);
+        push_option_u32_field(&mut out, "club_nation_id", self.club_nation_id);
+        push_option_u32_field(&mut out, "club_fa_nation_id", self.club_fa_nation_id);
+        push_option_u32_field(&mut out, "club_reputation", self.club_reputation);
+        push_option_u32_field(
+            &mut out,
+            "club_last_league_position",
+            self.club_last_league_position,
+        );
         push_option_u32_field(&mut out, "team_id", self.team_id);
+        push_option_u32_field(&mut out, "team_slot", self.team_slot);
+        push_option_u32_field(&mut out, "team_club_uid", self.team_club_uid);
+        push_option_string_field(&mut out, "team_club_name", &self.team_club_name);
         push_option_date_field(&mut out, "club_join_date", self.club_join_date);
         push_string_list_field(&mut out, "natural_positions", &self.natural_positions);
         push_string_list_field(&mut out, "accomplished_positions", &self.accomplished_positions);
@@ -1208,6 +1383,38 @@ fn push_u32_list_field(out: &mut String, name: &str, values: &[u32]) {
     out.push_str("],");
 }
 
+fn push_option_u32_list_field(out: &mut String, name: &str, values: &[Option<u32>]) {
+    out.push('"');
+    out.push_str(name);
+    out.push_str("\":[");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        match value {
+            Some(value) => out.push_str(&value.to_string()),
+            None => out.push_str("null"),
+        }
+    }
+    out.push_str("],");
+}
+
+fn push_option_string_list_field(out: &mut String, name: &str, values: &[Option<String>]) {
+    out.push('"');
+    out.push_str(name);
+    out.push_str("\":[");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        match value {
+            Some(value) => push_json_string(out, value),
+            None => out.push_str("null"),
+        }
+    }
+    out.push_str("],");
+}
+
 fn push_string_list_field(out: &mut String, name: &str, values: &[&'static str]) {
     out.push('"');
     out.push_str(name);
@@ -1240,6 +1447,7 @@ fn push_attributes_field(out: &mut String, name: &str, values: [u8; 52], layout:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clubs::{Club, Team};
     use crate::layouts::fm27;
 
     fn synthetic_game_db(record_base: usize, with_marker: bool) -> Vec<u8> {
@@ -1330,10 +1538,54 @@ mod tests {
             buf[birth + 82..birth + 84].copy_from_slice(&0x4608u16.to_le_bytes());
             buf[birth + 84] = 15;
             buf[birth + 87] = 255;
+            // Entry 3: home-grown club index 0, which resolves to club uid 555. Entry 4 is
+            // the same index again, which the reference deduplicates.
+            for entry in [3usize, 4] {
+                let at = birth + 40 + entry * 16;
+                buf[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+                buf[at + 10..at + 12].copy_from_slice(&0x4801u16.to_le_bytes());
+                buf[at + 12] = 15;
+                buf[at + 15] = 255;
+            }
+            buf[birth + 39] = 5;
         } else {
             buf[birth + 38] = 0;
             buf[birth + 39] = 0;
         }
+    }
+
+    /// One club whose only team is 555, the team the synthetic player is registered with.
+    fn test_clubs() -> ClubIndex {
+        ClubIndex::for_tests(vec![Club {
+            uid: 555,
+            name: "Synthetic FC".into(),
+            short_name: "Synthetic".into(),
+            nation_id: Some(12),
+            fa_nation_id: 12,
+            city_id: Some(34),
+            teams: vec![Team {
+                team_id: 555,
+                slot: 0,
+                club_uid: 555,
+                is_affiliate: false,
+            }],
+            parent_club_uid: None,
+            parent_club_name: None,
+            reputation: Some(4321),
+            last_league_position: Some(7),
+            unique_id: Some(99),
+            gender: Some(0),
+        }])
+    }
+
+    fn decoder<'a>(pools: &'a NamePools, clubs: &'a ClubIndex) -> PlayerDecoder<'a> {
+        PlayerDecoder::new(
+            &fm27::PLAYER_RECORDS,
+            &fm27::PERSON_BLOCKS,
+            pools,
+            Date { year: 2026, month: 6, day: 15 },
+            clubs,
+        )
     }
 
     fn decode_synthetic(with_relations: bool) -> (Vec<u8>, Player) {
@@ -1344,12 +1596,8 @@ mod tests {
             crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
                 .unwrap();
         assert_eq!(records.record_offsets.len(), 1);
-        let decoder = PlayerDecoder::new(
-            &fm27::PLAYER_RECORDS,
-            &fm27::PERSON_BLOCKS,
-            &pools,
-            Date { year: 2026, month: 6, day: 15 },
-        );
+        let clubs = test_clubs();
+        let decoder = decoder(&pools, &clubs);
         let player = decoder
             .decode(&buf, records.record_offsets[0], buf.len() as u64, true)
             .unwrap();
@@ -1386,7 +1634,22 @@ mod tests {
             player.reputation,
             Reputation { bucket: 155, home: 8000, current: 9000, world: 8500 }
         );
+        assert_eq!(player.home_grown_club_uids, vec![Some(555)]);
+        assert_eq!(
+            player.home_grown_club_names,
+            vec![Some("Synthetic FC".to_owned())]
+        );
         assert_eq!(player.team_id, Some(555));
+        assert_eq!(player.club_uid, Some(555));
+        assert_eq!(player.club_name.as_deref(), Some("Synthetic FC"));
+        assert_eq!(player.club_short_name.as_deref(), Some("Synthetic"));
+        assert_eq!(player.club_nation_id, Some(12));
+        assert_eq!(player.club_fa_nation_id, Some(12));
+        assert_eq!(player.club_reputation, Some(4321));
+        assert_eq!(player.club_last_league_position, Some(7));
+        assert_eq!(player.team_slot, Some(0));
+        assert_eq!(player.team_club_uid, None);
+        assert_eq!(player.team_club_name, None);
         assert_eq!(
             player.club_join_date,
             Some(Date { year: 2000, month: 2, day: 29 })
@@ -1425,19 +1688,15 @@ mod tests {
         assert!(json.contains("\"transfer_value_state\":\"ok\""));
         assert!(json.contains("\"traits\":[\"runs_with_ball_down_left\",\"runs_with_ball_through_centre\"],\"traits_code\":[0,2],\"trait_bits\":5"));
         assert!(json.contains("\"personality\":{"));
+        // This player's person block holds no relation list, so both lists are empty.
+        assert!(json.contains("\"home_grown_nation_ids\":[],\"home_grown_club_uids\":[],\"home_grown_club_names\":[]"));
+        assert!(json.contains(
+            "\"club_uid\":555,\"club_name\":\"Synthetic FC\",\"club_short_name\":\"Synthetic\",\
+             \"club_nation_id\":12,\"club_fa_nation_id\":12,\"club_reputation\":4321,\
+             \"club_last_league_position\":7,\"team_id\":555,\"team_slot\":0,\
+             \"team_club_uid\":null,\"team_club_name\":null"
+        ));
         for key in [
-            "club_uid",
-            "club_name",
-            "club_short_name",
-            "club_nation_id",
-            "club_fa_nation_id",
-            "club_reputation",
-            "club_last_league_position",
-            "team_slot",
-            "team_club_uid",
-            "team_club_name",
-            "home_grown_club_uids",
-            "home_grown_club_names",
             "on_loan",
             "loan_parent_club_uid",
             "loan_parent_club_name",
@@ -1457,16 +1716,16 @@ mod tests {
         let records =
             crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
                 .unwrap();
-        let decoder = PlayerDecoder::new(
-            &fm27::PLAYER_RECORDS,
-            &fm27::PERSON_BLOCKS,
-            &pools,
-            Date { year: 2026, month: 6, day: 15 },
-        );
+        let clubs = test_clubs();
+        let decoder = decoder(&pools, &clubs);
         let player = decoder
             .decode(&buf, records.record_offsets[0], buf.len() as u64, true)
             .unwrap();
         assert_eq!(player.name, None);
+        assert!(player.home_grown_club_uids.is_empty());
+        assert!(player.home_grown_club_names.is_empty());
+        // The team id is independent of the person block, so the club join still holds.
+        assert_eq!(player.club_uid, Some(555));
         assert_eq!(player.personality, None);
         assert_eq!(player.trait_bits, None);
         assert!(player.traits.is_empty());
@@ -1526,12 +1785,8 @@ mod tests {
         let records =
             crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
                 .unwrap();
-        let decoder = PlayerDecoder::new(
-            &fm27::PLAYER_RECORDS,
-            &fm27::PERSON_BLOCKS,
-            &pools,
-            Date { year: 2026, month: 6, day: 15 },
-        );
+        let clubs = test_clubs();
+        let decoder = decoder(&pools, &clubs);
         let player = decoder
             .decode(&buf, records.record_offsets[0], buf.len() as u64, true)
             .unwrap();

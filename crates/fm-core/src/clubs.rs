@@ -213,6 +213,31 @@ impl ClubIndex {
     }
 }
 
+#[cfg(test)]
+impl ClubIndex {
+    /// An index holding these clubs, with club index equal to position and each club's own
+    /// teams mapped to it, for tests of the joins that go through an index.
+    pub(crate) fn for_tests(clubs: Vec<Club>) -> Self {
+        let mut club_by_uid = HashMap::new();
+        let mut uid_by_club_index = HashMap::new();
+        let mut team_to_club = HashMap::new();
+        for (at, club) in clubs.iter().enumerate() {
+            club_by_uid.insert(club.uid, at);
+            uid_by_club_index.insert(at as u32, club.uid);
+            for team in &club.teams {
+                team_to_club.insert(team.team_id, (club.uid, team.slot));
+            }
+        }
+        ClubIndex {
+            clubs,
+            club_by_uid,
+            uid_by_club_index,
+            team_to_club,
+            affiliate_team_to_club: HashMap::new(),
+        }
+    }
+}
+
 /// One accepted club record, before its teams and status are attached.
 struct ClubRecord {
     record_start: i64,
