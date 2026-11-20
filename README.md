@@ -108,10 +108,18 @@ fm info <save.fm> [--json]
 fm sections <save.fm> [--json] [--all]
 fm hashes <save.fm>
 fm tables <save.fm>
-fm table <save.fm> <name> --json [--limit N]
+fm table <save.fm> <name> --json [--limit N] [--names NAMES.csv]
 fm players <save.fm> --json [--limit N]
 fm perf <save.fm>
 ```
+
+`--names` takes a two-column `database_id,name` CSV and fills competition names from it, on
+`competitions` and on every stage row. No save stores a competition name — the game renders
+them from its own installed database — so a name comes from such a map or is null. The map is
+keyed on the **editor database** id, never on the save-local competition id, which differs
+between saves. `crates/fm-core/src/names.rs` reads the file with the reference's rules: a
+header row is skipped, blank lines are skipped, quoted names keep their commas, one id may
+repeat under one name but not two, and every error names the file without its folder.
 
 `crates/fm-store` — a SQLite catalog of imported snapshots. Each native table has its own
 schema with typed query columns and indexes, plus the complete JSON payload compressed with a
@@ -124,17 +132,25 @@ and stadium indexes, and the match calendar. Season history and statistics are e
 inserted in batches of up to 256 rows. The CLI reports read time (including JSON encoding)
 and write time (including Zstandard compression and SQLite).
 
-Schema version 2 adds `competitions` and `stages`. Opening an older catalog for import adds
-their schemas in a transaction. The new tables appear in newly imported snapshots. Version 1
-catalogs can also be opened read-only.
+Schema version 2 adds `competitions` and `stages`, version 3 `affiliates` and
+`transfer_windows`, and version 4 the `competitions.name` column. Opening an older catalog
+adds what its version lacks in one transaction, so a catalog written by any earlier build keeps
+every snapshot it committed and gains the tables the current one reads. `fm import --names`
+writes the supplied competition names into that column; without a map it stays null, as the
+save's own data is.
 
 ```sh
-fm import <save.fm> <catalog.sqlite>
+fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
 fm catalog <catalog.sqlite>
 fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
 ```
+
+`tools/save_search.py` — the one walk both harnesses and the window use: the three save roots,
+four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
+glob, which silently left two saves in `saves/from-prefix/` out of a run that reported itself
+complete.
 
 `tools/differential.py` — compares the Rust reader against `fmsave` on real saves: the save
 identity, every directory entry and frame bound, every section schema, and the sha256 of every
@@ -156,9 +172,13 @@ python3 tools/gen_layouts.py --verify
 python3 tools/differential.py --discover
 python3 tools/differential_tables.py --table league-tables --table competition-rules --discover
 python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
+python3 tools/differential_tables.py --table competitions --table stages --names names.csv --discover
 ```
 
-All **80 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+`--names` hands the same map to both readers, so the name column is checked field by field
+against the reference rather than assumed.
+
+All **129 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -166,7 +186,7 @@ live save.
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
-the 20 native readers. Each reader also has a table schema in the SQLite catalog.
+the 22 native readers. Each reader also has a table schema in the SQLite catalog.
 
 ### Table coverage
 
@@ -179,15 +199,29 @@ indexes to derive home clubs from first-team home fixtures.
 
 `stages.rs` owns the stage table walk. The fixture reader and `competitions.rs` share its
 index. Competition rows carry both the save's competition ID and, where confirmed, the editor
-database ID. A name map keyed by editor database ID is still needed to fill competition names.
+database ID, and a supplied name map names them from that database ID — a database ID two
+competitions claim is left off both of them, because nothing says which one it belongs to.
+
+`tagged.rs` walks the game database's tagged stream, the `<tag><separator><type><value>` records
+`transfer_windows.rs` reads and the tactics walk will read. It compares tags as stored rather
+than decoding them, so a walk over 232 MB allocates nothing per record, and it stops at the
+first byte it cannot read instead of resynchronising: a layout that has moved reads as an empty
+walk, never as a shorter, quietly wrong one.
+
+`affiliates.rs` is the other small one: `feeder_man` is a header and variable-length groups back
+to back, so the walk consumes exactly as many groups as the header claims and **has to end on
+the section's last byte**. A header read one byte out claims millions of groups and fails on the
+first one it cannot fit. Members are resolved through the club index the `clubs` reader
+publishes, with no offset of one, so a stored index no club claims reads as null rather than
+naming a neighbouring club.
 
 `clubs.rs` and `staff.rs` are the largest hand-written Rust files, at about 1,550 and 1,444 lines.
 The layout generator manages `layouts.rs` as one file.
 
 The following are full-row comparisons on the current save and an older Benfica save. Fixtures,
-stadiums, league tables, competition rules, injuries, injury types and player match statistics
-have also been compared on all eight discovered FM27 saves. The two new readers matched every
-field in 16 comparisons across the same saves.
+stadiums, league tables, competition rules, injuries, injury types, player match statistics,
+affiliates and transfer windows have also been compared on all eight discovered FM27 saves, and
+competitions and stages with a name map supplied to both readers.
 
 ```
 players  77205 rows, 18037994 fields, 0 mismatches   (current.fm)
@@ -211,6 +245,12 @@ injury-types                  93 rows,      372 fields, 0 mismatches   (current.
 player-match-stats         16465 rows,   378695 fields, 0 mismatches   (current.fm)
 player-season-stats       262223 rows, 29368976 fields, 0 mismatches   (current.fm)
 player-season-history     351589 rows, 40081146 fields, 0 mismatches   (current.fm)
+affiliates                   168 rows,      813 fields, 0 mismatches   (current.fm)
+affiliates                   168 rows,      813 fields, 0 mismatches   (Chelsea.fm)
+transfer-windows              54 rows,      432 fields, 0 mismatches   (current.fm)
+transfer-windows              54 rows,      432 fields, 0 mismatches   (Chelsea.fm)
+competitions (name map)     2322 rows,    13406 fields, 0 mismatches   (current.fm)
+stages (name map)           6580 rows,    59220 fields, 0 mismatches   (current.fm)
 ```
 
 The player export includes contracts, loans and pending suspensions. Match statistics cover
@@ -262,12 +302,17 @@ stays only as the archive payload. Measured on `current.fm`:
 | player-season-history | 12.42 s (8.53 write) | **10.32 s (5.96 write)** |
 | player-season-stats | 7.40 s (4.83 write) | **7.18 s (3.84 write)** |
 | players | 3.87 s (3.07 write) | **2.67 s (1.84 write)** |
-| catalog on disk | 484 MB | **376 MB** |
+| compressed payload (2,412 MB of JSON) | 484 MB | **376 MB** |
+| catalog file on disk, 20 tables | — | **485 MiB** (indexes and FTS included) |
 | payload compression | 5.0× | **6.4×** |
 
 The catalog shrank because the JSON text is no longer pushed through SQLite as an insert
 parameter for every column. Row fidelity holds: 200 sampled `players` rows read back from the
 catalog are byte-identical to the rows read straight from the save.
+
+A full import of `current.fm` with all 22 tables and a name map measures **36.3 s** wall time and
+writes a **509 MB (485 MiB) catalog**: 361 MiB of it is compressed payload, and the two new
+tables cost 0.06 s of it together.
 
 Reading is now the larger half of the remaining cost, so the next lever is emitting the
 archive payload without building it as JSON text first.
@@ -290,8 +335,9 @@ are 72% of it.
 | clubs | 0.83 | 0.50 | 0.33 | 4 | 435 B |
 | remaining 9 tables | 5.4 | | | | |
 
-Summed over all rows the store ingests **2,412 MB of JSON** per import to produce a 484 MB
-catalog, a 5.0× compression. player-season-history alone is 1,065 MB and player-season-stats
+Summed over all rows the store ingests **2,412 MB of JSON** per import to produce 484 MB of
+compressed payload, a 5.0× compression (at the 20-table snapshot measured there; the catalog
+file itself also holds the indexes and the FTS table). player-season-history alone is 1,065 MB and player-season-stats
 765 MB, so 90% of that JSON comes from two tables whose rows project to four integers each.
 
 `insert_sql` binds each row's JSON once per projected column through `json_extract(?5, …)`.
@@ -323,13 +369,34 @@ readers already hold before they stringify, and keep the JSON only as the archiv
 9. **Done** — shared read session, batched season data, competition and stage metadata.
 10. **Done** — `nations`, `facilities`, `sponsorships`, `finances`. 20 of 32 tables.
 11. **Done** — bind projected columns from the decoded values instead of parsing each row's
-    JSON in SQLite: 33 s → 29 s import, catalog 484 → 376 MB.
-12. **App** — GPUI shell with save discovery, import progress and a virtualized players table
-    with filters and CSV export. Serve interactive queries from committed snapshots.
-13. **Coverage** — the remaining 12 tables: affiliates, job vacancies, managed clubs, mentoring,
-    officials, selections, set pieces, squad planner, staff lists, tactics, training, transfer
-    windows. Resolve competition names through the installed database or a supplied name map.
-14. **Save management** — compare snapshots, then add backup and restore.
+    JSON in SQLite: 33 s → 29 s import, payload 484 → 376 MB.
+12. **Done** — GPUI shell with save discovery, import progress and a virtualized players table
+    with filters and CSV export, reading committed snapshots.
+13. **Done** — `affiliates`, `transfer_windows`, the tagged-stream walk they share, and
+    competition names from a supplied `database_id,name` map (22 of 32 tables).
+14. **Coverage** — the remaining 10 tables: job vacancies, managed clubs, mentoring, officials,
+    selections, set pieces, squad planner, staff lists, tactics, training. Measured reference
+    cost on `current.fm`, one process, warm section cache:
+
+    | table | rows | fmsave |
+    |---|---|---|
+    | mentoring | 0 | 14.3 s |
+    | staff lists | 2,397 | 4.8 s |
+    | job vacancies | 246 | 0.8 s |
+    | managed clubs | 1 | 1.0 s |
+    | selections | 26 | 0.4 s |
+    | set pieces | 100 | 0.00 s |
+    | tactics | 5 | 0.00 s |
+    | training | 5 | 0.01 s |
+
+    Mentoring reads 14 s to return no rows at all, so its Rust reader has to find the feed
+    structurally rather than repeat that scan. **`officials` and `squad_planner` have no
+    oracle on the live save**: `fmsave` refuses both on build `27.0.0+2493426` ("no supported
+    layout"), and reads them only on the registered build `27.0.0+2486695`, where the two
+    `from-prefix` saves hold 920 and 81 rows. Those two ports are therefore verified on the
+    older saves, not on `current.fm`. Tactics, set pieces and selections share one walk and
+    need the player pass, so they are one port, not three.
+15. **Save management** — compare snapshots, then add backup and restore.
 
 Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
 Retention for saves and snapshots needs a policy before the app starts copying them.
@@ -354,6 +421,10 @@ Measured on this machine: window open in ~110 ms, save list complete in ~190–2
 saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s on a
 worker thread, and a fresh import of `current.fm` measured **35.3 s** from the CLI, with the
 app's own import running behind visible per-table progress instead of blocking the window.
+
+Two things the window does not do yet: it shows no table but players, and its Import passes no
+competition name map (`fm import --names` does). Both are app work on top of readers that are
+already there.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so
