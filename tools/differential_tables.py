@@ -10,14 +10,15 @@ CLI, joins the two by a stable key, and reports the first few differing field pa
     tools/differential_tables.py --table clubs --discover
     tools/differential_tables.py --table clubs --self-check SAVE
 
-The Rust side is the contract `target/release/fm <table> <save> --json`: one JSON object per
-line (JSONL), each object the same nested shape fmsave.export.record_to_dict(record,
-json_ready=True) produces. That command does not exist yet for any table; when it is missing
-the harness reports a clear per-table failure and keeps going, rather than crashing.
+The Rust side runs `target/release/fm <table> <save> --json` and emits one JSON object per
+line, in the nested shape produced by fmsave.export.record_to_dict(record, json_ready=True).
+Table names accept either the reference's underscores or the Rust CLI's hyphens.
 
 `--self-check` runs fmsave for both sides, which proves the comparison logic itself: it must
 report zero mismatches, and `--corrupt N` (self-check only) must flip one value in row N on
 the "Rust" side and be caught.
+`--ordered` compares one pair of rows at a time and checks their order. Use it for large
+player and statistics exports that already share the same order.
 
 Rows are joined by `uid` where the record has one, else `id`, else -- there being no stable
 key -- by the record's whole content. Rows present on one side only are always reported and
@@ -34,10 +35,13 @@ import json
 import math
 import os
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryFile
 
 ROOT = Path(__file__).resolve().parent.parent
 FM = ROOT / "target" / "release" / "fm"
@@ -123,7 +127,7 @@ def run_fmsave(save: Path, table: str, limit: int | None) -> list[dict]:
     """Read one table through fmsave in the scout virtualenv, as a list of record dicts."""
     limit_text = "-" if limit is None else str(limit)
     result = subprocess.run(
-        [str(VENV_PYTHON), "-c", FMSAVE_SCRIPT, str(save), table, limit_text],
+        [str(VENV_PYTHON), "-c", FMSAVE_SCRIPT, str(save), table.replace("-", "_"), limit_text],
         capture_output=True,
         text=True,
     )
@@ -141,6 +145,67 @@ def run_fmsave(save: Path, table: str, limit: int | None) -> list[dict]:
     return rows
 
 
+@contextmanager
+def jsonl_rows(command: list[str], label: str):
+    """Yield complete rows and keep stderr available without blocking on a full pipe."""
+    with TemporaryFile(mode="w+", encoding="utf-8") as errors:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True)
+        assert process.stdout is not None
+
+        def decode_rows():
+            for line in process.stdout:
+                if line.strip():
+                    try:
+                        yield json.loads(line)
+                    except json.JSONDecodeError as error:
+                        raise TableError(f"{label} emitted a line that is not JSON: {error}") from error
+            status = process.wait()
+            if status:
+                errors.seek(0)
+                raise TableError(f"{label} failed (exit {status}):\n{errors.read().strip()}")
+
+        try:
+            yield decode_rows()
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.stdout.close()
+            process.wait()
+
+
+def compare_ordered(save: Path, table: str, args: argparse.Namespace) -> TableDiff:
+    limit = "-" if args.limit is None else str(args.limit)
+    reference = [str(VENV_PYTHON), "-c", FMSAVE_SCRIPT, str(save), table.replace("-", "_"), limit]
+    actual = [str(FM), table.replace("_", "-"), str(save), "--json"]
+    if args.limit is not None:
+        actual.extend(("--limit", limit))
+    if args.self_check:
+        actual = reference
+    result = TableDiff()
+    missing = object()
+    actual_label = "fmsave self-check" if args.self_check else f"fm {table}"
+    with jsonl_rows(reference, "fmsave") as expected_rows, jsonl_rows(actual, actual_label) as actual_rows:
+        for index, (expected, row) in enumerate(zip_longest(expected_rows, actual_rows, fillvalue=missing)):
+            if expected is missing or row is missing:
+                source = "fmsave" if expected is missing else actual_label
+                raise TableError(f"{source} ended before its counterpart at row {index + 1}")
+            if args.corrupt == index:
+                corrupt_row([row], 0)
+            if args.only_fields:
+                selected = select_fields(expected, args.only_fields)
+                result.fields_not_compared += count_leaf_fields(expected) - count_leaf_fields(selected)
+                expected, row = selected, select_fields(row, args.only_fields)
+            diff = compare_records(row, expected, args.max_diffs)
+            result.rows_compared += 1
+            result.fields_compared += diff["leaves"]
+            result.mismatches += diff["mismatches"]
+            if diff["mismatches"] and len(result.diffs) < MAX_DIFF_ROWS_SHOWN:
+                result.diffs.append((row_key(expected) or ("row", index + 1), diff["diffs"]))
+    if args.corrupt is not None and not 0 <= args.corrupt < result.rows_compared:
+        raise TableError(f"--corrupt {args.corrupt} is outside the {result.rows_compared} rows read")
+    return result
+
+
 def run_rust(save: Path, table: str, limit: int | None, self_check: bool, corrupt: int | None) -> list[dict]:
     """Read one table through the Rust CLI, or through fmsave when --self-check is set."""
     if self_check:
@@ -150,7 +215,7 @@ def run_rust(save: Path, table: str, limit: int | None, self_check: bool, corrup
         return rows
 
     result = subprocess.run(
-        [str(FM), table, str(save), "--json"],
+        [str(FM), table.replace("_", "-"), str(save), "--json"],
         capture_output=True,
         text=True,
     )
@@ -485,6 +550,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="compare only the first ROWS rows of each table")
     parser.add_argument("--discover", action="store_true",
                         help="check every save the container harness searches")
+    parser.add_argument("--ordered", action="store_true",
+                        help="compare rows in order without keeping entire exports in memory")
     parser.add_argument("--self-check", action="store_true",
                         help="run fmsave for the Rust side too, to prove the comparison logic")
     parser.add_argument("--corrupt", type=int,
@@ -500,6 +567,8 @@ def main() -> int:
         parser.error("give at least one --table (for example --table clubs)")
     if args.corrupt is not None and not args.self_check:
         parser.error("--corrupt is only meaningful together with --self-check")
+    if args.ordered and args.limit is not None and args.limit < 0:
+        parser.error("--ordered requires a nonnegative --limit")
     saves = resolve_saves(args)
     if not saves:
         parser.error("give at least one save, --save PATH, or --discover")
@@ -514,11 +583,14 @@ def main() -> int:
             continue
         for table in args.table:
             try:
-                reference_rows = run_fmsave(save, table, args.limit)
-                rust_rows = run_rust(save, table, args.limit, args.self_check, args.corrupt)
-                result = compare_rows_sets(
-                    reference_rows, rust_rows, args.max_diffs, args.only_fields
-                )
+                if args.ordered:
+                    result = compare_ordered(save, table, args)
+                else:
+                    reference_rows = run_fmsave(save, table, args.limit)
+                    rust_rows = run_rust(save, table, args.limit, args.self_check, args.corrupt)
+                    result = compare_rows_sets(
+                        reference_rows, rust_rows, args.max_diffs, args.only_fields
+                    )
             except TableError as error:
                 print(f"FAIL {table:<24} {save.name}: {error}")
                 fail += 1

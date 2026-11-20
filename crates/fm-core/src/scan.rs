@@ -946,25 +946,6 @@ mod tests {
         }
     }
 
-    /// A person block whose birth word sits at `birth`, inside the record's window: no
-    /// legal name, ids 0 and 1, nation 12, eight personality values, no relations.
-    fn write_person_block(buf: &mut [u8], birth: usize, trait_bits: u64) {
-        let name_block = birth - 27;
-        buf[name_block..birth - 4].fill(0);
-        buf[name_block..name_block + 8].copy_from_slice(&trait_bits.to_le_bytes());
-        buf[name_block + 8..name_block + 12].copy_from_slice(&0u32.to_le_bytes()); // first id
-        buf[name_block + 13..name_block + 17].copy_from_slice(&1u32.to_le_bytes()); // surname id
-        buf[name_block + 18..name_block + 22]
-            .copy_from_slice(&MISSING_REFERENCE.to_le_bytes()); // common id
-        buf[birth - 4..birth].copy_from_slice(&0u32.to_le_bytes()); // no legal name
-        buf[birth..birth + 4].copy_from_slice(&(60u32 | (2000u32 << 16)).to_le_bytes()); // birth
-        buf[birth + 15..birth + 22].fill(0); // date zero region (covers the marker's zero)
-        write_u16(buf, birth + 14, 12); // nation id
-        buf[birth + 22..birth + 30].copy_from_slice(&[10, 20, 5, 15, 16, 11, 13, 8]);
-        buf[birth + 38] = 0; // no relations
-        buf[birth + 39] = 0;
-    }
-
     #[test]
     fn name_pools_are_located_and_decoded() {
         let buf = synthetic_game_db(256);

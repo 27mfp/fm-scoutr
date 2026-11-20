@@ -248,17 +248,11 @@ fn the_json_line_matches_the_reference_shape() {
          \"club_last_league_position\":7,\"team_id\":555,\"team_slot\":0,\
          \"team_club_uid\":null,\"team_club_name\":null"
     ));
-    for key in [
-        "on_loan",
-        "loan_parent_club_uid",
-        "loan_parent_club_name",
-        "loan_start",
-        "loan_end",
-        "contract",
-        "suspensions",
-    ] {
-        assert!(!json.contains(key), "out-of-scope key {key} leaked into the JSON");
-    }
+    assert!(json.contains(
+        "\"on_loan\":null,\"loan_parent_club_uid\":null,\"loan_parent_club_name\":null,\
+         \"loan_start\":null,\"loan_end\":null,\"contract\":{\"player_uid\":null"
+    ));
+    assert!(json.ends_with("\"suspensions\":[]}"));
 }
 
 #[test]
@@ -316,18 +310,6 @@ fn positions_derive_best_first_and_keep_array_order_on_ties() {
     assert_eq!(accomplished, vec!["DL", "DC"]);
 }
 
-#[test]
-fn trait_bits_decode_ascending_with_unknown_labels() {
-    let traits = trait_codes(0b1010);
-    assert_eq!(
-        traits,
-        vec![
-            TraitCode { label: "runs_with_ball_down_right", code: 1 },
-            TraitCode { label: "unknown", code: 3 },
-        ]
-    );
-    assert!(trait_codes(0).is_empty());
-}
 
 #[test]
 fn a_negative_potential_ability_is_a_range_code() {

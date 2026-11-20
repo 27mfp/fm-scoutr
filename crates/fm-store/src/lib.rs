@@ -1,0 +1,235 @@
+//! Append-only SQLite snapshots of saves, with indexed table keys and name search.
+
+use std::fmt;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+
+mod ingest;
+mod schema;
+
+pub use ingest::Progress;
+
+const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
+const DICTIONARY_BYTES: usize = 32 * 1024;
+
+pub struct Catalog {
+    connection: Connection,
+}
+
+#[derive(Debug)]
+pub struct Snapshot {
+    pub id: i64,
+    pub source: String,
+    pub save_name: String,
+    pub game: String,
+    pub build: String,
+    pub game_date: Option<String>,
+    pub size_bytes: i64,
+    pub imported_at: String,
+}
+
+#[derive(Debug)]
+pub struct SearchResult {
+    pub kind: String,
+    pub uid: i64,
+    pub name: String,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Sql(rusqlite::Error),
+    Io(std::io::Error),
+    Save(fm_core::Error),
+    TableRead {
+        name: &'static str,
+        source: fm_core::Error,
+    },
+    TableWrite {
+        name: &'static str,
+        source: rusqlite::Error,
+    },
+    WrongCatalog(String),
+    MissingSnapshot(i64),
+    UnknownTable(String),
+    SourceChanged,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl fmt::Display for Error {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Sql(error) => write!(out, "SQLite: {error}"),
+            Error::Io(error) => error.fmt(out),
+            Error::Save(error) => error.fmt(out),
+            Error::TableRead { name, source } => write!(out, "{name}: {source}"),
+            Error::TableWrite { name, source } => write!(out, "{name}: {source}"),
+            Error::WrongCatalog(message) => out.write_str(message),
+            Error::MissingSnapshot(id) => write!(out, "no imported save has id {id}"),
+            Error::UnknownTable(name) => write!(out, "the catalog has no table named {name:?}"),
+            Error::SourceChanged => out.write_str("the source save changed during import"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Sql(error) => Some(error),
+            Error::Io(error) => Some(error),
+            Error::Save(error) => Some(error),
+            Error::TableRead { source, .. } => Some(source),
+            Error::TableWrite { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<fm_core::Error> for Error {
+    fn from(error: fm_core::Error) -> Self {
+        Self::Save(error)
+    }
+}
+
+impl Catalog {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        schema::initialize(&mut connection)?;
+        Ok(Self { connection })
+    }
+
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        schema::check(&connection)?;
+        Ok(Self { connection })
+    }
+
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, source, save_name, game, build, game_date, size_bytes, imported_at
+             FROM snapshots ORDER BY id DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Snapshot {
+                id: row.get(0)?,
+                source: row.get(1)?,
+                save_name: row.get(2)?,
+                game: row.get(3)?,
+                build: row.get(4)?,
+                game_date: row.get(5)?,
+                size_bytes: row.get(6)?,
+                imported_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn table_counts(&self, save_id: i64) -> Result<Vec<(String, i64)>> {
+        self.require_snapshot(save_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT name, row_count FROM imported_tables WHERE save_id = ?1 ORDER BY name",
+        )?;
+        let rows = statement.query_map([save_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Page through a native table in its original reader order.
+    pub fn table_rows(
+        &self,
+        save_id: i64,
+        name: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        let table = schema::table(name)?;
+        self.require_snapshot(save_id)?;
+        let dictionary: Vec<u8> = self.connection.query_row(
+            "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = ?2",
+            params![save_id, name],
+            |row| row.get(0),
+        )?;
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        let sql = format!(
+            "SELECT payload, payload_bytes FROM {} WHERE save_id = ?1 ORDER BY ordinal LIMIT ?2 OFFSET ?3",
+            table.sql,
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query(params![save_id, limit, offset])?;
+        let mut decoded = Vec::new();
+        while let Some(row) = rows.next()? {
+            let compressed: &[u8] = row.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(1)?;
+            if !(1..=MAX_ROW_BYTES as i64).contains(&size) {
+                return Err(Error::WrongCatalog(format!(
+                    "{name}: invalid row length ({size} bytes)"
+                )));
+            }
+            let size = size as usize;
+            let bytes = decoder.decompress(compressed, size)?;
+            if bytes.len() != size {
+                return Err(Error::WrongCatalog(format!(
+                    "{name}: decoded row length differs from its catalog entry"
+                )));
+            }
+            decoded.push(String::from_utf8(bytes).map_err(|error| {
+                Error::WrongCatalog(format!("{name}: decoded row is not UTF-8: {error}"))
+            })?);
+        }
+        Ok(decoded)
+    }
+
+    /// Match each typed word as a literal FTS prefix, with case and accents folded.
+    pub fn search(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<SearchResult>> {
+        self.require_snapshot(save_id)?;
+        let terms = name
+            .split_whitespace()
+            .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT kind, uid, name FROM search_names
+             WHERE search_names MATCH ?1 AND save_id = ?2
+             ORDER BY rank, kind, uid, rowid LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![terms, save_id, limit], |row| {
+            Ok(SearchResult {
+                kind: row.get(0)?,
+                uid: row.get(1)?,
+                name: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn require_snapshot(&self, save_id: i64) -> Result<()> {
+        self.connection
+            .query_row("SELECT id FROM snapshots WHERE id = ?1", [save_id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .ok_or(Error::MissingSnapshot(save_id))?;
+        Ok(())
+    }
+}

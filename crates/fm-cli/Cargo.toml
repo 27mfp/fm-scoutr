@@ -11,4 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 fm-core = { path = "../fm-core" }
+fm-store = { path = "../fm-store" }
 sha2 = "0.10"

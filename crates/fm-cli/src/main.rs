@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use fm_core::{Container, SaveInfo};
 
+mod catalog;
+
 const USAGE: &str = "\
 fm inspects Football Manager saves.
 
@@ -20,6 +22,15 @@ Usage:
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
+  fm import <save.fm> <catalog.sqlite>
+                                  import one snapshot and print its id
+  fm catalog <catalog.sqlite>    list imported snapshots
+  fm catalog-tables <catalog.sqlite> <save-id>
+                                  list imported tables and their row counts
+  fm catalog-table <catalog.sqlite> <save-id> <name> [--limit N] [--offset N]
+                                  one JSON object per line, in table order
+  fm search <catalog.sqlite> <save-id> <name> [--limit N]
+                                  search player, staff, club and stadium names
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
@@ -44,6 +55,9 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let rest = &args[1..];
+    if let Some(result) = catalog::run(command, rest) {
+        return result;
+    }
     let json = rest.iter().any(|arg| arg == "--json");
     let all = rest.iter().any(|arg| arg == "--all");
     let limit = rest

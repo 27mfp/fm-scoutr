@@ -38,6 +38,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::json::push_json_string;
 use crate::clubs::{self, IndexRead};
 use crate::container::{Container, Error, Result};
 use crate::fixtures;
@@ -224,24 +225,6 @@ impl Stadium {
         out.push_str("}}");
         out
     }
-}
-
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            character if (character as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => out.push(character),
-        }
-    }
-    out.push('"');
 }
 
 fn push_numbers(out: &mut String, name: &str, values: &[u32]) {
@@ -782,12 +765,10 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable
     let started = Instant::now();
     let club_read: IndexRead = clubs::read_index(&game_db, &club_layouts)?;
     let clubs_ms = started.elapsed().as_secs_f64() * 1000.0;
-    // The home-club link is the one field a ground does not store, so it is voted over the
-    // calendar. That reader builds its own indexes from the same bytes; it is asked for the whole
-    // calendar because a vote needs every match, and only its home club, ground and slot are used.
+    // Home-club links come from the full fixture calendar, using these same indexes.
     let started = Instant::now();
-    let calendar = fixtures::read_table(container, info)?;
-    let home_ground = home_grounds(&calendar.fixtures, layout.home_ground_minimum_fixtures);
+    let calendar = fixtures::read_with_indexes(container, info, &game_db, &club_read.index, &index, None)?;
+    let home_ground = home_grounds(&calendar.table.fixtures, layout.home_ground_minimum_fixtures);
     // The uids and the names of a ground's home clubs come off the same club records, so the two
     // lists a row carries are the same length and in the same order by construction.
     let mut home_clubs_by_stadium_uid: HashMap<u64, Vec<&clubs::Club>> = HashMap::new();

@@ -26,6 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::json::push_json_string;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::{
@@ -1424,24 +1425,6 @@ fn normal_status(
         reputation = Some(stored as u32);
     }
     (reputation, last_league_position)
-}
-
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            character if (character as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => out.push(character),
-        }
-    }
-    out.push('"');
 }
 
 /// Append `,"name":value` for an optional unsigned value.

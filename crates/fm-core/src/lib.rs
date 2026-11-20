@@ -6,15 +6,23 @@
 
 mod bytes;
 pub mod clubs;
+pub mod competition_rules;
 pub mod container;
-mod contracts;
+pub mod contracts;
 pub mod fixtures;
 pub mod info;
+pub mod injuries;
+mod json;
 pub mod layouts;
+pub mod league_tables;
+mod persons;
+pub mod player_matches;
 pub mod players;
 pub mod scan;
+pub mod season;
 pub mod staff;
 pub mod stadiums;
+pub mod suspensions;
 pub mod tables;
 
 pub use container::{Container, DirectoryEntry, Error, Result};

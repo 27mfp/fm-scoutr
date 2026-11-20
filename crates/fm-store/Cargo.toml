@@ -1,0 +1,11 @@
+[package]
+name = "fm-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQLite catalog for imported Football Manager saves."
+
+[dependencies]
+fm-core = { path = "../fm-core" }
+rusqlite = { version = "0.39", features = ["bundled"] }
+zstd.workspace = true

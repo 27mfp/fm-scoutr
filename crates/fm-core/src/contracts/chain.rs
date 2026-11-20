@@ -17,9 +17,11 @@ pub(crate) struct ContractTail {
     pub(crate) e37: u8,
     pub(crate) e38: u8,
     pub(crate) e39: u8,
+    at: i64,
+    clauses: Option<(i64, i64)>,
 }
 
-/// One decoded contract chain record: only the pieces a staff row reads.
+/// One registration record, with offsets for the details needed by the player table.
 ///
 /// A record with no tail carries none of a contract's own fields, so it is never a job; a
 /// contract type exists only where a clause table framed the head it sits in.
@@ -46,7 +48,7 @@ impl ChainRecord {
 /// Every offset, sentinel and needle the hot path uses is computed once here from the layout,
 /// so decoding a record never repeats a layout lookup or a team-to-club join.
 pub(crate) struct ContractDecoder<'a> {
-    layout: &'a ContractLayout,
+    pub(super) layout: &'a ContractLayout,
     /// Team id to the club that fields the team, which is the club a record at that team is
     /// with: a team an affiliate club stores counts for the club that controls it.
     club_by_team_id: HashMap<u32, u32>,
@@ -142,8 +144,8 @@ impl<'a> ContractDecoder<'a> {
 
     /// Decode one chain record from its tag offset alone.
     ///
-    /// Only the pieces a staff row reads are kept: the resolved club, team, wage, the two
-    /// dates, the tail's four codes and the head's contract type.
+    /// Read the fields used by staff and contract selection. Clause entries and the rest of
+    /// the terms are read only after the player reader has selected this record.
     pub(crate) fn decode_chain_record(&self, game_db: &[u8], tag_offset: i64) -> Result<ChainRecord> {
         let layout = self.layout;
         let fixed_fields_end =
@@ -175,17 +177,19 @@ impl<'a> ContractDecoder<'a> {
             });
         };
         let end = decode_date(game_db, (tail_offset + layout.tail_end_offset) as u64);
+        let clauses = self
+            .locate_clause_base(game_db, tail_offset)
+            .or_else(|| self.locate_clause_base_fallback(game_db, tail_offset));
         let tail = ContractTail {
             squad_status: byte_at(game_db, tail_offset + layout.tail_squad_status_offset)
                 .unwrap_or(0),
             e37: byte_at(game_db, tail_offset + layout.tail_e37_offset).unwrap_or(0),
             e38: byte_at(game_db, tail_offset + layout.tail_e38_offset).unwrap_or(0),
             e39: byte_at(game_db, tail_offset + layout.tail_e39_offset).unwrap_or(0),
+            at: tail_offset,
+            clauses,
         };
-        // The clause table is located only to frame the head that carries the contract type.
-        let contract_type = self
-            .locate_clause_base(game_db, tail_offset)
-            .or_else(|| self.locate_clause_base_fallback(game_db, tail_offset))
+        let contract_type = clauses
             .and_then(|(base, _count)| self.read_head(game_db, base));
         Ok(ChainRecord {
             club_uid,
@@ -200,6 +204,66 @@ impl<'a> ContractDecoder<'a> {
 
     pub(crate) fn club_uid(&self, team_id: u32) -> Option<u32> {
         self.club_by_team_id.get(&team_id).copied()
+    }
+
+    pub(super) fn read_terms(
+        &self,
+        game_db: &[u8],
+        record: &ChainRecord,
+    ) -> Result<Option<super::model::Terms>> {
+        use super::model::{Clause, Terms};
+
+        let Some(tail) = record.tail else {
+            return Ok(None);
+        };
+        let layout = self.layout;
+        let read_word = |offset| u32_at(game_db, tail.at + offset);
+        let (clauses, money) = match tail.clauses {
+            Some((base, count)) => {
+                let entries = base + layout.clause_entries_offset;
+                let mut clauses = Vec::with_capacity(count as usize);
+                for index in 0..count {
+                    let at = entries + index * layout.clause_entry_bytes;
+                    let read_error = || Error::Corrupt(format!(
+                        "game_db: a contract clause at offset {at} is truncated"
+                    ));
+                    let value = u32_at(game_db, at + layout.clause_value_offset)
+                        .ok_or_else(read_error)?;
+                    let parameter = u16_at(game_db, at + layout.clause_parameter_offset)
+                        .ok_or_else(read_error)?;
+                    let code = u16_at(game_db, at + layout.clause_kind_offset)
+                        .ok_or_else(read_error)?;
+                    clauses.push(Clause {
+                        code,
+                        parameter: (parameter != u16::MAX).then_some(parameter),
+                        value: (value != u32::MAX).then_some(value),
+                    });
+                }
+                let money = record.contract_type.map(|_| [
+                    u32_at(game_db, base + layout.head_money_a_offset).unwrap_or_default(),
+                    u32_at(game_db, base + layout.head_money_b_offset).unwrap_or_default(),
+                    u32_at(game_db, base + layout.head_money_c_offset).unwrap_or_default(),
+                ]);
+                (clauses, money)
+            }
+            None => (Vec::new(), None),
+        };
+        Ok(Some(Terms {
+            squad_status: tail.squad_status,
+            kind: record.contract_type,
+            event_count: read_word(layout.tail_event_count_offset).unwrap_or_default(),
+            clauses,
+            money,
+            e2: u16_at(game_db, tail.at + layout.tail_e2_offset).unwrap_or_default(),
+            e8: read_word(layout.tail_e8_offset).unwrap_or_default(),
+            e12: read_word(layout.tail_e12_offset).unwrap_or_default(),
+            e16: read_word(layout.tail_e16_offset).unwrap_or_default(),
+            e20: read_word(layout.tail_e20_offset).unwrap_or_default(),
+            e24: read_word(layout.tail_e24_offset).unwrap_or_default(),
+            e37: tail.e37,
+            e38: tail.e38,
+            e39: tail.e39,
+        }))
     }
 
     /// The tail start offset, or None when no candidate's checks all pass.

@@ -43,23 +43,30 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::clubs;
-use crate::container::{Container, Error, RegionBounds, Result};
+use crate::clubs::{self, ClubIndex};
+use crate::competition_rules::blocks::RulesBlock;
+use crate::container::{Container, Error, Result};
 use crate::info::{Date, SaveInfo};
+use crate::json::{self, JsonObject};
 use crate::layouts::{
-    FixtureCalendarLayout, LeagueTableLayout, MatchSummaryLayout, StageResultLayout,
+    FixtureCalendarLayout, LeagueTableLayout, MatchSummaryLayout, RulesPreambleLayout, StageResultLayout,
     StageTableLayout, fm26, fm27,
 };
-use crate::scan::{MISSING_REFERENCE, for_each_match};
+use crate::league_tables::blocks::Block;
+use crate::scan::MISSING_REFERENCE;
 use crate::stadiums;
+
+mod calendar;
+mod results;
+mod span;
+
+use calendar::RawFixture;
+use results::{RawStageResult, ScorePair, SummaryKey, SummaryScores, locate_match_summary_scores, locate_stage_results, result_in_scope};
+use span::{SpanRecords, scan_span};
 
 /// The unnamed region of frames the fixture calendar, the league-table blocks and the result
 /// records share. It carries no schema number, so its readers locate records by markers.
 pub const SPAN_REGION: &str = "unlisted_after_non_pl_hist_ls";
-
-/// How much of one window is carried into the next. A record and the counted packet before it
-/// can straddle a frame boundary, and this is longer than either of them can be.
-const CARRY_OVER_BYTES: usize = 65_536;
 
 /// The low bits of a stored game date hold the day of the year, the high bits a time slot.
 const DAY_OF_YEAR_MASK: u16 = 0x1FF;
@@ -204,1240 +211,6 @@ pub fn fixture_layouts_for(info: &SaveInfo) -> Result<FixtureLayouts> {
                 info.game
             ))
         })
-}
-
-/// One fixture calendar record as stored, with the region-relative offset it was found at.
-///
-/// The kick-off date stays as the two raw words the record holds, so the streaming pass does no
-/// date arithmetic, and `round_index` stays raw so the layout's no-round value still reads as
-/// itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RawFixture {
-    span_offset: i64,
-    stage_id: Option<u32>,
-    stadium_ordinal: Option<u32>,
-    home_team_id: u32,
-    away_team_id: u32,
-    packed_kick_off: u16,
-    kick_off_year: u16,
-    season_start_year: Option<u16>,
-    referee_id: Option<u32>,
-    round_index: u8,
-    played: bool,
-    date2: u32,
-    phase: u8,
-    leg: u8,
-    r39_42: u32,
-    match_rules_template: [u8; 3],
-    r47_54: u64,
-}
-
-/// Calendar rows framed exactly between two records the strict scan accepted.
-#[derive(Debug, Clone)]
-struct RawFixtureContinuation {
-    left_offset: i64,
-    right_offset: i64,
-    fixtures: Vec<RawFixture>,
-}
-
-/// The result-presence prefix owned by one complete physical calendar record.
-#[derive(Debug, Clone, Copy)]
-struct RawFixturePresence {
-    span_offset: i64,
-    played: bool,
-}
-
-/// A counted packet's score for its following physical calendar record. Both goals are None
-/// when the packet's score fields are not ones it can vouch for, which leaves the score to
-/// another source rather than to a guess.
-#[derive(Debug, Clone, Copy)]
-struct RawFixtureScore {
-    span_offset: i64,
-    goals: Option<(u8, u8)>,
-}
-
-/// One stage-keyed result record as stored.
-///
-/// The date is decoded where the record is found because the locator has to decode it anyway to
-/// accept the record. `r22` is the first of the five unidentified bytes after the score.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RawStageResult {
-    date: Date,
-    stage_id: u32,
-    home_team_id: u32,
-    away_team_id: u32,
-    home_goals: u8,
-    away_goals: u8,
-    r22: u8,
-}
-
-/// What one streamed pass over the span found that this table needs.
-struct SpanRecords {
-    fixtures: Vec<RawFixture>,
-    continuations: Vec<RawFixtureContinuation>,
-    presence: Vec<RawFixturePresence>,
-    scores: Vec<RawFixtureScore>,
-    cache_offsets: HashSet<i64>,
-    results: Vec<RawStageResult>,
-    fixtures_considered: u64,
-    results_considered: u64,
-    frame_count: usize,
-    span_bytes: u64,
-}
-
-/// Everything the strict fixture scan needs from a layout, derived once.
-struct FixtureScan<'a> {
-    layout: &'a FixtureCalendarLayout,
-    /// The first sentinel's offset from the record start, which is where a match begins.
-    match_offset: i64,
-    sentinels: [(i64, u8); 2],
-    /// The kick-off year's offset from the match start; the year window is matched there.
-    year_offset_from_match: i64,
-    lowest_year: u16,
-    highest_year: u16,
-    lowest_team_id: u32,
-    highest_team_id: u32,
-    marker_byte_value: u8,
-    record_bytes: i64,
-    /// The played byte: everything before it is the record's core, and the byte itself belongs
-    /// to the presence prefix that precedes the next record.
-    core_end: i64,
-    /// How far back a window must start for a record straddling its first byte to be found.
-    search_back_bytes: usize,
-}
-
-impl<'a> FixtureScan<'a> {
-    fn new(layout: &'a FixtureCalendarLayout, clock_year: u16) -> Result<Self> {
-        if layout.sentinel_offsets.len() != 2 {
-            return Err(Error::Corrupt(
-                "a fixture record is located by exactly two sentinel bytes".into(),
-            ));
-        }
-        let mut sentinels = [
-            (
-                layout.sentinel_offsets[0].0,
-                layout.sentinel_offsets[0].1 as u8,
-            ),
-            (
-                layout.sentinel_offsets[1].0,
-                layout.sentinel_offsets[1].1 as u8,
-            ),
-        ];
-        sentinels.sort_unstable();
-        let first_offset = sentinels[0].0;
-        let second_offset = sentinels[1].0;
-        let year_low_offset = layout.kick_off_date_offset + 2;
-        if first_offset < 0 || second_offset <= first_offset || second_offset >= year_low_offset {
-            return Err(Error::Corrupt(
-                "the fixture sentinels do not sit before the kick-off year".into(),
-            ));
-        }
-        let (lowest_team_id, highest_team_id) = layout.team_id_range;
-        Ok(FixtureScan {
-            layout,
-            match_offset: first_offset,
-            sentinels,
-            year_offset_from_match: year_low_offset - first_offset,
-            lowest_year: clock_year.saturating_sub(layout.years_before_clock as u16),
-            highest_year: clock_year.saturating_add(layout.years_after_clock as u16),
-            lowest_team_id: lowest_team_id as u32,
-            highest_team_id: highest_team_id as u32,
-            marker_byte_value: layout.marker_byte_value as u8,
-            record_bytes: layout.record_bytes,
-            core_end: layout.played_offset,
-            search_back_bytes: (layout.record_bytes - layout.marker_byte_offset) as usize,
-        })
-    }
-
-    fn teams_are_in_range(&self, home: u32, away: u32) -> bool {
-        (self.lowest_team_id..=self.highest_team_id).contains(&home)
-            && (self.lowest_team_id..=self.highest_team_id).contains(&away)
-    }
-}
-
-/// One record's fields, read from `at` in the window and named by its region-relative offset.
-///
-/// The two are separate because a window starts part-way into the region: the bytes are indexed
-/// from the carry the window begins with, while every offset a record is reported by, and every
-/// cache or continuation is framed by, counts from the region's own start.
-///
-/// The stored values keep the reference's conventions: a ground ordinal counts from zero and is
-/// absent when the stored word is zero or the missing reference, a stage or referee id is
-/// absent only when it is the missing reference, and a season year of zero means "none".
-fn read_record(
-    buf: &[u8],
-    at: i64,
-    record_start: i64,
-    played: bool,
-    layout: &FixtureCalendarLayout,
-) -> Option<RawFixture> {
-    let field = |offset: i64| at + offset;
-    let stored_stadium = u32_at(buf, field(layout.stadium_ordinal_offset))?;
-    let stage_id = u32_at(buf, field(layout.stage_id_offset))?;
-    let referee_id = u32_at(buf, field(layout.referee_id_offset))?;
-    let season_start_year = u16_at(buf, field(layout.season_start_year_offset))?;
-    let template = slice_at(
-        buf,
-        field(layout.match_rules_template_offset),
-        layout.match_rules_template_bytes,
-    )?;
-    Some(RawFixture {
-        span_offset: record_start,
-        stage_id: (stage_id != MISSING_REFERENCE).then_some(stage_id),
-        stadium_ordinal: (stored_stadium != 0 && stored_stadium != MISSING_REFERENCE)
-            .then(|| stored_stadium - 1),
-        home_team_id: u32_at(buf, field(layout.home_team_id_offset))?,
-        away_team_id: u32_at(buf, field(layout.away_team_id_offset))?,
-        packed_kick_off: u16_at(buf, field(layout.kick_off_date_offset))?,
-        kick_off_year: u16_at(buf, field(layout.kick_off_date_offset) + 2)?,
-        season_start_year: (season_start_year != 0).then_some(season_start_year),
-        referee_id: (referee_id != 0 && referee_id != MISSING_REFERENCE).then_some(referee_id),
-        round_index: byte_at(buf, field(layout.round_index_offset))?,
-        played,
-        date2: u32_at(buf, field(layout.date2_offset))?,
-        phase: byte_at(buf, field(layout.phase_offset))?,
-        leg: byte_at(buf, field(layout.leg_offset))?,
-        r39_42: u32_at(buf, field(layout.r39_42_offset))?,
-        match_rules_template: [template[0], template[1], template[2]],
-        r47_54: u64_at(buf, field(layout.r47_54_offset))?,
-    })
-}
-
-/// Every accepted record in one window, in file order, and how many candidates were judged.
-///
-/// A candidate is counted when it lies past the high-water mark, whether or not it is accepted,
-/// so the count says how selective the acceptance test had to be. The mark itself is what stops
-/// a record straddling a frame boundary from being read twice: a record already behind it
-/// belongs to an earlier window.
-fn collect_fixture_records(
-    window: &[u8],
-    origin: i64,
-    search_from: usize,
-    scan: &FixtureScan<'_>,
-    considered_to: &mut i64,
-    fixtures: &mut Vec<RawFixture>,
-) -> u64 {
-    let layout = scan.layout;
-    let window_length = window.len() as i64;
-    let marker_byte_offset = layout.marker_byte_offset;
-    let record_bytes = scan.record_bytes;
-    let mut candidates = 0u64;
-    for_each_match(
-        window,
-        &[scan.sentinels[0].1],
-        search_from,
-        window.len(),
-        &mut |at| {
-            let record_start = at as i64 - scan.match_offset;
-            if record_start + marker_byte_offset < 0 || record_start + record_bytes > window_length
-            {
-                return true;
-            }
-            // The pattern matched the sentinels and a year inside the window; they are checked
-            // again because the reference checks them again, and a layout whose pattern was
-            // looser than its sentinels then says so here rather than one table later.
-            let Some(year) = u16_at(window, at as i64 + scan.year_offset_from_match) else {
-                return true;
-            };
-            if !(scan.lowest_year..=scan.highest_year).contains(&year) {
-                return true;
-            }
-            if scan
-                .sentinels
-                .iter()
-                .any(|(offset, value)| byte_at(window, record_start + offset) != Some(*value))
-            {
-                return true;
-            }
-            let absolute = origin + record_start;
-            if absolute <= *considered_to {
-                return true;
-            }
-            *considered_to = absolute;
-            candidates += 1;
-            if byte_at(window, record_start + marker_byte_offset) != Some(scan.marker_byte_value) {
-                return true;
-            }
-            let (Some(home_team_id), Some(away_team_id)) = (
-                u32_at(window, record_start + layout.home_team_id_offset),
-                u32_at(window, record_start + layout.away_team_id_offset),
-            ) else {
-                return true;
-            };
-            if !scan.teams_are_in_range(home_team_id, away_team_id) {
-                return true;
-            }
-            let played = byte_at(window, record_start + layout.played_offset)
-                .is_some_and(|byte| byte != 0);
-            if let Some(record) = read_record(window, record_start, absolute, played, layout) {
-                fixtures.push(record);
-            }
-            true
-        },
-    );
-    candidates
-}
-
-/// The incremental framing of records the strict scan accepted but did not read.
-///
-/// Between two accepted records the save stores a presence byte and sometimes a counted packet
-/// of result rows. Those bytes belong to the *following* record, so a record's own status is
-/// only known once the bytes before it have been walked, and the walk has to survive a frame
-/// boundary without keeping a decompressed frame alive.
-struct Continuation {
-    left: Option<i64>,
-    cursor: i64,
-    core: Option<RawFixture>,
-    pending: Vec<RawFixture>,
-    next_score: Option<(u8, u8)>,
-    pending_scores: Vec<RawFixtureScore>,
-    next_played: Option<bool>,
-    pending_presence: Vec<RawFixturePresence>,
-}
-
-impl Continuation {
-    const EMPTY: Continuation = Continuation {
-        left: None,
-        cursor: 0,
-        core: None,
-        pending: Vec::new(),
-        next_score: None,
-        pending_scores: Vec::new(),
-        next_played: None,
-        pending_presence: Vec::new(),
-    };
-
-    fn reset(&mut self, anchor: Option<&RawFixture>) {
-        self.left = anchor.map(|anchor| anchor.span_offset);
-        self.cursor = anchor.map(|anchor| anchor.span_offset).unwrap_or(0);
-        self.core = anchor.cloned();
-        self.pending.clear();
-        self.next_score = None;
-        self.pending_scores.clear();
-        self.next_played = None;
-        self.pending_presence.clear();
-    }
-
-    /// Advance the walk by one window, returning whether it closed exactly on `stop`.
-    ///
-    /// `true` means the bytes between two accepted records framed a whole calendar row and the
-    /// walk stopped on the later one. `false` means it stopped short — the window ended
-    /// mid-record, or the bytes did not frame a row — and the state was then reset.
-    fn advance(
-        &mut self,
-        window: &[u8],
-        origin: i64,
-        scan: &FixtureScan<'_>,
-        layout: &FixtureCalendarLayout,
-        clock_year: u16,
-        stop: Option<i64>,
-    ) -> bool {
-        let window_length = window.len() as i64;
-        while let Some(left) = self.left {
-            if self.cursor.saturating_sub(left) > layout.cluster_gap_bytes {
-                self.reset(None);
-                return false;
-            }
-            if self.core.is_none() && stop == Some(self.cursor) {
-                let at = self.cursor - origin;
-                if at < 0
-                    || at + scan.core_end > window_length
-                    || game_date(window, at + layout.kick_off_date_offset).is_none()
-                {
-                    self.reset(None);
-                    return false;
-                }
-                self.keep_status(self.cursor);
-                return true;
-            }
-            if stop.is_some_and(|stop| self.cursor >= stop) {
-                self.reset(None);
-                return false;
-            }
-            if self.core.is_some() {
-                let presence_at = self.cursor + scan.core_end - origin;
-                if presence_at < 0 {
-                    self.reset(None);
-                    return false;
-                }
-                if presence_at >= window_length {
-                    return false;
-                }
-                let presence = window[presence_at as usize];
-                if presence == 0 {
-                    self.next_played = Some(false);
-                    self.next_score = None;
-                    self.cursor = origin + presence_at + 1 - layout.marker_byte_offset;
-                    self.core = None;
-                    continue;
-                }
-                if presence != 1 {
-                    self.reset(None);
-                    return false;
-                }
-                let header_at = presence_at + 1;
-                if header_at + layout.secondary_header_bytes > window_length {
-                    return false;
-                }
-                if byte_at(window, header_at) != Some(layout.secondary_marker as u8) {
-                    self.reset(None);
-                    return false;
-                }
-                let count =
-                    u32_at(window, header_at + layout.secondary_count_offset).unwrap_or_default();
-                self.next_played = Some(true);
-                let basic = (
-                    byte_at(window, header_at + layout.secondary_home_goals_offset)
-                        .unwrap_or_default(),
-                    byte_at(window, header_at + layout.secondary_away_goals_offset)
-                        .unwrap_or_default(),
-                );
-                let optional = (
-                    byte_at(window, header_at + layout.secondary_optional_home_goals_offset)
-                        .unwrap_or_default(),
-                    byte_at(window, header_at + layout.secondary_optional_away_goals_offset)
-                        .unwrap_or_default(),
-                );
-                // The packet's score belongs to the following record, not the one just read.
-                // A score the packet cannot vouch for leaves the field to another source
-                // rather than ending the walk: the packet's other bytes stay unidentified.
-                self.next_score = None;
-                let maximum = layout.secondary_goals_maximum as u8;
-                let missing = layout.secondary_missing_goals as u8;
-                if basic.0.max(basic.1) <= maximum {
-                    if optional == (missing, missing) {
-                        self.next_score = Some(basic);
-                    } else if optional.0.max(optional.1) <= maximum
-                        && optional.0 >= basic.0
-                        && optional.1 >= basic.1
-                    {
-                        self.next_score = Some(optional);
-                    }
-                }
-                let items = layout.secondary_item_bytes * i64::from(count);
-                self.cursor = origin
-                    + header_at
-                    + layout.secondary_header_bytes
-                    + items
-                    - layout.marker_byte_offset;
-                self.core = None;
-                continue;
-            }
-            let at = self.cursor - origin;
-            if at + layout.marker_byte_offset < 0 {
-                self.reset(None);
-                return false;
-            }
-            // Wait for the extent the strict scan reads a record in, so a split window can
-            // never consume as a provisional middle a record the strict scan still has to see.
-            if at + scan.record_bytes > window_length {
-                return false;
-            }
-            if byte_at(window, at + layout.marker_byte_offset) != Some(scan.marker_byte_value)
-                || game_date(window, at + layout.kick_off_date_offset).is_none()
-            {
-                self.reset(None);
-                return false;
-            }
-            let Some(played) = self.next_played else {
-                self.reset(None);
-                return false;
-            };
-            let Some(core) = read_record(window, at, self.cursor, played, layout) else {
-                self.reset(None);
-                return false;
-            };
-            self.core = Some(core.clone());
-            self.keep_status(self.cursor);
-            // A record the year window or the team range rejects still frames the walk: those
-            // are the reference's own filters, and dropping the record here as well would
-            // shift every later offset.
-            let in_years = (clock_year.saturating_sub(layout.years_before_clock as u16)
-                ..=clock_year.saturating_add(layout.years_after_clock as u16))
-                .contains(&core.kick_off_year);
-            if in_years && scan.teams_are_in_range(core.home_team_id, core.away_team_id) {
-                self.pending.push(core);
-            }
-        }
-        false
-    }
-
-    fn keep_status(&mut self, offset: i64) {
-        let played = self.next_played.unwrap_or(false);
-        self.pending_presence.push(RawFixturePresence {
-            span_offset: offset,
-            played,
-        });
-        if played {
-            self.pending_scores.push(RawFixtureScore {
-                span_offset: offset,
-                goals: self.next_score,
-            });
-        }
-    }
-}
-
-/// One counted list pair the league-table block before it owns, walked incrementally.
-///
-/// The bytes of a cache can sit between calendar records without belonging to the calendar, and
-/// a cache record otherwise reads exactly like one, so its offsets are withheld until both of
-/// its lists and the prefix after them close. Only scalar cursors survive a frame.
-struct CacheState {
-    cursor: i64,
-    limit: i64,
-    phase: CachePhase,
-    list_number: u8,
-    remaining: u32,
-    offsets: Vec<i64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CachePhase {
-    Vector,
-    Dates,
-    DateCount,
-    Date,
-    Count,
-    Packet,
-    Core,
-    Next,
-}
-
-/// What one window did to a cache: either it needs the next window, or it is done and its
-/// offsets are final. A rejected cache is done with nothing, and the caller drops it.
-enum CacheStep {
-    Pending,
-    Finished(Vec<i64>),
-}
-
-impl CacheState {
-    fn new(cursor: i64, limit: i64) -> Self {
-        CacheState {
-            cursor,
-            limit,
-            phase: CachePhase::Vector,
-            list_number: 0,
-            remaining: 0,
-            offsets: Vec::new(),
-        }
-    }
-
-    fn advance(
-        &mut self,
-        window: &[u8],
-        origin: i64,
-        layout: &FixtureCalendarLayout,
-    ) -> CacheStep {
-        let end = origin + window.len() as i64;
-        // Every offset a cache record is named by sits this far after the packet that
-        // introduces it: the packet ends where the next record's marker byte is, so the record
-        // starts one marker's length further on.
-        let record_from_packet = -layout.marker_byte_offset;
-        loop {
-            let needed = match self.phase {
-                CachePhase::Vector => layout.cache_vector_entries_offset,
-                CachePhase::Dates => layout.cache_dates_prefix.len() as i64 + 1,
-                CachePhase::DateCount | CachePhase::Date | CachePhase::Count => 4,
-                CachePhase::Packet => layout.secondary_header_bytes,
-                CachePhase::Core => layout.cache_primary_bytes,
-                CachePhase::Next => {
-                    layout.cache_next_prefix.len() as i64 + layout.cache_next_header_bytes
-                }
-            };
-            if self.cursor < origin || self.cursor + needed > self.limit {
-                return CacheStep::Finished(Vec::new());
-            }
-            if self.cursor + needed > end {
-                return CacheStep::Pending;
-            }
-            let at = self.cursor - origin;
-            match self.phase {
-                CachePhase::Vector => {
-                    let Some(count) = byte_at(window, at + layout.cache_vector_count_offset)
-                    else {
-                        return CacheStep::Finished(Vec::new());
-                    };
-                    for offset in layout.cache_vector_count_copy_offsets {
-                        if u16_at(window, at + offset).map(u32::from) != Some(u32::from(count)) {
-                            return CacheStep::Finished(Vec::new());
-                        }
-                    }
-                    if slice_at(
-                        window,
-                        at + layout.cache_vector_constant_offset,
-                        layout.cache_vector_constant.len() as i64,
-                    ) != Some(layout.cache_vector_constant)
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    self.cursor += layout.cache_vector_entries_offset + i64::from(count);
-                    self.phase = CachePhase::Dates;
-                }
-                CachePhase::Dates => {
-                    let prefix_end = at + layout.cache_dates_prefix.len() as i64;
-                    let present = byte_at(window, prefix_end);
-                    if slice_at(window, at, layout.cache_dates_prefix.len() as i64)
-                        != Some(layout.cache_dates_prefix)
-                        || !matches!(present, Some(0 | 1))
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    self.cursor += needed;
-                    if present == Some(1) {
-                        self.phase = CachePhase::DateCount;
-                    } else {
-                        self.cursor += layout.cache_vector_tail_bytes;
-                        self.phase = CachePhase::Count;
-                    }
-                }
-                CachePhase::DateCount => {
-                    let Some(remaining) = u32_at(window, at) else {
-                        return CacheStep::Finished(Vec::new());
-                    };
-                    self.remaining = remaining;
-                    self.cursor += 4;
-                    if i64::from(self.remaining) * 4 + layout.cache_vector_tail_bytes
-                        > self.limit - self.cursor
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    if self.remaining != 0 {
-                        self.phase = CachePhase::Date;
-                    } else {
-                        self.cursor += layout.cache_vector_tail_bytes;
-                        self.phase = CachePhase::Count;
-                    }
-                }
-                CachePhase::Date => {
-                    if game_date(window, at).is_none() {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    self.cursor += 4;
-                    self.remaining -= 1;
-                    if self.remaining == 0 {
-                        self.cursor += layout.cache_vector_tail_bytes;
-                        self.phase = CachePhase::Count;
-                    }
-                }
-                CachePhase::Count => {
-                    let Some(remaining) = u32_at(window, at) else {
-                        return CacheStep::Finished(Vec::new());
-                    };
-                    self.remaining = remaining;
-                    self.cursor += 4;
-                    let minimum_row = layout.secondary_header_bytes + layout.cache_primary_bytes;
-                    if i64::from(self.remaining) * minimum_row > self.limit - self.cursor {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    if self.remaining != 0 {
-                        self.phase = CachePhase::Packet;
-                    } else if self.list_number == 0 {
-                        self.list_number = 1;
-                    } else {
-                        self.phase = CachePhase::Next;
-                    }
-                }
-                CachePhase::Packet => {
-                    if byte_at(window, at) != Some(layout.secondary_marker as u8) {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    let count =
-                        u32_at(window, at + layout.secondary_count_offset).unwrap_or_default();
-                    self.cursor +=
-                        layout.secondary_header_bytes + i64::from(count) * layout.secondary_item_bytes;
-                    self.phase = CachePhase::Core;
-                }
-                CachePhase::Core => {
-                    let record = at + record_from_packet;
-                    let suffix_at = record + layout.cache_primary_suffix_offset;
-                    if byte_at(window, at) != Some(layout.marker_byte_value as u8)
-                        || game_date(window, record + layout.kick_off_date_offset).is_none()
-                        || slice_at(
-                            window,
-                            suffix_at,
-                            layout.cache_primary_suffix.len() as i64,
-                        ) != Some(layout.cache_primary_suffix)
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    self.offsets.push(self.cursor + record_from_packet);
-                    self.cursor += layout.cache_primary_bytes;
-                    self.remaining -= 1;
-                    if self.remaining != 0 {
-                        self.phase = CachePhase::Packet;
-                    } else if self.list_number == 0 {
-                        self.list_number = 1;
-                        self.phase = CachePhase::Count;
-                    } else {
-                        self.phase = CachePhase::Next;
-                    }
-                }
-                CachePhase::Next => {
-                    let prefix_end = at + layout.cache_next_prefix.len() as i64;
-                    if slice_at(window, at, layout.cache_next_prefix.len() as i64)
-                        != Some(layout.cache_next_prefix)
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    let tag = slice_at(
-                        window,
-                        prefix_end + layout.cache_next_tag_offset,
-                        layout.cache_next_tag_bytes,
-                    )
-                    .unwrap_or(&[]);
-                    if tag.iter().any(|byte| !(0x20..=0x7E).contains(byte))
-                        || slice_at(
-                            window,
-                            prefix_end + layout.cache_next_constant_offset,
-                            layout.cache_next_constant.len() as i64,
-                        ) != Some(layout.cache_next_constant)
-                    {
-                        return CacheStep::Finished(Vec::new());
-                    }
-                    return CacheStep::Finished(std::mem::take(&mut self.offsets));
-                }
-            }
-        }
-    }
-}
-
-/// Everything the league-table block scan needs, derived once.
-struct TableScan<'a> {
-    layout: &'a LeagueTableLayout,
-    /// The block head's key offset, which the layout pins to the row start.
-    key_offset: i64,
-    /// The lowest offset the block reads, so a head before the region fails rather than wraps.
-    lowest_offset: i64,
-    /// The longest a block can be, which is how far back a straddling block may start.
-    longest_block: i64,
-}
-
-impl<'a> TableScan<'a> {
-    fn new(layout: &'a LeagueTableLayout) -> Result<Self> {
-        if layout.key_offset != 0 {
-            return Err(Error::Corrupt(
-                "a league-table row's key must start the row, since the aggregate rows locate a \
-                 block"
-                    .into(),
-            ));
-        }
-        let (_, highest_rounds) = layout.rounds_per_venue_range;
-        let lowest_offset = layout.team_id_offset.min(layout.head_bytes_offset);
-        Ok(TableScan {
-            layout,
-            key_offset: layout.key_offset,
-            lowest_offset,
-            longest_block: layout.matches_offset + layout.row_bytes * 2 * highest_rounds
-                - lowest_offset,
-        })
-    }
-}
-
-/// One accepted league-table block, kept for the extent of the counted cache that follows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TableBlock {
-    span_offset: i64,
-    rounds_per_venue: Option<u16>,
-}
-
-/// A block's aggregate rows: played, its copy, won, drawn and lost for each of the five.
-fn read_aggregate_rows(
-    buf: &[u8],
-    head: i64,
-    layout: &LeagueTableLayout,
-) -> Option<Vec<[u8; 5]>> {
-    let mut rows = Vec::with_capacity(layout.aggregate_count as usize);
-    for step in 0..layout.aggregate_count {
-        let at = head + layout.row_bytes * step;
-        let mut row = [0u8; 5];
-        for (position, offset) in [
-            layout.played_offset,
-            layout.played_copy_offset,
-            layout.won_offset,
-            layout.drawn_offset,
-            layout.lost_offset,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            row[position] = byte_at(buf, at + offset)?;
-        }
-        rows.push(row);
-    }
-    Some(rows)
-}
-
-/// Every accepted league-table block in one window, in file order.
-///
-/// Only each block's offset and round count are kept: the fixtures reader needs the counted
-/// cache a block owns, not the league table it states, and the rows a cache may hold are read
-/// from the cache itself. The acceptance rules are the reference's own, because a block it
-/// rejects owns no cache, and accepting one here would let a cache's rows vote as calendar
-/// records.
-fn collect_table_blocks(
-    window: &[u8],
-    origin: i64,
-    search_from: usize,
-    scan: &TableScan<'_>,
-    considered_to: &mut i64,
-    blocks: &mut Vec<TableBlock>,
-) {
-    let layout = scan.layout;
-    let window_length = window.len() as i64;
-    let row_bytes = layout.row_bytes;
-    let key = layout.unplayed_key as u32;
-    let (lowest_rounds, highest_rounds) = layout.rounds_per_venue_range;
-    let mut stopped = false;
-    for_each_match(
-        window,
-        &key.to_le_bytes(),
-        search_from,
-        window.len(),
-        &mut |at| {
-            if stopped {
-                return false;
-            }
-            let head = at as i64;
-            // The pattern spans the aggregate rows: the unplayed key starts each of them.
-            for step in 0..layout.aggregate_count {
-                if u32_at(window, head + row_bytes * step + scan.key_offset) != Some(key) {
-                    return true;
-                }
-            }
-            if head + scan.lowest_offset < 0 {
-                return true;
-            }
-            if head + layout.matches_offset > window_length {
-                stopped = true;
-                return false;
-            }
-            let match_rows_flag = match layout.match_rows_flag_offset {
-                Some(offset) => byte_at(window, head + offset).unwrap_or_default(),
-                None => 1,
-            };
-            let mut rounds_per_venue = None;
-            let mut in_range = match_rows_flag == 0;
-            let mut match_count = 0i64;
-            if match_rows_flag == 1 {
-                let stored =
-                    u16_at(window, head + layout.rounds_per_venue_offset).unwrap_or_default();
-                rounds_per_venue = Some(stored);
-                in_range = (lowest_rounds..=highest_rounds).contains(&i64::from(stored));
-                match_count = 2 * i64::from(stored);
-            }
-            let block_end = head + layout.matches_offset + row_bytes * match_count;
-            if in_range && block_end > window_length {
-                // Deferred rather than rejected: a block is variable length, so a later
-                // candidate can still be judged where this one cannot, and judging it would
-                // move the high-water mark past this head for good.
-                stopped = true;
-                return false;
-            }
-            let absolute = origin + head;
-            if absolute <= *considered_to {
-                return true;
-            }
-            *considered_to = absolute;
-            if !in_range {
-                return true;
-            }
-            let Some(rows) = read_aggregate_rows(window, head, layout) else {
-                return true;
-            };
-            let Some(total_played) = rows.first().map(|row| i64::from(row[0])) else {
-                return true;
-            };
-            if total_played == 0 {
-                return true;
-            }
-            let short_is_allowed = layout.results_may_fall_short_of_played;
-            if rows.iter().any(|row| {
-                row[0] != row[1]
-                    || i64::from(row[0]) < i64::from(row[2]) + i64::from(row[3]) + i64::from(row[4])
-                    || (!short_is_allowed && row[0] != row[2] + row[3] + row[4])
-            }) {
-                return true;
-            }
-            // The five aggregate rows are total, home, away, first half and second half, and
-            // the two pairs must add up to the total.
-            let played = |position: usize| rows.get(position).map(|row| i64::from(row[0]));
-            let (Some(home_played), Some(away_played), Some(first_half), Some(second_half)) =
-                (played(1), played(2), played(3), played(4))
-            else {
-                return true;
-            };
-            if home_played + away_played != total_played
-                || first_half + second_half != total_played
-            {
-                return true;
-            }
-            blocks.push(TableBlock {
-                span_offset: absolute,
-                rounds_per_venue,
-            });
-            true
-        },
-    );
-}
-
-/// Everything the result scan needs from a layout, derived once.
-struct ResultScan<'a> {
-    layout: &'a StageResultLayout,
-    sentinel: [u8; 2],
-    /// The zero byte's offset from the sentinel that starts a match, so no single pattern needs
-    /// to span the fields between them.
-    zero_offset_from_match: i64,
-    lead_byte_value: u8,
-}
-
-impl<'a> ResultScan<'a> {
-    fn new(layout: &'a StageResultLayout) -> Result<Self> {
-        Ok(ResultScan {
-            layout,
-            sentinel: (layout.sentinel_value as u16).to_le_bytes(),
-            zero_offset_from_match: layout.zero_byte_offset - layout.sentinel_offset,
-            lead_byte_value: layout.lead_byte_value as u8,
-        })
-    }
-}
-
-/// Every structurally sound result record in one window, in file order, and the candidates
-/// judged.
-///
-/// Only what a record says by itself is checked here: the span pass runs before the calendar
-/// and the stage table exist, so whether a record could name a match is decided afterwards, by
-/// the one predicate both this route and the sections' route are judged by.
-fn collect_results(
-    window: &[u8],
-    origin: i64,
-    search_from: usize,
-    scan: &ResultScan<'_>,
-    considered_to: &mut i64,
-    results: &mut Vec<RawStageResult>,
-) -> u64 {
-    let layout = scan.layout;
-    let window_length = window.len() as i64;
-    let record_bytes = layout.record_bytes;
-    let goals_maximum = layout.goals_maximum as u8;
-    let (lowest_team_id, highest_team_id) = layout.team_id_range;
-    let mut candidates = 0u64;
-    for_each_match(
-        window,
-        &scan.sentinel,
-        search_from,
-        window.len(),
-        &mut |at| {
-            let match_start = at as i64;
-            if byte_at(window, match_start + scan.zero_offset_from_match) != Some(0) {
-                return true;
-            }
-            let record_start = match_start - layout.sentinel_offset;
-            if record_start < 0 || record_start + record_bytes > window_length {
-                return true;
-            }
-            let absolute = origin + record_start;
-            if absolute <= *considered_to {
-                return true;
-            }
-            *considered_to = absolute;
-            candidates += 1;
-            if byte_at(window, record_start + layout.lead_byte_offset)
-                != Some(scan.lead_byte_value)
-            {
-                return true;
-            }
-            let (Some(home_team_id), Some(away_team_id)) = (
-                u32_at(window, record_start + layout.home_team_id_offset),
-                u32_at(window, record_start + layout.away_team_id_offset),
-            ) else {
-                return true;
-            };
-            if !(lowest_team_id..=highest_team_id).contains(&i64::from(home_team_id))
-                || !(lowest_team_id..=highest_team_id).contains(&i64::from(away_team_id))
-            {
-                return true;
-            }
-            let (Some(home_goals), Some(away_goals)) = (
-                byte_at(window, record_start + layout.home_goals_offset),
-                byte_at(window, record_start + layout.away_goals_offset),
-            ) else {
-                return true;
-            };
-            if home_goals > goals_maximum || away_goals > goals_maximum {
-                return true;
-            }
-            let Some(date) = game_date(window, record_start + layout.date_offset) else {
-                return true;
-            };
-            let (Some(stage_id), Some(r22)) = (
-                u32_at(window, record_start + layout.stage_id_offset),
-                byte_at(window, record_start + layout.r22_offset),
-            ) else {
-                return true;
-            };
-            results.push(RawStageResult {
-                date,
-                stage_id,
-                home_team_id,
-                away_team_id,
-                home_goals,
-                away_goals,
-                r22,
-            });
-            true
-        },
-    );
-    candidates
-}
-
-/// The result records one section yielded, and the candidates the locator judged.
-struct LocatedResults {
-    results: Vec<RawStageResult>,
-    candidates: u64,
-}
-
-/// Whether a record could name a match this calendar holds: the one acceptance rule both the
-/// span's records and the sections' records are judged by.
-///
-/// Both tests need a reader that has already run: the stage table for the ids, and the calendar
-/// for the dates it covers.
-fn result_in_scope(
-    result: &RawStageResult,
-    stage_ids: &HashMap<u32, StageInfo>,
-    earliest: Date,
-    latest: Date,
-) -> bool {
-    earliest <= result.date && result.date <= latest && stage_ids.contains_key(&result.stage_id)
-}
-
-/// Every in-scope result record in one section's bytes.
-fn locate_stage_results(
-    section: &[u8],
-    layout: &StageResultLayout,
-    stage_ids: &HashMap<u32, StageInfo>,
-    earliest: Date,
-    latest: Date,
-) -> Result<LocatedResults> {
-    let scan = ResultScan::new(layout)?;
-    let mut found = Vec::new();
-    let mut considered_to = -1;
-    let candidates = collect_results(section, 0, 0, &scan, &mut considered_to, &mut found);
-    found.retain(|result| result_in_scope(result, stage_ids, earliest, latest));
-    Ok(LocatedResults {
-        results: found,
-        candidates,
-    })
-}
-
-/// Both goals of one match, as the sources that carry a score state them.
-type ScorePair = (u8, u8);
-
-/// The key a summary row is joined by: the date, the competition and both teams.
-type SummaryKey = (u32, u32, u32, u32);
-
-/// Scores from complete owned match summaries, and what the locator counted.
-struct SummaryScores {
-    scores: HashMap<SummaryKey, Option<ScorePair>>,
-    lists_found: usize,
-    lists_decoded: usize,
-    records: usize,
-    invalid_scores: usize,
-}
-
-/// Whether a summary header at `at` is structurally sound: its two uid words agree and are
-/// neither zero nor the missing reference, and its trailing word holds a value a real header
-/// stores.
-fn summary_header_is_sound(game_db: &[u8], at: i64, layout: &MatchSummaryLayout) -> bool {
-    let Some(uid) = u32_at(game_db, at + layout.uid_offset) else {
-        return false;
-    };
-    if uid == 0
-        || uid == MISSING_REFERENCE
-        || u32_at(game_db, at + layout.uid_copy_offset) != Some(uid)
-    {
-        return false;
-    }
-    u32_at(game_db, at + layout.header_word_offset)
-        .is_some_and(|word| layout.header_word_values.iter().any(|value| *value as u32 == word))
-}
-
-/// One summary object's rows and the offset after it, or None when its grammar does not close.
-fn walk_summary_object(
-    game_db: &[u8],
-    at: i64,
-    count: u32,
-    layout: &MatchSummaryLayout,
-) -> Option<(Vec<(SummaryKey, ScorePair)>, i64)> {
-    let end = game_db.len() as i64;
-    let mut offset = at + layout.header_bytes;
-    if i64::from(count) > (end - offset) / layout.record_bytes {
-        return None;
-    }
-    let mut rows = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        if byte_at(game_db, offset + layout.lead_byte_offset) != Some(layout.lead_byte_value as u8)
-        {
-            return None;
-        }
-        let date = game_date(game_db, offset + layout.date_offset)?;
-        let competition = u32_at(game_db, offset + layout.competition_id_offset)?;
-        let home = u32_at(game_db, offset + layout.home_team_id_offset)?;
-        let away = u32_at(game_db, offset + layout.away_team_id_offset)?;
-        let score = (
-            byte_at(game_db, offset + layout.home_goals_offset)?,
-            byte_at(game_db, offset + layout.away_goals_offset)?,
-        );
-        rows.push(((date_key(date), competition, home, away), score));
-        offset += layout.record_bytes;
-    }
-    for _ in 0..layout.trailing_array_count {
-        if offset + 4 > end {
-            return None;
-        }
-        let words = u32_at(game_db, offset)?;
-        offset += 4;
-        if i64::from(words) > (end - offset) / 4 {
-            return None;
-        }
-        offset += i64::from(words) * 4;
-    }
-    if offset + 4 > end {
-        return None;
-    }
-    if slice_at(game_db, offset, 4) != Some(layout.null_date_bytes)
-        && game_date(game_db, offset).is_none()
-    {
-        return None;
-    }
-    Some((rows, offset + 4))
-}
-
-/// Whether the bytes a summary header states hold the values a real header holds.
-///
-/// The pattern the reference matches is the run from the lowest constrained offset to the
-/// highest, so this checks the same run with the same classes and lets every other byte be
-/// anything. The kind byte is the lowest constrained offset in every summary layout this crate
-/// carries, which is why the search can scan for it alone.
-fn summary_header_constraints(
-    game_db: &[u8],
-    at: i64,
-    layout: &MatchSummaryLayout,
-    first: i64,
-    last: i64,
-) -> bool {
-    let (lowest_ability, highest_ability) = layout.ability_range;
-    let (lowest_attribute, highest_attribute) = layout.attributes_range;
-    for offset in first..=last {
-        let Some(byte) = byte_at(game_db, at + offset) else {
-            return false;
-        };
-        let expected = if offset == layout.kind_offset {
-            byte == layout.kind_value as u8
-        } else if layout.ability_offsets.contains(&offset) {
-            (lowest_ability as u8..=highest_ability as u8).contains(&byte)
-        } else if layout
-            .ability_offsets
-            .iter()
-            .any(|ability| *ability + 1 == offset)
-        {
-            byte == 0
-        } else if (layout.attributes_offset
-            ..layout.attributes_offset + layout.attributes_count)
-            .contains(&offset)
-        {
-            (lowest_attribute as u8..=highest_attribute as u8).contains(&byte)
-        } else if layout.flag_offsets.contains(&offset) {
-            byte <= 1
-        } else {
-            true
-        };
-        if !expected {
-            return false;
-        }
-    }
-    true
-}
-
-/// The first `needle` byte at or after `from`.
-fn find_byte(buf: &[u8], needle: u8, from: usize) -> Option<usize> {
-    let from = from.min(buf.len());
-    buf[from..]
-        .iter()
-        .position(|byte| *byte == needle)
-        .map(|at| from + at)
-}
-
-/// The scores every complete owned summary states.
-///
-/// A goal outside the layout's ceiling poisons that exact match key, as does any conflicting
-/// duplicate: a key two sources disagree about is evidence that the value is not settled, so it
-/// can never enrich a fixture.
-fn locate_match_summary_scores(game_db: &[u8], layout: &MatchSummaryLayout) -> SummaryScores {
-    let mut first = layout.kind_offset;
-    let mut last = layout.kind_offset;
-    for offset in layout.ability_offsets {
-        first = first.min(*offset);
-        last = last.max(*offset + 1);
-    }
-    first = first.min(layout.attributes_offset);
-    last = last.max(layout.attributes_offset + layout.attributes_count - 1);
-    for offset in layout.flag_offsets {
-        first = first.min(*offset);
-        last = last.max(*offset);
-    }
-    let goals_maximum = layout.goals_maximum as u8;
-    let mut scores: HashMap<SummaryKey, Option<ScorePair>> = HashMap::new();
-    let mut found = 0usize;
-    let mut decoded = 0usize;
-    let mut records = 0usize;
-    let mut invalid = 0usize;
-    let mut start = 0usize;
-    while let Some(hit) = find_byte(game_db, layout.kind_value as u8, start) {
-        start = hit + 1;
-        let at = hit as i64 - first;
-        if at < 0 || at + layout.header_bytes > game_db.len() as i64 {
-            continue;
-        }
-        if !summary_header_constraints(game_db, at, layout, first, last)
-            || !summary_header_is_sound(game_db, at, layout)
-        {
-            continue;
-        }
-        let Some(count) = byte_at(game_db, at + layout.count_offset) else {
-            continue;
-        };
-        let walked = walk_summary_object(game_db, at, u32::from(count), layout);
-        found += 1;
-        let Some((rows, after)) = walked else {
-            continue;
-        };
-        decoded += 1;
-        records += rows.len();
-        for (key, pair) in rows {
-            if pair.0.max(pair.1) > goals_maximum {
-                invalid += 1;
-                scores.insert(key, None);
-            } else {
-                match scores.get(&key) {
-                    None => {
-                        scores.insert(key, Some(pair));
-                    }
-                    Some(existing) if *existing != Some(pair) => {
-                        scores.insert(key, None);
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-        start = after as usize;
-    }
-    SummaryScores {
-        scores,
-        lists_found: found,
-        lists_decoded: decoded,
-        records,
-        invalid_scores: invalid,
-    }
 }
 
 /// One stage row's fields the calendar joins through.
@@ -1774,72 +547,6 @@ impl Fixture {
     }
 }
 
-/// One JSON object under construction, which owns its commas so a field is never separated by
-/// hand and an empty object still closes.
-struct JsonObject {
-    out: String,
-}
-
-impl JsonObject {
-    fn new() -> Self {
-        let mut out = String::with_capacity(768);
-        out.push('{');
-        JsonObject { out }
-    }
-
-    fn key(&mut self, name: &str) {
-        if !self.out.ends_with('{') {
-            self.out.push(',');
-        }
-        self.out.push('"');
-        self.out.push_str(name);
-        self.out.push_str("\":");
-    }
-
-    fn number(&mut self, name: &str, value: u64) {
-        self.key(name);
-        self.out.push_str(&value.to_string());
-    }
-
-    fn optional_number(&mut self, name: &str, value: Option<u64>) {
-        self.key(name);
-        match value {
-            Some(value) => self.out.push_str(&value.to_string()),
-            None => self.out.push_str("null"),
-        }
-    }
-
-    fn text(&mut self, name: &str, value: &str) {
-        self.key(name);
-        push_json_string(&mut self.out, value);
-    }
-
-    fn optional_text(&mut self, name: &str, value: Option<&str>) {
-        self.key(name);
-        match value {
-            Some(value) => push_json_string(&mut self.out, value),
-            None => self.out.push_str("null"),
-        }
-    }
-
-    fn boolean(&mut self, name: &str, value: bool) {
-        self.key(name);
-        self.out.push_str(if value { "true" } else { "false" });
-    }
-
-    fn optional_boolean(&mut self, name: &str, value: Option<bool>) {
-        self.key(name);
-        match value {
-            Some(value) => self.out.push_str(if value { "true" } else { "false" }),
-            None => self.out.push_str("null"),
-        }
-    }
-
-    fn null(&mut self, name: &str) {
-        self.key(name);
-        self.out.push_str("null");
-    }
-}
 
 impl Fixture {
     /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `Fixture`.
@@ -1848,64 +555,57 @@ impl Fixture {
     /// takes no name map; the reference emits null for exactly the same reason, so the field is
     /// stated rather than left out.
     pub fn json_line(&self) -> String {
-        let mut out = JsonObject::new();
-        out.optional_number("stage_id", self.stage_id.map(u64::from));
-        out.optional_number("competition_id", self.competition_id.map(u64::from));
-        out.null("competition_name");
-        match self.round {
-            Some((code, label)) => {
-                out.text("round", label);
-                out.optional_number("round_code", Some(u64::from(code)));
+        let mut json = String::with_capacity(768);
+        json::object(&mut json, |out| {
+            out.optional_number("stage_id", self.stage_id.map(u64::from));
+            out.optional_number("competition_id", self.competition_id.map(u64::from));
+            out.null("competition_name");
+            match self.round {
+                Some((code, label)) => {
+                    out.text("round", label);
+                    out.optional_number("round_code", Some(u64::from(code)));
+                }
+                None => {
+                    out.null("round");
+                    out.null("round_code");
+                }
             }
-            None => {
-                out.null("round");
-                out.null("round_code");
-            }
-        }
-        out.optional_number("round_index", self.round_index.map(u64::from));
-        out.optional_text("date", self.date.map(|date| date.to_string()).as_deref());
-        out.optional_text(
-            "kick_off_time",
-            self.kick_off_time
-                .map(|minutes| format!("{:02}:{:02}:00", minutes / 60, minutes % 60))
-                .as_deref(),
-        );
-        out.optional_number(
-            "season_start_year",
-            self.season_start_year.map(u64::from),
-        );
-        out.number("home_team_id", u64::from(self.home_team_id));
-        self.push_club(&mut out, "home");
-        out.number("away_team_id", u64::from(self.away_team_id));
-        self.push_club(&mut out, "away");
-        out.optional_number("home_goals", self.home_goals.map(u64::from));
-        out.optional_number("away_goals", self.away_goals.map(u64::from));
-        out.boolean("played", self.played);
-        out.optional_boolean("is_neutral_venue", self.is_neutral_venue);
-        out.optional_number("stadium_uid", self.stadium_uid.map(u64::from));
-        out.optional_text("stadium_name", self.stadium_name.as_deref());
-        out.optional_number("referee_id", self.referee_id.map(u64::from));
-        out.key("match_rules_template");
-        out.out.push('[');
-        out.out.push_str(&self.match_rules_template[0].to_string());
-        out.out.push(',');
-        out.out.push_str(&self.match_rules_template[1].to_string());
-        out.out.push(',');
-        out.out.push_str(&self.match_rules_template[2].to_string());
-        out.out.push(']');
-        out.key("unknown");
-        out.out.push('{');
-        let mut unknown = out.out;
-        unknown.push_str(&format!(
-            "\"date2\":{},\"phase\":{},\"leg\":{},\"r39_42\":{},\"r47_54\":{},\"result_r22\":",
-            self.date2, self.phase, self.leg, self.r39_42, self.r47_54
-        ));
-        match self.result_r22 {
-            Some(value) => unknown.push_str(&value.to_string()),
-            None => unknown.push_str("null"),
-        }
-        unknown.push_str("}}");
-        unknown
+            out.optional_number("round_index", self.round_index.map(u64::from));
+            out.optional_text("date", self.date.map(|date| date.to_string()).as_deref());
+            out.optional_text(
+                "kick_off_time",
+                self.kick_off_time
+                    .map(|minutes| format!("{:02}:{:02}:00", minutes / 60, minutes % 60))
+                    .as_deref(),
+            );
+            out.optional_number(
+                "season_start_year",
+                self.season_start_year.map(u64::from),
+            );
+            out.number("home_team_id", u64::from(self.home_team_id));
+            self.push_club(out, "home");
+            out.number("away_team_id", u64::from(self.away_team_id));
+            self.push_club(out, "away");
+            out.optional_number("home_goals", self.home_goals.map(u64::from));
+            out.optional_number("away_goals", self.away_goals.map(u64::from));
+            out.boolean("played", self.played);
+            out.optional_boolean("is_neutral_venue", self.is_neutral_venue);
+            out.optional_number("stadium_uid", self.stadium_uid.map(u64::from));
+            out.optional_text("stadium_name", self.stadium_name.as_deref());
+            out.optional_number("referee_id", self.referee_id.map(u64::from));
+            out.array("match_rules_template", self.match_rules_template, |json, value| {
+                json.push_str(&value.to_string());
+            });
+            out.object("unknown", |out| {
+                out.number("date2", u64::from(self.date2));
+                out.number("phase", u64::from(self.phase));
+                out.number("leg", u64::from(self.leg));
+                out.number("r39_42", u64::from(self.r39_42));
+                out.number("r47_54", u64::from(self.r47_54));
+                out.optional_number("result_r22", self.result_r22.map(u64::from));
+            });
+        });
+        json
     }
 
     /// The four fields of one side of a match, which always come from one club record.
@@ -1932,23 +632,6 @@ impl Fixture {
     }
 }
 
-fn push_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            character if (character as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => out.push(character),
-        }
-    }
-    out.push('"');
-}
 
 /// One kept record with the values decoding and joining it produced.
 struct DecodedFixture {
@@ -2656,22 +1339,25 @@ impl FixtureTable {
 
 /// Read the fixture calendar of one save.
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FixtureTable> {
-    let layouts = fixture_layouts_for(info)?;
+    Ok(read_with_clubs(container, info, None)?.0.table)
+}
+
+pub(crate) struct CalendarRead {
+    pub table: FixtureTable,
+    pub table_blocks: Vec<Block>,
+    pub rules_blocks: Vec<RulesBlock>,
+}
+
+pub(crate) fn read_with_clubs(
+    container: &Container,
+    info: &SaveInfo,
+    rules: Option<&RulesPreambleLayout>,
+) -> Result<(CalendarRead, ClubIndex)> {
     let club_layouts = clubs::club_layouts_for(info)?;
     let stadium_layout = stadiums::stadium_layouts_for(info)?;
-    let Some(clock) = info.game_date else {
-        return Err(Error::Corrupt(format!(
-            "region {SPAN_REGION:?}: the save's in-game date could not be read, so the kick-off \
-             year window cannot be built"
-        )));
-    };
     let started = Instant::now();
     let game_db = container.section("game_db")?;
     let section_ms = started.elapsed().as_secs_f64() * 1000.0;
-
-    let started = Instant::now();
-    let stage_index = read_stage_index(&game_db, layouts.stages)?;
-    let stage_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let started = Instant::now();
     let club_read = clubs::read_index(&game_db, &club_layouts)?;
@@ -2681,17 +1367,44 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FixtureTable
     let stadium_read = stadiums::read_index(&game_db, stadium_layout)?;
     let stadium_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let summaries = locate_match_summary_scores(&game_db, layouts.summaries);
+    let mut read = read_with_indexes(container, info, &game_db, &club_read.index, &stadium_read, rules)?;
+    read.table.section_ms = section_ms;
+    read.table.club_ms = club_ms;
+    read.table.stadium_ms = stadium_ms;
+    Ok((read, club_read.index))
+}
+
+/// Read the span using indexes already built from the same database section.
+pub(crate) fn read_with_indexes(
+    container: &Container,
+    info: &SaveInfo,
+    game_db: &[u8],
+    clubs: &ClubIndex,
+    stadiums: &stadiums::GroundIndex,
+    rules: Option<&RulesPreambleLayout>,
+) -> Result<CalendarRead> {
+    let layouts = fixture_layouts_for(info)?;
+    let Some(clock) = info.game_date else {
+        return Err(Error::Corrupt(format!(
+            "region {SPAN_REGION:?}: the save's in-game date could not be read, so the kick-off \
+             year window cannot be built"
+        )));
+    };
+    let started = Instant::now();
+    let stage_index = read_stage_index(game_db, layouts.stages)?;
+    let stage_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let summaries = locate_match_summary_scores(game_db, layouts.summaries);
 
     let started = Instant::now();
-    let span = scan_span(container, &layouts, clock.year)?;
+    let span = scan_span(container, &layouts, clock.year, rules)?;
     let span_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let uid_by_ordinal = stadium_read.uid_by_ordinal();
-    let stadium_names = stadium_read.name_by_ordinal();
+    let uid_by_ordinal = stadiums.uid_by_ordinal();
+    let stadium_names = stadiums.name_by_ordinal();
     let joins = Joins {
         stages: &stage_index,
-        clubs: &club_read.index,
+        clubs,
         uid_by_ordinal: &uid_by_ordinal,
         stadium_names: &stadium_names,
     };
@@ -2774,7 +1487,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FixtureTable
         &mut score_counts,
     );
     let score_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Ok(FixtureTable {
+    let table = FixtureTable {
         fixtures,
         stage_rows: stage_index.stage_by_id.len(),
         stage_gaps: stage_index.gaps,
@@ -2783,12 +1496,12 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FixtureTable
         frame_count: span.frame_count,
         span_bytes: span.span_bytes,
         stage_ms,
-        club_ms,
-        stadium_ms,
+        club_ms: 0.0,
+        stadium_ms: 0.0,
         span_ms,
         build_ms,
         score_ms,
-        section_ms,
+        section_ms: 0.0,
         build_counts,
         score_counts,
         summaries: SummaryCounts {
@@ -2797,182 +1510,8 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FixtureTable
             records: summaries.records,
             invalid_scores: summaries.invalid_scores,
         },
-    })
-}
-
-/// One streamed pass over the span's frames, keeping only what the calendar needs.
-fn scan_span(
-    container: &Container,
-    layouts: &FixtureLayouts,
-    clock_year: u16,
-) -> Result<SpanRecords> {
-    let mut state = SpanState {
-        scan: FixtureScan::new(layouts.calendar, clock_year)?,
-        table_scan: TableScan::new(layouts.tables)?,
-        result_scan: ResultScan::new(layouts.results)?,
-        layout: layouts.calendar,
-        clock_year,
-        continuation: Continuation::EMPTY,
-        cache_states: Vec::new(),
-        records: SpanRecords {
-            fixtures: Vec::new(),
-            continuations: Vec::new(),
-            presence: Vec::new(),
-            scores: Vec::new(),
-            cache_offsets: HashSet::new(),
-            results: Vec::new(),
-            fixtures_considered: 0,
-            results_considered: 0,
-            frame_count: 0,
-            span_bytes: 0,
-        },
-        carry: Vec::new(),
-        window_origin: 0,
-        tables_considered_to: -1,
-        fixtures_considered_to: -1,
-        results_considered_to: -1,
     };
-    for frame in container.region_frames(SPAN_REGION, RegionBounds::default())? {
-        state.push_frame(&frame?);
-    }
-    Ok(state.records)
-}
-
-/// The streaming state of one span pass: the carry between windows and every high-water mark.
-///
-/// Four scans share one pass because each of them reads the same frames and only one of them
-/// needs a buffered region. What survives a window is scalar: the carry, one high-water mark per
-/// scan, the continuation's cursors and the caches that have not closed yet.
-struct SpanState<'a> {
-    scan: FixtureScan<'a>,
-    table_scan: TableScan<'a>,
-    result_scan: ResultScan<'a>,
-    layout: &'a FixtureCalendarLayout,
-    clock_year: u16,
-    continuation: Continuation,
-    cache_states: Vec<CacheState>,
-    records: SpanRecords,
-    carry: Vec<u8>,
-    window_origin: i64,
-    tables_considered_to: i64,
-    fixtures_considered_to: i64,
-    results_considered_to: i64,
-}
-
-impl SpanState<'_> {
-    /// Scan one window: the carry of the frames before it plus this frame.
-    fn push_frame(&mut self, frame: &[u8]) {
-        let mut window = Vec::with_capacity(self.carry.len() + frame.len());
-        window.extend_from_slice(&self.carry);
-        window.extend_from_slice(frame);
-        let carry_length = self.carry.len();
-        let origin = self.window_origin;
-        self.records.frame_count += 1;
-        self.records.span_bytes += frame.len() as u64;
-
-        let first_new_fixture = self.records.fixtures.len();
-        self.records.fixtures_considered += collect_fixture_records(
-            &window,
-            origin,
-            carry_length.saturating_sub(self.scan.search_back_bytes),
-            &self.scan,
-            &mut self.fixtures_considered_to,
-            &mut self.records.fixtures,
-        );
-        let anchors: Vec<RawFixture> = self.records.fixtures[first_new_fixture..].to_vec();
-        for anchor in &anchors {
-            let closed = self.continuation.advance(
-                &window,
-                origin,
-                &self.scan,
-                self.layout,
-                self.clock_year,
-                Some(anchor.span_offset),
-            );
-            if closed && !self.continuation.pending.is_empty() {
-                self.records
-                    .continuations
-                    .push(RawFixtureContinuation {
-                        left_offset: self.continuation.left.unwrap_or_default(),
-                        right_offset: anchor.span_offset,
-                        fixtures: std::mem::take(&mut self.continuation.pending),
-                    });
-            }
-            if closed {
-                self.records
-                    .scores
-                    .append(&mut self.continuation.pending_scores);
-                self.records
-                    .presence
-                    .append(&mut self.continuation.pending_presence);
-            }
-            // The walk resumes from this anchor, so the record just read is what it frames
-            // the next stretch from.
-            self.continuation.reset(Some(anchor));
-        }
-        // Advance on every frame, including frames without a new anchor: only scalar cursors
-        // and provisional records survive the next frame.
-        self.continuation.advance(
-            &window,
-            origin,
-            &self.scan,
-            self.layout,
-            self.clock_year,
-            None,
-        );
-
-        let mut blocks = Vec::new();
-        collect_table_blocks(
-            &window,
-            origin,
-            carry_length.saturating_sub(self.table_scan.longest_block.max(0) as usize),
-            &self.table_scan,
-            &mut self.tables_considered_to,
-            &mut blocks,
-        );
-        for block in blocks {
-            let Some(rounds) = block.rounds_per_venue else {
-                // A block without match rows has no known end for a cache to follow.
-                continue;
-            };
-            let block_end = block.span_offset
-                + self.table_scan.layout.matches_offset
-                + self.table_scan.layout.row_bytes * 2 * i64::from(rounds);
-            self.cache_states.push(CacheState::new(
-                block_end,
-                block_end + self.layout.cluster_gap_bytes,
-            ));
-        }
-        let mut pending = Vec::new();
-        for mut cache in self.cache_states.drain(..) {
-            match cache.advance(&window, origin, self.layout) {
-                CacheStep::Pending => pending.push(cache),
-                CacheStep::Finished(offsets) => {
-                    self.records.cache_offsets.extend(offsets);
-                }
-            }
-        }
-        self.cache_states = pending;
-
-        self.records.results_considered += collect_results(
-            &window,
-            origin,
-            carry_length.saturating_sub(self.result_scan.layout.record_bytes as usize),
-            &self.result_scan,
-            &mut self.results_considered_to,
-            &mut self.records.results,
-        );
-
-        let window_end = origin + window.len() as i64;
-        if window.len() > CARRY_OVER_BYTES {
-            self.carry.clear();
-            self.carry
-                .extend_from_slice(&window[window.len() - CARRY_OVER_BYTES..]);
-        } else {
-            self.carry = window;
-        }
-        self.window_origin = window_end - self.carry.len() as i64;
-    }
+    Ok(CalendarRead { table, table_blocks: span.table_blocks, rules_blocks: span.rules_blocks })
 }
 
 #[cfg(test)]

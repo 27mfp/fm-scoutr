@@ -1,4 +1,6 @@
 use super::*;
+use super::calendar::{Continuation, FixtureScan, collect_fixture_records, read_record};
+use super::results::{ResultScan, collect_results, summary_header_is_sound, walk_summary_object};
 
 fn layout() -> &'static FixtureCalendarLayout {
     &fm27::FIXTURE_CALENDAR

@@ -110,7 +110,9 @@ fn a_chain_record_reads_its_terms_and_contract_type() {
             squad_status: 0,
             e37: 1,
             e38: 2,
-            e39: 3
+            e39: 3,
+            at: tail_at as i64,
+            clauses: Some((tail_at as i64, 0)),
         })
     );
     assert_eq!(record.contract_type, Some(7));

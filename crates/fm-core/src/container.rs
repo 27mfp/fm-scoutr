@@ -697,14 +697,18 @@ impl Container {
         let entry = self
             .entry(name)
             .ok_or_else(|| Error::Corrupt(format!("no {name:?} section")))?;
-        let compressed = self
-            .compressed(name)
-            .ok_or_else(|| Error::Corrupt(format!("section {name:?} points outside the file")))?;
+        self.decompress_entry(entry, &format!("section {name:?}"))
+    }
+
+    pub(crate) fn decompress_entry(&self, entry: &DirectoryEntry, label: &str) -> Result<Vec<u8>> {
+        let compressed = self.map
+            .get(entry.frame_offset as usize..entry.frame_end() as usize)
+            .ok_or_else(|| Error::Corrupt(format!("{label} points outside the file")))?;
         decompress(
             compressed,
             Some(entry.decompressed_size),
             part_bound(entry.compressed_size),
-            &format!("section {name:?}"),
+            label,
         )
     }
 

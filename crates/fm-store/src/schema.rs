@@ -1,0 +1,308 @@
+//! Table projections and indexes for the SQLite catalog.
+
+use std::fmt::Write;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::{Error, Result};
+
+const APPLICATION_ID: i64 = 0x464D5343;
+const VERSION: i64 = 1;
+
+const CATALOG: &str = "
+CREATE TABLE snapshots (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    save_name TEXT NOT NULL,
+    game TEXT NOT NULL,
+    build TEXT NOT NULL,
+    game_date TEXT,
+    size_bytes INTEGER NOT NULL,
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+CREATE TABLE imported_tables (
+    save_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    dictionary BLOB NOT NULL,
+    PRIMARY KEY (save_id, name)
+) STRICT, WITHOUT ROWID;
+CREATE VIRTUAL TABLE search_names USING fts5(
+    name, save_id UNINDEXED, kind UNINDEXED, uid UNINDEXED,
+    tokenize='unicode61 remove_diacritics 2'
+);
+";
+
+pub(super) struct Table {
+    pub name: &'static str,
+    pub sql: &'static str,
+    columns: &'static [Column],
+    pub search: Option<(&'static str, &'static str)>,
+}
+
+struct Column {
+    name: &'static str,
+    sql_type: &'static str,
+    path: &'static str,
+    indexed: bool,
+}
+
+const fn integer(name: &'static str, path: &'static str, indexed: bool) -> Column {
+    Column {
+        name,
+        sql_type: "INTEGER",
+        path,
+        indexed,
+    }
+}
+
+const fn text(name: &'static str, path: &'static str, indexed: bool) -> Column {
+    Column {
+        name,
+        sql_type: "TEXT",
+        path,
+        indexed,
+    }
+}
+
+pub(super) const TABLES: &[Table] = &[
+    Table {
+        name: "clubs",
+        sql: "clubs",
+        search: Some(("uid", "name")),
+        columns: &[
+            integer("uid", "$.uid", true),
+            text("name", "$.name", false),
+            integer("nation_id", "$.nation_id", true),
+            integer("reputation", "$.reputation", false),
+        ],
+    },
+    Table {
+        name: "competition-rules",
+        sql: "competition_rules",
+        search: None,
+        columns: &[integer("competition_id", "$.competition_id", true)],
+    },
+    Table {
+        name: "contracts",
+        sql: "contracts",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            integer("club_uid", "$.club_uid", true),
+            integer("wage", "$.wage", false),
+            text("end_date", "$.end", true),
+        ],
+    },
+    Table {
+        name: "fixtures",
+        sql: "fixtures",
+        search: None,
+        columns: &[
+            text("date", "$.date", true),
+            integer("stage_id", "$.stage_id", true),
+            integer("competition_id", "$.competition_id", true),
+            integer("home_team_id", "$.home_team_id", true),
+            integer("away_team_id", "$.away_team_id", true),
+        ],
+    },
+    Table {
+        name: "injuries",
+        sql: "injuries",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            integer("club_uid", "$.club_uid", true),
+            integer("type_id", "$.type_id", false),
+            text("date", "$.date", true),
+            text("kind", "$.kind", false),
+        ],
+    },
+    Table {
+        name: "injury-types",
+        sql: "injury_types",
+        search: None,
+        columns: &[integer("id", "$.id", true), text("name", "$.name", false)],
+    },
+    Table {
+        name: "league-tables",
+        sql: "league_tables",
+        search: None,
+        columns: &[integer("competition_id", "$.competition_id", true)],
+    },
+    Table {
+        name: "player-match-stats",
+        sql: "player_match_stats",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            text("date", "$.date", false),
+            integer("competition_id", "$.competition_id", true),
+        ],
+    },
+    Table {
+        name: "player-season-history",
+        sql: "player_season_history",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            integer("club_uid", "$.club_uid", true),
+            integer("season_year", "$.season_year", true),
+            text("kind", "$.kind", false),
+        ],
+    },
+    Table {
+        name: "player-season-stats",
+        sql: "player_season_stats",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            integer("club_uid", "$.club_uid", true),
+            text("kind", "$.kind", false),
+            integer("minutes", "$.minutes", false),
+        ],
+    },
+    Table {
+        name: "players",
+        sql: "players",
+        search: Some(("uid", "name")),
+        columns: &[
+            integer("uid", "$.uid", true),
+            text("name", "$.name", false),
+            integer("club_uid", "$.club_uid", true),
+            integer("nation_id", "$.nation_id", true),
+            integer("age", "$.age", false),
+            integer("current_ability", "$.ability.current", true),
+            integer("potential_ability", "$.ability.potential", false),
+            integer("transfer_value", "$.transfer_value", false),
+        ],
+    },
+    Table {
+        name: "staff",
+        sql: "staff",
+        search: Some(("uid", "name")),
+        columns: &[
+            integer("uid", "$.uid", true),
+            text("name", "$.name", false),
+            integer("club_uid", "$.club_uid", true),
+            text("job", "$.job", false),
+        ],
+    },
+    Table {
+        name: "stadiums",
+        sql: "stadiums",
+        search: Some(("uid", "name")),
+        columns: &[
+            integer("uid", "$.uid", true),
+            text("name", "$.name", false),
+            integer("owner_club_uid", "$.owner_club_uid", true),
+        ],
+    },
+    Table {
+        name: "suspensions",
+        sql: "suspensions",
+        search: None,
+        columns: &[
+            integer("player_uid", "$.player_uid", true),
+            integer("competition_id", "$.competition_id", true),
+            text("issued_date", "$.issued_date", false),
+        ],
+    },
+];
+
+pub(super) fn table(name: &str) -> Result<&'static Table> {
+    TABLES
+        .iter()
+        .find(|table| table.name == name)
+        .ok_or_else(|| Error::UnknownTable(name.to_owned()))
+}
+
+pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
+    connection.pragma_update(None, "foreign_keys", true)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if application_id(&transaction)? == 0 {
+        let objects: i64 = transaction.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+            [],
+            |row| row.get(0),
+        )?;
+        if objects != 0 {
+            return Err(Error::WrongCatalog(
+                "the database already belongs to another application".into(),
+            ));
+        }
+        transaction.execute_batch(CATALOG)?;
+        for table in TABLES {
+            transaction.execute_batch(&table.schema())?;
+        }
+        transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+        transaction.pragma_update(None, "user_version", VERSION)?;
+    } else {
+        check(&transaction)?;
+    }
+    transaction.commit()?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(())
+}
+
+pub(super) fn check(connection: &Connection) -> Result<()> {
+    if application_id(connection)? != APPLICATION_ID {
+        return Err(Error::WrongCatalog(
+            "the database is not an fm-scout catalog".into(),
+        ));
+    }
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != VERSION {
+        return Err(Error::WrongCatalog(format!(
+            "catalog schema version {version} is unsupported"
+        )));
+    }
+    Ok(())
+}
+
+fn application_id(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "application_id", |row| row.get(0))
+}
+
+impl Table {
+    fn schema(&self) -> String {
+        let table = self.sql;
+        let mut sql = format!(
+            "CREATE TABLE {table} (
+                 save_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+                 ordinal INTEGER NOT NULL,
+                 payload BLOB NOT NULL,
+                 payload_bytes INTEGER NOT NULL CHECK(payload_bytes > 0 AND payload_bytes <= {}),",
+            crate::MAX_ROW_BYTES,
+        );
+        for column in self.columns {
+            write!(sql, "{} {},", column.name, column.sql_type).expect("writing to a String");
+        }
+        sql.push_str("PRIMARY KEY (save_id, ordinal)) STRICT, WITHOUT ROWID;");
+        for column in self.columns.iter().filter(|column| column.indexed) {
+            let name = column.name;
+            write!(
+                sql,
+                "CREATE INDEX {table}_{name} ON {table}(save_id, {name});"
+            )
+            .expect("writing to a String");
+        }
+        sql
+    }
+
+    pub fn insert_sql(&self) -> String {
+        let mut sql = format!(
+            "INSERT INTO {} (save_id, ordinal, payload, payload_bytes",
+            self.sql
+        );
+        for column in self.columns {
+            write!(sql, ", {}", column.name).expect("writing to a String");
+        }
+        sql.push_str(") VALUES (?1, ?2, ?3, ?4");
+        for column in self.columns {
+            write!(sql, ", json_extract(?5, '{}')", column.path).expect("writing to a String");
+        }
+        sql.push(')');
+        sql
+    }
+}

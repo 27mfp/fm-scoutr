@@ -113,6 +113,22 @@ fm players <save.fm> --json [--limit N]
 fm perf <save.fm>
 ```
 
+`crates/fm-store` — a SQLite catalog of imported snapshots. Each native table has its own
+schema with typed query columns and indexes, plus the complete JSON payload compressed with a
+Zstandard dictionary for that table and snapshot. Each import
+appends a separate snapshot and commits its metadata, table rows and FTS5 index together.
+SQLite WAL lets another connection read previously committed snapshots while an import runs.
+Name search matches prefixes and folds accents across players, staff, clubs and stadiums.
+The verified catalog held the current save and the older Benfica save in 643 MiB combined.
+
+```sh
+fm import <save.fm> <catalog.sqlite>
+fm catalog <catalog.sqlite>
+fm catalog-tables <catalog.sqlite> <save-id>
+fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
+fm search <catalog.sqlite> <save-id> "Benfica"
+```
+
 `tools/differential.py` — compares the Rust reader against `fmsave` on real saves: the save
 identity, every directory entry and frame bound, every section schema, and the sha256 of every
 decompressed section.
@@ -122,7 +138,8 @@ against `fmsave`, joined on `uid` then `id` then whole content, reporting the fi
 field paths rather than two dumps. `--only-fields` narrows the comparison to a port's current
 scope and prints how many fields were left out, so a half-finished decoder reads as partial
 coverage rather than as a pass. The join key always survives selection; without it a single
-wrong value degrades into an unrelated row appearing and disappearing.
+wrong value degrades into an unrelated row appearing and disappearing. Use `--ordered` on
+large exports with a shared order to compare one pair of rows at a time.
 
 ## Verification
 
@@ -130,11 +147,11 @@ wrong value degrades into an unrelated row appearing and disappearing.
 cargo test --release
 python3 tools/gen_layouts.py --verify
 python3 tools/differential.py --discover
-python3 tools/differential_tables.py --table fixtures --table stadiums --discover
-python3 tools/differential_tables.py --table players --only-fields uid --save <save> --self-check
+python3 tools/differential_tables.py --table league-tables --table competition-rules --discover
+python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
 ```
 
-All **75 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **78 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -142,19 +159,28 @@ live save.
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
-the five native readers. Each new reader adds a module and one registry entry.
+the 14 native readers. Each reader also has a table schema in the SQLite catalog.
 
 ### Table coverage
 
-`scan.rs` locates name pools and player records, and `clubs.rs` builds the club index.
-`players.rs` decodes the records and joins them. `fixtures.rs` reconstructs the fixture calendar
-and results from unnamed regions. `stadiums.rs` uses that calendar to derive `home_club_uids` and
-`home_club_names` from first-team home fixtures. The full fixtures and stadiums tables agree
-with `fmsave` across all eight discovered saves.
+`scan.rs` locates name pools and player records. `persons.rs` decodes the person blocks shared
+by players and staff. The contract chain reader in `contracts/chain.rs` serves both tables.
+`fixtures/` holds calendar framing, result decoding and the shared span pass. The league table
+reader uses that pass to check standings blocks, and the competition rules reader links
+preambles to the standings that follow them. `stadiums.rs` reuses the calendar and its existing
+indexes to derive home clubs from first-team home fixtures.
+
+The largest hand-written Rust files hold about 1,500 lines each. The fixture, staff and
+player readers keep their decoding, export and test code in modules by responsibility. The
+layout generator manages `layouts.rs` as one file.
+
+The following are full-row comparisons on the current save and an older Benfica save. Fixtures,
+stadiums, league tables, competition rules, injuries, injury types and player match statistics
+have also been compared on all eight discovered FM27 saves.
 
 ```
-players  77205 rows, 13320668 fields, 0 mismatches   (current.fm)
-players  74822 rows, 12899627 fields, 0 mismatches   (older save)
+players  77205 rows, 18037994 fields, 0 mismatches   (current.fm)
+players  74822 rows, 17243149 fields, 0 mismatches   (older save)
 clubs    34246 rows,   766462 fields, 0 mismatches   (current.fm)
 clubs    34245 rows,   766357 fields, 0 mismatches   (older save)
 staff    16123 rows,  1607676 fields, 0 mismatches   (current.fm)
@@ -163,22 +189,34 @@ stadiums 33528 rows,   706932 fields, 0 mismatches   (current.fm)
 stadiums 33496 rows,   704722 fields, 0 mismatches   (older save)
 fixtures 97678 rows,  3418730 fields, 0 mismatches   (current.fm)
 fixtures 33296 rows,  1165360 fields, 0 mismatches   (older save)
+contracts                  72485 rows,  4151993 fields, 0 mismatches   (current.fm)
+suspensions                  778 rows,     8558 fields, 0 mismatches   (current.fm)
+league-tables                464 rows,   441453 fields, 0 mismatches   (current.fm)
+competition-rules            583 rows,    43209 fields, 0 mismatches   (current.fm)
+injuries                   55991 rows,  1007838 fields, 0 mismatches   (current.fm)
+injury-types                  93 rows,      372 fields, 0 mismatches   (current.fm)
+player-match-stats         16465 rows,   378695 fields, 0 mismatches   (current.fm)
+player-season-stats       262223 rows, 29368976 fields, 0 mismatches   (current.fm)
+player-season-history     351589 rows, 40081146 fields, 0 mismatches   (current.fm)
 ```
 
-The 7 missing player keys are exactly `contract`, `suspensions`, `on_loan`,
-`loan_parent_club_uid`, `loan_parent_club_name`, `loan_start` and `loan_end`, which need the
-contract chain. The decoder omits these keys until it can derive their values.
+The player export includes contracts, loans and pending suspensions. Match statistics cover
+the histories retained by the save. Season history keeps imported detail and raw season and
+competition references as stored. Competition ids on standings and rules come from the
+fixture calendar and the position of rules blocks in the save.
 
 | Step | Python | Rust |
 |---|---|---|
 | Locate 77,205 records | — | 157–173 ms |
 | Club index (34,246 clubs) | 1.78 s | 51–55 ms |
-| Decode every player field | 9.9 s (index cached) | 216–231 ms |
-| Full `stadiums` read (33,528 rows) | 9.33 s | 1.54 s (1.87 s with JSONL) |
+| Decode players, including contracts and loans | 9.9 s (index cached) | 407 ms |
+| Full `stadiums` export (33,528 rows) | 9.33 s | 1.41 s |
 | `fixtures` read (97,678 rows) | 8.75 s | 678 ms (1.43 s with JSONL) |
 | `staff` read (16,123 rows) | 4.01 s (index warm) | 1.34 s |
-| Full `players` export (232 MB JSON) | 17.8 s | 1.74 s |
+| Full `players` export | 17.8 s | 2.05 s |
 | Full `clubs` export (15 MB JSON) | 1.78 s | 0.39 s |
+| Full `player-season-stats` export | — | 4.40 s |
+| Full `player-season-history` export | — | 5.90 s |
 
 `staff` is the weakest win at ~3×, because contract discovery walks 478,297 candidate hits by
 design. That is the next optimisation target, not a correctness problem.
@@ -204,12 +242,10 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
    registry that lets a port add itself without editing the CLI.
 4. **Done** — `stadiums`, and `staff` including the contract-chain decode it needed.
 5. **Done** — unnamed container regions, `fixtures`, and both stadium home-club keys.
-6. **Contract chain and suspensions** — unlocks `contracts`, `suspensions` and the last 7
-   player keys.
-7. **Rest of the hot readers** — league tables, competition rules, injuries, season history,
-   season stats, match stats.
-8. **Store** — SQLite with a real schema per table, WAL, and FTS5 for names, replacing the
-   4.2 GB flattened key/value catalog. Ingest reports progress per table instead of blocking.
+6. **Done** — `contracts`, `suspensions`, and all player contract and loan fields.
+7. **Done** — league tables, competition rules, injuries and injury types, season history,
+   season stats, and match stats.
+8. **Done** — SQLite table schemas, WAL, FTS5 name searches, and per-table import progress.
 9. **App** — GPUI shell with the virtualized players table, filters and CSV export, reading
    the store. Rows appear as soon as `players` lands, not after every table does.
 10. **Save management** — discover saves across the Proton prefix and the QEMU image, show
@@ -217,8 +253,8 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
     decision first: today's acquisition path is deliberately read-only.
 11. **Fallback and honesty** — run unported tables through one long-lived `fmsave` process and
     label them in the UI.
-12. **Shared section cache** — `read_table` decompresses `game_db` once per table. The stadiums
-    reader also decompresses it twice while building its indexes and reading the calendar.
+12. **Shared section cache** — readers share `game_db` and indexes inside each table read.
+    The catalog still invokes the native readers individually during import.
 
-Disk is at 96% with about 16 GB free, and a `gpui` build tree is about 2 GB. Retention for
-saves and snapshots needs a policy before the app starts copying them.
+Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
+Retention for saves and snapshots needs a policy before the app starts copying them.
