@@ -10,6 +10,8 @@ pub mod competition_rules;
 mod competitions;
 pub mod container;
 pub mod contracts;
+pub mod facilities;
+pub mod finances;
 pub mod fixtures;
 pub mod info;
 pub mod injuries;

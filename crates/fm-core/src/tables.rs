@@ -8,6 +8,7 @@
 use crate::competition_rules;
 use crate::competitions;
 use crate::container::{Container, Result};
+use crate::facilities;
 use crate::info::SaveInfo;
 use crate::injuries;
 use crate::league_tables;
@@ -25,6 +26,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "competition-rules",
     "competitions",
     "contracts",
+    "facilities",
     "fixtures",
     "injuries",
     "injury-types",
@@ -44,7 +46,6 @@ pub const IMPLEMENTED: &[&str] = &[
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
     "affiliates",
-    "facilities",
     "finances",
     "job-vacancies",
     "managed-clubs",
@@ -89,6 +90,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
         }
         "competition-rules" => competition_rules::read_from(session)?,
         "competitions" => competitions::read_from(session)?,
+        "facilities" => {
+            let table = facilities::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "fixtures" => {
             let table = &session.calendar()?.table;
             TableRead {
