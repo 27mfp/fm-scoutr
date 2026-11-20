@@ -45,8 +45,13 @@
 //! it are unnamed tail fields, and `r4` is not the job — a club's staff screen ruled that out,
 //! so it stays a raw number and the job comes from the person's record on FM27 only.
 //!
-//! Every `Staff` field is read here, so no JSON key is absent. The `staff-lists` table is a
-//! separate one and is not built here.
+//! Every `Staff` field is read here, so no JSON key is absent. The `staff-lists` table comes
+//! from the same pass and is built here too, because a list's people are named by the person
+//! blocks this decode reads: three rows per club that lists somebody, in club index order,
+//! empty lists included. A club that lists nobody — or only players, whose values are dropped
+//! from its lists — has no rows at all. A person a list names whose object this decode could
+//! not tell from another's is left out of the list, exactly as he is left out of this table,
+//! so a list's people are those this table also has a row for.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -465,21 +470,62 @@ fn parse_staff_lists(
     Some(stored)
 }
 
-/// Every club's staff lists: the (club, person) pairs with their list numbers, and the counts.
+/// One club's stored lists as person ids, and the pairs they name with their list numbers.
 ///
-/// A person two lists of one club both name keeps both list numbers. Values that turn out to
-/// be player pindexes are dropped and counted. The pairs come back in club record (file)
-/// order, because a merge of two listings of one person at one club keeps the later one: the
-/// reference's insert order is this one.
+/// A stored value is a person id plus one, so zero names nobody and is counted. A value that
+/// turns out to be a player pindex is dropped and counted. A person two lists of one club
+/// both name keeps both list numbers.
+fn split_lists(
+    stored_lists: &[Vec<u32>],
+    pindexes: &HashSet<u32>,
+    counts: &mut ListCounts,
+) -> (Vec<Vec<u32>>, Vec<(u32, Vec<u32>)>) {
+    let mut person_lists: Vec<Vec<u32>> = Vec::with_capacity(stored_lists.len());
+    let mut list_numbers_here: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (list_number, stored_list) in stored_lists.iter().enumerate() {
+        counts.list_values += stored_list.len() as u64;
+        let mut person_ids: Vec<u32> = Vec::with_capacity(stored_list.len());
+        for &value in stored_list {
+            if value == 0 {
+                counts.unset_list_values += 1;
+                continue;
+            }
+            let person_id = value - ID_OFFSET;
+            if pindexes.contains(&person_id) {
+                counts.player_values_in_lists += 1;
+                continue;
+            }
+            person_ids.push(person_id);
+            list_numbers_here
+                .entry(person_id)
+                .or_default()
+                .push(list_number as u32);
+        }
+        person_lists.push(person_ids);
+    }
+    (person_lists, list_numbers_here.into_iter().collect())
+}
+
+/// Every club's staff lists: the (club, person) pairs with their list numbers, the lists
+/// themselves by club uid, and the counts.
+///
+/// The pairs come back in club record (file) order, because a merge of two listings of one
+/// person at one club keeps the later one: the reference's insert order is this one. Only a
+/// club whose lists all fit its record has an entry in `lists_by_club`.
 fn read_staff_lists(
     game_db: &[u8],
     club_index: &ClubIndex,
     pindexes: &HashSet<u32>,
     layout: &StaffLayout,
-) -> (Vec<((u32, u32), Vec<u32>)>, ListCounts) {
+) -> (
+    Vec<((u32, u32), Vec<u32>)>,
+    HashMap<u32, Vec<Vec<u32>>>,
+    ListCounts,
+) {
     let section_end = game_db.len() as i64;
     let mut counts = ListCounts::default();
     let mut listed_pairs: Vec<((u32, u32), Vec<u32>)> = Vec::new();
+    let mut lists_by_club: HashMap<u32, Vec<Vec<u32>>> = HashMap::new();
     for span in &club_index.record_spans {
         let Some(team_list_end) = span.team_list_end else {
             continue;
@@ -491,32 +537,57 @@ fn read_staff_lists(
             continue;
         };
         counts.clubs_lists_fit += 1;
-        let mut list_numbers_here: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (list_number, stored_list) in stored_lists.iter().enumerate() {
-            counts.list_values += stored_list.len() as u64;
-            let mut person_ids: Vec<u32> = Vec::new();
-            for &value in stored_list {
-                if value == 0 {
-                    counts.unset_list_values += 1;
-                    continue;
-                }
-                let person_id = value - ID_OFFSET;
-                if pindexes.contains(&person_id) {
-                    counts.player_values_in_lists += 1;
-                    continue;
-                }
-                person_ids.push(person_id);
-                list_numbers_here
-                    .entry(person_id)
-                    .or_default()
-                    .push(list_number as u32);
-            }
+        let (person_lists, pairs) = split_lists(&stored_lists, pindexes, &mut counts);
+        lists_by_club.insert(span.club_uid, person_lists);
+        listed_pairs.extend(
+            pairs
+                .into_iter()
+                .map(|(person_id, list_numbers)| ((span.club_uid, person_id), list_numbers)),
+        );
+    }
+    (listed_pairs, lists_by_club, counts)
+}
+
+/// Three rows per club that lists somebody, in club index order.
+///
+/// A club whose lists name nobody — or only players, whose values the split already dropped —
+/// has no rows at all. A person a list names whose object the decode did not build is left out
+/// of that list, exactly as he is left out of the staff table, so `staff_uids` joins to
+/// `staff.uid`. The names stay aligned with the uids, `None` where the person carries no name
+/// block.
+fn build_list_rows(
+    lists_by_club: &HashMap<u32, Vec<Vec<u32>>>,
+    objects: &HashMap<u32, PersonObject>,
+    club_index: &ClubIndex,
+) -> Vec<StaffList> {
+    let mut rows: Vec<StaffList> = Vec::new();
+    for club in &club_index.clubs {
+        let Some(club_lists) = lists_by_club.get(&club.uid) else {
+            continue;
+        };
+        if club_lists.iter().all(Vec::is_empty) {
+            continue;
         }
-        for (person_id, list_numbers) in list_numbers_here {
-            listed_pairs.push(((span.club_uid, person_id), list_numbers));
+        for (list_index, person_ids) in club_lists.iter().enumerate() {
+            let mut staff_uids: Vec<u32> = Vec::with_capacity(person_ids.len());
+            let mut staff_names: Vec<Option<String>> = Vec::with_capacity(person_ids.len());
+            for person_id in person_ids {
+                let Some(object) = objects.get(person_id) else {
+                    continue;
+                };
+                staff_uids.push(object.uid);
+                staff_names.push(object.person.as_ref().and_then(|person| person.name.clone()));
+            }
+            rows.push(StaffList {
+                club_uid: club.uid,
+                club_name: club.name.clone(),
+                list_index: list_index as u32,
+                staff_uids,
+                staff_names,
+            });
         }
     }
-    (listed_pairs, counts)
+    rows
 }
 
 /// One row before its record is built: its contract record, the list numbers holding the
@@ -856,6 +927,20 @@ pub struct Staff {
     pub unknown: Vec<Option<u32>>,
 }
 
+/// One of the three staff lists a club record holds: the row the `staff-lists` table
+/// publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaffList {
+    pub club_uid: u32,
+    pub club_name: String,
+    /// Which of the club's lists this is, 0 to 2.
+    pub list_index: u32,
+    /// The uid of each person the list holds, in stored order; they are `Staff` uids.
+    pub staff_uids: Vec<u32>,
+    /// Each of those people's name, aligned with `staff_uids`.
+    pub staff_names: Vec<Option<String>>,
+}
+
 /// What the staff read counted, mirroring the reference's `StaffStats` so a disagreement in
 /// the row set can be traced to the stage that produced it.
 #[derive(Debug, Default, Clone, Copy)]
@@ -892,9 +977,11 @@ pub struct StaffCounts {
     pub no_contract_roles: u64,
 }
 
-/// The staff table of one save.
+/// The staff table of one save, and the staff lists the same pass builds.
 pub struct StaffTable {
     pub staff: Vec<Staff>,
+    /// The `staff-lists` rows: three per club that lists somebody, in club index order.
+    pub staff_lists: Vec<StaffList>,
     pub counts: StaffCounts,
     pub section_ms: f64,
     pub clubs_ms: f64,
@@ -910,6 +997,41 @@ impl StaffTable {
     /// Every row's JSON line, in the order the people's objects sit in the section.
     pub fn json_lines(&self) -> Vec<String> {
         self.staff.iter().map(Staff::json_line).collect()
+    }
+
+    /// Every `staff-lists` row's JSON line, in club index order and then list order.
+    pub fn staff_list_json_lines(&self) -> Vec<String> {
+        self.staff_lists.iter().map(StaffList::json_line).collect()
+    }
+
+    /// The one-line report `fm` prints to stderr for the `staff-lists` table.
+    pub fn staff_list_summary(&self) -> String {
+        // Every club with any list gets a row for list 0, empty or not, so its index counts
+        // the clubs the table has rows for.
+        let clubs = self
+            .staff_lists
+            .iter()
+            .filter(|row| row.list_index == 0)
+            .count();
+        format!(
+            "{} staff list rows for {clubs} clubs in {:.1} ms: one staff decode pass ({} rows), \
+             lists {:.1} ms ({} values, {} of them players), objects {:.1} ms, rows {:.1} ms",
+            self.staff_lists.len(),
+            self.rows_ms
+                + self.objects_ms
+                + self.roles_ms
+                + self.discovery_ms
+                + self.lists_ms
+                + self.players_ms
+                + self.clubs_ms
+                + self.section_ms,
+            self.staff.len(),
+            self.lists_ms,
+            self.counts.list_values,
+            self.counts.player_values_in_lists,
+            self.objects_ms,
+            self.rows_ms,
+        )
     }
 
     /// The one-line report `fm` prints to stderr.
@@ -1000,7 +1122,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
     let mut counts = StaffCounts::default();
 
     let started = Instant::now();
-    let (listed_pairs, list_counts) =
+    let (listed_pairs, lists_by_club, list_counts) =
         read_staff_lists(game_db, club_index, &pindexes, layouts.staff);
     let lists_ms = started.elapsed().as_secs_f64() * 1000.0;
 
@@ -1261,6 +1383,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         .count() as u64;
 
     let rows_started = Instant::now();
+    let staff_lists = build_list_rows(&lists_by_club, &objects, club_index);
     let mut keys: Vec<(u32, u32)> = rows_by_club_and_person.keys().copied().collect();
     keys.sort_by_key(|&(club_uid, person_id)| (objects[&person_id].header, club_uid));
     let mut staff = Vec::with_capacity(keys.len());
@@ -1361,6 +1484,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
 
     Ok(StaffTable {
         staff,
+        staff_lists,
         counts,
         section_ms,
         clubs_ms,

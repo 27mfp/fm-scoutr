@@ -242,6 +242,15 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "staff-lists",
+        sql: "staff_lists",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            integer("list_index", "$.list_index", false),
+        ],
+    },
+    Table {
         name: "stages",
         sql: "stages",
         search: None,

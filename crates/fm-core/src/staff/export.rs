@@ -1,7 +1,27 @@
 use crate::info::Date;
-use crate::json::push_json_string;
+use crate::json::{self, push_json_string};
 
-use super::{ATTRIBUTE_NAMES, PREFERENCE_NAMES, Staff, UNKNOWN_KEYS};
+use super::{ATTRIBUTE_NAMES, PREFERENCE_NAMES, Staff, StaffList, UNKNOWN_KEYS};
+
+impl StaffList {
+    /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `StaffList`.
+    pub fn json_line(&self) -> String {
+        let mut out = String::with_capacity(64 + self.staff_uids.len() * 32);
+        json::object(&mut out, |out| {
+            out.number("club_uid", u64::from(self.club_uid));
+            out.text("club_name", &self.club_name);
+            out.number("list_index", u64::from(self.list_index));
+            out.array("staff_uids", &self.staff_uids, |out, uid| {
+                out.push_str(&uid.to_string());
+            });
+            out.array("staff_names", &self.staff_names, |out, name| match name {
+                Some(name) => push_json_string(out, name),
+                None => out.push_str("null"),
+            });
+        });
+        out
+    }
+}
 
 /// The label `fmsave`'s `StaffJob` gives a stored code: its member name, lowercased.
 pub(super) fn job_label(code: u8) -> &'static str {
