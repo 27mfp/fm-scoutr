@@ -6,6 +6,7 @@
 
 pub mod clubs;
 pub mod container;
+pub mod fixtures;
 pub mod info;
 pub mod layouts;
 pub mod players;

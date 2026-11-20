@@ -30,7 +30,7 @@
 //! fixture-calendar reader this crate has not ported. An absent key says "not read here"; a null
 //! would claim the calendar was unavailable, which is a different, wrong statement.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::clubs::{self, IndexRead};
@@ -106,6 +106,10 @@ pub fn stadium_layouts_for(info: &SaveInfo) -> Result<&'static StadiumTableLayou
 /// One row of the stadium table, decoded but not yet joined to a club.
 #[derive(Debug, PartialEq)]
 struct GroundRow {
+    /// The row's own place in the table, counting from one, or zero for the unnamed row before
+    /// the located head. A fixture record stores this ordinal, not the ground's uid, so it is
+    /// the only route from a match to its ground and it never leaves the crate.
+    ordinal: u32,
     uid: u64,
     name: Option<String>,
     /// The ground's total capacity: seated and standing together.
@@ -394,6 +398,7 @@ fn locate_table(game_db: &[u8], layout: &StadiumTableLayout) -> LocatedHead {
 fn decode_row(
     game_db: &[u8],
     row_offset: i64,
+    ordinal: u32,
     name: Option<String>,
     layout: &StadiumTableLayout,
 ) -> Result<GroundRow> {
@@ -401,6 +406,7 @@ fn decode_row(
     let stored_uid = u32_at(game_db, row_offset + layout.uid_offset).ok_or_else(truncated)?;
     let stored_owner = u32_at(game_db, row_offset + layout.owner_offset).ok_or_else(truncated)?;
     Ok(GroundRow {
+        ordinal,
         // The stored value plus one, the same convention club uids follow. A stored
         // missing-reference word therefore lands above the u32 space and stays distinct.
         uid: u64::from(stored_uid) + 1,
@@ -520,7 +526,7 @@ fn walk_rows(game_db: &[u8], head_offset: i64, layout: &StadiumTableLayout) -> R
             name = Some(read_name);
             row_length = read_length;
         }
-        rows.push(decode_row(game_db, row_offset, name, layout)?);
+        rows.push(decode_row(game_db, row_offset, ordinal, name, layout)?);
         row_offset += row_length;
         ordinal += 1;
     }
@@ -551,7 +557,7 @@ fn ordinal_zero_row(
     {
         return Ok(None);
     }
-    let row = decode_row(game_db, row_offset, None, layout)?;
+    let row = decode_row(game_db, row_offset, 0, None, layout)?;
     let (lowest_length, highest_length) = layout.pitch_length_range;
     if !(lowest_length..=highest_length).contains(&i64::from(row.pitch_length)) {
         return Ok(None);
@@ -560,7 +566,7 @@ fn ordinal_zero_row(
 }
 
 /// Every ground the walk read, with what locating and walking it cost.
-struct GroundIndex {
+pub(crate) struct GroundIndex {
     rows: Vec<GroundRow>,
     locator_hits: u64,
     reached_table_end: bool,
@@ -568,8 +574,29 @@ struct GroundIndex {
     walk_ms: f64,
 }
 
+impl GroundIndex {
+    /// The stadium uid for each table ordinal, which is what a fixture's stored ground
+    /// resolves through. Ordinals run from zero, or from one when the row before the located
+    /// head was not accepted, and uids are unique by the walk's own check.
+    pub(crate) fn uid_by_ordinal(&self) -> HashMap<u32, u32> {
+        self.rows
+            .iter()
+            .map(|row| (row.ordinal, row.uid as u32))
+            .collect()
+    }
+
+    /// The grounds that store their name, by the same ordinal, so a fixture can carry the name
+    /// of the ground it joins to without the name being a second join of its own.
+    pub(crate) fn name_by_ordinal(&self) -> HashMap<u32, String> {
+        self.rows
+            .iter()
+            .filter_map(|row| row.name.clone().map(|name| (row.ordinal, name)))
+            .collect()
+    }
+}
+
 /// Walk the stadium table and return its grounds in table order.
-fn read_index(game_db: &[u8], layout: &StadiumTableLayout) -> Result<GroundIndex> {
+pub(crate) fn read_index(game_db: &[u8], layout: &StadiumTableLayout) -> Result<GroundIndex> {
     let started = Instant::now();
     let located = locate_table(game_db, layout);
     let locate_ms = started.elapsed().as_secs_f64() * 1000.0;
