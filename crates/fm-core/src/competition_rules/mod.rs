@@ -3,29 +3,25 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::container::{Container, Error, Result};
+use crate::container::{Container, Result};
 use crate::fixtures;
 use crate::info::SaveInfo;
 use crate::json;
-use crate::layouts::{fm26, fm27};
 use crate::league_tables::{blocks::Block, groups};
 use crate::tables::TableRead;
+use crate::ReadSession;
 
 pub(crate) mod blocks;
 use blocks::{Round, RulesBlock};
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
-    let layout = match info.game.as_str() {
-        "FM26" => &fm26::RULES_PREAMBLES,
-        "FM27" => &fm27::RULES_PREAMBLES,
-        game => {
-            return Err(Error::Corrupt(format!(
-                "{game} has no competition rules layout"
-            )));
-        }
-    };
+    read_from(&ReadSession::with_rules(container, info, true))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let info = session.info;
     let started = Instant::now();
-    let (calendar, _) = fixtures::read_with_clubs(container, info, Some(layout))?;
+    let calendar = session.calendar()?;
     let tables_layout = fixtures::fixture_layouts_for(info)?.tables;
     let tables = groups::build(
         &calendar.table_blocks,

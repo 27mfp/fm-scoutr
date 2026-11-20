@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::bytes::{byte_at, find_bytes, i16_at, slice, starts_with, u16_at, u32_at};
-use crate::clubs::{self, ClubIndex};
+use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::contracts::chain::{ChainRecord, ContractDecoder};
 use crate::info::{Date, SaveInfo};
@@ -61,10 +61,8 @@ use crate::layouts::{
 };
 use crate::persons::{PersonBlock, PersonDecoder, Personality};
 use crate::players::Ability;
-use crate::scan::{
-    closing_person_header, locate_name_pools, locate_player_records,
-    player_layouts, MISSING_REFERENCE,
-};
+use crate::scan::{closing_person_header, MISSING_REFERENCE};
+use crate::ReadSession;
 
 mod discovery;
 mod export;
@@ -977,55 +975,38 @@ impl StaffTable {
 /// One `game_db` decompression serves the name pools, the player records, the club index and
 /// every pass here, and the `humans` section is read beside it for the human manager's id.
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> {
-    let layouts = staff_layouts_for(info)?;
-    let major = info
-        .game
-        .strip_prefix("FM")
-        .and_then(|major| major.parse::<u16>().ok());
-    let Some((player_records_layout, _, pool_layout)) = major.and_then(player_layouts) else {
-        return Err(Error::Corrupt(format!(
-            "{} is a game this reader carries no player layouts for",
-            info.game
-        )));
-    };
-    let Some(clock) = info.game_date else {
-        return Err(Error::Corrupt(
-            "the save's in-game date is unreadable, so staff ages and contract dates cannot be \
-             decoded"
-                .into(),
-        ));
-    };
-    let club_layouts = clubs::club_layouts_for(info)?;
-    let started = Instant::now();
-    let game_db = container.section("game_db")?;
-    let humans = container.section("humans")?;
-    let section_ms = started.elapsed().as_secs_f64() * 1000.0;
+    read_from(&ReadSession::with_rules(container, info, false))
+}
 
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
+    let layouts = staff_layouts_for(session.info)?;
+    let database = session.game_db()?;
+    let game_db = database.bytes.as_slice();
     let started = Instant::now();
-    let club_read = clubs::read_index(&game_db, &club_layouts)?;
+    let humans = session.container.section("humans")?;
+    let section_ms = database.elapsed_ms + started.elapsed().as_secs_f64() * 1000.0;
+    let club_read = session.clubs()?;
     let club_index = &club_read.index;
-    let clubs_ms = started.elapsed().as_secs_f64() * 1000.0;
-
-    let started = Instant::now();
-    let pools = locate_name_pools(&game_db, pool_layout)?;
-    let player_records =
-        locate_player_records(&game_db, pools.end_offset, player_records_layout)?;
+    let clubs_ms = club_read.total_ms;
+    let index = session.player_index()?;
+    let player_records = &index.records;
+    let player_records_layout = index.record_layout;
     let pindexes: HashSet<u32> = player_records.pindexes.iter().copied().collect();
-    let players_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let players_ms = index.locate_ms;
 
-    let decoder = PersonDecoder::new(layouts.person_blocks, &pools, clock, club_index);
+    let decoder = PersonDecoder::new(layouts.person_blocks, &index.pools, index.clock, club_index);
     let contract_decoder = ContractDecoder::new(layouts.contracts, club_index);
     let human_selector = first_human_selector(&humans, layouts.humans)?;
     let mut counts = StaffCounts::default();
 
     let started = Instant::now();
     let (listed_pairs, list_counts) =
-        read_staff_lists(&game_db, club_index, &pindexes, layouts.staff);
+        read_staff_lists(game_db, club_index, &pindexes, layouts.staff);
     let lists_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let started = Instant::now();
     let discovery = discover_contracts(
-        &game_db,
+        game_db,
         &pindexes,
         human_selector,
         &contract_decoder,
@@ -1036,7 +1017,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
 
     let started = Instant::now();
     let no_contract = discover_no_contract_roles(
-        &game_db,
+        game_db,
         &pindexes,
         human_selector,
         &contract_decoder,
@@ -1078,9 +1059,9 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
             continue;
         }
         match locate_listed_header(
-            &game_db,
+            game_db,
             person_id,
-            &player_records,
+            player_records,
             layouts.staff,
             pindex_offset,
         ) {
@@ -1095,7 +1076,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
     let mut records_by_person = discovery.records_by_person;
     let mut human_person_id: Option<u32> = None;
     if let Some(selector) = human_selector
-        && let Some(human_header) = locate_human_header(&game_db, selector, layouts.staff)
+        && let Some(human_header) = locate_human_header(game_db, selector, layouts.staff)
     {
         human_person_id = Some(selector - ID_OFFSET);
         header_by_person.insert(selector - ID_OFFSET, human_header);
@@ -1119,11 +1100,11 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
         if layouts.person_blocks.require_unique_candidate
             || layouts.staff.human_personality_floor.is_some()
         {
-            let human_uid = header_values(&game_db, human_header, layouts.staff, true)
+            let human_uid = header_values(game_db, human_header, layouts.staff, true)
                 .map(|values| values.uid)
                 .unwrap_or(0);
             if let Some((closing, _uid)) = closing_header(
-                &game_db,
+                game_db,
                 person_id,
                 human_header,
                 human_uid,
@@ -1134,7 +1115,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
             }
         }
         let found_records = human_records(
-            &game_db,
+            game_db,
             human_header,
             object_end,
             human_selector.expect("a human id implies a selector"),
@@ -1196,14 +1177,14 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
     let mut objects: HashMap<u32, PersonObject> = HashMap::with_capacity(row_persons.len());
     for person_id in row_persons {
         let header = header_by_person[&person_id];
-        let values = header_values(&game_db, header, layouts.staff, true)
+        let values = header_values(game_db, header, layouts.staff, true)
             .expect("every header here passed the same test when it was located");
         let is_human_manager = values.kind as i64 == layouts.staff.human_kind;
         let mut block: Option<AbilityBlock> = None;
         if !is_human_manager {
             counts.staff_objects += 1;
             let (read_block, slots_ok, codes_ok, further_ok) =
-                read_ability_block(&game_db, header, layouts.staff);
+                read_ability_block(game_db, header, layouts.staff);
             if read_block.is_some() {
                 counts.ability_signatures += 1;
             }
@@ -1214,7 +1195,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
         }
         let next_header = next_header_after(&boundaries, header);
         let closing = closing_header(
-            &game_db,
+            game_db,
             person_id,
             header,
             values.uid,
@@ -1236,19 +1217,19 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
             .get(&person_id)
             .map(|own_records| latest_started(own_records).0);
         let (window_start, window_end) = person_block_window(
-            &game_db,
+            game_db,
             header,
             tag_offset,
             person_boundary,
             layouts.staff,
         );
-        let mut person = decoder.decode_person(&game_db, window_start, window_end)?;
+        let mut person = decoder.decode_person(game_db, window_start, window_end)?;
         if person.is_none()
             && is_human_manager
             && let Some(floor) = human_floor
         {
             person = decoder.decode_person_with_floor(
-                &game_db,
+                game_db,
                 window_start,
                 window_end,
                 floor as u8,
@@ -1295,7 +1276,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StaffTable> 
             Some((tag_offset, record)) => (
                 Some(record.team_id),
                 job_code(
-                    &game_db,
+                    game_db,
                     tag_offset + layouts.contracts.selector_offset,
                     layouts.staff,
                 ),

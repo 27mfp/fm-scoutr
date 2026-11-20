@@ -37,8 +37,9 @@ already fast (0.01–1.4 s), so the wait is entirely ingest.
 
 Two conclusions, both measured rather than assumed:
 
-1. **Container work is not the cost.** All 451 MB of decompressed sections come out in about
-   half a second. Everything slow is Python record decoding.
+1. **Container work is a small part of opening a save.** All 451 MB of decompressed sections
+   come out in about half a second. The Python export spends most of its time decoding and
+   formatting records.
 2. **The existing app pays 6.7× for architecture alone.** Reopening the save once per table
    took 265 s; holding one open takes 39.5 s for the same 32 tables. Seven readers account for
    35.3 of those 39.5 s: `players` 11.5, `stadiums` 7.2, `player_season_history` 4.8,
@@ -54,9 +55,8 @@ decoders, while the cheap ones (`competition_rules`, `squad_planner`, `tactics`,
 
 ## Decisions
 
-- **Parser: native Rust, ported in tiers.** `fmsave` stays the oracle, never a runtime
-  dependency. Every table reports whether it is native or still on the fallback path, so the
-  app never silently presents a slower or partial answer as a complete one.
+- **Parser: native Rust, ported in tiers.** `fmsave` is used for differential validation.
+  The CLI lists native and pending tables separately.
 - **UI: GPUI + `gpui-component`.** `gpui 0.2.2` and `gpui-component 0.10` are on crates.io, and
   `gpui-component` ships the virtualized `Table` this data-dense app needs. Rune was the other
   candidate; it has the better renderer and headless verification story but no virtualized
@@ -119,7 +119,14 @@ Zstandard dictionary for that table and snapshot. Each import
 appends a separate snapshot and commits its metadata, table rows and FTS5 index together.
 SQLite WAL lets another connection read previously committed snapshots while an import runs.
 Name search matches prefixes and folds accents across players, staff, clubs and stadiums.
-The verified catalog held the current save and the older Benfica save in 643 MiB combined.
+The import reuses one read session per save for `game_db`, the club and player data, the stage
+and stadium indexes, and the match calendar. Season history and statistics are encoded and
+inserted in batches of up to 256 rows. The CLI reports read time (including JSON encoding)
+and write time (including Zstandard compression and SQLite).
+
+Schema version 2 adds `competitions` and `stages`. Opening an older catalog for import adds
+their schemas in a transaction. The new tables appear in newly imported snapshots. Version 1
+catalogs can also be opened read-only.
 
 ```sh
 fm import <save.fm> <catalog.sqlite>
@@ -151,7 +158,7 @@ python3 tools/differential_tables.py --table league-tables --table competition-r
 python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
 ```
 
-All **78 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **80 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -159,7 +166,7 @@ live save.
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
-the 14 native readers. Each reader also has a table schema in the SQLite catalog.
+the 16 native readers. Each reader also has a table schema in the SQLite catalog.
 
 ### Table coverage
 
@@ -170,13 +177,17 @@ reader uses that pass to check standings blocks, and the competition rules reade
 preambles to the standings that follow them. `stadiums.rs` reuses the calendar and its existing
 indexes to derive home clubs from first-team home fixtures.
 
-The largest hand-written Rust files hold about 1,500 lines each. The fixture, staff and
-player readers keep their decoding, export and test code in modules by responsibility. The
-layout generator manages `layouts.rs` as one file.
+`stages.rs` owns the stage table walk. The fixture reader and `competitions.rs` share its
+index. Competition rows carry both the save's competition ID and, where confirmed, the editor
+database ID. A name map keyed by editor database ID is still needed to fill competition names.
+
+`clubs.rs` and `staff.rs` are the largest hand-written Rust files, at about 1,550 and 1,444 lines.
+The layout generator manages `layouts.rs` as one file.
 
 The following are full-row comparisons on the current save and an older Benfica save. Fixtures,
 stadiums, league tables, competition rules, injuries, injury types and player match statistics
-have also been compared on all eight discovered FM27 saves.
+have also been compared on all eight discovered FM27 saves. The two new readers matched every
+field in 16 comparisons across the same saves.
 
 ```
 players  77205 rows, 18037994 fields, 0 mismatches   (current.fm)
@@ -189,6 +200,8 @@ stadiums 33528 rows,   706932 fields, 0 mismatches   (current.fm)
 stadiums 33496 rows,   704722 fields, 0 mismatches   (older save)
 fixtures 97678 rows,  3418730 fields, 0 mismatches   (current.fm)
 fixtures 33296 rows,  1165360 fields, 0 mismatches   (older save)
+competitions                2322 rows,    13406 fields, 0 mismatches   (current.fm)
+stages                      6580 rows,    59220 fields, 0 mismatches   (current.fm)
 contracts                  72485 rows,  4151993 fields, 0 mismatches   (current.fm)
 suspensions                  778 rows,     8558 fields, 0 mismatches   (current.fm)
 league-tables                464 rows,   441453 fields, 0 mismatches   (current.fm)
@@ -218,8 +231,8 @@ fixture calendar and the position of rules blocks in the save.
 | Full `player-season-stats` export | — | 4.40 s |
 | Full `player-season-history` export | — | 5.90 s |
 
-`staff` is the weakest win at ~3×, because contract discovery walks 478,297 candidate hits by
-design. That is the next optimisation target, not a correctness problem.
+Staff contract discovery walks 478,297 candidate hits. The complete catalog import spends
+more time encoding and writing season history and season statistics.
 
 Four full-section passes dominate what is left: the name-pool signature scan, the marker scan
 over all 232 MB, and the two per-record window scans. A merged single-pass variant measured
@@ -232,6 +245,17 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
   metadata       7.18 ms
   all sections   763.65 ms (430.6 MiB decompressed)
 ```
+
+A paired test on `current.fm` imported the same 16 tables into two fresh catalogs with the
+shared reader. The batched writer reduced peak RSS from 1,453 to 905 MiB. The first run took
+96.69 s wall time and 62.23 s CPU time. The batched run took 72.05 s wall time and 54.91 s CPU
+time. Machine load varied during the runs, so the wall times describe these two observations.
+The catalogs held the same dictionaries and 1,028,353 byte-identical compressed rows.
+The resulting catalog used 483.4 MiB and the source SHA-256 was unchanged.
+
+In the batched run, season history and statistics took 41.35 s combined, including 29.21 s
+in the writer. Profiling compression, SQLite projections and indexes separately will show
+where to focus the next speed pass.
 
 ## Roadmap
 
@@ -246,15 +270,15 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
 7. **Done** — league tables, competition rules, injuries and injury types, season history,
    season stats, and match stats.
 8. **Done** — SQLite table schemas, WAL, FTS5 name searches, and per-table import progress.
-9. **App** — GPUI shell with the virtualized players table, filters and CSV export, reading
-   the store. Rows appear as soon as `players` lands, not after every table does.
-10. **Save management** — discover saves across the Proton prefix and the QEMU image, show
-    in-game date and build, back up, restore, and diff two snapshots. Writes need an explicit
-    decision first: today's acquisition path is deliberately read-only.
-11. **Fallback and honesty** — run unported tables through one long-lived `fmsave` process and
-    label them in the UI.
-12. **Shared section cache** — readers share `game_db` and indexes inside each table read.
-    The catalog still invokes the native readers individually during import.
+9. **Done** — shared read session, batched season data, competition and stage metadata.
+10. **Opening time** — profile season row encoding, compression, SQLite projections and
+    indexes independently. Pass typed columns to SQLite directly from the decoded values.
+11. **App** — GPUI shell with save discovery, import progress and a virtualized players table
+    with filters and CSV export. Serve interactive queries from committed snapshots.
+12. **Coverage** — start with nations, club finances, facilities and sponsorships, then team
+    management and staff tables. Keep differential checks on real saves for every port.
+    Resolve competition names through the installed database or a supplied name map.
+13. **Save management** — compare snapshots, then add backup and restore.
 
 Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
 Retention for saves and snapshots needs a policy before the app starts copying them.

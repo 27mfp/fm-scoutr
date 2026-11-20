@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 mod ingest;
 mod schema;
+mod table_writer;
 
 pub use ingest::Progress;
 

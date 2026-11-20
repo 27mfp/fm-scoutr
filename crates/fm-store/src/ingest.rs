@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use fm_core::{Container, SaveInfo, tables};
+use fm_core::{Container, ReadSession, SaveInfo, tables};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
+use crate::table_writer::TableWriter;
 use crate::{Catalog, Error, Result, schema};
 
 pub struct Progress {
@@ -13,6 +14,8 @@ pub struct Progress {
     pub total: usize,
     pub rows: usize,
     pub seconds: f64,
+    pub read_seconds: f64,
+    pub write_seconds: f64,
 }
 
 impl Catalog {
@@ -31,21 +34,21 @@ impl Catalog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let save_id = insert_snapshot(&transaction, &source, &container, &info)?;
+        let reader = ReadSession::new(&container, &info);
         let total = tables::IMPLEMENTED.len();
         for (index, &name) in tables::IMPLEMENTED.iter().enumerate() {
             let started = Instant::now();
             let table = schema::table(name)?;
-            let read = tables::read(&container, &info, name)
-                .map_err(|source| Error::TableRead { name, source })?
-                .ok_or_else(|| Error::UnknownTable(name.into()))?;
-            insert_table(&transaction, table, save_id, &read.rows)
-                .map_err(|source| Error::TableWrite { name, source })?;
+            let (rows, write_time) = ingest_table(&transaction, table, save_id, &reader)?;
+            let elapsed = started.elapsed();
             progress(Progress {
                 table: name,
                 completed: index + 1,
                 total,
-                rows: read.rows.len(),
-                seconds: started.elapsed().as_secs_f64(),
+                rows,
+                seconds: elapsed.as_secs_f64(),
+                read_seconds: elapsed.saturating_sub(write_time).as_secs_f64(),
+                write_seconds: write_time.as_secs_f64(),
             });
         }
         if stamp != SourceStamp::read(&source)? || container.file_size() != stamp.size {
@@ -54,6 +57,36 @@ impl Catalog {
         transaction.commit()?;
         Ok(save_id)
     }
+}
+
+fn ingest_table(
+    tx: &Transaction<'_>,
+    table: &schema::Table,
+    save_id: i64,
+    reader: &ReadSession<'_>,
+) -> Result<(usize, Duration)> {
+    let name = table.name;
+    let write_error = |source| Error::TableWrite { name, source };
+    let started = Instant::now();
+    let mut writer = TableWriter::new(tx, table, save_id).map_err(write_error)?;
+    let mut write_time = started.elapsed();
+    let found = reader
+        .read_batches(name, |rows| {
+            let started = Instant::now();
+            writer.write(rows).map_err(write_error)?;
+            write_time += started.elapsed();
+            Ok(())
+        })
+        .map_err(|error| match error {
+            Error::Save(source) => Error::TableRead { name, source },
+            other => other,
+        })?;
+    if !found {
+        return Err(Error::UnknownTable(name.into()));
+    }
+    let started = Instant::now();
+    let rows = writer.finish(tx, table).map_err(write_error)?;
+    Ok((rows, write_time + started.elapsed()))
 }
 
 fn insert_snapshot(
@@ -79,49 +112,16 @@ fn insert_snapshot(
     Ok(tx.last_insert_rowid())
 }
 
+#[cfg(test)]
 pub(super) fn insert_table(
     tx: &Transaction<'_>,
     table: &schema::Table,
     save_id: i64,
     rows: &[String],
 ) -> rusqlite::Result<()> {
-    // The first few rows contain the field names and common values that repeat in this table.
-    let dictionary: Vec<u8> = rows
-        .iter()
-        .flat_map(|row| row.bytes())
-        .take(crate::DICTIONARY_BYTES)
-        .collect();
-    let compression_error = |error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
-    let mut compressor =
-        zstd::bulk::Compressor::with_dictionary(1, &dictionary).map_err(compression_error)?;
-    let mut insert = tx.prepare(&table.insert_sql())?;
-    for (ordinal, row) in rows.iter().enumerate() {
-        let payload = compressor
-            .compress(row.as_bytes())
-            .map_err(compression_error)?;
-        insert.execute(params![
-            save_id,
-            ordinal as i64,
-            payload,
-            row.len() as i64,
-            row
-        ])?;
-    }
-    if let Some((uid, name)) = table.search {
-        tx.execute(
-            &format!(
-                "INSERT INTO search_names (name, save_id, kind, uid)
-                 SELECT {name}, save_id, ?1, {uid} FROM {}
-                 WHERE save_id = ?2 AND {uid} IS NOT NULL AND {name} IS NOT NULL AND {name} <> ''",
-                table.sql,
-            ),
-            params![table.name, save_id],
-        )?;
-    }
-    tx.execute(
-        "INSERT INTO imported_tables(save_id, name, row_count, dictionary) VALUES (?1, ?2, ?3, ?4)",
-        params![save_id, table.name, rows.len() as i64, dictionary],
-    )?;
+    let mut writer = TableWriter::new(tx, table, save_id)?;
+    writer.write(rows)?;
+    writer.finish(tx, table)?;
     Ok(())
 }
 

@@ -7,7 +7,9 @@ use crate::info::Date;
 use crate::layouts::{MatchSummaryLayout, StageResultLayout};
 use crate::scan::{MISSING_REFERENCE, for_each_match};
 
-use super::{StageInfo, byte_at, date_key, game_date, slice_at, u32_at};
+use crate::stages::StageInfo;
+
+use super::{byte_at, date_key, game_date, slice_at, u32_at};
 
 /// One stage-keyed result record as stored.
 ///

@@ -8,8 +8,8 @@ use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json::{self, JsonObject};
 use crate::layouts::{fm26, fm27};
-use crate::players::PlayerDatabase;
 use crate::tables::TableRead;
+use crate::ReadSession;
 
 mod section;
 mod types;
@@ -18,6 +18,12 @@ use section::{Injury, Row};
 pub use types::read_table as read_types;
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let info = session.info;
+    let container = session.container;
     let layout = match info.game.as_str() {
         "FM26" => &fm26::INJURY_MANAGER,
         "FM27" => &fm27::INJURY_MANAGER,
@@ -35,12 +41,12 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
         .collect();
     let section = container.section("injury_manager")?;
     let injuries = section::read(&section, layout)?;
-    let db = PlayerDatabase::load(container, info)?;
-    let mut players = HashMap::with_capacity(db.records.pindexes.len());
-    for row in db.rows() {
-        let (player, window) = row?;
-        players.insert(window.pindex, (player.uid, player.name));
-    }
+    let clubs = &session.clubs()?.index;
+    let mut players = HashMap::with_capacity(session.player_index()?.records.pindexes.len());
+    session.visit_players(|_, player, window| {
+        players.insert(window.pindex, (player.uid, player.name.clone()));
+        Ok(())
+    })?;
 
     let rows = injuries
         .iter()
@@ -51,7 +57,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
                 .and_then(|pindex| players.get(&pindex));
             let mut json = String::with_capacity(384);
             json::object(&mut json, |out| {
-                write_row(out, row, player, &db.clubs, &type_names)
+                write_row(out, row, player, clubs, &type_names)
             });
             json
         })

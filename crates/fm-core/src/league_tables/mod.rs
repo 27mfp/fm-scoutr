@@ -6,19 +6,26 @@ use crate::container::{Container, Result};
 use crate::fixtures;
 use crate::info::SaveInfo;
 use crate::tables::TableRead;
+use crate::ReadSession;
 
 pub(crate) mod blocks;
 mod export;
 pub(crate) mod groups;
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let info = session.info;
     let started = Instant::now();
-    let (calendar, clubs) = fixtures::read_with_clubs(container, info, None)?;
+    let calendar = session.calendar()?;
+    let clubs = &session.clubs()?.index;
     let layout = fixtures::fixture_layouts_for(info)?.tables;
     let groups = groups::build(&calendar.table_blocks, &calendar.table.fixtures, layout);
     let rows = groups
         .iter()
-        .map(|group| export::write_group(group, &clubs, layout))
+        .map(|group| export::write_group(group, clubs, layout))
         .collect();
     Ok(TableRead {
         rows,

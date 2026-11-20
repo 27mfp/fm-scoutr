@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, starts_with, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonStatsLayout;
-use crate::players::PlayerDatabase;
 use crate::tables::TableRead;
 
 use super::{
@@ -24,6 +24,24 @@ struct Record {
 }
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let mut rows = Vec::new();
+    let summary = visit_rows(session, |row| -> Result<()> {
+        rows.push(row);
+        Ok(())
+    })?;
+    Ok(TableRead { rows, summary })
+}
+
+pub(crate) fn visit_rows<E: From<Error>>(
+    session: &ReadSession<'_>,
+    mut write: impl FnMut(String) -> std::result::Result<(), E>,
+) -> std::result::Result<String, E> {
+    let info = session.info;
+    let container = session.container;
     let started = Instant::now();
     let (layout, _) = layouts(info)?;
     let mut header = HEADER_PREFIX.to_vec();
@@ -32,15 +50,14 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
         walk(body, header.len() as i64, layout)
     })?;
 
-    let db = PlayerDatabase::load(container, info)?;
-    let mut players = HashMap::with_capacity(db.records.pindexes.len());
-    for row in db.rows() {
-        let (player, window) = row?;
+    let mut players = HashMap::with_capacity(session.player_index()?.records.pindexes.len());
+    session.visit_players(|_, player, window| {
         players.insert(window.pindex, SeasonPlayer::from(player));
-    }
-    let writer = LineWriter::new(layout, &db.clubs);
+        Ok(())
+    })?;
+    let writer = LineWriter::new(layout, &session.clubs()?.index);
     let mut keys = HashSet::new();
-    let mut rows = Vec::new();
+    let mut row_count = 0;
     for record in &records {
         if !keys.insert(record.key) {
             continue;
@@ -57,20 +74,18 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
             for (kind, offset) in layout.slot_kinds.iter().zip(slots) {
                 if let Some(offset) = *offset {
                     let bytes = &body[offset as usize..(offset + layout.line_bytes) as usize];
-                    rows.push(writer.row(player, team, kind, bytes, None));
+                    write(writer.row(player, team, kind, bytes, None))?;
+                    row_count += 1;
                 }
             }
         }
     }
-    Ok(TableRead {
-        summary: format!(
-            "{} season statistics rows from {} player records in {:.1} ms",
-            rows.len(),
-            records.len(),
-            started.elapsed().as_secs_f64() * 1000.0,
-        ),
-        rows,
-    })
+    Ok(format!(
+        "{} season statistics rows from {} player records in {:.1} ms",
+        row_count,
+        records.len(),
+        started.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 fn walk(body: &[u8], mut at: i64, layout: &SeasonStatsLayout) -> Result<Vec<Record>> {

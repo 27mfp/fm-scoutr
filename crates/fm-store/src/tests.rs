@@ -78,6 +78,78 @@ fn initialization_rejects_an_unrelated_database() {
     assert_eq!(value, 7);
 }
 
+#[test]
+fn version_one_snapshots_read_before_and_after_additive_migration() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    connection
+        .execute_batch("DROP TABLE competitions; DROP TABLE stages; PRAGMA user_version = 1;")
+        .unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    let rows = [String::from(r#"{"uid":153,"name":"José Sá"}"#)];
+    insert_table(&transaction, schema::table("players").unwrap(), save, &rows).unwrap();
+    transaction.commit().unwrap();
+
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 1);
+    assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
+    schema::initialize(&mut catalog.connection).unwrap();
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 2);
+    assert_eq!(catalog.table_counts(save).unwrap(), [("players".into(), 1)]);
+    assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
+
+    let transaction = catalog.connection.transaction().unwrap();
+    let next = snapshot(&transaction);
+    let stages = [String::from(r#"{"id":25,"competition_id":42}"#)];
+    insert_table(
+        &transaction,
+        schema::table("stages").unwrap(),
+        next,
+        &stages,
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(catalog.table_rows(next, "stages", 0, 1).unwrap(), stages);
+}
+
+#[test]
+fn batches_keep_the_original_row_order_and_dictionary() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    let table = schema::table("player-season-stats").unwrap();
+    let rows: Vec<_> = (0..80)
+        .map(|id| {
+            format!(
+                r#"{{"player_uid":{id},"player_name":"{}"}}"#,
+                "a".repeat(960)
+            )
+        })
+        .collect();
+
+    let mut writer = crate::table_writer::TableWriter::new(&transaction, table, save).unwrap();
+    for batch in rows.chunks(11) {
+        writer.write(batch).unwrap();
+    }
+    assert_eq!(writer.finish(&transaction, table).unwrap(), rows.len());
+    transaction.commit().unwrap();
+
+    let dictionary: Vec<u8> = catalog
+        .connection
+        .query_row(
+            "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = ?2",
+            params![save, table.name],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let joined = rows.concat();
+    assert_eq!(dictionary, &joined.as_bytes()[..DICTIONARY_BYTES]);
+    assert_eq!(catalog.table_rows(save, table.name, 0, 100).unwrap(), rows);
+}
+
 fn snapshot(transaction: &rusqlite::Transaction<'_>) -> i64 {
     transaction
         .execute(

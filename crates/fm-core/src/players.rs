@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::clubs::{self, ClubIndex};
+use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::contracts::{Contract, chain::ContractDecoder};
 use crate::info::{decode_date, Date, SaveInfo};
@@ -24,6 +24,7 @@ use crate::json::{self, push_json_string};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout, fm26, fm27};
 use crate::persons::PersonDecoder;
 pub use crate::persons::{Personality, TraitCode};
+use crate::read_session::ReadSession;
 use crate::scan::{
     closing_person_header, locate_name_pools, locate_player_records, player_layouts, NamePools, PlayerRecords,
     MISSING_REFERENCE,
@@ -528,23 +529,19 @@ pub struct PlayerTable {
     pub decode_ms: f64,
 }
 
-/// One decompression and the indexes shared by the player-derived tables.
-pub(crate) struct PlayerDatabase {
-    pub bytes: Vec<u8>,
-    pub clubs: ClubIndex,
+/// Name pools, player record locations and the layout used to decode them.
+pub(crate) struct PlayerIndex {
     pub records: PlayerRecords,
     pub clock: Date,
+    pub pools: NamePools,
+    pub record_layout: &'static PlayerRecordLayout,
+    pub locate_ms: f64,
     major: u16,
-    pools: NamePools,
-    record_layout: &'static PlayerRecordLayout,
     person_layout: &'static PersonBlockLayout,
-    section_ms: f64,
-    locate_ms: f64,
-    clubs_ms: f64,
 }
 
-impl PlayerDatabase {
-    pub fn load(container: &Container, info: &SaveInfo) -> Result<Self> {
+impl PlayerIndex {
+    pub fn load(bytes: &[u8], info: &SaveInfo) -> Result<Self> {
         let major = info.game.strip_prefix("FM").and_then(|major| major.parse::<u16>().ok());
         let Some((record_layout, person_layout, pool_layout)) = major.and_then(player_layouts) else {
             return Err(Error::Corrupt(format!(
@@ -556,69 +553,83 @@ impl PlayerDatabase {
                 "the save's in-game date is unreadable, so person blocks and ages cannot be decoded".into(),
             ));
         };
-        let club_layouts = clubs::club_layouts_for(info)?;
         let started = Instant::now();
-        let bytes = container.section("game_db")?;
-        let section_loaded = Instant::now();
-        let pools = locate_name_pools(&bytes, pool_layout)?;
-        let records = locate_player_records(&bytes, pools.end_offset, record_layout)?;
-        let located = Instant::now();
-        let clubs = clubs::read_index(&bytes, &club_layouts)?.index;
-        let clubs_built = Instant::now();
+        let pools = locate_name_pools(bytes, pool_layout)?;
+        let records = locate_player_records(bytes, pools.end_offset, record_layout)?;
         Ok(Self {
-            bytes, clubs, records, clock, pools, record_layout, person_layout,
+            records, clock, pools, record_layout, person_layout,
             major: major.expect("a resolved layout has a major version"),
-            section_ms: (section_loaded - started).as_secs_f64() * 1000.0,
-            locate_ms: (located - section_loaded).as_secs_f64() * 1000.0,
-            clubs_ms: (clubs_built - located).as_secs_f64() * 1000.0,
+            locate_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = Result<(Player, PlayerWindow)>> + '_ {
+    pub(crate) fn rows<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        clubs: &'a ClubIndex,
+    ) -> impl Iterator<Item = Result<(Player, PlayerWindow)>> + 'a {
         let decoder = PlayerDecoder::new(
-            self.record_layout, self.person_layout, &self.pools, self.clock, &self.clubs,
+            self.record_layout, self.person_layout, &self.pools, self.clock, clubs,
         );
         let offsets = &self.records.record_offsets;
         offsets.iter().enumerate().map(move |(position, &offset)| {
             let next = offsets.get(position + 1).copied();
-            decoder.decode_record(
-                &self.bytes, offset, next.unwrap_or(self.bytes.len() as u64), next.is_none(),
-            )
+            decoder.decode_record(bytes, offset, next.unwrap_or(bytes.len() as u64), next.is_none())
         })
+    }
+}
+
+pub(crate) struct PlayerBatch {
+    pub table: PlayerTable,
+    windows: Vec<PlayerWindow>,
+}
+
+impl PlayerBatch {
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = (&Player, PlayerWindow)> {
+        self.table.players.iter().zip(self.windows.iter().copied())
     }
 }
 
 /// Locate and decode every player of one save with their contracts and suspensions.
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<PlayerTable> {
-    let database = PlayerDatabase::load(container, info)?;
-    let (contract_layout, suspension_layout) = if database.major == 26 {
+    Ok(read_from(&ReadSession::with_rules(container, info, false))?.table)
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<PlayerBatch> {
+    let bytes = session.game_db()?;
+    let clubs = session.clubs()?;
+    let index = session.player_index()?;
+    let (contract_layout, suspension_layout) = if index.major == 26 {
         (&fm26::CONTRACTS, &fm26::SUSPENSIONS)
     } else {
         (&fm27::CONTRACTS, &fm27::SUSPENSIONS)
     };
     let started = Instant::now();
-    let contract_decoder = ContractDecoder::new(contract_layout, &database.clubs);
-    let mut bans = suspensions::locate(&database.bytes, &database.records.record_offsets, suspension_layout);
+    let contract_decoder = ContractDecoder::new(contract_layout, &clubs.index);
+    let mut bans = suspensions::locate(&bytes.bytes, &index.records.record_offsets, suspension_layout);
     let suspensions_located = Instant::now();
-    let mut players = Vec::with_capacity(database.records.record_offsets.len());
-    for (position, row) in database.rows().enumerate() {
+    let mut players = Vec::with_capacity(index.records.record_offsets.len());
+    let mut windows = Vec::with_capacity(index.records.record_offsets.len());
+    for (position, row) in index.rows(&bytes.bytes, &clubs.index).enumerate() {
         let (mut player, window) = row?;
         player.contract = contract_decoder
-            .player_contract(&database.bytes, window, &player, &database.clubs, database.clock)?
+            .player_contract(&bytes.bytes, window, &player, &clubs.index, index.clock)?
             .map(Box::new);
         player.suspensions = bans.remove(&position).unwrap_or_default();
         players.push(player);
+        windows.push(window);
     }
-    Ok(PlayerTable {
+    let table = PlayerTable {
         players,
-        markerless: database.records.markerless_count,
-        layout: database.record_layout,
-        section_ms: database.section_ms,
-        locate_ms: database.locate_ms,
-        clubs_ms: database.clubs_ms,
+        markerless: index.records.markerless_count,
+        layout: index.record_layout,
+        section_ms: bytes.elapsed_ms,
+        locate_ms: index.locate_ms,
+        clubs_ms: clubs.total_ms,
         suspensions_ms: (suspensions_located - started).as_secs_f64() * 1000.0,
         decode_ms: suspensions_located.elapsed().as_secs_f64() * 1000.0,
-    })
+    };
+    Ok(PlayerBatch { table, windows })
 }
 
 impl PlayerTable {

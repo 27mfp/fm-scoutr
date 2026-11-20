@@ -8,8 +8,9 @@ use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json::{self, JsonObject};
 use crate::layouts::{MatchRecordLayout, fm26, fm27};
-use crate::players::{Player, PlayerDatabase};
+use crate::players::Player;
 use crate::tables::TableRead;
+use crate::ReadSession;
 
 mod cache;
 mod records;
@@ -17,6 +18,11 @@ mod records;
 use records::{Match, Performance};
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let info = session.info;
     let layout = match info.game.as_str() {
         "FM26" => &fm26::MATCH_RECORDS,
         "FM27" => &fm27::MATCH_RECORDS,
@@ -27,8 +33,9 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
         }
     };
     let started = Instant::now();
-    let db = PlayerDatabase::load(container, info)?;
-    let mut histories = records::locate(&db.bytes, &db.records.record_offsets, db.clock, layout)?;
+    let index = session.player_index()?;
+    let bytes = &session.game_db()?.bytes;
+    let mut histories = records::locate(bytes, &index.records.record_offsets, index.clock, layout)?;
     let players_with_history = histories.len();
     let positions: HashMap<u16, String> = layout
         .position_bits
@@ -37,16 +44,17 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
         .collect();
     let mut rows = Vec::new();
     if players_with_history != 0 {
-        for (position, row) in db.rows().enumerate() {
-            let (player, _) = row?;
+        let clubs = &session.clubs()?.index;
+        session.visit_players(|position, player, _| {
             if let Some(matches) = histories.remove(&position) {
                 rows.extend(
                     matches
                         .iter()
-                        .map(|record| write_match(record, &player, &db.clubs, layout, &positions)),
+                        .map(|record| write_match(record, player, clubs, layout, &positions)),
                 );
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(TableRead {
         summary: format!(

@@ -11,7 +11,9 @@ mod lines;
 mod rates;
 
 pub use current::read_table as read_current;
+pub(crate) use current::{read_from as read_current_from, visit_rows as visit_current_rows};
 pub use history::read_table as read_history;
+pub(crate) use history::{read_from as read_history_from, visit_rows as visit_history_rows};
 
 fn layouts(info: &SaveInfo) -> Result<(&'static SeasonStatsLayout, &'static SeasonHistoryLayout)> {
     match info.game.as_str() {

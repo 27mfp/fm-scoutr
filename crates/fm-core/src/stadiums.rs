@@ -39,7 +39,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::json::push_json_string;
-use crate::clubs::{self, IndexRead};
+use crate::clubs;
+use crate::ReadSession;
 use crate::container::{Container, Error, Result};
 use crate::fixtures;
 use crate::info::{Date, SaveInfo};
@@ -586,8 +587,8 @@ pub(crate) struct GroundIndex {
     rows: Vec<GroundRow>,
     locator_hits: u64,
     reached_table_end: bool,
-    locate_ms: f64,
-    walk_ms: f64,
+    pub(crate) locate_ms: f64,
+    pub(crate) walk_ms: f64,
 }
 
 impl GroundIndex {
@@ -754,20 +755,17 @@ fn home_grounds(fixtures: &[fixtures::Fixture], minimum_fixtures: i64) -> HashMa
 
 /// Read the stadiums table of one save.
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable> {
-    let layout = stadium_layouts_for(info)?;
-    let club_layouts = clubs::club_layouts_for(info)?;
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StadiumTable> {
+    let layout = stadium_layouts_for(session.info)?;
+    let index = session.grounds()?;
+    let club_read = session.clubs()?;
+    let section_ms = session.game_db()?.elapsed_ms;
+    let clubs_ms = club_read.total_ms;
     let started = Instant::now();
-    let game_db = container.section("game_db")?;
-    let section_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let index = read_index(&game_db, layout)?;
-    // The owner joins through the club index every other reader builds, so the uids and names
-    // here are the same ones a club row carries.
-    let started = Instant::now();
-    let club_read: IndexRead = clubs::read_index(&game_db, &club_layouts)?;
-    let clubs_ms = started.elapsed().as_secs_f64() * 1000.0;
-    // Home-club links come from the full fixture calendar, using these same indexes.
-    let started = Instant::now();
-    let calendar = fixtures::read_with_indexes(container, info, &game_db, &club_read.index, &index, None)?;
+    let calendar = session.calendar()?;
     let home_ground = home_grounds(&calendar.table.fixtures, layout.home_ground_minimum_fixtures);
     // The uids and the names of a ground's home clubs come off the same club records, so the two
     // lists a row carries are the same length and in the same order by construction.

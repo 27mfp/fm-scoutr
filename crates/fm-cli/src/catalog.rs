@@ -42,8 +42,9 @@ fn import(save: &str, database: &str) -> fm_store::Result<()> {
     let mut catalog = Catalog::open(database)?;
     let id = catalog.ingest(save, |progress| {
         eprintln!(
-            "{}/{} {} ({} rows in {:.2} s)",
+            "{}/{} {} ({} rows in {:.2} s, read {:.2} s, write {:.2} s)",
             progress.completed, progress.total, progress.table, progress.rows, progress.seconds,
+            progress.read_seconds, progress.write_seconds,
         );
     })?;
     println!("{id}");

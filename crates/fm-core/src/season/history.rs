@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{u16_at, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonHistoryLayout;
-use crate::players::{PlayerDatabase, PlayerWindow};
+use crate::players::PlayerWindow;
 use crate::scan::MISSING_REFERENCE;
 use crate::tables::TableRead;
 
@@ -24,6 +25,24 @@ struct Index {
 }
 
 pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
+    let mut rows = Vec::new();
+    let summary = visit_rows(session, |row| -> Result<()> {
+        rows.push(row);
+        Ok(())
+    })?;
+    Ok(TableRead { rows, summary })
+}
+
+pub(crate) fn visit_rows<E: From<Error>>(
+    session: &ReadSession<'_>,
+    mut write: impl FnMut(String) -> std::result::Result<(), E>,
+) -> std::result::Result<String, E> {
+    let info = session.info;
+    let container = session.container;
     let started = Instant::now();
     let (stats_layout, history_layout) = layouts(info)?;
     let (_, index) = find_frame(
@@ -35,10 +54,10 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
     let archive = container.section(ARCHIVE_SECTION)?;
     let units = validate_archive(&archive, &index, history_layout)?;
 
-    let db = PlayerDatabase::load(container, info)?;
-    let owners = owners(&db, &index, history_layout)?;
-    let writer = LineWriter::new(stats_layout, &db.clubs);
-    let mut rows = Vec::new();
+    let bytes = &session.game_db()?.bytes;
+    let owners = owners(bytes, session, &index, history_layout)?;
+    let writer = LineWriter::new(stats_layout, &session.clubs()?.index);
+    let mut row_count = 0;
     let mut line = vec![0; stats_layout.line_bytes as usize];
     line[..2].copy_from_slice(stats_layout.line_marker);
 
@@ -53,18 +72,16 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
                 competition_reference: u16_at(unit, 5).expect("validated archive unit"),
             };
             copy_statistics(unit, &mut line);
-            rows.push(writer.row(&player, team_id, kind, &line, Some(tag)));
+            write(writer.row(&player, team_id, kind, &line, Some(tag)))?;
+            row_count += 1;
         }
     }
-    Ok(TableRead {
-        summary: format!(
-            "{} season history rows from {} archive units in {:.1} ms",
-            rows.len(),
-            units.len() / history_layout.unit_bytes as usize,
-            started.elapsed().as_secs_f64() * 1000.0,
-        ),
-        rows,
-    })
+    Ok(format!(
+        "{} season history rows from {} archive units in {:.1} ms",
+        row_count,
+        units.len() / history_layout.unit_bytes as usize,
+        started.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 /// The archive orders its leading fields differently from the current-format line.
@@ -78,16 +95,16 @@ fn copy_statistics(unit: &[u8], line: &mut [u8]) {
 }
 
 fn owners(
-    db: &PlayerDatabase,
+    bytes: &[u8],
+    session: &ReadSession<'_>,
     index: &Index,
     layout: &SeasonHistoryLayout,
 ) -> Result<Vec<(SeasonPlayer, usize)>> {
     let mut owners = Vec::new();
     let mut claimed = HashSet::new();
-    for row in db.rows() {
-        let (player, window) = row?;
-        let Some(selector) = history_selector(&db.bytes, window, layout) else {
-            continue;
+    session.visit_players(|_, player, window| {
+        let Some(selector) = history_selector(bytes, window, layout) else {
+            return Ok(());
         };
         let selector = selector as usize;
         let offsets = index.lists.get(selector).ok_or_else(|| {
@@ -97,7 +114,7 @@ fn owners(
             ))
         })?;
         if offsets.is_empty() {
-            continue;
+            return Ok(());
         }
         if !claimed.insert(selector) {
             return Err(invalid(format!(
@@ -105,7 +122,8 @@ fn owners(
             )));
         }
         owners.push((SeasonPlayer::from(player), selector));
-    }
+        Ok(())
+    })?;
     Ok(owners)
 }
 

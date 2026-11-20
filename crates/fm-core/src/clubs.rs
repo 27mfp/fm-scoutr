@@ -315,14 +315,24 @@ pub struct ClubTable {
 }
 
 impl ClubTable {
+    pub fn json_lines(&self) -> Vec<String> {
+        self.read.json_lines()
+    }
+
+    pub fn summary(&self) -> String {
+        self.read.summary(self.section_ms)
+    }
+}
+
+impl IndexRead {
     /// Every club's JSON line, in club index order.
     pub fn json_lines(&self) -> Vec<String> {
-        self.read.index.clubs.iter().map(Club::json_line).collect()
+        self.index.clubs.iter().map(Club::json_line).collect()
     }
 
     /// The one-line report `fm` prints to stderr.
-    pub fn summary(&self) -> String {
-        let clubs = &self.read.index.clubs;
+    pub(crate) fn summary(&self, section_ms: f64) -> String {
+        let clubs = &self.index.clubs;
         let teams: usize = clubs.iter().map(|club| club.teams.len()).sum();
         let reputations = clubs.iter().filter(|club| club.reputation.is_some()).count();
         format!(
@@ -331,11 +341,11 @@ impl ClubTable {
             clubs.len(),
             teams,
             reputations,
-            self.read.total_ms,
-            self.read.scan_ms,
-            self.read.bind_ms,
-            self.read.statuses_ms,
-            self.section_ms,
+            self.total_ms,
+            self.scan_ms,
+            self.bind_ms,
+            self.statuses_ms,
+            section_ms,
         )
     }
 }

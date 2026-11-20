@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 const APPLICATION_ID: i64 = 0x464D5343;
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const CATALOG: &str = "
 CREATE TABLE snapshots (
@@ -82,6 +82,15 @@ pub(super) const TABLES: &[Table] = &[
         sql: "competition_rules",
         search: None,
         columns: &[integer("competition_id", "$.competition_id", true)],
+    },
+    Table {
+        name: "competitions",
+        sql: "competitions",
+        search: None,
+        columns: &[
+            integer("id", "$.id", true),
+            integer("database_id", "$.database_id", true),
+        ],
     },
     Table {
         name: "contracts",
@@ -189,6 +198,16 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "stages",
+        sql: "stages",
+        search: None,
+        columns: &[
+            integer("id", "$.id", true),
+            integer("competition_id", "$.competition_id", true),
+            integer("previous_stage_id", "$.previous_stage_id", false),
+        ],
+    },
+    Table {
         name: "stadiums",
         sql: "stadiums",
         search: Some(("uid", "name")),
@@ -237,27 +256,30 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         }
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", VERSION)?;
-    } else {
-        check(&transaction)?;
+    } else if check(&transaction)? == 1 {
+        for name in ["competitions", "stages"] {
+            transaction.execute_batch(&table(name)?.schema())?;
+        }
+        transaction.pragma_update(None, "user_version", VERSION)?;
     }
     transaction.commit()?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     Ok(())
 }
 
-pub(super) fn check(connection: &Connection) -> Result<()> {
+pub(super) fn check(connection: &Connection) -> Result<i64> {
     if application_id(connection)? != APPLICATION_ID {
         return Err(Error::WrongCatalog(
             "the database is not an fm-scout catalog".into(),
         ));
     }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != VERSION {
+    if !(1..=VERSION).contains(&version) {
         return Err(Error::WrongCatalog(format!(
             "catalog schema version {version} is unsupported"
         )));
     }
-    Ok(())
+    Ok(version)
 }
 
 fn application_id(connection: &Connection) -> rusqlite::Result<i64> {

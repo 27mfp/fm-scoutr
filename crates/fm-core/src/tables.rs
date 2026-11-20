@@ -5,31 +5,43 @@
 //! this reader does not decode yet are named beside the ones it does, so a missing table
 //! reads as "not ported", never as an empty table.
 
-use crate::clubs;
 use crate::competition_rules;
+use crate::competitions;
 use crate::container::{Container, Result};
-use crate::fixtures;
 use crate::info::SaveInfo;
 use crate::injuries;
 use crate::league_tables;
 use crate::player_matches;
-use crate::players;
 use crate::season;
 use crate::staff;
 use crate::stadiums;
+use crate::stages;
+use crate::ReadSession;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
 pub const IMPLEMENTED: &[&str] = &[
-    "clubs", "competition-rules", "contracts", "fixtures", "injuries", "injury-types",
-    "league-tables", "player-match-stats", "player-season-history", "player-season-stats", "players", "staff",
-    "stadiums", "suspensions",
+    "clubs",
+    "competition-rules",
+    "competitions",
+    "contracts",
+    "fixtures",
+    "injuries",
+    "injury-types",
+    "league-tables",
+    "player-match-stats",
+    "player-season-history",
+    "player-season-stats",
+    "players",
+    "staff",
+    "stages",
+    "stadiums",
+    "suspensions",
 ];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
     "affiliates",
-    "competitions",
     "facilities",
     "finances",
     "job-vacancies",
@@ -42,7 +54,6 @@ pub const NOT_PORTED: &[&str] = &[
     "sponsorships",
     "squad-planner",
     "staff-lists",
-    "stages",
     "tactics",
     "training",
     "transfer-windows",
@@ -63,30 +74,35 @@ pub fn is_implemented(name: &str) -> bool {
 
 /// Read one table of an open save, or None when this reader has no reader for `name`.
 pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option<TableRead>> {
+    ReadSession::with_rules(container, info, name == "competition-rules").read(name)
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<TableRead>> {
     let read = match name {
         "clubs" => {
-            let table = clubs::read_table(container, info)?;
+            let table = session.clubs()?;
             TableRead {
                 rows: table.json_lines(),
-                summary: table.summary(),
+                summary: table.summary(session.game_db()?.elapsed_ms),
             }
         }
-        "competition-rules" => competition_rules::read_table(container, info)?,
+        "competition-rules" => competition_rules::read_from(session)?,
+        "competitions" => competitions::read_from(session)?,
         "fixtures" => {
-            let table = fixtures::read_table(container, info)?;
+            let table = &session.calendar()?.table;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
             }
         }
-        "league-tables" => league_tables::read_table(container, info)?,
-        "injuries" => injuries::read_table(container, info)?,
-        "injury-types" => injuries::read_types(container, info)?,
-        "player-match-stats" => player_matches::read_table(container, info)?,
-        "player-season-history" => season::read_history(container, info)?,
-        "player-season-stats" => season::read_current(container, info)?,
+        "league-tables" => league_tables::read_from(session)?,
+        "injuries" => injuries::read_from(session)?,
+        "injury-types" => injuries::read_types(session.container, session.info)?,
+        "player-match-stats" => player_matches::read_from(session)?,
+        "player-season-history" => season::read_history_from(session)?,
+        "player-season-stats" => season::read_current_from(session)?,
         "players" | "contracts" | "suspensions" => {
-            let table = players::read_table(container, info)?;
+            let table = &session.players()?.table;
             let rows = match name {
                 "contracts" => table.contract_json_lines(),
                 "suspensions" => table.suspension_json_lines(),
@@ -103,14 +119,15 @@ pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option
             }
         }
         "staff" => {
-            let table = staff::read_table(container, info)?;
+            let table = staff::read_from(session)?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
             }
         }
+        "stages" => stages::read_from(session)?,
         "stadiums" => {
-            let table = stadiums::read_table(container, info)?;
+            let table = stadiums::read_from(session)?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),

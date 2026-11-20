@@ -7,6 +7,7 @@
 mod bytes;
 pub mod clubs;
 pub mod competition_rules;
+mod competitions;
 pub mod container;
 pub mod contracts;
 pub mod fixtures;
@@ -18,12 +19,15 @@ pub mod league_tables;
 mod persons;
 pub mod player_matches;
 pub mod players;
+mod read_session;
 pub mod scan;
 pub mod season;
 pub mod staff;
+mod stages;
 pub mod stadiums;
 pub mod suspensions;
 pub mod tables;
 
 pub use container::{Container, DirectoryEntry, Error, Result};
 pub use info::{Date, SaveInfo};
+pub use read_session::ReadSession;

@@ -15,11 +15,11 @@ pub(super) struct SeasonPlayer {
     pub goalkeeper: bool,
 }
 
-impl From<Player> for SeasonPlayer {
-    fn from(player: Player) -> Self {
+impl From<&Player> for SeasonPlayer {
+    fn from(player: &Player) -> Self {
         Self {
             uid: player.uid,
-            name: player.name,
+            name: player.name.clone(),
             team_id: player.team_id,
             goalkeeper: player.natural_positions.contains(&"GK"),
         }
