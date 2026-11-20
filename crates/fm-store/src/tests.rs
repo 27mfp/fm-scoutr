@@ -153,6 +153,51 @@ fn version_one_snapshots_read_before_and_after_additive_migration() {
 }
 
 #[test]
+fn a_catalog_written_before_a_table_existed_gains_it_on_the_next_open() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    // A catalog written before `job-vacancies` and `managed-clubs` were ported: the version is
+    // the current one, because a port adds a table without a number of its own.
+    connection
+        .execute_batch("DROP TABLE job_vacancies; DROP TABLE managed_clubs;")
+        .unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    transaction.commit().unwrap();
+
+    schema::initialize(&mut catalog.connection).unwrap();
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 5);
+
+    // The tables an import would write now exist, and a row lands in each.
+    let transaction = catalog.connection.transaction().unwrap();
+    let jobs = [String::from(
+        r#"{"team_id":40908,"club_uid":339,"advertised_date":"2026-07-06"}"#,
+    )];
+    insert_table(
+        &transaction,
+        schema::table("job-vacancies").unwrap(),
+        save,
+        &jobs,
+    )
+    .unwrap();
+    let managed = [String::from(r#"{"club_uid":1487,"club_name":"SL Benfica"}"#)];
+    insert_table(
+        &transaction,
+        schema::table("managed-clubs").unwrap(),
+        save,
+        &managed,
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(catalog.table_rows(save, "job-vacancies", 0, 1).unwrap(), jobs);
+    assert_eq!(
+        catalog.table_rows(save, "managed-clubs", 0, 1).unwrap(),
+        managed
+    );
+}
+
+#[test]
 fn version_two_catalogs_gain_the_competition_name_column() {
     let mut connection = Connection::open_in_memory().unwrap();
     schema::initialize(&mut connection).unwrap();
