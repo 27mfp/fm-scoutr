@@ -5,12 +5,13 @@
 //! this reader does not decode yet are named beside the ones it does, so a missing table
 //! reads as "not ported", never as an empty table.
 
+use crate::clubs;
 use crate::container::{Container, Result};
 use crate::info::SaveInfo;
 use crate::players;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
-pub const IMPLEMENTED: &[&str] = &["players"];
+pub const IMPLEMENTED: &[&str] = &["clubs", "players"];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
@@ -46,7 +47,6 @@ pub const NOT_PORTED: &[&str] = &[
     "training",
     "transfer-windows",
 ];
-
 /// What one table read produced.
 pub struct TableRead {
     /// One JSON object per line, in the shape `fmsave.export.record_to_dict(record,
@@ -64,6 +64,13 @@ pub fn is_implemented(name: &str) -> bool {
 /// Read one table of an open save, or None when this reader has no reader for `name`.
 pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option<TableRead>> {
     let read = match name {
+        "clubs" => {
+            let table = clubs::read_table(container, info)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "players" => {
             let table = players::read_table(container, info)?;
             TableRead {

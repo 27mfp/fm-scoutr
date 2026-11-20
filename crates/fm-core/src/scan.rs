@@ -63,7 +63,7 @@ fn zero_byte_mask(word: u64) -> u64 {
 
 /// Call `f` with every offset in `[from, end)` where `needle` starts; a false return
 /// stops the scan. Overlapping occurrences are all reported, as `bytes.find` reports them.
-fn for_each_match(buf: &[u8], needle: &[u8], from: usize, end: usize, f: &mut impl FnMut(usize) -> bool) {
+pub(crate) fn for_each_match(buf: &[u8], needle: &[u8], from: usize, end: usize, f: &mut impl FnMut(usize) -> bool) {
     let Some((&first, rest)) = needle.split_first() else {
         return;
     };

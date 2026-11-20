@@ -4,6 +4,7 @@
 //! decompresses named sections. Layouts decide what the bytes mean, and they differ per
 //! build, so they live beside the decoders rather than in the container.
 
+pub mod clubs;
 pub mod container;
 pub mod info;
 pub mod layouts;
