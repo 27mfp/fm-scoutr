@@ -248,7 +248,29 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
 
 A paired test on `current.fm` imported the same tables into two fresh catalogs with the
 shared reader. The batched writer reduced peak RSS from 1,453 to 905 MiB. Later imports take
-about 33 s wall time, and the source SHA-256 is unchanged afterwards.
+about 29 s wall time, and the source SHA-256 is unchanged afterwards.
+
+### Projecting columns from decoded values
+
+The store used to bind each row's JSON once per projected column through
+`json_extract(?5, …)`. It now takes the column values the readers already hold, so the JSON
+stays only as the archive payload. Measured on `current.fm`:
+
+| | before | after |
+|---|---|---|
+| import wall time | 33 s | **29 s** |
+| player-season-history | 12.42 s (8.53 write) | **10.32 s (5.96 write)** |
+| player-season-stats | 7.40 s (4.83 write) | **7.18 s (3.84 write)** |
+| players | 3.87 s (3.07 write) | **2.67 s (1.84 write)** |
+| catalog on disk | 484 MB | **376 MB** |
+| payload compression | 5.0× | **6.4×** |
+
+The catalog shrank because the JSON text is no longer pushed through SQLite as an insert
+parameter for every column. Row fidelity holds: 200 sampled `players` rows read back from the
+catalog are byte-identical to the rows read straight from the save.
+
+Reading is now the larger half of the remaining cost, so the next lever is emitting the
+archive payload without building it as JSON text first.
 
 ### Where the import time goes
 
@@ -300,9 +322,8 @@ readers already hold before they stringify, and keep the JSON only as the archiv
 8. **Done** — SQLite table schemas, WAL, FTS5 name searches, and per-table import progress.
 9. **Done** — shared read session, batched season data, competition and stage metadata.
 10. **Done** — `nations`, `facilities`, `sponsorships`, `finances`. 20 of 32 tables.
-11. **Import speed** — bind projected columns from the decoded values instead of parsing each
-    row's JSON in SQLite. Measured above: 19.3 µs/row today, 4 of those µs are the three hot
-    tables' projected columns.
+11. **Done** — bind projected columns from the decoded values instead of parsing each row's
+    JSON in SQLite: 33 s → 29 s import, catalog 484 → 376 MB.
 12. **App** — GPUI shell with save discovery, import progress and a virtualized players table
     with filters and CSV export. Serve interactive queries from committed snapshots.
 13. **Coverage** — the remaining 12 tables: affiliates, job vacancies, managed clubs, mentoring,
