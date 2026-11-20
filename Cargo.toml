@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/fm-core", "crates/fm-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+zstd = "0.13"
+memmap2 = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

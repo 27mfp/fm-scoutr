@@ -1,0 +1,10 @@
+[package]
+name = "fm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read Football Manager save containers and records natively."
+
+[dependencies]
+zstd.workspace = true
+memmap2.workspace = true
