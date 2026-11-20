@@ -172,6 +172,16 @@ pub(super) const TABLES: &[Table] = &[
         columns: &[integer("competition_id", "$.competition_id", true)],
     },
     Table {
+        name: "managed-clubs",
+        sql: "managed_clubs",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            text("club_name", "$.club_name", false),
+            integer("manager_staff_uid", "$.manager_staff_uid", true),
+        ],
+    },
+    Table {
         name: "nations",
         sql: "nations",
         search: None,

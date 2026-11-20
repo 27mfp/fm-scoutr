@@ -39,7 +39,7 @@ use crate::finances::{
 };
 use crate::info::{decode_date, Date, SaveInfo};
 use crate::json;
-use crate::layouts::SponsorChainLayout;
+use crate::layouts::{FinanceChainLayout, SponsorChainLayout};
 use crate::ReadSession;
 
 /// One sponsorship contract of one club, running or ended.
@@ -95,6 +95,41 @@ struct SponsorList {
     first_row: i64,
     row_count: u32,
     valid: bool,
+    /// Where the prefix's fixed suffix starts, which is right after its counted entries.
+    suffix_start: i64,
+}
+
+/// The bytes of the balance word the prefix's suffix holds.
+const BALANCE_BYTES: i64 = 4;
+
+/// A club's balance on the save's date, read from the suffix of its own sponsor prefix.
+///
+/// Ported from `fmsave.readers.finances.read_current_balance`. The word sits in the fixed
+/// suffix behind the club's monthly finance chain, so it is read only where the build's sponsor
+/// layout places it inside that suffix, only when the chain is found, and only when the prefix
+/// passes its ownership checks — the rows' own checks decide whether a list is valid, not
+/// whether the balance may be read. None means any of those steps found nothing, or the value
+/// lies outside the chain layout's balance range.
+pub(crate) fn current_balance(
+    game_db: &[u8],
+    span: ClubSpan,
+    chains: &FinanceChainLayout,
+    sponsors: &SponsorChainLayout,
+) -> Option<i32> {
+    let balance_offset = sponsors.balance_offset?;
+    // The word must lie inside the suffix, before the primary sponsor count that closes it.
+    if !(0..=sponsors.prefix_suffix_bytes - 1 - BALANCE_BYTES).contains(&balance_offset) {
+        return None;
+    }
+    let chain = locate_finance_chain(game_db, span, chains)?;
+    let prefix_start = chain.head + chains.row_bytes * i64::from(chain.row_count);
+    let list = inspect_sponsor_chain(game_db, prefix_start, span.record_end, sponsors)?;
+    // Money here is signed: a club can hold a negative balance, and the same word read unsigned
+    // would put it outside every range the layout carries.
+    let balance = u32_at(game_db, list.suffix_start + balance_offset)? as i32;
+    let (lowest_balance, highest_balance) = chains.balance_range;
+    (i64::from(balance) >= lowest_balance && i64::from(balance) <= highest_balance)
+        .then_some(balance)
 }
 
 /// The sponsorships table of one save, with what the pass counted.
@@ -368,6 +403,7 @@ fn inspect_sponsor_chain(
         first_row,
         row_count,
         valid: false,
+        suffix_start: entries_end,
     };
     if first_row + layout.row_bytes * i64::from(row_count) > record_end {
         return Some(rejected);
@@ -377,6 +413,7 @@ fn inspect_sponsor_chain(
             first_row,
             row_count,
             valid: true,
+            suffix_start: entries_end,
         });
     }
     if !list_rows_check_out(game_db, first_row, row_count, layout) {
@@ -386,6 +423,7 @@ fn inspect_sponsor_chain(
         first_row,
         row_count,
         valid: true,
+        suffix_start: entries_end,
     })
 }
 
@@ -393,6 +431,11 @@ fn inspect_sponsor_chain(
 mod tests {
     use super::*;
     use crate::finances::{is_leap, sponsor_chain_layout, MONTH_DAYS};
+    use crate::layouts::fm26;
+
+    fn fm27_chains() -> &'static FinanceChainLayout {
+        crate::finances::finance_chain_layout(27).expect("FM27 registers a finance chain layout")
+    }
 
     fn layout() -> &'static SponsorChainLayout {
         sponsor_chain_layout(27).expect("FM27 registers a sponsor chain layout")
@@ -529,6 +572,7 @@ mod tests {
                 first_row: primary_count_at(0) + 1,
                 row_count: 0,
                 valid: true,
+                suffix_start: primary_count_at(0) + 1 - layout().prefix_suffix_bytes,
             })
         );
         // One contract, running five years.
@@ -577,6 +621,7 @@ mod tests {
                 first_row,
                 row_count: 3,
                 valid: false,
+                suffix_start: primary_count_at(0) + 1 - layout().prefix_suffix_bytes,
             })
         );
     }
@@ -598,6 +643,31 @@ mod tests {
         let at = (primary_count_at(0) - layout().prefix_suffix_bytes + 1 + 20) as usize;
         wrong_suffix[at] = 0;
         assert_eq!(list(&wrong_suffix), None);
+    }
+
+    #[test]
+    fn a_balance_is_read_only_where_the_layout_places_it_inside_the_suffix() {
+        // Every FM26 build so far places no balance word, so no club of one has a balance.
+        let span = ClubSpan {
+            club_uid: 1,
+            record_start: 0,
+            record_end: 4_000,
+            team_list_end: None,
+        };
+        let game_db = vec![0u8; 4_000];
+        assert_eq!(fm26::SPONSOR_CHAINS.balance_offset, None);
+        assert_eq!(
+            current_balance(&game_db, span, &fm26::FINANCE_CHAINS, &fm26::SPONSOR_CHAINS),
+            None
+        );
+        // A word that would run into the primary count that closes the suffix is not read, so
+        // a layout that puts it there leaves the balance empty rather than reporting the count.
+        let mut past_the_end = layout().clone();
+        past_the_end.balance_offset = Some(past_the_end.prefix_suffix_bytes - BALANCE_BYTES);
+        assert_eq!(
+            current_balance(&game_db, span, fm27_chains(), &past_the_end),
+            None
+        );
     }
 
     #[test]
