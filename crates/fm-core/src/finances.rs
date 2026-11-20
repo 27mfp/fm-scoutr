@@ -30,7 +30,7 @@ use crate::bytes::{byte_at, find_bytes, u32_at};
 use crate::clubs::ClubSpan;
 use crate::container::{Error, Result};
 use crate::info::SaveInfo;
-use crate::layouts::{fm26, fm27, FinanceChainLayout};
+use crate::layouts::{fm26, fm27, FinanceChainLayout, SponsorChainLayout};
 
 /// The finance chain layout of a game edition, or None for an edition this reader does not
 /// carry. Both editions register the same one, which is why the chain itself reads the same
@@ -52,6 +52,31 @@ pub fn finance_chain_layout_for(info: &SaveInfo) -> Result<&'static FinanceChain
         .ok_or_else(|| {
             Error::Corrupt(format!(
                 "{} is a game this reader carries no finance layouts for",
+                info.game
+            ))
+        })
+}
+
+/// The sponsor chain layout of a game edition, or None for an edition this reader does not
+/// carry. FM27 re-registers FM26's with the labels, the balance word and the day rule a career
+/// on that build displays, so the two differ even though they read the same prefix and rows.
+pub fn sponsor_chain_layout(major: u16) -> Option<&'static SponsorChainLayout> {
+    match major {
+        26 => Some(&fm26::SPONSOR_CHAINS),
+        27 => Some(&fm27::SPONSOR_CHAINS),
+        _ => None,
+    }
+}
+
+/// The sponsor chain layout of the save's game, or the error `fm` reports when it carries none.
+pub fn sponsor_chain_layout_for(info: &SaveInfo) -> Result<&'static SponsorChainLayout> {
+    info.game
+        .strip_prefix("FM")
+        .and_then(|major| major.parse::<u16>().ok())
+        .and_then(sponsor_chain_layout)
+        .ok_or_else(|| {
+            Error::Corrupt(format!(
+                "{} is a game this reader carries no sponsorship layouts for",
                 info.game
             ))
         })

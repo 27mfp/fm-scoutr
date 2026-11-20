@@ -25,6 +25,7 @@ pub mod players;
 mod read_session;
 pub mod scan;
 pub mod season;
+pub mod sponsorships;
 pub mod staff;
 mod stages;
 pub mod stadiums;

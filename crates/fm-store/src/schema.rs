@@ -230,6 +230,18 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "sponsorships",
+        sql: "sponsorships",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            integer("kind_code", "$.kind_code", false),
+            text("start", "$.start", true),
+            text("end", "$.end", true),
+            integer("total_value", "$.total_value", false),
+        ],
+    },
+    Table {
         name: "stadiums",
         sql: "stadiums",
         search: Some(("uid", "name")),

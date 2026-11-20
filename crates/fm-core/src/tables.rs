@@ -15,6 +15,7 @@ use crate::league_tables;
 use crate::nations;
 use crate::player_matches;
 use crate::season;
+use crate::sponsorships;
 use crate::staff;
 use crate::stadiums;
 use crate::stages;
@@ -38,6 +39,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "players",
     "staff",
     "stages",
+    "sponsorships",
     "stadiums",
     "suspensions",
 ];
@@ -53,7 +55,6 @@ pub const NOT_PORTED: &[&str] = &[
     "officials",
     "selections",
     "set-pieces",
-    "sponsorships",
     "squad-planner",
     "staff-lists",
     "tactics",
@@ -132,6 +133,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             TableRead {
                 rows,
                 summary,
+            }
+        }
+        "sponsorships" => {
+            let table = sponsorships::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
             }
         }
         "staff" => {
