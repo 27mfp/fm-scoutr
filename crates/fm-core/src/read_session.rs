@@ -10,6 +10,7 @@ use crate::info::SaveInfo;
 use crate::layouts::{fm26, fm27};
 use crate::names::CompetitionNames;
 use crate::players::{self, Player, PlayerBatch, PlayerIndex, PlayerWindow};
+use crate::staff::{self, StaffTable};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
@@ -69,6 +70,7 @@ pub struct ReadSession<'a> {
     grounds: OnceCell<GroundIndex>,
     stages: OnceCell<StageIndex>,
     calendar: OnceCell<CalendarRead>,
+    staff: OnceCell<StaffTable>,
 }
 
 pub(crate) struct GameDatabase {
@@ -99,6 +101,7 @@ impl<'a> ReadSession<'a> {
             grounds: OnceCell::new(),
             stages: OnceCell::new(),
             calendar: OnceCell::new(),
+            staff: OnceCell::new(),
         }
     }
 
@@ -223,6 +226,12 @@ impl<'a> ReadSession<'a> {
             let layouts = fixtures::fixture_layouts_for(self.info)?;
             stages::read_stage_index(&self.game_db()?.bytes, layouts.stages)
         })
+    }
+
+    /// The staff decode, shared by the `staff` table and the `staff-lists` table it also
+    /// builds: one save needs one pass over the staff objects, not one per table.
+    pub(crate) fn staff(&self) -> Result<&StaffTable> {
+        get_or_load(&self.staff, || staff::read_from(self))
     }
 
     pub(crate) fn calendar(&self) -> Result<&CalendarRead> {
