@@ -16,9 +16,11 @@ use crate::names::CompetitionNames;
 use crate::injuries;
 use crate::league_tables;
 use crate::nations;
+use crate::officials;
 use crate::player_matches;
 use crate::season;
 use crate::sponsorships;
+use crate::squad_planner;
 use crate::staff;
 use crate::stadiums;
 use crate::stages;
@@ -39,6 +41,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "injury-types",
     "league-tables",
     "nations",
+    "officials",
     "player-match-stats",
     "player-season-history",
     "player-season-stats",
@@ -46,6 +49,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "staff",
     "stages",
     "sponsorships",
+    "squad-planner",
     "stadiums",
     "suspensions",
     "transfer-windows",
@@ -57,10 +61,8 @@ pub const NOT_PORTED: &[&str] = &[
     "job-vacancies",
     "managed-clubs",
     "mentoring",
-    "officials",
     "selections",
     "set-pieces",
-    "squad-planner",
     "staff-lists",
     "tactics",
     "training",
@@ -146,6 +148,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.summary(),
             }
         }
+        "officials" => officials::read_from(session)?,
         "injuries" => injuries::read_from(session)?,
         "injury-types" => injuries::read_types(session.container, session.info)?,
         "player-match-stats" => player_matches::read_from(session)?,
@@ -182,6 +185,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.summary(),
             }
         }
+        "squad-planner" => squad_planner::read_from(session)?,
         "stages" => stages::read_from(session)?,
         "stadiums" => {
             let table = stadiums::read_from(session)?;
