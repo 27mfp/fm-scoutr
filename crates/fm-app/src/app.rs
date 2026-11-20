@@ -14,15 +14,20 @@ use std::thread;
 use std::time::Instant;
 
 use fm_core::SaveInfo;
-use fm_store::{PlayerRow, Progress, Snapshot};
+use fm_store::{
+    CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView,
+};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, IntoElement, Render, Subscription, Window,
-    div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Entity, IntoElement, KeyBinding, Render, Subscription,
+    WeakEntity, Window, div, prelude::*, px, relative,
 };
 use gpui_component::input::InputState;
 use gpui_component::table::Table;
-use gpui_component::{ActiveTheme, Disableable, Sizable, button::Button, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
+};
 
+use crate::catalog_table::{self, CatalogTableState};
 use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
 use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
@@ -52,6 +57,70 @@ enum Worker {
         save_id: i64,
         error: String,
     },
+    CatalogRows {
+        view: CatalogView,
+        save_id: i64,
+        table: CatalogTable,
+        ms: f64,
+    },
+    CatalogRowsFailed {
+        view: CatalogView,
+        save_id: i64,
+        error: String,
+    },
+}
+
+/// The table the window is showing. The two catalog views read the store's browsable rows; the
+/// players view keeps its own decoded rows because it filters on more than a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    Players,
+    Catalog(CatalogView),
+}
+
+impl View {
+    /// The switcher's label, and the heading above the table.
+    fn label(self) -> &'static str {
+        match self {
+            View::Players => "Players",
+            View::Catalog(CatalogView::Clubs) => "Clubs",
+            View::Catalog(CatalogView::Staff) => "Staff",
+        }
+    }
+
+    /// What the table's rows are called, one per row: for counts and empty messages.
+    fn noun(self) -> &'static str {
+        match self {
+            View::Players => "players",
+            View::Catalog(CatalogView::Clubs) => "clubs",
+            View::Catalog(CatalogView::Staff) => "staff",
+        }
+    }
+
+    /// The same word for a single row, which the table's empty message needs.
+    fn row_noun(self) -> &'static str {
+        match self {
+            View::Players => "player",
+            View::Catalog(CatalogView::Clubs) => "club",
+            View::Catalog(CatalogView::Staff) => "staff",
+        }
+    }
+
+    /// The export's file-name suffix.
+    fn slug(self) -> &'static str {
+        match self {
+            View::Players => "players",
+            View::Catalog(CatalogView::Clubs) => "clubs",
+            View::Catalog(CatalogView::Staff) => "staff",
+        }
+    }
+
+    /// The views a reader can pick, in the order the switcher lists them.
+    const ALL: [View; 3] = [
+        View::Players,
+        View::Catalog(CatalogView::Clubs),
+        View::Catalog(CatalogView::Staff),
+    ];
 }
 
 struct ImportState {
@@ -63,7 +132,7 @@ struct ImportState {
     error: Option<String>,
 }
 
-enum PlayersState {
+enum LoadState {
     Empty,
     Loading,
     Ready { save_id: i64, ms: f64 },
@@ -121,11 +190,19 @@ pub struct FmScout {
     snapshots: Vec<Snapshot>,
     selected: Option<usize>,
     import: Option<ImportState>,
+    view: View,
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
-    players_state: PlayersState,
+    players_state: LoadState,
     loaded_for: Option<i64>,
+    catalog_rows: Rc<Vec<CatalogRow>>,
+    catalog_visible: Rc<Vec<u32>>,
+    catalog_table: Option<Entity<CatalogTableState>>,
+    catalog_state: LoadState,
+    catalog_headers: &'static [&'static str],
+    catalog_loaded: Option<(i64, CatalogView)>,
+    catalog_search_error: Option<String>,
     inputs: Inputs,
     filter: PlayerFilter,
     filter_error: Option<String>,
@@ -165,11 +242,19 @@ impl FmScout {
             snapshots: Vec::new(),
             selected: None,
             import: None,
+            view: View::Players,
             players: Rc::new(Vec::new()),
             visible: Rc::new(Vec::new()),
             table: None,
-            players_state: PlayersState::Empty,
+            players_state: LoadState::Empty,
             loaded_for: None,
+            catalog_rows: Rc::new(Vec::new()),
+            catalog_visible: Rc::new(Vec::new()),
+            catalog_table: None,
+            catalog_state: LoadState::Empty,
+            catalog_headers: &[],
+            catalog_loaded: None,
+            catalog_search_error: None,
             inputs,
             filter: PlayerFilter::default(),
             filter_error: None,
@@ -194,6 +279,13 @@ impl FmScout {
             if !path.exists() {
                 let _ = sender.send(Worker::Snapshots(Vec::new()));
                 return;
+            }
+            // Opening for write migrates a catalog written by an older build, which is what the
+            // browsable views read their columns from. A catalog this process may not write is
+            // read as it stands: the views then show the cells it holds and leave the rest
+            // empty, rather than failing.
+            if let Err(error) = fm_store::Catalog::open(&path) {
+                println!("fm-scout: catalog left as written: {error}");
             }
             let event = match fm_store::Catalog::open_read_only(&path)
                 .and_then(|catalog| catalog.snapshots())
@@ -312,14 +404,47 @@ impl FmScout {
                         );
                         self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
                         self.table = None;
-                        self.players_state = PlayersState::Ready { save_id, ms };
+                        self.players_state = LoadState::Ready { save_id, ms };
                         self.refilter(cx);
                     }
                 }
                 Worker::PlayersFailed { save_id, error } => {
                     println!("fm-scout: reading snapshot {save_id} failed: {error}");
                     if Some(save_id) == self.selected_snapshot_id() {
-                        self.players_state = PlayersState::Failed(error);
+                        self.players_state = LoadState::Failed(error);
+                    }
+                }
+                Worker::CatalogRows {
+                    view,
+                    save_id,
+                    table,
+                    ms,
+                } => {
+                    if Some(save_id) == self.selected_snapshot_id()
+                        && self.catalog_loaded == Some((save_id, view))
+                    {
+                        println!(
+                            "fm-scout: {} rows of {} read from snapshot {save_id} in {ms:.0} ms",
+                            table.rows.len(),
+                            view
+                        );
+                        self.catalog_headers = table.headers;
+                        self.catalog_rows = Rc::new(table.rows);
+                        self.catalog_table = None;
+                        self.catalog_state = LoadState::Ready { save_id, ms };
+                        self.refilter(cx);
+                    }
+                }
+                Worker::CatalogRowsFailed {
+                    view,
+                    save_id,
+                    error,
+                } => {
+                    println!("fm-scout: reading {view} of snapshot {save_id} failed: {error}");
+                    if Some(save_id) == self.selected_snapshot_id()
+                        && self.catalog_loaded == Some((save_id, view))
+                    {
+                        self.catalog_state = LoadState::Failed(error);
                     }
                 }
             }
@@ -352,7 +477,9 @@ impl FmScout {
         }
         self.selected = Some(index);
         self.clear_players();
+        self.clear_catalog();
         self.load_selected_snapshot();
+        self.load_catalog_rows();
         cx.notify();
     }
 
@@ -360,7 +487,7 @@ impl FmScout {
         self.players = Rc::new(Vec::new());
         self.visible = Rc::new(Vec::new());
         self.table = None;
-        self.players_state = PlayersState::Empty;
+        self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
     }
@@ -370,6 +497,7 @@ impl FmScout {
     fn load_selected_snapshot(&mut self) {
         let Some(save_id) = self.selected_snapshot_id() else {
             self.clear_players();
+            self.clear_catalog();
             return;
         };
         if self.loaded_for == Some(save_id) {
@@ -377,7 +505,7 @@ impl FmScout {
         }
         self.clear_players();
         self.loaded_for = Some(save_id);
-        self.players_state = PlayersState::Loading;
+        self.players_state = LoadState::Loading;
         let path = self.catalog_path.clone();
         let sender = self.sender.clone();
         thread::spawn(move || {
@@ -391,6 +519,68 @@ impl FmScout {
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 },
                 Err(error) => Worker::PlayersFailed {
+                    save_id,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+    }
+
+    /// Drop the browsable rows, so a view can never show another save's clubs or staff.
+    fn clear_catalog(&mut self) {
+        self.catalog_rows = Rc::new(Vec::new());
+        self.catalog_visible = Rc::new(Vec::new());
+        self.catalog_table = None;
+        self.catalog_state = LoadState::Empty;
+        self.catalog_headers = &[];
+        self.catalog_loaded = None;
+        self.catalog_search_error = None;
+    }
+
+    /// Switch the table under the identity. A catalog view reads its rows on first sight, and
+    /// keeps them when the reader switches back and forth.
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.export = None;
+        self.load_catalog_rows();
+        self.refilter(cx);
+        cx.notify();
+    }
+
+    /// Read the selected save's clubs or staff off the UI thread, once per save and view.
+    fn load_catalog_rows(&mut self) {
+        let View::Catalog(view) = self.view else {
+            return;
+        };
+        let Some(save_id) = self.selected_snapshot_id() else {
+            self.clear_catalog();
+            return;
+        };
+        if self.catalog_loaded == Some((save_id, view)) {
+            return;
+        }
+        self.clear_catalog();
+        self.catalog_loaded = Some((save_id, view));
+        self.catalog_state = LoadState::Loading;
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let event = match fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| view.read(&catalog, save_id))
+            {
+                Ok(table) => Worker::CatalogRows {
+                    view,
+                    save_id,
+                    table,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::CatalogRowsFailed {
+                    view,
                     save_id,
                     error: error.to_string(),
                 },
@@ -449,9 +639,68 @@ impl FmScout {
         cx.notify();
     }
 
-    /// Rebuild the visible indices from the inputs, asking the catalog's FTS5 index for the
-    /// names the search box holds.
+    /// Rebuild the visible indices of whichever table is showing.
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        match self.view {
+            View::Players => self.refilter_players(cx),
+            View::Catalog(view) => self.refilter_catalog(view, cx),
+        }
+    }
+
+    /// The browsable views filter on the one search box: a name, answered by the catalog's FTS5
+    /// index for that table's own kind.
+    fn refilter_catalog(&mut self, view: CatalogView, cx: &mut Context<Self>) {
+        let search = &self.inputs.texts(cx)[0];
+        let search = search.trim();
+        let visible: Vec<u32> = if search.is_empty() {
+            self.catalog_search_error = None;
+            (0..self.catalog_rows.len() as u32).collect()
+        } else {
+            match self.catalog_matches(view, search) {
+                Some(uids) => self
+                    .catalog_rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| uids.contains(&row.uid))
+                    .map(|(index, _)| index as u32)
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        self.catalog_visible = Rc::new(visible);
+        if let Some(table) = self.catalog_table.clone() {
+            let visible = self.catalog_visible.clone();
+            table.update(cx, |state, cx| {
+                state.delegate_mut().visible = visible;
+                state.refresh(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The uids one browsable view's name search keeps. A failed query keeps no rows rather
+    /// than every row, so a broken catalog cannot pass for an unfiltered table.
+    fn catalog_matches(&mut self, view: CatalogView, search: &str) -> Option<HashSet<i64>> {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            self.catalog_search_error =
+                Some(String::from("the name search needs an imported snapshot"));
+            return Some(HashSet::new());
+        };
+        match fm_store::Catalog::open_read_only(&self.catalog_path).and_then(|catalog| {
+            catalog.search_kind(save_id, view.table(), search, MAX_SEARCH_MATCHES)
+        }) {
+            Ok(uids) => {
+                self.catalog_search_error = None;
+                Some(uids.into_iter().collect())
+            }
+            Err(error) => {
+                self.catalog_search_error = Some(format!("the name search failed: {error}"));
+                Some(HashSet::new())
+            }
+        }
+    }
+
+    fn refilter_players(&mut self, cx: &mut Context<Self>) {
         let [search, club, position, ca_min, ca_max, pa_min, pa_max] = self.inputs.texts(cx);
         let filter = match PlayerFilter::parse(FilterFields {
             search: &search,
@@ -533,22 +782,35 @@ impl FmScout {
             .selected_entry()
             .map(|entry| entry.name.clone())
             .unwrap_or_default();
-        let path = directory.join(format!("{}-players.csv", slug(&name)));
-        let mut csv = String::with_capacity(self.visible.len() * 48 + CSV_HEADER.len());
-        csv.push_str(CSV_HEADER);
+        let path = directory.join(format!("{}-{}.csv", slug(&name), self.view.slug()));
+        let (header, lines) = match self.view {
+            View::Players => (
+                String::from(CSV_HEADER),
+                self.visible
+                    .iter()
+                    .filter_map(|&index| self.players.get(index as usize))
+                    .map(|player| csv_line(&player.row))
+                    .collect::<Vec<_>>(),
+            ),
+            View::Catalog(_) => (
+                catalog_table::csv_header(self.catalog_headers),
+                self.catalog_visible
+                    .iter()
+                    .filter_map(|&index| self.catalog_rows.get(index as usize))
+                    .map(|row| catalog_table::csv_line(self.catalog_headers, row))
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        let mut csv = String::with_capacity(lines.len() * 48 + header.len());
+        csv.push_str(&header);
         csv.push('\n');
-        for &index in self.visible.iter() {
-            if let Some(player) = self.players.get(index as usize) {
-                csv.push_str(&csv_line(&player.row));
-                csv.push('\n');
-            }
+        for line in &lines {
+            csv.push_str(line);
+            csv.push('\n');
         }
+        let exported = lines.len();
         std::fs::write(&path, csv).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(format!(
-            "Exported {} rows to {}",
-            self.visible.len(),
-            path.display()
-        ))
+        Ok(format!("Exported {exported} rows to {}", path.display()))
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -766,9 +1028,14 @@ impl FmScout {
         if self.import.is_some() {
             content = content.child(self.render_import(cx));
         }
+        let body: AnyElement = match self.view {
+            View::Players => self.render_players(window, cx),
+            View::Catalog(_) => self.render_catalog_view(window, cx),
+        };
         content
             .child(self.render_import_action(cx))
-            .child(self.render_players(window, cx))
+            .child(self.render_view_switcher(cx))
+            .child(body)
             .into_any_element()
     }
 
@@ -909,8 +1176,8 @@ impl FmScout {
                     .min_w(px(0.))
                     .text_color(cx.theme().muted_foreground)
                     .child(
-                        "A fresh import reads 20 tables into the catalog and takes tens of \
-                         seconds; the window keeps working while it runs.",
+                        "A fresh import reads every ported table into the catalog and takes \
+                         tens of seconds; the window keeps working while it runs.",
                     ),
             )
     }
@@ -986,11 +1253,179 @@ impl FmScout {
             .into_any_element()
     }
 
+    /// The three tables, as tabs. The players view is the one the app opened on, and every view
+    /// reads the snapshot the selected save was imported as.
+    fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut row = h_flex().gap_1().items_center();
+        for view in View::ALL {
+            let active = self.view == view;
+            // The showing table is filled, the others ghosted, which is the pair this
+            // component styles as selected and unselected tabs.
+            let button = if active {
+                Button::new(view.slug()).small().primary()
+            } else {
+                Button::new(view.slug()).small().ghost()
+            };
+            row = row.child(button.label(view.label()).on_click(cx.listener(
+                move |this, _: &ClickEvent, _window, cx| {
+                    this.set_view(view, cx);
+                },
+            )));
+        }
+        row.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff"),
+        )
+        .into_any_element()
+    }
+
+    /// One browsable view: its heading and count, the name search, and the virtualized table.
+    fn render_catalog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let noun = self.view.noun();
+        let total = self.catalog_rows.len();
+        let visible = self.catalog_visible.len();
+        let summary = match &self.catalog_state {
+            LoadState::Ready { save_id, ms } => format!(
+                "{} from snapshot {save_id}, read in {ms:.0} ms",
+                catalog_table::count_label(visible, total, noun)
+            ),
+            _ => self.catalog_headers.join(" · "),
+        };
+        let status: AnyElement = if let Some(error) = &self.catalog_search_error {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element()
+        } else if let Some(export) = &self.export {
+            div()
+                .text_xs()
+                .text_color(match export {
+                    Ok(_) => cx.theme().muted_foreground,
+                    Err(_) => cx.theme().danger,
+                })
+                .child(export.clone().unwrap_or_else(|error| error))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let body: AnyElement = match &self.catalog_state {
+            LoadState::Empty => {
+                let message = if self.selected_snapshot_id().is_some() {
+                    "Reading the imported rows…"
+                } else {
+                    "No imported snapshot for this save. Import it to list its clubs and staff."
+                };
+                div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message)
+                    .into_any_element()
+            }
+            LoadState::Loading => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Reading the rows from the catalog…")
+                .into_any_element(),
+            LoadState::Failed(error) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Could not read the rows: {error}"))
+                .into_any_element(),
+            LoadState::Ready { .. } => self.render_catalog_table(window, cx),
+        };
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.view.label()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(summary),
+                    )
+                    .child(
+                        Button::new("catalog-export")
+                            .outline()
+                            .small()
+                            .label("Export CSV")
+                            .disabled(self.catalog_visible.is_empty())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.export_csv(cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex().gap_2().items_end().child(labeled_input(
+                    "Search names (FTS5)",
+                    &self.inputs.search,
+                    260.,
+                    cx,
+                )),
+            )
+            .child(status)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_catalog_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut body: AnyElement = div()
+            .p_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("No rows.")
+            .into_any_element();
+        if !self.catalog_rows.is_empty() {
+            if self.catalog_table.is_none() {
+                let headers = self.catalog_headers;
+                let rows = self.catalog_rows.clone();
+                let visible = self.catalog_visible.clone();
+                let noun = self.view.row_noun();
+                self.catalog_table = Some(cx.new(|cx| {
+                    catalog_table::state(headers, rows, visible, noun, window, cx)
+                }));
+            }
+            let table = self
+                .catalog_table
+                .clone()
+                .expect("the catalog table state was just created");
+            // The virtual list needs a measured, pixel-tall parent, as the players table does.
+            let height = (window.viewport_size().height - px(430.)).max(px(200.));
+            body = v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(
+                    div()
+                        .h(height)
+                        .w_full()
+                        .child(Table::new(&table).stripe(true).bordered(false)),
+                )
+                .into_any_element();
+        }
+        div().flex_1().min_h(px(0.)).child(body).into_any_element()
+    }
+
     fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let total = self.players.len();
         let visible = self.visible.len();
         let summary = match &self.players_state {
-            PlayersState::Ready { save_id, ms } => format!(
+            LoadState::Ready { save_id, ms } => format!(
                 "{} from snapshot {save_id}, read in {ms:.0} ms",
                 players_table::count_label(visible, total)
             ),
@@ -1021,7 +1456,7 @@ impl FmScout {
             div().into_any_element()
         };
         let body: AnyElement = match &self.players_state {
-            PlayersState::Empty => {
+            LoadState::Empty => {
                 let message = if self.selected_snapshot_id().is_some() {
                     "Reading the imported players…"
                 } else {
@@ -1034,19 +1469,19 @@ impl FmScout {
                     .child(message)
                     .into_any_element()
             }
-            PlayersState::Loading => div()
+            LoadState::Loading => div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Decoding the player rows from the catalog…")
                 .into_any_element(),
-            PlayersState::Failed(error) => div()
+            LoadState::Failed(error) => div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read the players: {error}"))
                 .into_any_element(),
-            PlayersState::Ready { .. } => self.render_table(window, cx),
+            LoadState::Ready { .. } => self.render_table(window, cx),
         };
         v_flex()
             .flex_1()
@@ -1154,6 +1589,34 @@ fn labeled_input(
         )
         .child(gpui_component::input::Input::new(state).w(px(width)))
         .into_any_element()
+}
+
+gpui::actions!(fm_scout, [ShowPlayers, ShowClubs, ShowStaff]);
+
+/// Bind the table shortcuts. They are actions rather than a key handler on the window so they
+/// fire wherever the focus sits: a key handler only sees keys once a node on the focus path
+/// listens for them, and a search box takes the focus the moment it is clicked.
+pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
+    cx.bind_keys([
+        KeyBinding::new("alt-1", ShowPlayers, None),
+        KeyBinding::new("alt-2", ShowClubs, None),
+        KeyBinding::new("alt-3", ShowStaff, None),
+    ]);
+    let players = view.clone();
+    cx.on_action(move |_: &ShowPlayers, cx| {
+        let _ = players.update(cx, |this, cx| this.set_view(View::Players, cx));
+    });
+    let clubs = view.clone();
+    cx.on_action(move |_: &ShowClubs, cx| {
+        let _ = clubs.update(cx, |this, cx| {
+            this.set_view(View::Catalog(CatalogView::Clubs), cx)
+        });
+    });
+    cx.on_action(move |_: &ShowStaff, cx| {
+        let _ = view.update(cx, |this, cx| {
+            this.set_view(View::Catalog(CatalogView::Staff), cx)
+        });
+    });
 }
 
 impl Render for FmScout {

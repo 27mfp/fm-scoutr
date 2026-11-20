@@ -133,7 +133,9 @@ inserted in batches of up to 256 rows. The CLI reports read time (including JSON
 and write time (including Zstandard compression and SQLite).
 
 Schema version 2 adds `competitions` and `stages`, version 3 `affiliates` and
-`transfer_windows`, and version 4 the `competitions.name` column. Opening an older catalog
+`transfer_windows`, version 4 the `competitions.name` column, and version 5 the columns the
+window's club and staff views read (`clubs.short_name`; `staff.age`, `current_ability` and
+`potential_ability`). Opening an older catalog
 adds what its version lacks in one transaction, so a catalog written by any earlier build keeps
 every snapshot it committed and gains the tables the current one reads. `fm import --names`
 writes the supplied competition names into that column; without a map it stays null, as the
@@ -178,7 +180,7 @@ python3 tools/differential_tables.py --table competitions --table stages --names
 `--names` hands the same map to both readers, so the name column is checked field by field
 against the reference rather than assumed.
 
-All **129 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **135 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -303,7 +305,7 @@ stays only as the archive payload. Measured on `current.fm`:
 | player-season-stats | 7.40 s (4.83 write) | **7.18 s (3.84 write)** |
 | players | 3.87 s (3.07 write) | **2.67 s (1.84 write)** |
 | compressed payload (2,412 MB of JSON) | 484 MB | **376 MB** |
-| catalog file on disk, 20 tables | — | **485 MiB** (indexes and FTS included) |
+| catalog file on disk | — | **485 MiB** at 20 tables, **509 MB** at 22 (indexes and FTS included) |
 | payload compression | 5.0× | **6.4×** |
 
 The catalog shrank because the JSON text is no longer pushed through SQLite as an insert
@@ -374,7 +376,9 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     with filters and CSV export, reading committed snapshots.
 13. **Done** — `affiliates`, `transfer_windows`, the tagged-stream walk they share, and
     competition names from a supplied `database_id,name` map (22 of 32 tables).
-14. **Coverage** — the remaining 10 tables: job vacancies, managed clubs, mentoring, officials,
+14. **Done** — club and staff views in the window, sharing one virtualized table, with the
+    archived-row fallback that lets a migrated catalog show the cells its columns cannot hold.
+15. **Coverage** — the remaining 10 tables: job vacancies, managed clubs, mentoring, officials,
     selections, set pieces, squad planner, staff lists, tactics, training. Measured reference
     cost on `current.fm`, one process, warm section cache:
 
@@ -396,7 +400,7 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     `from-prefix` saves hold 920 and 81 rows. Those two ports are therefore verified on the
     older saves, not on `current.fm`. Tactics, set pieces and selections share one walk and
     need the player pass, so they are one port, not three.
-15. **Save management** — compare snapshots, then add backup and restore.
+16. **Save management** — compare snapshots, then add backup and restore.
 
 Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
 Retention for saves and snapshots needs a policy before the app starts copying them.
@@ -412,19 +416,36 @@ cargo run --release -p fm-app      # the binary is target/release/fm-scout
 It lists the saves in the same three folders `tools/differential.py` searches (the live
 snapshot, the test saves, and the Proton prefix's `games`), recursively, with each save's name,
 in-game date and build. Selecting one shows its identity and import state; **Import** appends a
-snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 20 ported tables
-as it lands. The players table then reads that snapshot: it is virtualized, with an FTS5 name
-search, club and position filters, a CA/PA range, and a CSV export of the filtered rows to
-`~/.local/share/fm-scout/exports/`. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
+snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 22 ported tables
+as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
+
+Three tables read that snapshot, switched by the tabs above them or by `Alt+1`, `Alt+2` and
+`Alt+3`:
+
+- **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
+  and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
+  decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
+- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order.
+- **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
+  last so the first screen is not a run of empty names.
+
+The club and staff views share one virtualized table whose cells are strings from the store, so
+a new browsable table is a query and a header list rather than another widget. They filter on
+the same search box, scoped to their own FTS5 kind, and export the visible rows the same way.
 
 Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
-saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s on a
-worker thread, and a fresh import of `current.fm` measured **35.3 s** from the CLI, with the
-app's own import running behind visible per-table progress instead of blocking the window.
+saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s, 34,246
+clubs in 108–116 ms and 16,123 staff in 199 ms, all on a worker thread. A fresh import of
+`current.fm` measures **35.3 s** from the CLI, with the app's own import running behind visible
+per-table progress instead of blocking the window.
 
-Two things the window does not do yet: it shows no table but players, and its Import passes no
-competition name map (`fm import --names` does). Both are app work on top of readers that are
-already there.
+Opening the catalog for write at launch is what migrates a catalog written by an older build.
+**A migrated catalog has the view columns but not their values**, because the import that wrote
+those rows projected fewer columns; the view readers then read the cell back out of the row's
+archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
+dashes. A re-import writes the columns and the fallback stops being read. The one thing the
+window still does not do is pass a competition name map to its import (`fm import --names`
+does).
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

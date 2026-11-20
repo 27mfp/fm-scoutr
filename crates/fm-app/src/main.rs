@@ -4,6 +4,7 @@
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
 
 mod app;
+mod catalog_table;
 mod filters;
 mod players_table;
 mod saves;
@@ -35,6 +36,7 @@ fn main() {
             },
             |window, cx| {
                 let view = cx.new(|cx| app::FmScout::new(catalog.clone(), started, window, cx));
+                app::bind_switcher_keys(cx, view.downgrade());
                 // gpui-component's theme, inputs and tables render inside a Root.
                 cx.new(|cx| Root::new(view, window, cx))
             },

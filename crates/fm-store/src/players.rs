@@ -6,8 +6,6 @@
 //! have no catalog column at all, and adding one would mean changing the schema every table
 //! version shares, so they are read back out of the payload the import already archived.
 
-use rusqlite::params;
-
 use crate::{Catalog, Error, Result, schema};
 
 /// One player as the app lists it.
@@ -88,7 +86,7 @@ impl Catalog {
     }
 
     /// The snapshot's club names by uid, the join the player table needs.
-    fn club_names(&self, save_id: i64) -> Result<std::collections::HashMap<i64, String>> {
+    pub(crate) fn club_names(&self, save_id: i64) -> Result<std::collections::HashMap<i64, String>> {
         let mut statement = self
             .connection
             .prepare("SELECT uid, name FROM clubs WHERE save_id = ?1")?;
@@ -110,18 +108,7 @@ impl Catalog {
     /// names, which at a small limit would crowd the players out of the answer. The stored kind
     /// is the table name, `players`.
     pub fn search_players(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<i64>> {
-        self.require_snapshot(save_id)?;
-        let terms = crate::fts_terms(name);
-        if terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut statement = self.connection.prepare(
-            "SELECT uid FROM search_names
-             WHERE search_names MATCH ?1 AND save_id = ?2 AND kind = 'players'
-             ORDER BY rank, uid LIMIT ?3",
-        )?;
-        let rows = statement.query_map(params![terms, save_id, limit], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.search_kind(save_id, "players", name, limit)
     }
 }
 
