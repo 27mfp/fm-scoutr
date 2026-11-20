@@ -271,6 +271,55 @@ impl<'a> PersonDecoder<'a> {
         Ok(selected)
     }
 
+    /// The validated person block a caller has already framed the start of, or None.
+    ///
+    /// Nothing is searched for here, because the caller knows where its own person block
+    /// begins: the legal-name length word sits at the layout's offset from the start, which
+    /// frames the birth word, and the personality marker must then sit exactly where that birth
+    /// word puts it. The block is validated backwards from the birth word like any other, and
+    /// accepted only when the start it validates to is the one the caller framed, so a block
+    /// that begins anywhere else is a different record and not this person.
+    pub(crate) fn decode_at_start(&self, buf: &[u8], start: usize) -> Result<Option<PersonBlock>> {
+        let layout = self.layout;
+        let length_at = start as i64 + layout.legal_name_offset_from_block_start - 4;
+        let Ok(length_at) = usize::try_from(length_at) else {
+            return Ok(None);
+        };
+        let Some(stored_length) = u32_at(buf, length_at) else {
+            return Ok(None);
+        };
+        if stored_length != 0
+            && !(layout.legal_name_length_min..=layout.legal_name_length_max)
+                .contains(&i64::from(stored_length))
+        {
+            return Ok(None);
+        }
+        let birth = length_at + 4 + stored_length as usize;
+        // The marker needle: the zero byte, then the layout's count of in-range bytes.
+        let zero_at = birth as i64 + layout.personality_offset_from_birth - 1;
+        let Ok(zero_at) = usize::try_from(zero_at) else {
+            return Ok(None);
+        };
+        let count = layout.personality_count as usize;
+        let (lowest, highest) = layout.personality_range;
+        if buf.get(zero_at) != Some(&0) {
+            return Ok(None);
+        }
+        let Some(run) = buf.get(zero_at + 1..zero_at + 1 + count) else {
+            return Ok(None);
+        };
+        if run
+            .iter()
+            .any(|&byte| byte < lowest as u8 || byte > highest as u8)
+        {
+            return Ok(None);
+        }
+        match self.try_candidate(buf, birth, buf.len())? {
+            Some(person) if person.start_offset == start as i64 => Ok(Some(person)),
+            _ => Ok(None),
+        }
+    }
+
     /// The validated person block inside the window, for a block that may store a personality
     /// byte below the layout's range.
     ///

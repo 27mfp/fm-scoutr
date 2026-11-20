@@ -202,6 +202,16 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "officials",
+        sql: "officials",
+        search: None,
+        columns: &[
+            integer("referee_id", "$.referee_id", true),
+            integer("person_uid", "$.person_uid", true),
+            text("name", "$.name", false),
+        ],
+    },
+    Table {
         name: "player-match-stats",
         sql: "player_match_stats",
         search: None,
@@ -291,6 +301,15 @@ pub(super) const TABLES: &[Table] = &[
             text("start", "$.start", true),
             text("end", "$.end", true),
             integer("total_value", "$.total_value", false),
+        ],
+    },
+    Table {
+        name: "squad-planner",
+        sql: "squad_planner",
+        search: None,
+        columns: &[
+            integer("season_offset", "$.season_offset", true),
+            integer("slot", "$.slot", true),
         ],
     },
     Table {

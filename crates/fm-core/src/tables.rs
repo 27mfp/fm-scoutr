@@ -18,9 +18,11 @@ use crate::job_vacancies;
 use crate::league_tables;
 use crate::managed_clubs;
 use crate::nations;
+use crate::officials;
 use crate::player_matches;
 use crate::season;
 use crate::sponsorships;
+use crate::squad_planner;
 use crate::stadiums;
 use crate::stages;
 use crate::transfer_windows;
@@ -42,6 +44,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "league-tables",
     "managed-clubs",
     "nations",
+    "officials",
     "player-match-stats",
     "player-season-history",
     "player-season-stats",
@@ -50,6 +53,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "staff-lists",
     "stages",
     "sponsorships",
+    "squad-planner",
     "stadiums",
     "suspensions",
     "transfer-windows",
@@ -59,10 +63,8 @@ pub const IMPLEMENTED: &[&str] = &[
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
     "mentoring",
-    "officials",
     "selections",
     "set-pieces",
-    "squad-planner",
     "tactics",
     "training",
 ];
@@ -154,6 +156,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.summary(),
             }
         }
+        "officials" => officials::read_from(session)?,
         "injuries" => injuries::read_from(session)?,
         "injury-types" => injuries::read_types(session.container, session.info)?,
         "job-vacancies" => {
@@ -204,6 +207,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.staff_list_summary(),
             }
         }
+        "squad-planner" => squad_planner::read_from(session)?,
+        "officials" => officials::read_from(session)?,
         "stages" => stages::read_from(session)?,
         "stadiums" => {
             let table = stadiums::read_from(session)?;
