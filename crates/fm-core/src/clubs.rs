@@ -13,6 +13,12 @@
 //! then the teams of the affiliate clubs it controls, which follow its own slots. That is
 //! the join `players.rs` uses to turn a player's registered team into a club.
 //!
+//! A club record also holds the staff lists that follow its own team ids, so the index keeps
+//! every record's byte span and where its own teams end. That is the one window in which a
+//! club's staff may be named, and it costs nothing to keep: the span and the team-list end are
+//! already computed here, and finding them again in `staff.rs` would mean a second scan of a
+//! 232 MB section.
+//!
 //! Two pieces of the reference index are deliberately not ported yet, because nothing in
 //! this crate joins on them: the stub-team ids (fixture joins) and the omitted-row reasons
 //! (club checks). They cost a full-buffer scan each and carry no field of their own.
@@ -199,6 +205,22 @@ pub struct ClubIndex {
     /// Team id to (controlling club uid, slot in that club's list) for the teams another
     /// club controls.
     pub affiliate_team_to_club: HashMap<u32, (u32, u32)>,
+    /// The byte range of each accepted record and where its own team ids end, in record
+    /// (file) order, which is not the club index order `clubs` comes in.
+    pub record_spans: Vec<ClubSpan>,
+}
+
+/// Where one club record starts and ends, and where its own team ids end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClubSpan {
+    pub club_uid: u32,
+    pub record_start: i64,
+    /// One past the record's last byte: the next record's start, or where the scan stopped
+    /// for the last record.
+    pub record_end: i64,
+    /// The offset of the affiliated-team count byte, just past the club's own team ids; None
+    /// when no team list parsed.
+    pub team_list_end: Option<i64>,
 }
 
 impl ClubIndex {
@@ -234,6 +256,8 @@ impl ClubIndex {
             uid_by_club_index,
             team_to_club,
             affiliate_team_to_club: HashMap::new(),
+            // A synthetic club has no stored record, so it has no span to lend out.
+            record_spans: Vec::new(),
         }
     }
 }
@@ -258,6 +282,10 @@ struct ClubRecord {
 struct TeamList {
     team_ids: Vec<u32>,
     affiliate_team_ids: Vec<u32>,
+    /// Where the affiliated-team count byte sits, just past the club's own team ids; None
+    /// when no team list parsed. A club's staff lists follow it, so it marks the end of the
+    /// club's own team data rather than being a field of its own.
+    affiliate_count_offset: Option<i64>,
     gender: Option<u32>,
 }
 
@@ -265,6 +293,7 @@ impl TeamList {
     const EMPTY: TeamList = TeamList {
         team_ids: Vec::new(),
         affiliate_team_ids: Vec::new(),
+        affiliate_count_offset: None,
         gender: None,
     };
 }
@@ -379,6 +408,20 @@ pub fn read_index(game_db: &[u8], layouts: &ClubLayouts) -> Result<IndexRead> {
         .zip(team_lists.iter())
         .map(|(record, team_list)| teams_in_slot_order(record.uid, &team_list.team_ids))
         .collect();
+    // One span per accepted record, in file order. A reader that works inside a club's own
+    // record (the staff lists) needs the range and where the team data ends; both are already
+    // known here, and recomputing them elsewhere would mean a second pass of the section.
+    let record_spans: Vec<ClubSpan> = records
+        .iter()
+        .zip(record_ends.iter())
+        .zip(team_lists.iter())
+        .map(|((record, &record_end), team_list)| ClubSpan {
+            club_uid: record.uid,
+            record_start: record.record_start,
+            record_end,
+            team_list_end: team_list.affiliate_count_offset,
+        })
+        .collect();
     let team_to_club = map_teams_to_clubs(&records, &teams_by_record)?;
     let affiliates = link_affiliate_teams(&records, &team_lists, &teams_by_record, &team_to_club);
 
@@ -438,6 +481,7 @@ pub fn read_index(game_db: &[u8], layouts: &ClubLayouts) -> Result<IndexRead> {
             uid_by_club_index,
             team_to_club,
             affiliate_team_to_club: affiliates.team_to_club,
+            record_spans,
         },
         scan_ms,
         bind_ms,
@@ -1128,6 +1172,7 @@ fn parse_team_list(
             record_end,
             layout,
         ),
+        affiliate_count_offset: Some(affiliate_count_offset),
         gender,
     })
 }

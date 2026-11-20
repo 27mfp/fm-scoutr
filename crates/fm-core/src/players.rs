@@ -151,23 +151,26 @@ pub struct Player {
 }
 
 /// What one validated person block contributes to a `Player`.
-struct PersonBlock {
-    name: Option<String>,
-    first_name: Option<String>,
-    last_name: Option<String>,
-    common_name: Option<String>,
-    full_name: Option<String>,
-    legal_name: Option<String>,
-    birth_date: Option<Date>,
-    age: Option<u32>,
-    nation_id: Option<u32>,
-    second_nation_ids: Vec<u32>,
-    home_grown_nation_ids: Vec<u32>,
-    home_grown_club_uids: Vec<Option<u32>>,
-    home_grown_club_names: Vec<Option<String>>,
-    personality: Personality,
-    trait_bits: u64,
-    traits: Vec<TraitCode>,
+///
+/// Crate-wide because a second reader decodes people who are not players: `staff.rs` needs the
+/// same names, birth date and personality for a member of staff, off the same block.
+pub(crate) struct PersonBlock {
+    pub(crate) name: Option<String>,
+    pub(crate) first_name: Option<String>,
+    pub(crate) last_name: Option<String>,
+    pub(crate) common_name: Option<String>,
+    pub(crate) full_name: Option<String>,
+    pub(crate) legal_name: Option<String>,
+    pub(crate) birth_date: Option<Date>,
+    pub(crate) age: Option<u32>,
+    pub(crate) nation_id: Option<u32>,
+    pub(crate) second_nation_ids: Vec<u32>,
+    pub(crate) home_grown_nation_ids: Vec<u32>,
+    pub(crate) home_grown_club_uids: Vec<Option<u32>>,
+    pub(crate) home_grown_club_names: Vec<Option<String>>,
+    pub(crate) personality: Personality,
+    pub(crate) trait_bits: u64,
+    pub(crate) traits: Vec<TraitCode>,
 }
 
 /// The 1-to-20 display scale: raw 1-100 maps to 1-20 by (raw + 2) / 5, floored at 1.
@@ -614,7 +617,9 @@ impl<'a> PlayerDecoder<'a> {
     /// marker is validated backwards from its birth word. Layouts that require a unique
     /// candidate (FM27) drop the person fields when a second block validates in the same
     /// window, rather than guess between two.
-    fn decode_person(
+    ///
+    /// Crate-wide because `staff.rs` decodes people who are not players off the same block.
+    pub(crate) fn decode_person(
         &self,
         buf: &[u8],
         window_start: usize,
@@ -708,6 +713,60 @@ impl<'a> PlayerDecoder<'a> {
             }
             prev_byte_zero = buf[position] == 0;
             position += 1;
+        }
+        Ok(selected)
+    }
+
+    /// The validated person block inside the window, for a block that may store a personality
+    /// byte below the layout's range.
+    ///
+    /// The human manager's block holds such a byte, and the ordinary marker search is built
+    /// around a range that excludes zero: its marker table maps a zero byte to the run's lead
+    /// and nothing else, so a run whose first personality byte is zero can never match. This
+    /// variant walks the window a byte at a time with `floor` as the lowest accepted value,
+    /// exactly as the reference's floor search does. Only the search differs: each candidate
+    /// is still validated backwards from its birth word and selected under the same
+    /// uniqueness rule, so a layout that requires one candidate rejects two here too.
+    pub(crate) fn decode_person_with_floor(
+        &self,
+        buf: &[u8],
+        window_start: usize,
+        window_end: usize,
+        floor: u8,
+    ) -> Result<Option<PersonBlock>> {
+        let layout = self.persons;
+        let zero_offset = layout.personality_offset_from_birth - 1;
+        let search_start = window_start + zero_offset as usize;
+        let highest_byte = layout.personality_range.1 as u8;
+        let count = layout.personality_count as usize;
+        if window_end < count + 1 {
+            return Ok(None);
+        }
+        let last_start = window_end - count - 1;
+        let mut selected: Option<PersonBlock> = None;
+        for position in search_start..=last_start {
+            if buf[position] != 0
+                || !buf[position + 1..position + 1 + count]
+                    .iter()
+                    .all(|&byte| floor <= byte && byte <= highest_byte)
+            {
+                continue;
+            }
+            let birth = position as i64 - zero_offset;
+            match self.try_candidate(buf, birth as usize, window_end) {
+                Ok(None) => {}
+                Ok(Some(person)) => {
+                    if layout.require_unique_candidate {
+                        if selected.is_some() {
+                            return Ok(None);
+                        }
+                        selected = Some(person);
+                    } else {
+                        return Ok(Some(person));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(selected)
     }

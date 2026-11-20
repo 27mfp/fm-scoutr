@@ -10,6 +10,7 @@ pub mod info;
 pub mod layouts;
 pub mod players;
 pub mod scan;
+pub mod staff;
 pub mod stadiums;
 pub mod tables;
 
