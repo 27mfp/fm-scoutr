@@ -47,13 +47,10 @@ ROOT = Path(__file__).resolve().parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))
-SEARCH = [
-    SCOUT / "state",
-    SCOUT.parent / "saves",
-    Path.home()
-    / ".local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser"
-    / "Documents/Sports Interactive/Football Manager 27/games",
-]
+
+# The one walk both the harnesses and the window use, so a save in a sub-folder is checked.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_search import discover  # noqa: E402
 
 FLOAT_REL_TOL = 1e-6
 FLOAT_ABS_TOL = 1e-9
@@ -93,9 +90,9 @@ import json, sys, warnings
 warnings.simplefilter("ignore")
 import fmsave
 
-save_path, table, limit_text = sys.argv[1], sys.argv[2], sys.argv[3]
+save_path, table, limit_text, names_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 limit = int(limit_text) if limit_text != "-" else None
-save = fmsave.open(save_path, strict=False)
+save = fmsave.open(save_path, strict=False, competition_names=names_path or None)
 try:
     records = getattr(save, table)()
 except AttributeError as error:
@@ -108,26 +105,21 @@ for index, record in enumerate(records):
 """
 
 
-def discover() -> list[Path]:
-    """Every save the existing container harness searches, deduplicated in search order."""
-    found: list[Path] = []
-    seen: set[Path] = set()
-    for folder in SEARCH:
-        if not folder.is_dir():
-            continue
-        for save in sorted(folder.glob("*.fm")):
-            resolved = save.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(save)
-    return found
-
-
-def run_fmsave(save: Path, table: str, limit: int | None) -> list[dict]:
+def run_fmsave(
+    save: Path, table: str, limit: int | None, names: Path | None = None
+) -> list[dict]:
     """Read one table through fmsave in the scout virtualenv, as a list of record dicts."""
     limit_text = "-" if limit is None else str(limit)
     result = subprocess.run(
-        [str(VENV_PYTHON), "-c", FMSAVE_SCRIPT, str(save), table.replace("-", "_"), limit_text],
+        [
+            str(VENV_PYTHON),
+            "-c",
+            FMSAVE_SCRIPT,
+            str(save),
+            table.replace("-", "_"),
+            limit_text,
+            str(names) if names else "",
+        ],
         capture_output=True,
         text=True,
     )
@@ -175,8 +167,19 @@ def jsonl_rows(command: list[str], label: str):
 
 def compare_ordered(save: Path, table: str, args: argparse.Namespace) -> TableDiff:
     limit = "-" if args.limit is None else str(args.limit)
-    reference = [str(VENV_PYTHON), "-c", FMSAVE_SCRIPT, str(save), table.replace("-", "_"), limit]
+    names = getattr(args, "names", None)
+    reference = [
+        str(VENV_PYTHON),
+        "-c",
+        FMSAVE_SCRIPT,
+        str(save),
+        table.replace("-", "_"),
+        limit,
+        str(names) if names else "",
+    ]
     actual = [str(FM), table.replace("_", "-"), str(save), "--json"]
+    if names:
+        actual.extend(("--names", str(names)))
     if args.limit is not None:
         actual.extend(("--limit", limit))
     if args.self_check:
@@ -206,19 +209,25 @@ def compare_ordered(save: Path, table: str, args: argparse.Namespace) -> TableDi
     return result
 
 
-def run_rust(save: Path, table: str, limit: int | None, self_check: bool, corrupt: int | None) -> list[dict]:
+def run_rust(
+    save: Path,
+    table: str,
+    limit: int | None,
+    self_check: bool,
+    corrupt: int | None,
+    names: Path | None = None,
+) -> list[dict]:
     """Read one table through the Rust CLI, or through fmsave when --self-check is set."""
     if self_check:
-        rows = run_fmsave(save, table, limit)
+        rows = run_fmsave(save, table, limit, names)
         if corrupt is not None:
             corrupt_row(rows, corrupt)
         return rows
 
-    result = subprocess.run(
-        [str(FM), table.replace("_", "-"), str(save), "--json"],
-        capture_output=True,
-        text=True,
-    )
+    command = [str(FM), table.replace("_", "-"), str(save), "--json"]
+    if names:
+        command.extend(("--names", str(names)))
+    result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
         raise TableError(f"fm {table} failed (exit {result.returncode}):\n{message}")
@@ -550,6 +559,9 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="compare only the first ROWS rows of each table")
     parser.add_argument("--discover", action="store_true",
                         help="check every save the container harness searches")
+    parser.add_argument("--names", type=Path,
+                        help="a database_id,name CSV, given to both readers as a competition "
+                             "name map")
     parser.add_argument("--ordered", action="store_true",
                         help="compare rows in order without keeping entire exports in memory")
     parser.add_argument("--self-check", action="store_true",
@@ -586,8 +598,10 @@ def main() -> int:
                 if args.ordered:
                     result = compare_ordered(save, table, args)
                 else:
-                    reference_rows = run_fmsave(save, table, args.limit)
-                    rust_rows = run_rust(save, table, args.limit, args.self_check, args.corrupt)
+                    reference_rows = run_fmsave(save, table, args.limit, args.names)
+                    rust_rows = run_rust(
+                        save, table, args.limit, args.self_check, args.corrupt, args.names
+                    )
                     result = compare_rows_sets(
                         reference_rows, rust_rows, args.max_diffs, args.only_fields
                     )

@@ -25,13 +25,10 @@ ROOT = Path(__file__).resolve().parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))
-SEARCH = [
-    SCOUT / "state",
-    SCOUT.parent / "saves",
-    Path.home()
-    / ".local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser"
-    / "Documents/Sports Interactive/Football Manager 27/games",
-]
+
+# The one walk both the harnesses and the window use, so a save in a sub-folder is checked.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_search import discover  # noqa: E402
 
 
 class Checker:
@@ -159,14 +156,6 @@ def compare(save: Path) -> Checker:
         rust_hashes[name] = [int(size), digest]
     checker.check("sections.digests", rust_hashes, expected["sections"])
     return checker
-
-
-def discover() -> list[Path]:
-    found: list[Path] = []
-    for folder in SEARCH:
-        if folder.is_dir():
-            found.extend(sorted(folder.glob("*.fm")))
-    return found
 
 
 def main() -> int:
