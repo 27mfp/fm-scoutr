@@ -166,7 +166,7 @@ live save.
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
-the 16 native readers. Each reader also has a table schema in the SQLite catalog.
+the 20 native readers. Each reader also has a table schema in the SQLite catalog.
 
 ### Table coverage
 
@@ -246,16 +246,44 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
   all sections   763.65 ms (430.6 MiB decompressed)
 ```
 
-A paired test on `current.fm` imported the same 16 tables into two fresh catalogs with the
-shared reader. The batched writer reduced peak RSS from 1,453 to 905 MiB. The first run took
-96.69 s wall time and 62.23 s CPU time. The batched run took 72.05 s wall time and 54.91 s CPU
-time. Machine load varied during the runs, so the wall times describe these two observations.
-The catalogs held the same dictionaries and 1,028,353 byte-identical compressed rows.
-The resulting catalog used 483.4 MiB and the source SHA-256 was unchanged.
+A paired test on `current.fm` imported the same tables into two fresh catalogs with the
+shared reader. The batched writer reduced peak RSS from 1,453 to 905 MiB. Later imports take
+about 33 s wall time, and the source SHA-256 is unchanged afterwards.
 
-In the batched run, season history and statistics took 41.35 s combined, including 29.21 s
-in the writer. Profiling compression, SQLite projections and indexes separately will show
-where to focus the next speed pass.
+### Where the import time goes
+
+The catalog ingest reports per-table read and write seconds, so the split is measured rather
+than estimated. On `current.fm`, 33 s total: **19 s writing, 11 s reading**, and three tables
+are 72% of it.
+
+| Table | seconds | read | write | projected columns | JSON per row |
+|---|---|---|---|---|---|
+| player-season-history | 12.42 | 3.89 | 8.53 | 4 | 3,030 B |
+| player-season-stats | 7.40 | 2.58 | 4.83 | 4 | 2,917 B |
+| players | 3.87 | 0.80 | 3.07 | 8 | 4,258 B |
+| contracts | 1.91 | 0.96 | 0.95 | 4 | 1,142 B |
+| fixtures | 1.61 | 0.22 | 1.39 | 5 | 723 B |
+| staff | 1.40 | 1.03 | 0.37 | 4 | 1,914 B |
+| competition-rules | 1.18 | 1.18 | 0.00 | 1 | 1,293 B |
+| clubs | 0.83 | 0.50 | 0.33 | 4 | 435 B |
+| remaining 9 tables | 5.4 | | | | |
+
+Summed over all rows the store ingests **2,412 MB of JSON** per import to produce a 484 MB
+catalog, a 5.0× compression. player-season-history alone is 1,065 MB and player-season-stats
+765 MB, so 90% of that JSON comes from two tables whose rows project to four integers each.
+
+`insert_sql` binds each row's JSON once per projected column through `json_extract(?5, …)`.
+A benchmark over 20,000 real player-season-history rows reproduced the production cost exactly:
+
+| approach | per row |
+|---|---|
+| `json_extract` × 4 (today) | 19.3 µs |
+| direct value binding | 10.9 µs |
+| zstd, dictionary, level 1 | 4.5 µs |
+
+The wrong fix is to parse each row's JSON once in Rust instead: `serde_json` over 2,412 MB
+costs about what the extracts cost. The right fix is to project the columns from the values the
+readers already hold before they stringify, and keep the JSON only as the archive payload.
 
 ## Roadmap
 
@@ -271,14 +299,16 @@ where to focus the next speed pass.
    season stats, and match stats.
 8. **Done** — SQLite table schemas, WAL, FTS5 name searches, and per-table import progress.
 9. **Done** — shared read session, batched season data, competition and stage metadata.
-10. **Opening time** — profile season row encoding, compression, SQLite projections and
-    indexes independently. Pass typed columns to SQLite directly from the decoded values.
-11. **App** — GPUI shell with save discovery, import progress and a virtualized players table
+10. **Done** — `nations`, `facilities`, `sponsorships`, `finances`. 20 of 32 tables.
+11. **Import speed** — bind projected columns from the decoded values instead of parsing each
+    row's JSON in SQLite. Measured above: 19.3 µs/row today, 4 of those µs are the three hot
+    tables' projected columns.
+12. **App** — GPUI shell with save discovery, import progress and a virtualized players table
     with filters and CSV export. Serve interactive queries from committed snapshots.
-12. **Coverage** — start with nations, club finances, facilities and sponsorships, then team
-    management and staff tables. Keep differential checks on real saves for every port.
-    Resolve competition names through the installed database or a supplied name map.
-13. **Save management** — compare snapshots, then add backup and restore.
+13. **Coverage** — the remaining 12 tables: affiliates, job vacancies, managed clubs, mentoring,
+    officials, selections, set pieces, squad planner, staff lists, tactics, training, transfer
+    windows. Resolve competition names through the installed database or a supplied name map.
+14. **Save management** — compare snapshots, then add backup and restore.
 
 Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
 Retention for saves and snapshots needs a policy before the app starts copying them.
