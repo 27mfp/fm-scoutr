@@ -1,11 +1,14 @@
-//! The window: the save list, the import progress and the imported players.
+//! The window: the save list, the import progress and the players table.
 //!
 //! Everything that can take longer than a frame — reading saves, importing one, decoding the
 //! player rows — runs on its own thread and reports back through one channel that a single
-//! gpui task drains. That keeps the import's thirty seconds off the UI thread without moving
-//! any reader or store logic into the app.
+//! gpui task drains. That keeps the import's minute off the UI thread without moving any reader
+//! or store logic into the app. Filtering runs on the UI thread because it is one FTS5 query
+//! and one pass over the rows already in memory.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -13,16 +16,23 @@ use std::time::Instant;
 use fm_core::SaveInfo;
 use fm_store::{PlayerRow, Progress, Snapshot};
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, Render, Window, div, prelude::*, px, relative,
-    uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, IntoElement, Render, Subscription, Window,
+    div, prelude::*, px, relative,
 };
-use gpui_component::{ActiveTheme, Disableable, button::Button, h_flex, v_flex};
+use gpui_component::input::InputState;
+use gpui_component::table::Table;
+use gpui_component::{ActiveTheme, Disableable, Sizable, button::Button, h_flex, v_flex};
 
+use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
+use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
 
 /// How often the window looks for work finished on another thread. Fast enough that each
 /// imported table's progress line appears as it lands, cheap enough to cost nothing while idle.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
+const MAX_SEARCH_MATCHES: u32 = 200_000;
 
 /// What a worker thread reports to the window.
 enum Worker {
@@ -60,6 +70,48 @@ enum PlayersState {
     Failed(String),
 }
 
+/// The filter inputs, created once with the window so their focus and edit history survive
+/// redraws.
+struct Inputs {
+    search: Entity<InputState>,
+    club: Entity<InputState>,
+    position: Entity<InputState>,
+    ca_min: Entity<InputState>,
+    ca_max: Entity<InputState>,
+    pa_min: Entity<InputState>,
+    pa_max: Entity<InputState>,
+}
+
+impl Inputs {
+    fn new(window: &mut Window, cx: &mut Context<FmScout>) -> Self {
+        Self {
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("Name, FTS5")),
+            club: cx.new(|cx| InputState::new(window, cx).placeholder("Any club")),
+            position: cx.new(|cx| InputState::new(window, cx).placeholder("ST, DC…")),
+            ca_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
+            ca_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+            pa_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
+            pa_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+        }
+    }
+
+    fn states(&self) -> [&Entity<InputState>; 7] {
+        [
+            &self.search,
+            &self.club,
+            &self.position,
+            &self.ca_min,
+            &self.ca_max,
+            &self.pa_min,
+            &self.pa_max,
+        ]
+    }
+
+    fn texts(&self, cx: &App) -> [String; 7] {
+        self.states().map(|state| state.read(cx).value().to_string())
+    }
+}
+
 pub struct FmScout {
     started: Instant,
     catalog_path: PathBuf,
@@ -69,16 +121,41 @@ pub struct FmScout {
     snapshots: Vec<Snapshot>,
     selected: Option<usize>,
     import: Option<ImportState>,
-    players: Vec<PlayerRow>,
+    players: Rc<Vec<PlayerView>>,
+    visible: Rc<Vec<u32>>,
+    table: Option<Entity<PlayerTableState>>,
     players_state: PlayersState,
     loaded_for: Option<i64>,
+    inputs: Inputs,
+    filter: PlayerFilter,
+    filter_error: Option<String>,
+    search_error: Option<String>,
+    export: Option<Result<String, String>>,
     events: Receiver<Worker>,
     sender: Sender<Worker>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl FmScout {
-    pub fn new(catalog_path: PathBuf, started: Instant, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        catalog_path: PathBuf,
+        started: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (sender, events) = mpsc::channel();
+        let inputs = Inputs::new(window, cx);
+        let subscriptions = inputs
+            .states()
+            .into_iter()
+            .map(|state| {
+                cx.subscribe(state, |this, _, event: &gpui_component::input::InputEvent, cx| {
+                    if matches!(event, gpui_component::input::InputEvent::Change) {
+                        this.refilter(cx);
+                    }
+                })
+            })
+            .collect();
         let mut this = Self {
             started,
             catalog_path,
@@ -88,11 +165,19 @@ impl FmScout {
             snapshots: Vec::new(),
             selected: None,
             import: None,
-            players: Vec::new(),
+            players: Rc::new(Vec::new()),
+            visible: Rc::new(Vec::new()),
+            table: None,
             players_state: PlayersState::Empty,
             loaded_for: None,
+            inputs,
+            filter: PlayerFilter::default(),
+            filter_error: None,
+            search_error: None,
+            export: None,
             events,
             sender,
+            _subscriptions: subscriptions,
         };
         this.start_snapshots_scan();
         this.start_save_scan();
@@ -110,12 +195,12 @@ impl FmScout {
                 let _ = sender.send(Worker::Snapshots(Vec::new()));
                 return;
             }
-            let event =
-                match fm_store::Catalog::open_read_only(&path).and_then(|catalog| catalog.snapshots())
-                {
-                    Ok(snapshots) => Worker::Snapshots(snapshots),
-                    Err(error) => Worker::SnapshotsFailed(error.to_string()),
-                };
+            let event = match fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.snapshots())
+            {
+                Ok(snapshots) => Worker::Snapshots(snapshots),
+                Err(error) => Worker::SnapshotsFailed(error.to_string()),
+            };
             let _ = sender.send(event);
         });
     }
@@ -225,8 +310,10 @@ impl FmScout {
                             "fm-scout: {} player rows read from snapshot {save_id} in {ms:.0} ms",
                             rows.len()
                         );
-                        self.players = rows;
+                        self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
+                        self.table = None;
                         self.players_state = PlayersState::Ready { save_id, ms };
+                        self.refilter(cx);
                     }
                 }
                 Worker::PlayersFailed { save_id, error } => {
@@ -246,7 +333,10 @@ impl FmScout {
 
     fn selected_snapshot_id(&self) -> Option<i64> {
         let entry = self.selected_entry()?;
-        let canonical = entry.path.canonicalize().unwrap_or_else(|_| entry.path.clone());
+        let canonical = entry
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| entry.path.clone());
         self.snapshots
             .iter()
             .find(|snapshot| {
@@ -261,45 +351,50 @@ impl FmScout {
             return;
         }
         self.selected = Some(index);
-        self.players.clear();
-        self.players_state = PlayersState::Empty;
-        self.loaded_for = None;
+        self.clear_players();
         self.load_selected_snapshot();
         cx.notify();
+    }
+
+    fn clear_players(&mut self) {
+        self.players = Rc::new(Vec::new());
+        self.visible = Rc::new(Vec::new());
+        self.table = None;
+        self.players_state = PlayersState::Empty;
+        self.loaded_for = None;
+        self.export = None;
     }
 
     /// Follow the selection into the catalog: load the snapshot the selected save was imported
     /// as, or say there is none.
     fn load_selected_snapshot(&mut self) {
         let Some(save_id) = self.selected_snapshot_id() else {
-            self.players.clear();
-            self.players_state = PlayersState::Empty;
-            self.loaded_for = None;
+            self.clear_players();
             return;
         };
         if self.loaded_for == Some(save_id) {
             return;
         }
+        self.clear_players();
         self.loaded_for = Some(save_id);
-        self.players.clear();
         self.players_state = PlayersState::Loading;
         let path = self.catalog_path.clone();
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let event =
-                match fm_store::Catalog::open_read_only(&path).and_then(|catalog| catalog.players(save_id))
-                {
-                    Ok(rows) => Worker::Players {
-                        save_id,
-                        rows,
-                        ms: started.elapsed().as_secs_f64() * 1000.0,
-                    },
-                    Err(error) => Worker::PlayersFailed {
-                        save_id,
-                        error: error.to_string(),
-                    },
-                };
+            let event = match fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.players(save_id))
+            {
+                Ok(rows) => Worker::Players {
+                    save_id,
+                    rows,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::PlayersFailed {
+                    save_id,
+                    error: error.to_string(),
+                },
+            };
             let _ = sender.send(event);
         });
     }
@@ -352,6 +447,108 @@ impl FmScout {
             let _ = sender.send(event);
         });
         cx.notify();
+    }
+
+    /// Rebuild the visible indices from the inputs, asking the catalog's FTS5 index for the
+    /// names the search box holds.
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let [search, club, position, ca_min, ca_max, pa_min, pa_max] = self.inputs.texts(cx);
+        let filter = match PlayerFilter::parse(FilterFields {
+            search: &search,
+            club: &club,
+            position: &position,
+            ca_min: &ca_min,
+            ca_max: &ca_max,
+            pa_min: &pa_min,
+            pa_max: &pa_max,
+        }) {
+            Ok(filter) => filter,
+            Err(error) => {
+                self.filter_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.filter = filter;
+        self.filter_error = None;
+        let search = self.filter.search.clone();
+        let matched = if search.is_empty() {
+            self.search_error = None;
+            None
+        } else {
+            self.name_matches(&search)
+        };
+        self.visible = Rc::new(self.filter.apply(&self.players, matched.as_ref()));
+        if let Some(table) = self.table.clone() {
+            let visible = self.visible.clone();
+            table.update(cx, |state, cx| {
+                state.delegate_mut().visible = visible;
+                state.refresh(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The uids the FTS5 name search keeps. A failed query keeps no rows rather than every row,
+    /// so a broken catalog cannot pass for an unfiltered table.
+    fn name_matches(&mut self, search: &str) -> Option<HashSet<i64>> {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            self.search_error = Some(String::from("the name search needs an imported snapshot"));
+            return Some(HashSet::new());
+        };
+        match fm_store::Catalog::open_read_only(&self.catalog_path)
+            .and_then(|catalog| catalog.search_players(save_id, search, MAX_SEARCH_MATCHES))
+        {
+            Ok(uids) => {
+                self.search_error = None;
+                Some(uids.into_iter().collect())
+            }
+            Err(error) => {
+                self.search_error = Some(format!("the name search failed: {error}"));
+                Some(HashSet::new())
+            }
+        }
+    }
+
+    /// Write the visible rows to a CSV beside the catalog, with the same columns as the table.
+    fn export_csv(&mut self, cx: &mut Context<Self>) {
+        let result = self.write_csv();
+        match &result {
+            Ok(message) => println!("fm-scout: {message}"),
+            Err(error) => println!("fm-scout: CSV export failed: {error}"),
+        }
+        self.export = Some(result);
+        cx.notify();
+    }
+
+    fn write_csv(&self) -> Result<String, String> {
+        let directory = self
+            .catalog_path
+            .parent()
+            .map(|parent| parent.join("exports"))
+            .unwrap_or_else(|| PathBuf::from("exports"));
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
+        let name = self
+            .selected_entry()
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default();
+        let path = directory.join(format!("{}-players.csv", slug(&name)));
+        let mut csv = String::with_capacity(self.visible.len() * 48 + CSV_HEADER.len());
+        csv.push_str(CSV_HEADER);
+        csv.push('\n');
+        for &index in self.visible.iter() {
+            if let Some(player) = self.players.get(index as usize) {
+                csv.push_str(&csv_line(&player.row));
+                csv.push('\n');
+            }
+        }
+        std::fs::write(&path, csv).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(format!(
+            "Exported {} rows to {}",
+            self.visible.len(),
+            path.display()
+        ))
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -517,11 +714,11 @@ impl FmScout {
             .into_any_element()
     }
 
-    fn render_main(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match self.selected_entry() {
             Some(entry) => {
                 let entry = entry.clone();
-                self.render_selected(entry, cx)
+                self.render_selected(entry, window, cx)
             }
             None => div()
                 .size_full()
@@ -541,7 +738,12 @@ impl FmScout {
             .child(content)
     }
 
-    fn render_selected(&mut self, entry: SaveEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn render_selected(
+        &mut self,
+        entry: SaveEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let identity: AnyElement = match &entry.info {
             Some(info) => self.render_identity(&entry, info, cx),
             None => v_flex()
@@ -566,7 +768,7 @@ impl FmScout {
         }
         content
             .child(self.render_import_action(cx))
-            .child(self.render_players(cx))
+            .child(self.render_players(window, cx))
             .into_any_element()
     }
 
@@ -586,30 +788,31 @@ impl FmScout {
             .map(|date| date.to_string())
             .unwrap_or_else(|| String::from("unreadable"));
         let not_ported = fm_core::tables::NOT_PORTED.join(", ");
-        let matches = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_2xl()
-                    .truncate()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(entry.name.clone()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} {}  ·  {}  ·  {} MB",
-                        info.game,
-                        info.build,
-                        date,
-                        entry.size_bytes / 1_000_000
-                    )),
-            );
         v_flex()
             .gap_2()
-            .child(matches)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(entry.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} {}  ·  {}  ·  {} MB",
+                                info.game,
+                                info.build,
+                                date,
+                                entry.size_bytes / 1_000_000
+                            )),
+                    ),
+            )
             .child(
                 div()
                     .text_sm()
@@ -706,8 +909,8 @@ impl FmScout {
                     .min_w(px(0.))
                     .text_color(cx.theme().muted_foreground)
                     .child(
-                        "An import reads this save into the catalog and takes about 30 seconds; the \
-                         window keeps working while it runs.",
+                        "A fresh import reads 20 tables into the catalog and takes tens of \
+                         seconds; the window keeps working while it runs.",
                     ),
             )
     }
@@ -783,13 +986,39 @@ impl FmScout {
             .into_any_element()
     }
 
-    fn render_players(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let summary: String = match &self.players_state {
+    fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let total = self.players.len();
+        let visible = self.visible.len();
+        let summary = match &self.players_state {
             PlayersState::Ready { save_id, ms } => format!(
-                "{} rows from snapshot {save_id}, read in {ms:.0} ms",
-                self.players.len()
+                "{} from snapshot {save_id}, read in {ms:.0} ms",
+                players_table::count_label(visible, total)
             ),
-            _ => String::from("name · club · age · CA · PA"),
+            _ => String::from("name · club · position · age · CA · PA"),
+        };
+        let status: AnyElement = if let Some(error) = &self.filter_error {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element()
+        } else if let Some(error) = &self.search_error {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element()
+        } else if let Some(export) = &self.export {
+            div()
+                .text_xs()
+                .text_color(match export {
+                    Ok(_) => cx.theme().muted_foreground,
+                    Err(_) => cx.theme().danger,
+                })
+                .child(export.clone().unwrap_or_else(|error| error))
+                .into_any_element()
+        } else {
+            div().into_any_element()
         };
         let body: AnyElement = match &self.players_state {
             PlayersState::Empty => {
@@ -817,22 +1046,16 @@ impl FmScout {
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read the players: {error}"))
                 .into_any_element(),
-            PlayersState::Ready { .. } if self.players.is_empty() => div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("The snapshot holds no player rows.")
-                .into_any_element(),
-            PlayersState::Ready { .. } => self.render_player_rows(cx),
+            PlayersState::Ready { .. } => self.render_table(window, cx),
         };
         v_flex()
             .flex_1()
             .min_h(px(0.))
-            .gap_1()
+            .gap_2()
             .child(
                 h_flex()
-                    .gap_2()
-                    .items_baseline()
+                    .gap_3()
+                    .items_center()
                     .child(
                         div()
                             .text_lg()
@@ -844,109 +1067,103 @@ impl FmScout {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(summary),
+                    )
+                    .child(
+                        Button::new("export")
+                            .outline()
+                            .small()
+                            .label("Export CSV")
+                            .disabled(self.visible.is_empty())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.export_csv(cx);
+                            })),
                     ),
             )
-            .child(self.render_player_header(cx))
-            .child(div().flex_1().min_h(px(0.)).child(body))
+            .child(self.render_filter_bar(cx))
+            .child(status)
+            .child(body)
             .into_any_element()
     }
 
-    fn render_player_header(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let inputs = &self.inputs;
         h_flex()
+            .flex_wrap()
             .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1().child("Name"))
-            .child(div().w(px(240.)).child("Club"))
-            .child(div().w(px(48.)).text_right().child("Age"))
-            .child(div().w(px(48.)).text_right().child("CA"))
-            .child(div().w(px(48.)).text_right().child("PA"))
+            .items_end()
+            .child(labeled_input("Search names (FTS5)", &inputs.search, 210., cx))
+            .child(labeled_input("Club", &inputs.club, 190., cx))
+            .child(labeled_input("Position", &inputs.position, 100., cx))
+            .child(labeled_input("CA min", &inputs.ca_min, 64., cx))
+            .child(labeled_input("CA max", &inputs.ca_max, 64., cx))
+            .child(labeled_input("PA min", &inputs.pa_min, 64., cx))
+            .child(labeled_input("PA max", &inputs.pa_max, 64., cx))
             .into_any_element()
     }
 
-    fn render_player_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.players.len();
-        uniform_list(
-            "players",
-            count,
-            cx.processor(
-                move |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
-                    let mut items = Vec::with_capacity(range.len());
-                    for index in range {
-                        let Some(player) = this.players.get(index) else {
-                            continue;
-                        };
-                        items.push(player_row(player, index, cx));
-                    }
-                    items
-                },
-            ),
-        )
-        .h_full()
-        .into_any_element()
+    fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut body: AnyElement = div()
+            .p_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("No player rows.")
+            .into_any_element();
+        if !self.players.is_empty() {
+            if self.table.is_none() {
+                let players = self.players.clone();
+                let visible = self.visible.clone();
+                self.table = Some(cx.new(|cx| players_table::state(players, visible, window, cx)));
+            }
+            let table = self
+                .table
+                .clone()
+                .expect("the player table state was just created");
+            // The virtual list sizes itself from a measured, pixel-tall parent: a percentage
+            // height leaves it with no viewport until the next layout, so the table gets the
+            // window's height less the header, filter and identity above it.
+            let height = (window.viewport_size().height - px(400.)).max(px(200.));
+            body = v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(
+                    div()
+                        .h(height)
+                        .w_full()
+                        .child(Table::new(&table).stripe(true).bordered(false)),
+                )
+                .into_any_element();
+        }
+        div().flex_1().min_h(px(0.)).child(body).into_any_element()
     }
 }
 
-fn player_row(player: &PlayerRow, index: usize, cx: &mut Context<FmScout>) -> AnyElement {
-    h_flex()
-        .id(("player-row", index))
-        .w_full()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .text_sm()
-        .when(index % 2 == 1, |row| row.bg(cx.theme().list_even))
-        .child(div().flex_1().truncate().child(player.name.clone()))
+fn labeled_input(
+    label: &'static str,
+    state: &Entity<InputState>,
+    width: f32,
+    cx: &Context<FmScout>,
+) -> AnyElement {
+    v_flex()
+        .gap_1()
         .child(
             div()
-                .w(px(240.))
-                .truncate()
+                .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(
-                    player
-                        .club
-                        .clone()
-                        .unwrap_or_else(|| String::from("no club")),
-                ),
+                .child(label),
         )
-        .child(
-            div()
-                .w(px(48.))
-                .text_right()
-                .child(player.age.map(|age| age.to_string()).unwrap_or_default()),
-        )
-        .child(
-            div()
-                .w(px(48.))
-                .text_right()
-                .child(player.current_ability.to_string()),
-        )
-        .child(
-            div()
-                .w(px(48.))
-                .text_right()
-                .child(
-                    player
-                        .potential_ability
-                        .map(|ability| ability.to_string())
-                        .unwrap_or_else(|| String::from("—")),
-                ),
-        )
+        .child(gpui_component::input::Input::new(state).w(px(width)))
         .into_any_element()
 }
 
 impl Render for FmScout {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .size_full()
             .items_start()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
-            .child(self.render_main(cx))
+            .child(self.render_main(window, cx))
     }
 }

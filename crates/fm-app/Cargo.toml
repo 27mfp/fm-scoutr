@@ -14,3 +14,4 @@ fm-core = { path = "../fm-core" }
 fm-store = { path = "../fm-store" }
 gpui = "0.2.2"
 gpui-component = "0.5.1"
+unicode-normalization = "0.1"
