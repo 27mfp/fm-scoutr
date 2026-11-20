@@ -3,6 +3,11 @@
 //! A save is a 26-byte header, a run of Zstandard frames, and a trailer holding one frame
 //! whose payload lists the named frames (the directory). This mirrors the layout documented
 //! by `fmsave` so both readers can be compared on the same saves.
+//!
+//! The directory does not name every frame. Some data sits in unnamed runs between the frames
+//! it does name — the fixture calendar is one such run — so a region is either a section's
+//! own frame or a gap the directory leaves, and a gap is named after the entry before it,
+//! which is the only thing in the save that says what those bytes are.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -22,6 +27,22 @@ const MAX_DIRECTORY_ENTRIES: usize = 100_000;
 const ENTRY_FIXED_TAIL_BYTES: u64 = 40;
 const MAX_TRAILER_COMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TRAILER_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+
+/// The prefix `fmsave` gives a run of frames the directory does not name, so both readers call
+/// the same bytes by the same name and a difference between them is never just a label.
+pub const UNLISTED_REGION_PREFIX: &str = "unlisted_after_";
+
+/// A region holds at most this many frames. Frame shapes are read from headers alone, so a
+/// crafted run of empty frames would otherwise cost one entry each for free.
+const MAX_FRAMES_PER_REGION: usize = 1_000_000;
+/// The frame magic word, and the range the skippable variants occupy.
+const ZSTD_FRAME_MAGIC: u32 = 0xFD2F_B528;
+const SKIPPABLE_MAGIC_FIRST: u32 = 0x184D_2A50;
+const SKIPPABLE_MAGIC_LAST: u32 = 0x184D_2A5F;
+/// A block header is 3 bytes: a bit for the last block, two for its type, and the rest a size.
+const ZSTD_MAX_BLOCK_BYTES: u64 = 128 * 1024;
+const BLOCK_TYPE_RLE: u8 = 1;
+const BLOCK_TYPE_RESERVED: u8 = 3;
 
 /// Decompressed output is bounded relative to the compressed bytes rather than by fixed
 /// sizes: no save part over 1 MiB expands more than 41 times, and none over 64 MiB more
@@ -60,6 +81,55 @@ impl From<std::io::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// A byte range of the save: one section's frame, or an unlisted run of frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    pub name: String,
+    pub start: u64,
+    pub end: u64,
+}
+
+impl Region {
+    pub fn len(&self) -> u64 {
+        self.end - self.start
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+}
+
+/// One frame of a region, located from its frame and block headers without decompressing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameSpan {
+    pub offset: u64,
+    pub size: u64,
+    pub skippable: bool,
+}
+
+/// A caller's tighter bounds on one region read, on top of the container's own.
+///
+/// The container always bounds a frame by what its compressed size may expand to and the
+/// whole read by what the file may expand to. These bounds are what a reader adds when it
+/// knows how much it means to read: a frame count, one frame's output, and the output of the
+/// read as a whole.
+#[derive(Debug, Clone, Copy)]
+pub struct RegionBounds {
+    pub max_frames: usize,
+    pub max_frame_output: Option<u64>,
+    pub max_total_output: Option<u64>,
+}
+
+impl Default for RegionBounds {
+    fn default() -> Self {
+        RegionBounds {
+            max_frames: MAX_FRAMES_PER_REGION,
+            max_frame_output: None,
+            max_total_output: None,
+        }
+    }
+}
 
 /// One named frame listed in the trailer directory.
 #[derive(Debug, Clone)]
@@ -230,6 +300,251 @@ fn part_bound(compressed: u64) -> u64 {
     EXPANSION_ALLOWANCE.max(MAX_PART_EXPANSION.saturating_mul(compressed))
 }
 
+fn save_bound(file_size: u64) -> u64 {
+    EXPANSION_ALLOWANCE.max(MAX_SAVE_EXPANSION.saturating_mul(file_size))
+}
+
+/// The unlisted regions the directory implies, in file order.
+///
+/// The gap before each entry is named for the entry before it, and the gap before the trailer
+/// for the last entry, which is how a reader names a run of frames the save never labelled.
+/// A directory of contiguous frames leaves no gap and therefore no region.
+fn build_regions(entries: &[DirectoryEntry], trailer_offset: u64) -> Vec<Region> {
+    let mut regions = Vec::new();
+    let mut cursor = HEADER_SIZE;
+    let mut previous = String::from("header");
+    for entry in entries {
+        if entry.frame_offset > cursor {
+            regions.push(Region {
+                name: format!("{UNLISTED_REGION_PREFIX}{previous}"),
+                start: cursor,
+                end: entry.frame_offset,
+            });
+        }
+        previous = if entry.is_section() {
+            entry.name.clone()
+        } else {
+            format!("{}{}", entry.name, entry.extension)
+        };
+        cursor = entry.frame_end();
+    }
+    if trailer_offset > cursor {
+        regions.push(Region {
+            name: format!("{UNLISTED_REGION_PREFIX}{previous}"),
+            start: cursor,
+            end: trailer_offset,
+        });
+    }
+    regions
+}
+
+/// Locate every frame in `[start, end)` from frame and block headers, without decompressing.
+///
+/// A frame header states its own length (which is how a skippable frame is stepped over) and a
+/// compressed frame then states the length of each block, so the end of every frame is known
+/// from a few bytes of it. Anything that does not read as a frame is an error rather than a
+/// skipped byte: a gap here is a save that was cut short, and guessing its way past one would
+/// silently read the wrong frames.
+fn walk_frame_headers(
+    map: &[u8],
+    start: u64,
+    end: u64,
+    max_frames: usize,
+    what: &str,
+) -> Result<Vec<FrameSpan>> {
+    let limit = max_frames.min(MAX_FRAMES_PER_REGION);
+    if limit == 0 {
+        return Err(Error::Corrupt(format!(
+            "{what} may not be read with a frame limit of zero"
+        )));
+    }
+    let mut spans = Vec::new();
+    let mut position = start;
+    while position < end {
+        if spans.len() >= limit {
+            return Err(Error::Corrupt(format!(
+                "{what} holds more than {limit} frames starting at offset {start}"
+            )));
+        }
+        if position + 4 > end {
+            return Err(Error::Corrupt(format!(
+                "{what} has stray bytes at offset {position}"
+            )));
+        }
+        let magic = u32_at(map, position)
+            .ok_or_else(|| Error::Corrupt(format!("{what} runs past the file at {position}")))?;
+        if (SKIPPABLE_MAGIC_FIRST..=SKIPPABLE_MAGIC_LAST).contains(&magic) {
+            if position + 8 > end {
+                return Err(Error::Corrupt(format!(
+                    "{what} holds a truncated skippable frame at offset {position}"
+                )));
+            }
+            let size = 8 + u64::from(u32_at(map, position + 4).unwrap_or(0));
+            if position + size > end {
+                return Err(Error::Corrupt(format!(
+                    "{what} holds a skippable frame at offset {position} that runs past its region"
+                )));
+            }
+            spans.push(FrameSpan {
+                offset: position,
+                size,
+                skippable: true,
+            });
+            position += size;
+            continue;
+        }
+        if magic != ZSTD_FRAME_MAGIC {
+            return Err(Error::Corrupt(format!(
+                "{what} expects a compressed frame at offset {position}"
+            )));
+        }
+        let frame_end = compressed_frame_end(map, position, end, what)?;
+        spans.push(FrameSpan {
+            offset: position,
+            size: frame_end - position,
+            skippable: false,
+        });
+        position = frame_end;
+    }
+    Ok(spans)
+}
+
+/// The offset one compressed frame ends at, read from its frame header and block headers.
+fn compressed_frame_end(
+    map: &[u8],
+    frame_start: u64,
+    region_end: u64,
+    what: &str,
+) -> Result<u64> {
+    if frame_start + 5 > region_end {
+        return Err(Error::Corrupt(format!(
+            "{what} holds a frame at offset {frame_start} that runs past its region"
+        )));
+    }
+    let descriptor = map[frame_start as usize + 4];
+    if descriptor & 0x08 != 0 {
+        return Err(Error::Corrupt(format!(
+            "{what} holds an invalid frame header at offset {frame_start}"
+        )));
+    }
+    let single_segment = descriptor & 0x20 != 0;
+    let content_size_bytes = match descriptor >> 6 {
+        0 => u64::from(single_segment),
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let window_descriptor_bytes = u64::from(!single_segment);
+    let dictionary_id_bytes = match descriptor & 0x03 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let mut block_position =
+        frame_start + 5 + window_descriptor_bytes + dictionary_id_bytes + content_size_bytes;
+    loop {
+        if block_position + 3 > region_end {
+            return Err(Error::Corrupt(format!(
+                "{what} holds a frame at offset {frame_start} that runs past its region"
+            )));
+        }
+        let header = u32::from(map[block_position as usize])
+            | u32::from(map[block_position as usize + 1]) << 8
+            | u32::from(map[block_position as usize + 2]) << 16;
+        let block_type = ((header >> 1) & 0x03) as u8;
+        let block_size = u64::from(header >> 3);
+        if block_type == BLOCK_TYPE_RESERVED || block_size > ZSTD_MAX_BLOCK_BYTES {
+            return Err(Error::Corrupt(format!(
+                "{what} holds an invalid block in the frame at offset {frame_start}"
+            )));
+        }
+        block_position += 3 + if block_type == BLOCK_TYPE_RLE { 1 } else { block_size };
+        if header & 0x01 != 0 {
+            break;
+        }
+    }
+    if descriptor & 0x04 != 0 {
+        block_position += 4;
+    }
+    if block_position > region_end {
+        return Err(Error::Corrupt(format!(
+            "{what} holds a frame at offset {frame_start} that runs past its region"
+        )));
+    }
+    Ok(block_position)
+}
+
+/// Decompress one frame of a region, which declares no size, never past `cap` bytes.
+fn decompress_region_frame(compressed: &[u8], cap: u64, what: &str) -> Result<Vec<u8>> {
+    let capacity = usize::try_from(cap)
+        .map_err(|_| Error::Corrupt(format!("{what} may expand past what this machine can hold")))?;
+    let data = zstd::bulk::decompress(compressed, capacity).map_err(|e| {
+        if e.to_string().contains("Destination buffer is too small") {
+            Error::Corrupt(format!("{what} decompresses to more than {cap} bytes"))
+        } else {
+            Error::Zstd(format!("{what}: {e}"))
+        }
+    })?;
+    Ok(data)
+}
+
+/// A region's frames, decompressed one at a time.
+///
+/// An unnamed region can hold hundreds of megabytes decompressed and no reader needs it whole,
+/// so only the frame spans are held and each frame is decompressed when it is asked for. Every
+/// frame counts against the bounds as it is produced, which is what stops the read as a whole
+/// from expanding past what the file could hold.
+pub struct RegionFrames<'a> {
+    map: &'a [u8],
+    spans: Vec<FrameSpan>,
+    next: usize,
+    produced: u64,
+    counted: u64,
+    save_bound: u64,
+    bounds: RegionBounds,
+    name: String,
+}
+
+impl RegionFrames<'_> {
+    /// Decompress `span`, which the iterator has already vouched ends inside the file.
+    fn frame(&mut self, span: FrameSpan) -> Result<Vec<u8>> {
+        let compressed = self
+            .map
+            .get(span.offset as usize..(span.offset + span.size) as usize)
+            .ok_or_else(|| {
+                Error::Corrupt(format!("{} points outside the file", self.name))
+            })?;
+        let mut cap = part_bound(span.size);
+        if let Some(limit) = self.bounds.max_frame_output {
+            cap = cap.min(limit);
+        }
+        if let Some(limit) = self.bounds.max_total_output {
+            cap = cap.min(limit.saturating_sub(self.produced));
+        }
+        cap = cap.min(self.save_bound.saturating_sub(self.counted + self.produced));
+        let data =
+            decompress_region_frame(compressed, cap, &format!("a frame of {}", self.name))?;
+        self.produced += data.len() as u64;
+        Ok(data)
+    }
+}
+
+impl Iterator for RegionFrames<'_> {
+    type Item = Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let span = *self.spans.get(self.next)?;
+            self.next += 1;
+            if span.skippable {
+                continue;
+            }
+            return Some(self.frame(span));
+        }
+    }
+}
+
 fn validate_entries(entries: &[DirectoryEntry], trailer_offset: u64, file_size: u64) -> Result<()> {
     let mut previous_end = HEADER_SIZE;
     let mut total_decompressed = 0u64;
@@ -252,7 +567,7 @@ fn validate_entries(entries: &[DirectoryEntry], trailer_offset: u64, file_size: 
         total_decompressed += entry.decompressed_size;
         previous_end = entry.frame_end();
     }
-    let bound = EXPANSION_ALLOWANCE.max(MAX_SAVE_EXPANSION.saturating_mul(file_size));
+    let bound = save_bound(file_size);
     if total_decompressed > bound {
         return Err(Error::Corrupt(format!(
             "the save declares {total_decompressed} decompressed bytes, past the {bound} allowed"
@@ -392,6 +707,61 @@ impl Container {
             &format!("section {name:?}"),
         )
     }
+
+    /// Every unnamed run of frames the directory implies, in file order.
+    ///
+    /// These are the regions `fmsave` calls `unlisted_after_<entry>`; a save with no gap
+    /// between two directory entries has no region there, so this list is usually a handful.
+    pub fn unnamed_regions(&self) -> Vec<Region> {
+        build_regions(&self.entries, self.trailer_offset)
+    }
+
+    /// The region with this name: a section's own frame, or an unnamed run of frames.
+    pub fn region(&self, name: &str) -> Option<Region> {
+        if let Some(entry) = self.entry(name) {
+            return Some(Region {
+                name: name.to_owned(),
+                start: entry.frame_offset,
+                end: entry.frame_end(),
+            });
+        }
+        self.unnamed_regions()
+            .into_iter()
+            .find(|region| region.name == name)
+    }
+
+    /// Decompress every frame of a named region, one at a time.
+    ///
+    /// A region read is bounded the way a section read is: each frame may expand only as far
+    /// as a part of its compressed size may, and the frames read so far are counted against
+    /// what the whole file may expand to. `bounds` adds what the caller knows about its own
+    /// read on top of that, never in place of it.
+    pub fn region_frames(&self, name: &str, bounds: RegionBounds) -> Result<RegionFrames<'_>> {
+        let region = self
+            .region(name)
+            .ok_or_else(|| Error::Corrupt(format!("no {name:?} region")))?;
+        if region.is_empty() {
+            return Err(Error::Corrupt(format!("region {name:?} is empty")));
+        }
+        let spans = walk_frame_headers(
+            &self.map,
+            region.start,
+            region.end,
+            bounds.max_frames,
+            &format!("region {name:?}"),
+        )?;
+        let counted = self.entries.iter().map(|e| e.decompressed_size).sum();
+        Ok(RegionFrames {
+            map: &self.map,
+            spans,
+            next: 0,
+            produced: 0,
+            counted,
+            save_bound: save_bound(self.file_size),
+            bounds,
+            name: name.to_owned(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -424,5 +794,120 @@ mod tests {
         assert_eq!(read_length_prefixed_string(&buf, 0, 16).unwrap(), ("abc", 7));
         assert!(read_length_prefixed_string(&buf, 0, 2).is_err());
         assert!(read_length_prefixed_string(&buf[..5], 0, 16).is_err());
+    }
+
+    fn entry(name: &str, extension: &str, frame_offset: u64, compressed_size: u64) -> DirectoryEntry {
+        DirectoryEntry {
+            name: name.to_owned(),
+            extension: extension.to_owned(),
+            frame_offset,
+            compressed_size,
+            decompressed_size: 0,
+            trailing_values: (0, 0),
+        }
+    }
+
+    #[test]
+    fn regions_are_named_for_the_entry_before_them() {
+        let entries = [
+            entry("game_info", ".dat", 100, 20),
+            entry("game_db", ".dat", 200, 50),
+            entry("match", ".apm", 400, 10),
+        ];
+        let regions = build_regions(&entries, 500);
+        let names: Vec<(&str, u64, u64)> = regions
+            .iter()
+            .map(|region| (region.name.as_str(), region.start, region.end))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                // The header is not an entry, so the first gap is named for it.
+                ("unlisted_after_header", HEADER_SIZE, 100),
+                ("unlisted_after_game_info", 120, 200),
+                ("unlisted_after_game_db", 250, 400),
+                // A per-match file is named with its extension, as its section name alone
+                // would repeat the name of a section that is not there.
+                ("unlisted_after_match.apm", 410, 500),
+            ]
+        );
+    }
+
+    #[test]
+    fn contiguous_frames_leave_no_region() {
+        let entries = [
+            entry("game_info", ".dat", HEADER_SIZE, 20),
+            entry("game_db", ".dat", HEADER_SIZE + 20, 50),
+        ];
+        assert_eq!(
+            build_regions(&entries, HEADER_SIZE + 70),
+            Vec::new()
+        );
+    }
+
+    /// A real compressed frame, so the header walk reads the bytes a save holds.
+    fn compressed_frame() -> Vec<u8> {
+        zstd::bulk::compress(b"a fixture calendar record", 1).expect("zstd compresses")
+    }
+
+    #[test]
+    fn one_frame_spans_exactly_its_own_bytes() {
+        let frame = compressed_frame();
+        let mut buf = vec![0u8; 8];
+        buf.extend_from_slice(&frame);
+        buf.extend_from_slice(b"tail");
+        let spans = walk_frame_headers(&buf, 8, (8 + frame.len()) as u64, 16, "test")
+            .expect("one frame");
+        assert_eq!(
+            spans,
+            vec![FrameSpan {
+                offset: 8,
+                size: frame.len() as u64,
+                skippable: false,
+            }]
+        );
+        // Two bytes left over are stray bytes rather than a frame too short to hold a header.
+        let err = walk_frame_headers(&buf, 8, (8 + frame.len() + 2) as u64, 16, "test")
+            .unwrap_err();
+        assert!(err.to_string().contains("stray bytes"), "{err}");
+    }
+
+    #[test]
+    fn skippable_frames_are_stepped_over_by_their_own_length() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&SKIPPABLE_MAGIC_FIRST.to_le_bytes());
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(b"skip");
+        let skip_size = buf.len() as u64;
+        let frame = compressed_frame();
+        buf.extend_from_slice(&frame);
+        let spans = walk_frame_headers(&buf, 0, buf.len() as u64, 16, "test").expect("two frames");
+        assert_eq!(spans.len(), 2);
+        assert!(spans[0].skippable);
+        assert_eq!(spans[0].size, skip_size);
+        assert_eq!(spans[1].offset, skip_size);
+        assert!(!spans[1].skippable);
+        // A skippable frame whose body runs past the region is an error, not a short frame.
+        assert!(walk_frame_headers(&buf, 0, skip_size - 1, 16, "test").is_err());
+    }
+
+    #[test]
+    fn the_frame_limit_stops_a_run_of_frames() {
+        let frame = compressed_frame();
+        let mut buf = frame.clone();
+        buf.extend_from_slice(&frame);
+        let end = buf.len() as u64;
+        assert_eq!(walk_frame_headers(&buf, 0, end, 2, "test").expect("two").len(), 2);
+        let err = walk_frame_headers(&buf, 0, end, 1, "test").unwrap_err();
+        assert!(err.to_string().contains("more than 1 frames"), "{err}");
+    }
+
+    #[test]
+    fn a_region_frame_may_not_expand_past_its_cap() {
+        let frame = compressed_frame();
+        let whole = decompress_region_frame(&frame, 1024, "frame").expect("under the cap");
+        assert_eq!(whole, b"a fixture calendar record");
+        let err = decompress_region_frame(&frame, 4, "frame").unwrap_err();
+        assert!(err.to_string().contains("more than 4 bytes"), "{err}");
     }
 }
