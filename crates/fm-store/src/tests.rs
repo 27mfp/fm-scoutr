@@ -83,8 +83,15 @@ fn initialization_rejects_an_unrelated_database() {
 fn version_one_snapshots_read_before_and_after_additive_migration() {
     let mut connection = Connection::open_in_memory().unwrap();
     schema::initialize(&mut connection).unwrap();
+    // A catalog as the first schema version left it: only the tables it knew about.
+    for name in ["competitions", "stages", "affiliates", "transfer-windows"] {
+        let sql = schema::table(name).unwrap().sql;
+        connection
+            .execute_batch(&format!("DROP TABLE {sql};"))
+            .unwrap();
+    }
     connection
-        .execute_batch("DROP TABLE competitions; DROP TABLE stages; PRAGMA user_version = 1;")
+        .execute_batch("PRAGMA user_version = 1;")
         .unwrap();
     let mut catalog = Catalog { connection };
     let transaction = catalog.connection.transaction().unwrap();
@@ -96,7 +103,7 @@ fn version_one_snapshots_read_before_and_after_additive_migration() {
     assert_eq!(schema::check(&catalog.connection).unwrap(), 1);
     assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
     schema::initialize(&mut catalog.connection).unwrap();
-    assert_eq!(schema::check(&catalog.connection).unwrap(), 2);
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 4);
     assert_eq!(catalog.table_counts(save).unwrap(), [("players".into(), 1)]);
     assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
 
@@ -112,6 +119,87 @@ fn version_one_snapshots_read_before_and_after_additive_migration() {
     .unwrap();
     transaction.commit().unwrap();
     assert_eq!(catalog.table_rows(next, "stages", 0, 1).unwrap(), stages);
+
+    // The tables each migration added are writable in the migrated catalog, not just present.
+    let transaction = catalog.connection.transaction().unwrap();
+    let third = snapshot(&transaction);
+    let affiliates = [String::from(r#"{"group_index":0,"club_uids":[1],"club_names":["A"]}"#)];
+    insert_table(
+        &transaction,
+        schema::table("affiliates").unwrap(),
+        third,
+        &affiliates,
+    )
+    .unwrap();
+    let windows = [String::from(
+        r#"{"start_day":26,"start_month":1,"start_season_year_offset":0,"end_day":26,"end_month":3,"end_season_year_offset":0,"unknown":{"close_time":2400,"window_type":1}}"#,
+    )];
+    insert_table(
+        &transaction,
+        schema::table("transfer-windows").unwrap(),
+        third,
+        &windows,
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(
+        catalog.table_rows(third, "affiliates", 0, 1).unwrap(),
+        affiliates
+    );
+    assert_eq!(
+        catalog.table_rows(third, "transfer-windows", 0, 1).unwrap(),
+        windows
+    );
+}
+
+#[test]
+fn version_two_catalogs_gain_the_competition_name_column() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    // A catalog written before competitions carried a name: the table is there, the column is
+    // not, and the version is the one that created it.
+    connection
+        .execute_batch(
+            "ALTER TABLE competitions DROP COLUMN name;
+             DROP TABLE affiliates;
+             DROP TABLE transfer_windows;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    let rows = [String::from(r#"{"uid":153,"name":"José Sá"}"#)];
+    insert_table(&transaction, schema::table("players").unwrap(), save, &rows).unwrap();
+    transaction.commit().unwrap();
+
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 2);
+    schema::initialize(&mut catalog.connection).unwrap();
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 4);
+    assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
+
+    let transaction = catalog.connection.transaction().unwrap();
+    let next = snapshot(&transaction);
+    let competitions = [String::from(
+        r#"{"id":0,"database_id":57,"name":"Premier League","stage_ids":[196]}"#,
+    )];
+    insert_table(
+        &transaction,
+        schema::table("competitions").unwrap(),
+        next,
+        &competitions,
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    let name: String = catalog
+        .connection
+        .query_row(
+            "SELECT name FROM competitions WHERE save_id = ?1",
+            [next],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Premier League");
 }
 
 #[test]

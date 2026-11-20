@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 const APPLICATION_ID: i64 = 0x464D5343;
-const VERSION: i64 = 2;
+const VERSION: i64 = 4;
 
 const CATALOG: &str = "
 CREATE TABLE snapshots (
@@ -67,6 +67,12 @@ const fn text(name: &'static str, path: &'static str, indexed: bool) -> Column {
 
 pub(super) const TABLES: &[Table] = &[
     Table {
+        name: "affiliates",
+        sql: "affiliates",
+        search: None,
+        columns: &[integer("group_index", "$.group_index", true)],
+    },
+    Table {
         name: "clubs",
         sql: "clubs",
         search: Some(("uid", "name")),
@@ -90,6 +96,7 @@ pub(super) const TABLES: &[Table] = &[
         columns: &[
             integer("id", "$.id", true),
             integer("database_id", "$.database_id", true),
+            text("name", "$.name", false),
         ],
     },
     Table {
@@ -272,6 +279,17 @@ pub(super) const TABLES: &[Table] = &[
             text("issued_date", "$.issued_date", false),
         ],
     },
+    Table {
+        name: "transfer-windows",
+        sql: "transfer_windows",
+        search: None,
+        columns: &[
+            integer("start_day", "$.start_day", false),
+            integer("start_month", "$.start_month", true),
+            integer("end_day", "$.end_day", false),
+            integer("end_month", "$.end_month", true),
+        ],
+    },
 ];
 
 pub(super) fn table(name: &str) -> Result<&'static Table> {
@@ -301,11 +319,29 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         }
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", VERSION)?;
-    } else if check(&transaction)? == 1 {
-        for name in ["competitions", "stages"] {
-            transaction.execute_batch(&table(name)?.schema())?;
+    } else {
+        // Each step only adds objects, so a catalog written by an older build keeps every
+        // snapshot it committed and gains the tables the newer one reads.
+        let version = check(&transaction)?;
+        if version < 2 {
+            for name in ["competitions", "stages"] {
+                transaction.execute_batch(&table(name)?.schema())?;
+            }
         }
-        transaction.pragma_update(None, "user_version", VERSION)?;
+        if version < 3 {
+            for name in ["affiliates", "transfer-windows"] {
+                transaction.execute_batch(&table(name)?.schema())?;
+            }
+        }
+        if (2..4).contains(&version) {
+            // `competitions` is created with the column from version 2 on, so only a catalog
+            // that already had the table needs it added. A version 1 catalog gains the table
+            // whole, with the column, in the step above.
+            transaction.execute_batch("ALTER TABLE competitions ADD COLUMN name TEXT;")?;
+        }
+        if version < VERSION {
+            transaction.pragma_update(None, "user_version", VERSION)?;
+        }
     }
     transaction.commit()?;
     connection.pragma_update(None, "journal_mode", "WAL")?;

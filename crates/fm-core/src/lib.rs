@@ -5,6 +5,7 @@
 //! build, so they live beside the decoders rather than in the container.
 
 mod bytes;
+pub mod affiliates;
 pub mod clubs;
 pub mod competition_rules;
 mod competitions;
@@ -18,6 +19,7 @@ pub mod injuries;
 mod json;
 pub mod layouts;
 pub mod league_tables;
+pub mod names;
 pub mod nations;
 mod persons;
 pub mod player_matches;
@@ -30,7 +32,9 @@ pub mod staff;
 mod stages;
 pub mod stadiums;
 pub mod suspensions;
+mod tagged;
 pub mod tables;
+pub mod transfer_windows;
 
 pub use container::{Container, DirectoryEntry, Error, Result};
 pub use info::{Date, SaveInfo};

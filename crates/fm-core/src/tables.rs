@@ -5,12 +5,14 @@
 //! this reader does not decode yet are named beside the ones it does, so a missing table
 //! reads as "not ported", never as an empty table.
 
+use crate::affiliates;
 use crate::competition_rules;
 use crate::competitions;
 use crate::container::{Container, Result};
 use crate::facilities;
 use crate::finances;
 use crate::info::SaveInfo;
+use crate::names::CompetitionNames;
 use crate::injuries;
 use crate::league_tables;
 use crate::nations;
@@ -20,10 +22,12 @@ use crate::sponsorships;
 use crate::staff;
 use crate::stadiums;
 use crate::stages;
+use crate::transfer_windows;
 use crate::ReadSession;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
 pub const IMPLEMENTED: &[&str] = &[
+    "affiliates",
     "clubs",
     "competition-rules",
     "competitions",
@@ -44,12 +48,12 @@ pub const IMPLEMENTED: &[&str] = &[
     "sponsorships",
     "stadiums",
     "suspensions",
+    "transfer-windows",
 ];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
-    "affiliates",
     "job-vacancies",
     "managed-clubs",
     "mentoring",
@@ -60,7 +64,6 @@ pub const NOT_PORTED: &[&str] = &[
     "staff-lists",
     "tactics",
     "training",
-    "transfer-windows",
 ];
 /// What one table read produced.
 pub struct TableRead {
@@ -78,11 +81,33 @@ pub fn is_implemented(name: &str) -> bool {
 
 /// Read one table of an open save, or None when this reader has no reader for `name`.
 pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option<TableRead>> {
-    ReadSession::with_rules(container, info, name == "competition-rules").read(name)
+    read_with(container, info, name, None)
+}
+
+/// Read one table, naming competitions from `names` when one is supplied.
+pub fn read_with(
+    container: &Container,
+    info: &SaveInfo,
+    name: &str,
+    names: Option<&CompetitionNames>,
+) -> Result<Option<TableRead>> {
+    let session = ReadSession::with_rules(container, info, name == "competition-rules");
+    let session = match names {
+        Some(names) => session.with_competition_names(names),
+        None => session,
+    };
+    session.read(name)
 }
 
 pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<TableRead>> {
     let read = match name {
+        "affiliates" => {
+            let table = affiliates::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "clubs" => {
             let table = session.clubs()?;
             TableRead {
@@ -160,6 +185,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
         "stages" => stages::read_from(session)?,
         "stadiums" => {
             let table = stadiums::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
+        "transfer-windows" => {
+            let table = transfer_windows::read_from(session)?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),

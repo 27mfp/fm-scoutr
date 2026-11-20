@@ -27,6 +27,11 @@ impl<'a> JsonObject<'a> {
         self.out.push_str(&value.to_string());
     }
 
+    pub(crate) fn signed(&mut self, name: &str, value: i64) {
+        self.key(name);
+        self.out.push_str(&value.to_string());
+    }
+
     pub(crate) fn optional_number(&mut self, name: &str, value: Option<u64>) {
         self.key(name);
         match value {

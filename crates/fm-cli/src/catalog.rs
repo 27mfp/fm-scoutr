@@ -1,10 +1,29 @@
 use std::process::ExitCode;
 
+use fm_core::names::CompetitionNames;
 use fm_store::Catalog;
 
-pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
+pub(super) fn run(
+    command: &str,
+    args: &[String],
+    names: Option<&CompetitionNames>,
+) -> Option<ExitCode> {
     let result = match (command, args) {
-        ("import", [save, database]) => import(save, database),
+        ("import", args) => {
+            // `--names` takes a value that is not one of the two positionals.
+            let values: Vec<&String> = args
+                .iter()
+                .enumerate()
+                .filter(|(at, argument)| {
+                    !argument.starts_with("--") && !(*at > 0 && args[at - 1] == "--names")
+                })
+                .map(|(_, argument)| argument)
+                .collect();
+            match values.as_slice() {
+                [save, database] => import(save, database, names),
+                _ => return Some(super::usage_error()),
+            }
+        }
         ("catalog", [database]) => snapshots(database),
         ("catalog-tables", [database, id]) => {
             let Ok(id) = id.parse() else {
@@ -38,9 +57,13 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     })
 }
 
-fn import(save: &str, database: &str) -> fm_store::Result<()> {
+fn import(
+    save: &str,
+    database: &str,
+    names: Option<&CompetitionNames>,
+) -> fm_store::Result<()> {
     let mut catalog = Catalog::open(database)?;
-    let id = catalog.ingest(save, |progress| {
+    let id = catalog.ingest_with_names(save, names, |progress| {
         eprintln!(
             "{}/{} {} ({} rows in {:.2} s, read {:.2} s, write {:.2} s)",
             progress.completed, progress.total, progress.table, progress.rows, progress.seconds,
