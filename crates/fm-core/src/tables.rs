@@ -21,7 +21,6 @@ use crate::nations;
 use crate::player_matches;
 use crate::season;
 use crate::sponsorships;
-use crate::staff;
 use crate::stadiums;
 use crate::stages;
 use crate::transfer_windows;
@@ -48,6 +47,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "player-season-stats",
     "players",
     "staff",
+    "staff-lists",
     "stages",
     "sponsorships",
     "stadiums",
@@ -63,7 +63,6 @@ pub const NOT_PORTED: &[&str] = &[
     "selections",
     "set-pieces",
     "squad-planner",
-    "staff-lists",
     "tactics",
     "training",
 ];
@@ -192,10 +191,17 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "staff" => {
-            let table = staff::read_from(session)?;
+            let table = session.staff()?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
+            }
+        }
+        "staff-lists" => {
+            let table = session.staff()?;
+            TableRead {
+                rows: table.staff_list_json_lines(),
+                summary: table.staff_list_summary(),
             }
         }
         "stages" => stages::read_from(session)?,

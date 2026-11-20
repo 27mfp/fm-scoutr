@@ -1,5 +1,6 @@
 use super::*;
 use super::export::job_label;
+use crate::clubs::Club;
 
 /// The fm27 layouts: the ones the saves on this machine are read with.
 fn layouts() -> StaffLayouts {
@@ -431,4 +432,144 @@ fn a_row_without_a_block_or_a_record_exports_null_groups() {
         "\"unknown\":{\"entry_count\":null,\"r4\":null,\"r5\":null"
     ));
     assert!(json.contains("\"contract_e39\":null,\"contract_type\":null}}"));
+}
+
+/// A club with no teams, for the list rows a list pass and a club index build together.
+fn club(uid: u32, name: &str) -> Club {
+    Club {
+        uid,
+        name: name.to_string(),
+        short_name: name.to_string(),
+        nation_id: None,
+        fa_nation_id: 0,
+        city_id: None,
+        teams: Vec::new(),
+        parent_club_uid: None,
+        parent_club_name: None,
+        reputation: None,
+        last_league_position: None,
+        unique_id: None,
+        gender: None,
+    }
+}
+
+/// A decoded person as a list row sees him: a uid and, when given, his name block.
+fn listed_person(uid: u32, name: Option<&str>) -> PersonObject {
+    PersonObject {
+        header: 0,
+        uid,
+        unique_id: None,
+        is_human_manager: false,
+        person: name.map(|name| PersonBlock {
+            start_offset: 0,
+            name: Some(name.to_string()),
+            first_name: None,
+            last_name: None,
+            common_name: None,
+            full_name: None,
+            legal_name: None,
+            birth_date: None,
+            age: None,
+            nation_id: None,
+            second_nation_ids: Vec::new(),
+            home_grown_nation_ids: Vec::new(),
+            home_grown_club_uids: Vec::new(),
+            home_grown_club_names: Vec::new(),
+            personality: Personality { values: [0; 8] },
+            trait_bits: 0,
+            traits: Vec::new(),
+        }),
+        block: None,
+    }
+}
+
+#[test]
+fn a_list_value_is_a_person_id_plus_one_with_zeros_and_players_dropped() {
+    let pindexes: HashSet<u32> = [5u32].into_iter().collect();
+    let mut counts = ListCounts::default();
+    // Three lists: one holding person 10 beside a zero and player 5, one naming person 10
+    // again, and one empty. A person two lists both name keeps both list numbers.
+    let stored = vec![vec![11, 0, 6], vec![11], Vec::new()];
+    let (lists, mut pairs) = split_lists(&stored, &pindexes, &mut counts);
+    assert_eq!(lists, vec![vec![10u32], vec![10], Vec::new()]);
+    pairs.sort();
+    assert_eq!(pairs, vec![(10u32, vec![0u32, 1])]);
+    assert_eq!(counts.list_values, 4);
+    assert_eq!(counts.unset_list_values, 1);
+    assert_eq!(counts.player_values_in_lists, 1);
+}
+
+#[test]
+fn a_club_list_row_keeps_its_empty_lists_and_pairs_names_with_uids() {
+    let clubs = ClubIndex::for_tests(vec![
+        club(77, "Argentinos Juniors"),
+        club(79, "CA Banfield"),
+        club(90, "No Lists"),
+    ]);
+    let objects: HashMap<u32, PersonObject> = [
+        (11u32, listed_person(14022241, Some("Javier Vilamitjana"))),
+        // A person whose name block did not read keeps a null name, never a uid as a name.
+        (12u32, listed_person(2002097796, None)),
+        (13u32, listed_person(953921, Some("Mauro Adragna"))),
+    ]
+    .into_iter()
+    .collect();
+    let lists_by_club: HashMap<u32, Vec<Vec<u32>>> = [
+        // Person 10 in the first list and the last, one person in the middle.
+        (77u32, vec![vec![11, 12], vec![13], vec![11]]),
+        // Person 14 has no staff object, so his list is emptied but still gets its rows.
+        (79u32, vec![vec![14], Vec::new(), Vec::new()]),
+        // A club that lists nobody has no rows at all.
+        (90u32, vec![Vec::new(), Vec::new(), Vec::new()]),
+    ]
+    .into_iter()
+    .collect();
+
+    let rows = build_list_rows(&lists_by_club, &objects, &clubs);
+    assert_eq!(rows.len(), 6, "three rows per club that lists somebody");
+    let summary: Vec<(u32, u32, Vec<u32>, Vec<Option<String>>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.club_uid,
+                row.list_index,
+                row.staff_uids.clone(),
+                row.staff_names.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                77,
+                0,
+                vec![14022241, 2002097796],
+                vec![Some("Javier Vilamitjana".to_string()), None],
+            ),
+            (
+                77,
+                1,
+                vec![953921],
+                vec![Some("Mauro Adragna".to_string())],
+            ),
+            (
+                77,
+                2,
+                vec![14022241],
+                vec![Some("Javier Vilamitjana".to_string())],
+            ),
+            (79, 0, Vec::new(), Vec::new()),
+            (79, 1, Vec::new(), Vec::new()),
+            (79, 2, Vec::new(), Vec::new()),
+        ]
+    );
+    assert_eq!(rows[0].club_name, "Argentinos Juniors");
+    assert_eq!(rows[3].club_name, "CA Banfield");
+    assert_eq!(
+        rows[0].json_line(),
+        "{\"club_uid\":77,\"club_name\":\"Argentinos Juniors\",\"list_index\":0,\
+         \"staff_uids\":[14022241,2002097796],\
+         \"staff_names\":[\"Javier Vilamitjana\",null]}"
+    );
 }
