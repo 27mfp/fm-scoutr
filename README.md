@@ -89,9 +89,9 @@ then use `ENOATTR_VALUE` in place of `::libc::ENOATTR` inside the `platforms!` m
 `crates/fm-core` — the container layer, layout-free:
 
 - `container.rs` — maps a save read-only, parses the 26-byte header and the trailer directory,
-  validates every entry's frame bounds and declared size, and decompresses named sections or
-  section heads. Decompression is bounded relative to the compressed size, so a damaged or
-  crafted entry cannot ask for unbounded memory.
+  validates every entry's frame bounds and declared size, and decompresses named sections,
+  section heads and unnamed regions. The region reader walks Zstandard frames between directory
+  entries and bounds decompression per frame and across the read.
 - `info.rs` — game, build, build number, database version, in-game date and time slot, and
   every section's schema number.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
@@ -107,6 +107,8 @@ then use `ENOATTR_VALUE` in place of `::libc::ENOATTR` inside the `platforms!` m
 fm info <save.fm> [--json]
 fm sections <save.fm> [--json] [--all]
 fm hashes <save.fm>
+fm tables <save.fm>
+fm table <save.fm> <name> --json [--limit N]
 fm players <save.fm> --json [--limit N]
 fm perf <save.fm>
 ```
@@ -128,23 +130,27 @@ wrong value degrades into an unrelated row appearing and disappearing.
 cargo test --release
 python3 tools/gen_layouts.py --verify
 python3 tools/differential.py --discover
+python3 tools/differential_tables.py --table fixtures --table stadiums --discover
 python3 tools/differential_tables.py --table players --only-fields uid --save <save> --self-check
 ```
 
-Last run: 32 unit tests pass; **88 of 88 differential checks agree with `fmsave` across all 8
-saves on this machine**, including the sha256 of all 80 decompressed sections of the live save.
+All **75 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
+live save.
 
 ### Table registry
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
-reads any of them, and `fm tables <save>` lists what is ported **and what is not** — 4 of 32
-today — so a missing table is never mistaken for an empty one. Porting a table adds a module
-and one registry entry; it does not touch the CLI.
+reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
+the five native readers. Each new reader adds a module and one registry entry.
 
-### Players and clubs (ported)
+### Table coverage
 
-`scan.rs` locates name pools and player records; `clubs.rs` builds the club index;
-`players.rs` decodes the records and joins them.
+`scan.rs` locates name pools and player records, and `clubs.rs` builds the club index.
+`players.rs` decodes the records and joins them. `fixtures.rs` reconstructs the fixture calendar
+and results from unnamed regions. `stadiums.rs` uses that calendar to derive `home_club_uids` and
+`home_club_names` from first-team home fixtures. The full fixtures and stadiums tables agree
+with `fmsave` across all eight discovered saves.
 
 ```
 players  77205 rows, 13320668 fields, 0 mismatches   (current.fm)
@@ -153,25 +159,23 @@ clubs    34246 rows,   766462 fields, 0 mismatches   (current.fm)
 clubs    34245 rows,   766357 fields, 0 mismatches   (older save)
 staff    16123 rows,  1607676 fields, 0 mismatches   (current.fm)
 staff    17125 rows,  1707497 fields, 0 mismatches   (older save)
-stadiums 33528 rows,   704088 fields, 0 mismatches   (current.fm, 17 of 19 keys)
+stadiums 33528 rows,   706932 fields, 0 mismatches   (current.fm)
+stadiums 33496 rows,   704722 fields, 0 mismatches   (older save)
+fixtures 97678 rows,  3418730 fields, 0 mismatches   (current.fm)
+fixtures 33296 rows,  1165360 fields, 0 mismatches   (older save)
 ```
-
-`stadiums` is missing `home_club_uids` and `home_club_names` because `fmsave` derives those by
-voting over the fixture calendar in an unnamed container region, which is not readable yet.
-They are **absent** rather than null: null would claim the calendar was unavailable and `[]`
-would claim no club plays there, and both are false. The row set is exact — every mismatch in
-the unfiltered run is one of those two keys.
 
 The 7 missing player keys are exactly `contract`, `suspensions`, `on_loan`,
 `loan_parent_club_uid`, `loan_parent_club_name`, `loan_start` and `loan_end`, which need the
-contract chain. They follow the same absent-not-null rule.
+contract chain. The decoder omits these keys until it can derive their values.
 
 | Step | Python | Rust |
 |---|---|---|
 | Locate 77,205 records | — | 157–173 ms |
 | Club index (34,246 clubs) | 1.78 s | 51–55 ms |
 | Decode every player field | 9.9 s (index cached) | 216–231 ms |
-| `stadiums` read (33,528 rows) | 7.95 s | 454 ms |
+| Full `stadiums` read (33,528 rows) | 9.33 s | 1.54 s (1.87 s with JSONL) |
+| `fixtures` read (97,678 rows) | 8.75 s | 678 ms (1.43 s with JSONL) |
 | `staff` read (16,123 rows) | 4.01 s (index warm) | 1.34 s |
 | Full `players` export (232 MB JSON) | 17.8 s | 1.74 s |
 | Full `clubs` export (15 MB JSON) | 1.78 s | 0.39 s |
@@ -199,8 +203,7 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
 3. **Done** — `clubs`, the club index nearly every later table joins through, and the table
    registry that lets a port add itself without editing the CLI.
 4. **Done** — `stadiums`, and `staff` including the contract-chain decode it needed.
-5. **Fixtures** — the unnamed container region that also carries the fixture calendar, which
-   in turn supplies the two stadium keys still absent. `fixtures` is 9.4 s in Python.
+5. **Done** — unnamed container regions, `fixtures`, and both stadium home-club keys.
 6. **Contract chain and suspensions** — unlocks `contracts`, `suspensions` and the last 7
    player keys.
 7. **Rest of the hot readers** — league tables, competition rules, injuries, season history,
@@ -214,8 +217,8 @@ fm perf ~/Games/FM27-test/scout/state/current.fm
     decision first: today's acquisition path is deliberately read-only.
 11. **Fallback and honesty** — run unported tables through one long-lived `fmsave` process and
     label them in the UI.
-12. **Shared section cache** — `read_table` decompresses `game_db` once per table, so reading
-    two tables costs ~540 ms of duplicate decompression. The app reads many at once.
+12. **Shared section cache** — `read_table` decompresses `game_db` once per table. The stadiums
+    reader also decompresses it twice while building its indexes and reading the calendar.
 
 Disk is at 96% with about 16 GB free, and a `gpui` build tree is about 2 GB. Retention for
 saves and snapshots needs a policy before the app starts copying them.
