@@ -16,6 +16,7 @@ use crate::names::CompetitionNames;
 use crate::injuries;
 use crate::job_vacancies;
 use crate::league_tables;
+use crate::managed_clubs;
 use crate::nations;
 use crate::player_matches;
 use crate::season;
@@ -40,6 +41,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "injury-types",
     "job-vacancies",
     "league-tables",
+    "managed-clubs",
     "nations",
     "player-match-stats",
     "player-season-history",
@@ -56,7 +58,6 @@ pub const IMPLEMENTED: &[&str] = &[
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
-    "managed-clubs",
     "mentoring",
     "officials",
     "selections",
@@ -140,6 +141,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "league-tables" => league_tables::read_from(session)?,
+        "managed-clubs" => {
+            let table = managed_clubs::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "nations" => {
             let table = nations::read_from(session)?;
             TableRead {

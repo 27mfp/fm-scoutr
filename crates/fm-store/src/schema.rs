@@ -183,6 +183,16 @@ pub(super) const TABLES: &[Table] = &[
         columns: &[integer("competition_id", "$.competition_id", true)],
     },
     Table {
+        name: "managed-clubs",
+        sql: "managed_clubs",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            text("club_name", "$.club_name", false),
+            integer("manager_staff_uid", "$.manager_staff_uid", true),
+        ],
+    },
+    Table {
         name: "nations",
         sql: "nations",
         search: None,
@@ -335,32 +345,25 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", VERSION)?;
     } else {
-        // Each step only adds objects, so a catalog written by an older build keeps every
-        // snapshot it committed and gains the tables the newer one reads.
+        // Every step only adds objects, so a catalog written by an older build keeps every
+        // snapshot it committed and gains what the newer one reads.
         let version = check(&transaction)?;
-        if version < 2 {
-            for name in ["competitions", "stages"] {
-                transaction.execute_batch(&table(name)?.schema())?;
-            }
+        // A port adds a table without a version bump of its own: the declared schema is
+        // applied idempotently, so a catalog written before that port existed gains the table
+        // the next time it is opened for write. Without this an import into an older catalog
+        // fails on the first table it has never seen.
+        for table in TABLES {
+            transaction.execute_batch(&table.schema())?;
         }
-        if version < 3 {
-            for name in ["affiliates", "transfer-windows"] {
-                transaction.execute_batch(&table(name)?.schema())?;
-            }
-        }
-        // A column is added only where the table lacks it: a catalog this build created
-        // already declares the ones its migrations would add, and SQLite refuses a second
-        // column of the same name.
-        if version < 4 {
-            add_column(&transaction, "competitions", "name", "TEXT")?;
-        }
-        if version < 5 {
-            // The columns the window's club and staff views read.
-            add_column(&transaction, "clubs", "short_name", "TEXT")?;
-            add_column(&transaction, "staff", "age", "INTEGER")?;
-            add_column(&transaction, "staff", "current_ability", "INTEGER")?;
-            add_column(&transaction, "staff", "potential_ability", "INTEGER")?;
-        }
+        // A column is added only where the table lacks it: a table this build created already
+        // declares the ones the migrations would add, and SQLite refuses a second column of
+        // the same name.
+        add_column(&transaction, "competitions", "name", "TEXT")?;
+        // The columns the window's club and staff views read.
+        add_column(&transaction, "clubs", "short_name", "TEXT")?;
+        add_column(&transaction, "staff", "age", "INTEGER")?;
+        add_column(&transaction, "staff", "current_ability", "INTEGER")?;
+        add_column(&transaction, "staff", "potential_ability", "INTEGER")?;
         if version < VERSION {
             transaction.pragma_update(None, "user_version", VERSION)?;
         }
@@ -411,7 +414,7 @@ impl Table {
     fn schema(&self) -> String {
         let table = self.sql;
         let mut sql = format!(
-            "CREATE TABLE {table} (
+            "CREATE TABLE IF NOT EXISTS {table} (
                  save_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
                  ordinal INTEGER NOT NULL,
                  payload BLOB NOT NULL,
@@ -426,7 +429,7 @@ impl Table {
             let name = column.name;
             write!(
                 sql,
-                "CREATE INDEX {table}_{name} ON {table}(save_id, {name});"
+                "CREATE INDEX IF NOT EXISTS {table}_{name} ON {table}(save_id, {name});"
             )
             .expect("writing to a String");
         }
