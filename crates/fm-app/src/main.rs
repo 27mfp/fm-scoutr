@@ -4,6 +4,8 @@
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
 
 mod app;
+mod filters;
+mod players_table;
 mod saves;
 
 use std::path::PathBuf;
@@ -32,7 +34,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| app::FmScout::new(catalog.clone(), started, cx));
+                let view = cx.new(|cx| app::FmScout::new(catalog.clone(), started, window, cx));
                 // gpui-component's theme, inputs and tables render inside a Root.
                 cx.new(|cx| Root::new(view, window, cx))
             },

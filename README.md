@@ -333,3 +333,35 @@ readers already hold before they stringify, and keep the JSON only as the archiv
 
 Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
 Retention for saves and snapshots needs a policy before the app starts copying them.
+
+## App
+
+`crates/fm-app` is `fm-scout`, the desktop window:
+
+```sh
+cargo run --release -p fm-app      # the binary is target/release/fm-scout
+```
+
+It lists the saves in the same three folders `tools/differential.py` searches (the live
+snapshot, the test saves, and the Proton prefix's `games`), recursively, with each save's name,
+in-game date and build. Selecting one shows its identity and import state; **Import** appends a
+snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 20 ported tables
+as it lands. The players table then reads that snapshot: it is virtualized, with an FTS5 name
+search, club and position filters, a CA/PA range, and a CSV export of the filtered rows to
+`~/.local/share/fm-scout/exports/`. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
+
+Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
+saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s on a
+worker thread, and the first import of `current.fm` into an empty catalog took 100 s — the
+29 s figure above was measured on a catalog that already existed, and this run also grew 376 MB
+of WAL beside it.
+
+**The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
+resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so
+the two stated versions cannot compile together; 0.5.1 is the release that names `gpui 0.2.2`
+and carries the same virtualized `Table` and `Input`. `gpui 0.2.2` is also the line that reaches
+`xattr`, so the vendored patch above is what makes this pair build on Linux.
+
+The virtualized table needs a pixel-tall parent: a percentage height leaves its uniform list
+with no viewport until the next layout, so the players table is given the viewport height less
+the fixed header, filter bar and identity above it.

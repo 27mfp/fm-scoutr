@@ -107,7 +107,8 @@ impl Catalog {
     /// [`Catalog::search`], restricted to players.
     ///
     /// The app's table asks for only players, and `search` also ranks staff, club and stadium
-    /// names, which at a small limit would crowd the players out of the answer.
+    /// names, which at a small limit would crowd the players out of the answer. The stored kind
+    /// is the table name, `players`.
     pub fn search_players(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<i64>> {
         self.require_snapshot(save_id)?;
         let terms = crate::fts_terms(name);
@@ -116,7 +117,7 @@ impl Catalog {
         }
         let mut statement = self.connection.prepare(
             "SELECT uid FROM search_names
-             WHERE search_names MATCH ?1 AND save_id = ?2 AND kind = 'player'
+             WHERE search_names MATCH ?1 AND save_id = ?2 AND kind = 'players'
              ORDER BY rank, uid LIMIT ?3",
         )?;
         let rows = statement.query_map(params![terms, save_id, limit], |row| row.get(0))?;
@@ -156,6 +157,63 @@ fn natural_positions(json: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::natural_positions;
+    use crate::Catalog;
+    use crate::ingest::insert_table;
+    use crate::schema;
+    use rusqlite::Connection;
+
+    #[test]
+    fn rows_carry_their_club_positions_and_only_players_match_the_name_search() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut connection).unwrap();
+        let mut catalog = Catalog { connection };
+        let transaction = catalog.connection.transaction().unwrap();
+        let save: i64 = transaction
+            .execute(
+                "INSERT INTO snapshots(source, save_name, game, build, size_bytes)
+                 VALUES ('synthetic.fm', 'Sample', 'FM27', 'test', 1)",
+                [],
+            )
+            .map(|_| transaction.last_insert_rowid())
+            .unwrap();
+        let row = |uid: u32, name: &str, extra: &str| {
+            format!(r#"{{"uid":{uid},"name":"{name}"{extra}}}"#)
+        };
+        let players = [
+            row(
+                1,
+                "João Silva",
+                r#","age":30,"club_uid":7,"ability":{"current":100,"potential":150},"natural_positions":["DC","DM"]"#,
+            ),
+            row(2, "No Positions", r#","ability":{"current":40}"#),
+        ];
+        insert_table(
+            &transaction,
+            schema::table("players").unwrap(),
+            save,
+            &players,
+        )
+        .unwrap();
+        let clubs = [row(7, "FC Porto", r#","nation_id":1"#)];
+        insert_table(&transaction, schema::table("clubs").unwrap(), save, &clubs).unwrap();
+        let staff = [row(3, "Silva Coach", "")];
+        insert_table(&transaction, schema::table("staff").unwrap(), save, &staff).unwrap();
+        transaction.commit().unwrap();
+
+        let rows = catalog.players(save).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "João Silva");
+        assert_eq!(rows[0].club.as_deref(), Some("FC Porto"));
+        assert_eq!(rows[0].positions, ["DC", "DM"]);
+        assert_eq!(rows[0].position(), "DC");
+        assert_eq!(rows[0].current_ability, 100);
+        assert_eq!(rows[0].potential_ability, Some(150));
+        assert!(rows[1].positions.is_empty());
+
+        // The staff row carries the same name but is not a player.
+        assert_eq!(catalog.search_players(save, "silva", 10).unwrap(), [1]);
+        assert_eq!(catalog.search_players(save, "  ", 10).unwrap(), Vec::<i64>::new());
+    }
 
     #[test]
     fn positions_are_read_from_the_archived_array() {
