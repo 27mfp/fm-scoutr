@@ -250,7 +250,11 @@ fn closing_header_at(buf: &[u8], record_start: i64, layout: &NationTableLayout) 
 ///
 /// None unless every record walks, every closing header holds its own row position, and every
 /// database id is inside the layout's range and distinct from the ones before it.
-fn walk_table(buf: &[u8], records_start: i64, layout: &NationTableLayout) -> Option<Vec<WalkedRow>> {
+fn walk_table(
+    buf: &[u8],
+    records_start: i64,
+    layout: &NationTableLayout,
+) -> Option<Vec<WalkedRow>> {
     let end = buf.len() as i64;
     let (lowest, highest) = layout.database_id_range;
     let rows_wanted = usize::try_from(layout.row_count).ok()?;

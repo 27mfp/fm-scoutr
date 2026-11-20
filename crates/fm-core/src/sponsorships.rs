@@ -33,34 +33,11 @@ use std::time::Instant;
 use crate::bytes::{byte_at, starts_with, u16_at, u32_at};
 use crate::clubs::ClubSpan;
 use crate::container::{Container, Result};
-use crate::finances::{self, locate_finance_chain, searched_record};
+use crate::finances::{self, day_number, locate_finance_chain, searched_record};
 use crate::info::{decode_date, Date, SaveInfo};
 use crate::json;
 use crate::layouts::SponsorChainLayout;
 use crate::ReadSession;
-
-/// The days in each month of a common year, for the one comparison here that needs a day span.
-const MONTH_DAYS: [u16; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-fn is_leap(year: u16) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-/// A day count on an arbitrary epoch: only the distance between two of them is used, and the
-/// years are counted whole rather than walked because a contract can start years before the save.
-fn day_number(date: Date) -> i64 {
-    let year = i64::from(date.year);
-    let leap = is_leap(date.year);
-    let mut day_of_year = i64::from(date.day);
-    for (index, days) in MONTH_DAYS.iter().enumerate() {
-        if index + 1 < usize::from(date.month) {
-            day_of_year += i64::from(*days) + i64::from(index == 1 && leap);
-        }
-    }
-    // The leap days of the years before this one, counted from year one.
-    let years_before = year - 1;
-    365 * years_before + years_before / 4 - years_before / 100 + years_before / 400 + day_of_year
-}
 
 /// One sponsorship contract of one club, running or ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,7 +389,7 @@ fn inspect_sponsor_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finances::sponsor_chain_layout;
+    use crate::finances::{is_leap, sponsor_chain_layout, MONTH_DAYS};
 
     fn layout() -> &'static SponsorChainLayout {
         sponsor_chain_layout(27).expect("FM27 registers a sponsor chain layout")
@@ -514,7 +491,8 @@ mod tests {
         let mut day_of_year = days - january_first(year) + 1;
         let mut month = 1u8;
         loop {
-            let month_days = i64::from(MONTH_DAYS[usize::from(month - 1)] + u16::from(month == 2 && leap));
+            let month_days =
+                i64::from(MONTH_DAYS[usize::from(month - 1)] + u16::from(month == 2 && leap));
             if day_of_year <= month_days {
                 return (year, month, day_of_year as u8);
             }
@@ -645,7 +623,10 @@ mod tests {
         };
         assert_eq!(
             row.json_line("general"),
-            r#"{"club_uid":77,"club_name":"Argentinos Juniors","kind":"general","kind_code":4,"start":"2027-01-01","end":"2031-01-01","total_value":268332,"annual_value":67083,"unknown":{"flag10":1,"u15":6094,"b17":0,"enum18":0,"b19":0}}"#
+            "{\"club_uid\":77,\"club_name\":\"Argentinos Juniors\",\"kind\":\"general\",\
+             \"kind_code\":4,\"start\":\"2027-01-01\",\"end\":\"2031-01-01\",\
+             \"total_value\":268332,\"annual_value\":67083,\
+             \"unknown\":{\"flag10\":1,\"u15\":6094,\"b17\":0,\"enum18\":0,\"b19\":0}}"
         );
     }
 }

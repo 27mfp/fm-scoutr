@@ -117,6 +117,17 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "finances",
+        sql: "finances",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            text("month", "$.month", true),
+            integer("balance", "$.balance", false),
+            integer("net", "$.net", false),
+        ],
+    },
+    Table {
         name: "fixtures",
         sql: "fixtures",
         search: None,

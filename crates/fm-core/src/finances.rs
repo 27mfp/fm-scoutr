@@ -26,11 +26,19 @@
 //! hold no chain: the save keeps a series for the clubs of the one or two league nations it
 //! tracks, so an empty result is ordinary rather than a fault.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use crate::bytes::{byte_at, find_bytes, u32_at};
 use crate::clubs::ClubSpan;
-use crate::container::{Error, Result};
-use crate::info::SaveInfo;
+use crate::container::{Container, Error, Result};
+use crate::info::{Date, SaveInfo};
+use crate::json;
 use crate::layouts::{fm26, fm27, FinanceChainLayout, SponsorChainLayout};
+use crate::ReadSession;
+
+/// The months in a year, for the label a row's month is worked out from.
+const MONTHS_PER_YEAR: i64 = 12;
 
 /// The finance chain layout of a game edition, or None for an edition this reader does not
 /// carry. Both editions register the same one, which is why the chain itself reads the same
@@ -96,6 +104,9 @@ pub(crate) struct LocatedChain {
     /// Offset of the first row, which is also where the tag byte sits.
     pub head: i64,
     pub row_count: u32,
+    /// How many full-size chains the record holds. More than one has never been measured, and a
+    /// short chain is always reported as the one chain found.
+    pub chains_found: u32,
 }
 
 /// Four bytes read as a signed word. Money here is signed: a club can hold a negative balance,
@@ -104,15 +115,103 @@ fn signed_at(buf: &[u8], at: i64) -> Option<i32> {
     u32_at(buf, at).map(|value| value as i32)
 }
 
-/// The fields a chain row is judged by: the tag, the balance, the two weekly figures and the
-/// four that have to balance.
+/// The days in each month of a common year.
+pub(crate) const MONTH_DAYS: [u16; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+pub(crate) fn is_leap(year: u16) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub(crate) fn days_in_month(year: u16, month: u8) -> u16 {
+    MONTH_DAYS
+        .get(usize::from(month.saturating_sub(1)))
+        .copied()
+        .unwrap_or(0)
+        + u16::from(month == 2 && is_leap(year))
+}
+
+/// A day count on an arbitrary epoch: only the distance between two of them is used, and the
+/// years are counted whole rather than walked because a contract can start years before the save
+/// and a career's first month can be years behind its clock.
+pub(crate) fn day_number(date: Date) -> i64 {
+    let year = i64::from(date.year);
+    let leap = is_leap(date.year);
+    let mut day_of_year = i64::from(date.day);
+    for (index, days) in MONTH_DAYS.iter().enumerate() {
+        if index + 1 < usize::from(date.month) {
+            day_of_year += i64::from(*days) + i64::from(index == 1 && leap);
+        }
+    }
+    // The leap days of the years before this one, counted from year one.
+    let years_before = year - 1;
+    365 * years_before + years_before / 4 - years_before / 100 + years_before / 400 + day_of_year
+}
+
+/// The day after `date`, which is how the reference asks whether a month has been closed.
+fn next_day(date: Date) -> Date {
+    if date.day < days_in_month(date.year, date.month) as u8 {
+        return Date {
+            day: date.day + 1,
+            ..date
+        };
+    }
+    if date.month < MONTHS_PER_YEAR as u8 {
+        return Date {
+            month: date.month + 1,
+            day: 1,
+            ..date
+        };
+    }
+    Date {
+        year: date.year + 1,
+        month: 1,
+        day: 1,
+    }
+}
+
+/// The first day of the month each row of a series covers, oldest first.
+///
+/// The last row is `month_lag` months before the month the save's clock falls in, so with a lag
+/// of one it is the month before it — the lag that put a club's two oldest rows on the months its
+/// own finances screen labelled them with, and the only lag that does. The game closes a month on
+/// its last day, so a clock on that day already holds the month's row and counts as the day after
+/// it.
+fn month_labels(clock: Date, row_count: u32, month_lag: i64) -> Vec<Date> {
+    let after = next_day(clock);
+    let closed_by = if after.day == 1 { after } else { clock };
+    let last =
+        i64::from(closed_by.year) * MONTHS_PER_YEAR + i64::from(closed_by.month) - 1 - month_lag;
+    (last - i64::from(row_count) + 1..=last)
+        .map(|number| Date {
+            // A clock decodes inside the game-date years and a club keeps at most the layout's
+            // ceiling of months, so this year is always inside u16 and the fallback never fires.
+            year: u16::try_from(number.div_euclid(MONTHS_PER_YEAR)).unwrap_or_default(),
+            month: (number.rem_euclid(MONTHS_PER_YEAR) + 1) as u8,
+            day: 1,
+        })
+        .collect()
+}
+
+/// One month of one club's money, exactly as its record stores it.
+///
+/// The sentence each field carries is the reference's, kept because a wrong reading here looks
+/// as plausible as a right one: `net_transfers` is positive for a net **spend**, the two weekly
+/// figures are per week while every other money field is one month's amount, `balance` is the
+/// balance at the **end** of the month, and `transfer_budget_allocated` is not the budget the
+/// board allocated — a club's own finances screen showed a budget well above it with almost none
+/// of it spent, so what the field is stays unnamed. Nothing here is converted: money is a whole
+/// number in the save's base currency, which can differ from the one the game displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ChainRow {
     tag: u8,
     balance: i32,
+    transfer_allocated: i32,
+    transfer_remaining: i32,
     wage_budget: u32,
     wage_payroll: u32,
     income_excluding_transfers: i32,
+    net_transfers: i32,
+    wage_bill: i32,
     expenditure_excluding_transfers: i32,
     net: i32,
     total_income: i32,
@@ -127,9 +226,16 @@ fn chain_row(game_db: &[u8], at: i64, layout: &FinanceChainLayout) -> Option<Cha
     Some(ChainRow {
         tag: byte_at(game_db, at)?,
         balance: signed_at(game_db, at + layout.balance_offset)?,
+        transfer_allocated: signed_at(game_db, at + layout.transfer_allocated_offset)?,
+        transfer_remaining: signed_at(game_db, at + layout.transfer_remaining_offset)?,
         wage_budget: u32_at(game_db, at + layout.wage_budget_offset)?,
         wage_payroll: u32_at(game_db, at + layout.wage_payroll_offset)?,
-        income_excluding_transfers: signed_at(game_db, at + layout.income_excluding_transfers_offset)?,
+        income_excluding_transfers: signed_at(
+            game_db,
+            at + layout.income_excluding_transfers_offset,
+        )?,
+        net_transfers: signed_at(game_db, at + layout.net_transfers_offset)?,
+        wage_bill: signed_at(game_db, at + layout.wage_bill_offset)?,
         expenditure_excluding_transfers: signed_at(
             game_db,
             at + layout.expenditure_excluding_transfers_offset,
@@ -208,6 +314,7 @@ pub(crate) fn locate_finance_chain(
     let mut position = span.record_start - layout.count_offset.min(0);
     let mut first_chain: Option<LocatedChain> = None;
     let mut first_short_chain: Option<LocatedChain> = None;
+    let mut chains_found = 0;
     while let Some(head) = find_bytes(game_db, &[tag], position, record_end) {
         let Some(row_count) = u32_at(game_db, head + layout.count_offset) else {
             break;
@@ -216,7 +323,12 @@ pub(crate) fn locate_finance_chain(
         if chain_end <= record_end {
             if (lowest_count..=highest_count).contains(&i64::from(row_count)) {
                 if rows_check_out(game_db, head, chain_end, layout, false) {
-                    first_chain.get_or_insert(LocatedChain { head, row_count });
+                    chains_found += 1;
+                    first_chain.get_or_insert(LocatedChain {
+                        head,
+                        row_count,
+                        chains_found: 0,
+                    });
                     // A row inside an accepted chain can never open a chain of its own.
                     position = chain_end;
                     continue;
@@ -225,12 +337,247 @@ pub(crate) fn locate_finance_chain(
                 && (lowest_short_count..=highest_short_count).contains(&i64::from(row_count))
                 && rows_check_out(game_db, head, chain_end, layout, true)
             {
-                first_short_chain = Some(LocatedChain { head, row_count });
+                first_short_chain = Some(LocatedChain {
+                    head,
+                    row_count,
+                    chains_found: 1,
+                });
             }
         }
         position = head + 1;
     }
-    first_chain.or(first_short_chain)
+    let mut located = first_chain.or(first_short_chain)?;
+    located.chains_found = chains_found.max(located.chains_found);
+    Some(located)
+}
+
+
+/// One club's money in one month.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinanceMonth {
+    pub club_uid: u32,
+    pub club_name: String,
+    /// The first day of the month the row covers, worked out from the save's own date.
+    pub month: Date,
+    pub balance: i32,
+    pub transfer_budget_allocated: i32,
+    pub transfer_budget_remaining: i32,
+    pub wage_budget_weekly: u32,
+    pub wage_payroll_weekly: u32,
+    pub income_excluding_transfers: i32,
+    pub net_transfers: i32,
+    pub wage_bill: i32,
+    pub net: i32,
+    pub expenditure_excluding_transfers: i32,
+    pub total_income: i32,
+    pub total_expenditure: i32,
+}
+
+impl FinanceMonth {
+    /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `FinanceMonth`.
+    fn json_line(&self) -> String {
+        let mut out = String::with_capacity(384);
+        json::object(&mut out, |out| {
+            out.number("club_uid", u64::from(self.club_uid));
+            out.text("club_name", &self.club_name);
+            out.optional_date("month", Some(self.month));
+            // Money is signed, so every one of these is written rather than left absent.
+            out.optional_signed("balance", Some(i64::from(self.balance)));
+            out.optional_signed(
+                "transfer_budget_allocated",
+                Some(i64::from(self.transfer_budget_allocated)),
+            );
+            out.optional_signed(
+                "transfer_budget_remaining",
+                Some(i64::from(self.transfer_budget_remaining)),
+            );
+            out.number("wage_budget_weekly", u64::from(self.wage_budget_weekly));
+            out.number("wage_payroll_weekly", u64::from(self.wage_payroll_weekly));
+            out.optional_signed(
+                "income_excluding_transfers",
+                Some(i64::from(self.income_excluding_transfers)),
+            );
+            out.optional_signed("net_transfers", Some(i64::from(self.net_transfers)));
+            out.optional_signed("wage_bill", Some(i64::from(self.wage_bill)));
+            out.optional_signed("net", Some(i64::from(self.net)));
+            out.optional_signed(
+                "expenditure_excluding_transfers",
+                Some(i64::from(self.expenditure_excluding_transfers)),
+            );
+            out.optional_signed("total_income", Some(i64::from(self.total_income)));
+            out.optional_signed("total_expenditure", Some(i64::from(self.total_expenditure)));
+        });
+        out
+    }
+}
+
+/// The finance table of one save, with what the pass counted.
+pub struct FinanceTable {
+    pub months: Vec<FinanceMonth>,
+    /// Club records long enough to be searched.
+    pub records_searched: u32,
+    pub clubs_with_series: u32,
+    pub clubs_with_two_chains: u32,
+    /// Rows whose net is their total income less their total expenditure.
+    pub net_identity_rows: u32,
+    pub balance_steps: u32,
+    /// Steps whose balance is the previous one plus the month's net.
+    pub balance_continuous_steps: u32,
+    /// Steps whose oldest row stores a balance from before its own month's net.
+    pub opening_balance_steps: u32,
+    pub expenditure_split_rows: u32,
+    pub section_ms: f64,
+    pub clubs_ms: f64,
+    pub search_ms: f64,
+}
+
+impl FinanceTable {
+    /// Every row's JSON line, club index order and then oldest month first.
+    pub fn json_lines(&self) -> Vec<String> {
+        self.months.iter().map(FinanceMonth::json_line).collect()
+    }
+
+    /// The one-line report `fm` prints to stderr.
+    pub fn summary(&self) -> String {
+        format!(
+            "{} finance months over {} club(s) with a series in {:.1} ms: search {:.1} ms, club \
+             index {:.1} ms (game_db section {:.1} ms); {} record(s) searched, {} club(s) with \
+             two chains, {} net-identity row(s), {} balance step(s) of which {} continue and {} \
+             open a series",
+            self.months.len(),
+            self.clubs_with_series,
+            self.section_ms + self.clubs_ms + self.search_ms,
+            self.search_ms,
+            self.clubs_ms,
+            self.section_ms,
+            self.records_searched,
+            self.clubs_with_two_chains,
+            self.net_identity_rows,
+            self.balance_steps,
+            self.balance_continuous_steps,
+            self.opening_balance_steps,
+        )
+    }
+}
+
+/// Read the finances table of one save.
+pub fn read_table(container: &Container, info: &SaveInfo) -> Result<FinanceTable> {
+    read_from(&ReadSession::with_rules(container, info, false))
+}
+
+pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<FinanceTable> {
+    let layout = finance_chain_layout_for(session.info)?;
+    // The month each row covers is worked out from the clock, not stored, so a save whose clock
+    // does not read cannot be dated at all: no row here would have a month to carry.
+    let Some(clock) = session.info.game_date else {
+        return Err(Error::Corrupt(
+            "the save's in-game date is unreadable, so the month each finance row covers \
+             cannot be worked out"
+                .into(),
+        ));
+    };
+    let database = session.game_db()?;
+    let section_ms = database.elapsed_ms;
+    let game_db = database.bytes.as_slice();
+    let club_read = session.clubs()?;
+    let clubs_ms = club_read.total_ms;
+    let started = Instant::now();
+
+    let span_by_club_uid: HashMap<u32, ClubSpan> = club_read
+        .index
+        .record_spans
+        .iter()
+        .map(|span| (span.club_uid, *span))
+        .collect();
+    let mut months = Vec::new();
+    let mut records_searched = 0u32;
+    let mut clubs_with_series = 0u32;
+    let mut clubs_with_two_chains = 0u32;
+    let mut net_identity_rows = 0u32;
+    let mut balance_steps = 0u32;
+    let mut balance_continuous_steps = 0u32;
+    let mut opening_balance_steps = 0u32;
+    let mut expenditure_split_rows = 0u32;
+    for club in &club_read.index.clubs {
+        let Some(span) = span_by_club_uid.get(&club.uid).copied() else {
+            continue;
+        };
+        if !searched_record(&span, layout) {
+            continue;
+        }
+        records_searched += 1;
+        let Some(chain) = locate_finance_chain(game_db, span, layout) else {
+            continue;
+        };
+        clubs_with_series += 1;
+        if chain.chains_found > 1 {
+            clubs_with_two_chains += 1;
+        }
+        let labels = month_labels(clock, chain.row_count, layout.month_lag);
+        let mut previous: Option<ChainRow> = None;
+        let mut previous_net = 0i32;
+        for (step, (month, ordinary)) in labels.into_iter().zip(0..chain.row_count).enumerate() {
+            let at = chain.head + layout.row_bytes * i64::from(ordinary);
+            let row = chain_row(game_db, at, layout)
+                .expect("a located chain's rows read whole");
+            let income = i64::from(row.total_income);
+            let expenditure = i64::from(row.total_expenditure);
+            if i64::from(row.net) == income - expenditure {
+                net_identity_rows += 1;
+            }
+            if (0..=expenditure).contains(&i64::from(row.expenditure_excluding_transfers)) {
+                expenditure_split_rows += 1;
+            }
+            if let Some(before) = previous {
+                balance_steps += 1;
+                let balance = i64::from(row.balance);
+                if balance == i64::from(before.balance) + i64::from(row.net) {
+                    balance_continuous_steps += 1;
+                } else if step == 1
+                    && balance
+                        == i64::from(before.balance) + i64::from(previous_net) + i64::from(row.net)
+                {
+                    // The oldest row holds an opening balance, before its own month's net.
+                    balance_continuous_steps += 1;
+                    opening_balance_steps += 1;
+                }
+            }
+            months.push(FinanceMonth {
+                club_uid: club.uid,
+                club_name: club.name.clone(),
+                month,
+                balance: row.balance,
+                transfer_budget_allocated: row.transfer_allocated,
+                transfer_budget_remaining: row.transfer_remaining,
+                wage_budget_weekly: row.wage_budget,
+                wage_payroll_weekly: row.wage_payroll,
+                income_excluding_transfers: row.income_excluding_transfers,
+                net_transfers: row.net_transfers,
+                wage_bill: row.wage_bill,
+                net: row.net,
+                expenditure_excluding_transfers: row.expenditure_excluding_transfers,
+                total_income: row.total_income,
+                total_expenditure: row.total_expenditure,
+            });
+            previous = Some(row);
+            previous_net = row.net;
+        }
+    }
+    let search_ms = started.elapsed().as_secs_f64() * 1000.0;
+    Ok(FinanceTable {
+        months,
+        records_searched,
+        clubs_with_series,
+        clubs_with_two_chains,
+        net_identity_rows,
+        balance_steps,
+        balance_continuous_steps,
+        opening_balance_steps,
+        expenditure_split_rows,
+        section_ms,
+        clubs_ms,
+        search_ms,
+    })
 }
 
 #[cfg(test)]
@@ -296,7 +643,8 @@ mod tests {
             locate(&buf),
             Some(LocatedChain {
                 head: 200,
-                row_count: 3
+                row_count: 3,
+                chains_found: 1
             })
         );
     }
@@ -319,7 +667,8 @@ mod tests {
             locate(&balanced),
             Some(LocatedChain {
                 head: 200,
-                row_count: 2
+                row_count: 2,
+                chains_found: 1
             })
         );
         // A row that does not balance is not a short chain.
@@ -357,8 +706,84 @@ mod tests {
             locate(&buf),
             Some(LocatedChain {
                 head: 200,
-                row_count: 3
+                row_count: 3,
+                chains_found: 1
             })
+        );
+    }
+
+    #[test]
+    fn a_month_closes_on_its_last_day() {
+        let date = |year, month, day| Date { year, month, day };
+        assert_eq!(next_day(date(2026, 6, 15)), date(2026, 6, 16));
+        assert_eq!(next_day(date(2026, 6, 30)), date(2026, 7, 1));
+        assert_eq!(next_day(date(2027, 12, 31)), date(2028, 1, 1));
+        // The leap day exists in a leap year and not otherwise.
+        assert_eq!(next_day(date(2028, 2, 28)), date(2028, 2, 29));
+        assert_eq!(next_day(date(2027, 2, 28)), date(2027, 3, 1));
+        assert_eq!(days_in_month(2028, 2), 29);
+        assert_eq!(days_in_month(2027, 2), 28);
+    }
+
+    #[test]
+    fn the_last_row_is_the_month_before_the_clocks_month() {
+        let date = |year, month, day| Date { year, month, day };
+        // A lag of one puts the last row on the month before the clock's.
+        assert_eq!(
+            month_labels(date(2026, 6, 15), 3, 1),
+            [
+                date(2026, 3, 1),
+                date(2026, 4, 1),
+                date(2026, 5, 1)
+            ]
+        );
+        // A clock on a month's last day already holds that month's row, so it counts as the day
+        // after: the last row is that same month.
+        assert_eq!(
+            month_labels(date(2026, 6, 30), 2, 1),
+            [date(2026, 5, 1), date(2026, 6, 1)]
+        );
+        // A lag of zero makes the last row the clock's own month.
+        assert_eq!(month_labels(date(2026, 6, 15), 1, 0), [date(2026, 6, 1)]);
+        // A series can start in an earlier year.
+        assert_eq!(
+            month_labels(date(2026, 1, 2), 3, 1),
+            [date(2025, 10, 1), date(2025, 11, 1), date(2025, 12, 1)]
+        );
+    }
+
+    #[test]
+    fn a_month_exports_every_whole_number_it_carries() {
+        let row = FinanceMonth {
+            club_uid: 77,
+            club_name: "Argentinos Juniors".to_owned(),
+            month: Date {
+                year: 2026,
+                month: 6,
+                day: 1,
+            },
+            balance: 3_481_069,
+            transfer_budget_allocated: 1_298_586,
+            transfer_budget_remaining: 1_298_586,
+            wage_budget_weekly: 106_681,
+            wage_payroll_weekly: 91_027,
+            income_excluding_transfers: 1_255_285,
+            net_transfers: 0,
+            wage_bill: 0,
+            net: 1_118_726,
+            expenditure_excluding_transfers: 136_559,
+            total_income: 1_255_285,
+            total_expenditure: 136_559,
+        };
+        assert_eq!(
+            row.json_line(),
+            "{\"club_uid\":77,\"club_name\":\"Argentinos Juniors\",\"month\":\"2026-06-01\",\
+             \"balance\":3481069,\"transfer_budget_allocated\":1298586,\
+             \"transfer_budget_remaining\":1298586,\"wage_budget_weekly\":106681,\
+             \"wage_payroll_weekly\":91027,\"income_excluding_transfers\":1255285,\
+             \"net_transfers\":0,\"wage_bill\":0,\"net\":1118726,\
+             \"expenditure_excluding_transfers\":136559,\"total_income\":1255285,\
+             \"total_expenditure\":136559}"
         );
     }
 }

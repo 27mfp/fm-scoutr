@@ -203,7 +203,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<FacilityTable> {
         let code = i64::from(rating);
         if (lowest_value..=highest_value).contains(&code) {
             in_range += 1;
-        } else if rating == 0 && unset_block(game_db, rating_offset, layout.unset_margin, record_end)
+        } else if rating == 0
+            && unset_block(game_db, rating_offset, layout.unset_margin, record_end)
         {
             unset += 1;
         }
@@ -302,7 +303,8 @@ mod tests {
         };
         assert_eq!(
             row.json_line(),
-            r#"{"club_uid":77,"club_name":"Argentinos Juniors","corporate_facilities":"adequate","corporate_facilities_code":9}"#
+            "{\"club_uid\":77,\"club_name\":\"Argentinos Juniors\",\
+             \"corporate_facilities\":\"adequate\",\"corporate_facilities_code\":9}"
         );
     }
 }
