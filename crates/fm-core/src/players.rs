@@ -11,10 +11,15 @@
 //! Fields that need the club index, the contract chain or the suspension list are not part
 //! of this decoder: those keys are absent from the JSON this module emits, not nulled.
 
-use crate::container::{Error, Result};
-use crate::info::{decode_date, Date};
+use std::time::Instant;
+
+use crate::container::{Container, Error, Result};
+use crate::info::{decode_date, Date, SaveInfo};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout};
-use crate::scan::{closing_person_header, NamePools, MISSING_REFERENCE};
+use crate::scan::{
+    closing_person_header, locate_name_pools, locate_player_records, player_layouts, NamePools,
+    MISSING_REFERENCE,
+};
 
 const DAY_OF_YEAR_MASK: u32 = 0x1FF;
 const TIME_SLOT_SHIFT: u32 = 9;
@@ -873,6 +878,96 @@ impl<'a> PlayerDecoder<'a> {
             }
         }
         Ok((second_nation_ids, home_grown_nation_ids))
+    }
+}
+
+/// Every player of one save, with what each stage of the read cost.
+pub struct PlayerTable {
+    pub players: Vec<Player>,
+    /// How many records only the completeness pass found.
+    pub markerless: usize,
+    /// The layout the rows were decoded with; they are meaningless without it.
+    pub layout: &'static PlayerRecordLayout,
+    pub section_ms: f64,
+    pub locate_ms: f64,
+    pub decode_ms: f64,
+}
+
+/// Locate and decode every player of one save.
+///
+/// One `game_db` decompression serves the pools, the record scan and every decode, which is
+/// why this takes an open container rather than a path.
+pub fn read_table(container: &Container, info: &SaveInfo) -> Result<PlayerTable> {
+    let major = info
+        .game
+        .strip_prefix("FM")
+        .and_then(|major| major.parse::<u16>().ok());
+    let Some((record_layout, person_layout, pool_layout)) = major.and_then(player_layouts) else {
+        return Err(Error::Corrupt(format!(
+            "{} is a game this reader carries no player layouts for",
+            info.game
+        )));
+    };
+    let Some(clock) = info.game_date else {
+        return Err(Error::Corrupt(
+            "the save's in-game date is unreadable, so person blocks and ages cannot be decoded"
+                .into(),
+        ));
+    };
+    let started = Instant::now();
+    let game_db = container.section("game_db")?;
+    let section_loaded = Instant::now();
+    let pools = locate_name_pools(&game_db, pool_layout)?;
+    let records = locate_player_records(&game_db, pools.end_offset, record_layout)?;
+    let located = Instant::now();
+    let decoder = PlayerDecoder::new(record_layout, person_layout, &pools, clock);
+    let mut players = Vec::with_capacity(records.record_offsets.len());
+    let last_position = records.record_offsets.len() - 1;
+    for (position, &record_offset) in records.record_offsets.iter().enumerate() {
+        let window_end = if position < last_position {
+            records.record_offsets[position + 1]
+        } else {
+            game_db.len() as u64
+        };
+        players.push(decoder.decode(
+            &game_db,
+            record_offset,
+            window_end,
+            position == last_position,
+        )?);
+    }
+    let decoded = Instant::now();
+    Ok(PlayerTable {
+        players,
+        markerless: records.markerless_count,
+        layout: record_layout,
+        section_ms: (section_loaded - started).as_secs_f64() * 1000.0,
+        locate_ms: (located - section_loaded).as_secs_f64() * 1000.0,
+        decode_ms: (decoded - located).as_secs_f64() * 1000.0,
+    })
+}
+
+impl PlayerTable {
+    /// Every row's JSON line, in record offset order.
+    pub fn json_lines(&self) -> Vec<String> {
+        self.players
+            .iter()
+            .map(|player| player.json_line(self.layout))
+            .collect()
+    }
+
+    /// The one-line report `fm` prints to stderr.
+    pub fn summary(&self) -> String {
+        format!(
+            "{} players ({} markerless) in {:.1} ms: locate {:.1} ms, decode {:.1} ms \
+             (game_db section {:.1} ms)",
+            self.players.len(),
+            self.markerless,
+            self.locate_ms + self.decode_ms,
+            self.locate_ms,
+            self.decode_ms,
+            self.section_ms,
+        )
     }
 }
 

@@ -14,9 +14,15 @@ Usage:
                                   every section in the save, with sizes; --all adds the
                                   per-match files the directory also lists
   fm hashes <save.fm>             sha256 of every decompressed section
+  fm tables <save.fm>             the tables this reader decodes, and the ones it does not yet
+  fm table <save.fm> <name> --json [--limit N]
+                                  one table, one JSON object per line
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
+
+Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
+`fm table <save.fm> clubs --json`.
 
 fm never modifies a save.";
 
@@ -45,21 +51,54 @@ fn main() -> ExitCode {
         .position(|arg| arg == "--limit")
         .and_then(|at| rest.get(at + 1))
         .and_then(|text| text.parse::<usize>().ok());
-    let path = rest.iter().find(|arg| !arg.starts_with("--") && !arg.chars().all(|c| c.is_ascii_digit()));
-    let result = match (command.as_str(), path) {
-        ("info", Some(path)) => info(path, json),
-        ("sections", Some(path)) => sections(path, json, all),
-        ("hashes", Some(path)) => hashes(path),
-        ("players", Some(path)) => players(path, json, limit),
-        ("perf", Some(path)) => perf(path),
-        ("help" | "--help" | "-h", _) => {
+    // Every positional argument, which is the save and, for `fm table`, the table name. A
+    // `--limit` value is the one positional-shaped thing that is not one.
+    let positionals: Vec<&String> = rest
+        .iter()
+        .enumerate()
+        .filter(|(at, arg)| {
+            let is_limit_value = *at > 0 && rest[at - 1] == "--limit";
+            !arg.starts_with("--") && !is_limit_value
+        })
+        .map(|(_, arg)| arg)
+        .collect();
+    let path = positionals.first().map(|path| path.as_str());
+    let result = match command.as_str() {
+        "info" => match path {
+            Some(path) => info(path, json),
+            None => return usage_error(),
+        },
+        "sections" => match path {
+            Some(path) => sections(path, json, all),
+            None => return usage_error(),
+        },
+        "hashes" => match path {
+            Some(path) => hashes(path),
+            None => return usage_error(),
+        },
+        "tables" => match path {
+            Some(path) => tables(path),
+            None => return usage_error(),
+        },
+        "table" => match (path, positionals.get(1)) {
+            (Some(path), Some(name)) => table(path, name, json, limit),
+            _ => return usage_error(),
+        },
+        "perf" => match path {
+            Some(path) => perf(path),
+            None => return usage_error(),
+        },
+        "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
         }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        // A ported table name is its own command: `fm players <save>` is the players table.
+        name if fm_core::tables::is_implemented(name) => match path {
+            Some(path) if name == "players" => players(path, json, limit),
+            Some(path) => table(path, name, json, limit),
+            None => return usage_error(),
+        },
+        _ => return usage_error(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -68,6 +107,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn usage_error() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
 }
 
 fn info(path: &str, json: bool) -> fm_core::Result<()> {
@@ -193,73 +237,6 @@ fn hashes(path: &str) -> fm_core::Result<()> {
     Ok(())
 }
 
-/// Everything one player read produces, with the time each stage took.
-struct PlayerRun {
-    info: fm_core::SaveInfo,
-    players: Vec<fm_core::players::Player>,
-    markerless: usize,
-    section_ms: f64,
-    locate_ms: f64,
-    decode_ms: f64,
-}
-
-/// Locate and decode every player of one save, timing each stage.
-fn read_players(path: &str) -> fm_core::Result<PlayerRun> {
-    let started = Instant::now();
-    let container = Container::open(path)?;
-    let info = SaveInfo::read(&container)?;
-    let major = info
-        .game
-        .strip_prefix("FM")
-        .and_then(|major| major.parse::<u16>().ok());
-    let Some((record_layout, person_layout, pool_layout)) =
-        major.and_then(fm_core::scan::player_layouts)
-    else {
-        return Err(fm_core::Error::Corrupt(format!(
-            "{} is a game this reader carries no player layouts for",
-            info.game
-        )));
-    };
-    let Some(clock) = info.game_date else {
-        return Err(fm_core::Error::Corrupt(
-            "the save's in-game date is unreadable, so person blocks and ages cannot be decoded"
-                .into(),
-        ));
-    };
-    let game_db = container.section("game_db")?;
-    let section_loaded = Instant::now();
-    let pools = fm_core::scan::locate_name_pools(&game_db, pool_layout)?;
-    let records =
-        fm_core::scan::locate_player_records(&game_db, pools.end_offset, record_layout)?;
-    let located = Instant::now();
-    let decoder =
-        fm_core::players::PlayerDecoder::new(record_layout, person_layout, &pools, clock);
-    let mut players = Vec::with_capacity(records.record_offsets.len());
-    let last_position = records.record_offsets.len() - 1;
-    for (position, &record_offset) in records.record_offsets.iter().enumerate() {
-        let window_end = if position < last_position {
-            records.record_offsets[position + 1]
-        } else {
-            game_db.len() as u64
-        };
-        players.push(decoder.decode(
-            &game_db,
-            record_offset,
-            window_end,
-            position == last_position,
-        )?);
-    }
-    let decoded = Instant::now();
-    Ok(PlayerRun {
-        info,
-        players,
-        markerless: records.markerless_count,
-        section_ms: (section_loaded - started).as_secs_f64() * 1000.0,
-        locate_ms: (located - section_loaded).as_secs_f64() * 1000.0,
-        decode_ms: (decoded - located).as_secs_f64() * 1000.0,
-    })
-}
-
 /// The registered build a run borrows layouts for, used only to say so on stderr.
 fn registered_build(major: u16) -> &'static str {
     match major {
@@ -268,45 +245,98 @@ fn registered_build(major: u16) -> &'static str {
     }
 }
 
-fn players(path: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> {
-    let run = read_players(path)?;
-    let major = run
-        .info
+/// Say so on stderr when the save's build has no registered layouts of its own.
+fn warn_unregistered_build(info: &SaveInfo) {
+    if info.known_build {
+        return;
+    }
+    let major = info
         .game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
         .unwrap_or(27);
-    if !run.info.known_build {
-        eprintln!(
-            "fm: build {} has no registered layout; borrowing the {} layout",
-            run.info.build,
-            registered_build(major)
-        );
-    }
-    let count = limit.unwrap_or(usize::MAX).min(run.players.len());
-    if json {
-        let record_layout = &fm_core::scan::player_layouts(major)
-            .expect("the run's own layout")
-            .0;
-        for player in &run.players[..count] {
-            println!("{}", player.json_line(record_layout));
-        }
-    } else {
-        for player in &run.players[..count] {
-            println!("{:<10} {}", player.uid, player.name.as_deref().unwrap_or("-"));
-        }
-    }
     eprintln!(
-        "fm: {} players ({} markerless) in {:.1} ms: locate {:.1} ms, decode {:.1} ms \
-         (game_db section {:.1} ms)",
-        run.players.len(),
-        run.markerless,
-        run.locate_ms + run.decode_ms,
-        run.locate_ms,
-        run.decode_ms,
-        run.section_ms,
+        "fm: build {} has no registered layout; borrowing the {} layout",
+        info.build,
+        registered_build(major)
     );
+}
+
+/// `fm players`: the players table, or the short human listing without `--json`.
+fn players(path: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> {
+    if json {
+        return table(path, "players", json, limit);
+    }
+    let container = Container::open(path)?;
+    let info = SaveInfo::read(&container)?;
+    warn_unregistered_build(&info);
+    let table = fm_core::players::read_table(&container, &info)?;
+    let count = limit.unwrap_or(usize::MAX).min(table.players.len());
+    for player in &table.players[..count] {
+        println!("{:<10} {}", player.uid, player.name.as_deref().unwrap_or("-"));
+    }
+    eprintln!("fm: {}", table.summary());
     Ok(())
+}
+
+/// `fm table` and every ported table name: one table as JSON lines.
+fn table(path: &str, name: &str, json: bool, limit: Option<usize>) -> fm_core::Result<()> {
+    let container = Container::open(path)?;
+    let info = SaveInfo::read(&container)?;
+    warn_unregistered_build(&info);
+    let Some(read) = fm_core::tables::read(&container, &info, name)? else {
+        return Err(fm_core::Error::Corrupt(format!(
+            "{name} is not a table this reader decodes yet; `fm tables {path}` lists both the \
+             ported tables and the ones still missing"
+        )));
+    };
+    if !json {
+        return Err(fm_core::Error::Corrupt(
+            "table output is JSON lines; add --json".into(),
+        ));
+    }
+    let count = limit.unwrap_or(usize::MAX).min(read.rows.len());
+    for row in &read.rows[..count] {
+        println!("{row}");
+    }
+    eprintln!("fm: {}", read.summary);
+    Ok(())
+}
+
+/// `fm tables`: which tables are ported and which are still missing, never silently empty.
+fn tables(path: &str) -> fm_core::Result<()> {
+    let container = Container::open(path)?;
+    let info = SaveInfo::read(&container)?;
+    warn_unregistered_build(&info);
+    println!(
+        "{} build {} in {}",
+        info.game,
+        info.build,
+        container
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
+    println!();
+    println!("ported ({})", fm_core::tables::IMPLEMENTED.len());
+    for name in fm_core::tables::IMPLEMENTED {
+        println!("  {name}");
+    }
+    println!();
+    println!("not ported yet ({})", fm_core::tables::NOT_PORTED.len());
+    for name in fm_core::tables::NOT_PORTED {
+        println!("  {name}");
+    }
+    Ok(())
+}
+
+/// One player read, with the time each stage took.
+fn read_players(path: &str) -> fm_core::Result<(SaveInfo, fm_core::players::PlayerTable)> {
+    let container = Container::open(path)?;
+    let info = SaveInfo::read(&container)?;
+    let table = fm_core::players::read_table(&container, &info)?;
+    Ok((info, table))
 }
 
 fn perf(path: &str) -> fm_core::Result<()> {
@@ -360,16 +390,7 @@ fn perf(path: &str) -> fm_core::Result<()> {
     // The player read reopens the save to get its own fresh timings; decompressing
     // game_db again is part of what it measures.
     match read_players(path) {
-        Ok(run) => println!(
-            "players        {} records ({} markerless) in {:.1} ms: locate {:.1} ms, \
-             decode {:.1} ms (game_db section {:.1} ms)",
-            run.players.len(),
-            run.markerless,
-            run.locate_ms + run.decode_ms,
-            run.locate_ms,
-            run.decode_ms,
-            run.section_ms,
-        ),
+        Ok((_, run)) => println!("players        {}", run.summary()),
         Err(error) => println!("players        failed: {error}"),
     }
     Ok(())
