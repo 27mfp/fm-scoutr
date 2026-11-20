@@ -967,7 +967,7 @@ fn read_aggregate_rows(
     Some(rows)
 }
 
-/// Every accepted league-table block in one window, and how many candidates were judged.
+/// Every accepted league-table block in one window, in file order.
 ///
 /// Only each block's offset and round count are kept: the fixtures reader needs the counted
 /// cache a block owns, not the league table it states, and the rows a cache may hold are read
@@ -981,13 +981,12 @@ fn collect_table_blocks(
     scan: &TableScan<'_>,
     considered_to: &mut i64,
     blocks: &mut Vec<TableBlock>,
-) -> u64 {
+) {
     let layout = scan.layout;
     let window_length = window.len() as i64;
     let row_bytes = layout.row_bytes;
     let key = layout.unplayed_key as u32;
     let (lowest_rounds, highest_rounds) = layout.rounds_per_venue_range;
-    let mut candidates = 0u64;
     let mut stopped = false;
     for_each_match(
         window,
@@ -1039,7 +1038,6 @@ fn collect_table_blocks(
                 return true;
             }
             *considered_to = absolute;
-            candidates += 1;
             if !in_range {
                 return true;
             }
@@ -1080,7 +1078,6 @@ fn collect_table_blocks(
             true
         },
     );
-    candidates
 }
 
 /// Everything the result scan needs from a layout, derived once.
@@ -1718,7 +1715,7 @@ pub struct Fixture {
     pub away_goals: Option<u8>,
     pub played: bool,
     pub is_neutral_venue: Option<bool>,
-    pub stadium_uid: Option<u32>,
+    pub stadium_uid: Option<u64>,
     pub stadium_name: Option<String>,
     pub referee_id: Option<u32>,
     pub match_rules_template: [u8; 3],
@@ -1730,6 +1727,51 @@ pub struct Fixture {
     /// The first unidentified byte after a stage result's score, which only a match scored from
     /// a result record carries.
     pub result_r22: Option<u8>,
+}
+
+#[cfg(test)]
+impl Fixture {
+    /// A match carrying only what the home-ground vote reads, so a test of that vote states three
+    /// values instead of the whole calendar record.
+    pub(crate) fn for_home_ground(
+        club_uid: Option<u32>,
+        stadium_uid: Option<u64>,
+        team_slot: u32,
+    ) -> Fixture {
+        Fixture {
+            stage_id: None,
+            competition_id: None,
+            round: None,
+            round_index: None,
+            date: None,
+            kick_off_time: None,
+            season_start_year: Some(2026),
+            home_team_id: 1,
+            home_club_uid: club_uid,
+            home_club_name: None,
+            home_club_short_name: None,
+            home_team_slot: Some(team_slot),
+            away_team_id: 2,
+            away_club_uid: None,
+            away_club_name: None,
+            away_club_short_name: None,
+            away_team_slot: None,
+            home_goals: None,
+            away_goals: None,
+            played: false,
+            is_neutral_venue: None,
+            stadium_uid,
+            stadium_name: None,
+            referee_id: None,
+            match_rules_template: [0, 0, 0],
+            date2: 0,
+            phase: 0,
+            leg: 0,
+            r39_42: 0,
+            r47_54: 0,
+            result_r22: None,
+        }
+    }
 }
 
 /// One JSON object under construction, which owns its commas so a field is never separated by
@@ -2121,7 +2163,7 @@ pub struct SummaryCounts {
 struct Joins<'a> {
     stages: &'a StageIndex,
     clubs: &'a clubs::ClubIndex,
-    uid_by_ordinal: &'a HashMap<u32, u32>,
+    uid_by_ordinal: &'a HashMap<u32, u64>,
     stadium_names: &'a HashMap<u32, String>,
 }
 
@@ -3397,39 +3439,16 @@ mod tests {
         Fixture {
             stage_id: Some(265),
             competition_id: Some(6_980),
-            round: None,
-            round_index: None,
             date: Some(Date {
                 year: 2027,
                 month: 1,
                 day: 1,
             }),
-            kick_off_time: None,
-            season_start_year: Some(2026),
             home_team_id: home,
-            home_club_uid: None,
-            home_club_name: None,
-            home_club_short_name: None,
-            home_team_slot: None,
             away_team_id: away,
-            away_club_uid: None,
-            away_club_name: None,
-            away_club_short_name: None,
-            away_team_slot: None,
-            home_goals: None,
-            away_goals: None,
             played,
-            is_neutral_venue: None,
-            stadium_uid: None,
-            stadium_name: None,
-            referee_id: None,
             match_rules_template: [1, 56, 0],
-            date2: 0,
-            phase: 0,
-            leg: 0,
-            r39_42: 0,
-            r47_54: 0,
-            result_r22: None,
+            ..Fixture::for_home_ground(None, None, 0)
         }
     }
 

@@ -1,4 +1,5 @@
-//! The `stadiums` table: every ground the save's database holds, and the club that owns it.
+//! The `stadiums` table: every ground the save's database holds, the club that owns it, and the
+//! clubs that play their home matches there.
 //!
 //! Ported from `fmsave`'s `readers/stadiums.py`, quirks included. The table is a run of 181-byte
 //! rows whose first field is the row's own ordinal, counting from one, and that ordinal is what
@@ -20,21 +21,26 @@
 //! told apart by one flag bit: a row carrying its name inline is longer by the name and the word
 //! holding its length, so a name that cannot be read ends the walk rather than shifting it.
 //!
-//! The ordinal never leaves this module. It is a position in a table, not an id the game shows, so
-//! a save that added a row would renumber everything after it; what ships is the uid, which is the
-//! stored value plus one, the same convention club uids follow.
+//! The ordinal never leaves this module as a value: it is a position in a table, not an id the game
+//! shows, so a save that added a row would renumber everything after it. What ships is the uid,
+//! which is the stored value plus one, the same convention club uids follow. The one join that
+//! does use the ordinal is a fixture's, because that is what a fixture stores.
 //!
-//! `home_club_uids` and `home_club_names` are **absent**, not null. No club record points at a
-//! ground, so the reference builds that link by voting over the fixture calendar, which lives in
-//! the save's unnamed span region: reading it needs a container API this crate does not have and a
-//! fixture-calendar reader this crate has not ported. An absent key says "not read here"; a null
-//! would claim the calendar was unavailable, which is a different, wrong statement.
+//! **No club record points at a ground.** Which clubs play their home matches at one is therefore
+//! not a stored link: it comes from the fixture calendar, as the ground a club used for most of its
+//! first-team home matches. Only the club's own first team votes, because a reserve or youth side
+//! often plays elsewhere and pooling them can outvote the stadium the club calls home; a club with
+//! fewer than the layout's minimum such matches gets no entry at all, so no ground is called a
+//! club's home on the strength of one or two records, and two grounds used equally often leave the
+//! lower uid so the answer never depends on calendar order. Owning a ground and playing at it are
+//! different claims about the same row, so they stay in separate fields.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::clubs::{self, IndexRead};
 use crate::container::{Container, Error, Result};
+use crate::fixtures;
 use crate::info::{Date, SaveInfo};
 use crate::layouts::{fm26, fm27, StadiumTableLayout};
 use crate::scan::{for_each_match, MISSING_REFERENCE};
@@ -52,6 +58,8 @@ const NO_GROUND_DATE: (u16, u16) = (1, 1900);
 /// `re.escape` matches the pattern's first four bytes, so only offsets holding that word can
 /// start a locator hit; the byte is enough to find the candidates.
 const FIRST_ORDINAL_BYTE: u8 = 1;
+/// The team slot of a club's own first team, which is the only one that votes for its ground.
+const FIRST_TEAM_SLOT: u32 = 0;
 const BYTES_PER_WORD: i64 = 4;
 
 fn byte_at(buf: &[u8], at: i64) -> Option<u8> {
@@ -147,6 +155,10 @@ pub struct Stadium {
     pub capacity: Option<u32>,
     pub owner_club_uid: Option<u32>,
     pub owner_club_name: Option<String>,
+    /// The clubs that play their home matches here, by uid and by name, in uid order. Owning a
+    /// ground and playing at it are different claims, so these are separate from the owner.
+    pub home_club_uids: Vec<u32>,
+    pub home_club_names: Vec<String>,
     pub pitch_length_dm: u16,
     pub pitch_width_dm: u16,
     pub pitch_min_length_dm: u16,
@@ -162,8 +174,7 @@ pub struct Stadium {
 }
 
 impl Stadium {
-    /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `Stadium`, minus the two
-    /// calendar-derived home-club fields this reader cannot build.
+    /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `Stadium`.
     pub fn json_line(&self) -> String {
         let mut out = String::with_capacity(512);
         out.push_str("{\"uid\":");
@@ -183,6 +194,15 @@ impl Stadium {
             Some(name) => push_json_string(&mut out, name),
             None => out.push_str("null"),
         }
+        push_numbers(&mut out, "home_club_uids", &self.home_club_uids);
+        out.push_str(",\"home_club_names\":[");
+        for (position, name) in self.home_club_names.iter().enumerate() {
+            if position != 0 {
+                out.push(',');
+            }
+            push_json_string(&mut out, name);
+        }
+        out.push(']');
         push_number(&mut out, "pitch_length_dm", self.pitch_length_dm as u64);
         push_number(&mut out, "pitch_width_dm", self.pitch_width_dm as u64);
         push_number(&mut out, "pitch_min_length_dm", self.pitch_min_length_dm as u64);
@@ -222,6 +242,19 @@ fn push_json_string(out: &mut String, value: &str) {
         }
     }
     out.push('"');
+}
+
+fn push_numbers(out: &mut String, name: &str, values: &[u32]) {
+    out.push_str(",\"");
+    out.push_str(name);
+    out.push_str("\":[");
+    for (position, value) in values.iter().enumerate() {
+        if position != 0 {
+            out.push(',');
+        }
+        out.push_str(&value.to_string());
+    }
+    out.push(']');
 }
 
 fn push_number(out: &mut String, name: &str, value: u64) {
@@ -578,10 +611,10 @@ impl GroundIndex {
     /// The stadium uid for each table ordinal, which is what a fixture's stored ground
     /// resolves through. Ordinals run from zero, or from one when the row before the located
     /// head was not accepted, and uids are unique by the walk's own check.
-    pub(crate) fn uid_by_ordinal(&self) -> HashMap<u32, u32> {
+    pub(crate) fn uid_by_ordinal(&self) -> HashMap<u32, u64> {
         self.rows
             .iter()
-            .map(|row| (row.ordinal, row.uid as u32))
+            .map(|row| (row.ordinal, row.uid))
             .collect()
     }
 
@@ -638,7 +671,8 @@ pub(crate) fn read_index(game_db: &[u8], layout: &StadiumTableLayout) -> Result<
     })
 }
 
-/// The stadiums table of one save: every ground, and the club that owns it.
+/// The stadiums table of one save: every ground, the club that owns it, and the clubs that play
+/// their home matches there.
 pub struct StadiumTable {
     pub stadiums: Vec<Stadium>,
     pub locator_hits: u64,
@@ -648,6 +682,10 @@ pub struct StadiumTable {
     pub walk_ms: f64,
     pub clubs_ms: f64,
     pub join_ms: f64,
+    pub calendar_ms: f64,
+    /// The clubs the calendar gave a home ground, and how many grounds that named.
+    pub clubs_with_home_ground: usize,
+    pub grounds_with_home_clubs: usize,
 }
 
 impl StadiumTable {
@@ -664,16 +702,27 @@ impl StadiumTable {
             .iter()
             .filter(|row| row.owner_club_uid.is_some())
             .count();
+        let home_clubs: usize = self
+            .stadiums
+            .iter()
+            .map(|row| row.home_club_uids.len())
+            .sum();
         format!(
-            "{} stadiums ({named} named, {owned} with an owner) in {:.1} ms: locate {:.1} ms, \
-             walk {:.1} ms, club index {:.1} ms, owners {:.1} ms (game_db section {:.1} ms); \
-             {} locator hit(s), table end {}",
+            "{} stadiums ({named} named, {owned} with an owner, {home_clubs} home-club link(s)) in \
+             {:.1} ms: locate {:.1} ms, walk {:.1} ms, club index {:.1} ms, owners {:.1} ms, \
+             calendar {:.1} ms (game_db section {:.1} ms); {} locator hit(s), table end {}, {} \
+             club(s) for {} ground(s) with a home club",
             self.stadiums.len(),
-            self.locate_ms + self.walk_ms + self.clubs_ms + self.join_ms,
+            self.locate_ms
+                + self.walk_ms
+                + self.clubs_ms
+                + self.join_ms
+                + self.calendar_ms,
             self.locate_ms,
             self.walk_ms,
             self.clubs_ms,
             self.join_ms,
+            self.calendar_ms,
             self.section_ms,
             self.locator_hits,
             if self.reached_table_end {
@@ -681,8 +730,43 @@ impl StadiumTable {
             } else {
                 "not reached"
             },
+            self.clubs_with_home_ground,
+            self.grounds_with_home_clubs,
         )
     }
+}
+
+/// The ground each club plays most of its first-team home matches at, as club uid -> stadium uid.
+///
+/// Only a club's own first team counts: a reserve or youth side often plays elsewhere, and
+/// counting its matches would move the vote to a ground the club does not call home. A club with
+/// fewer than `minimum_fixtures` such matches in the calendar gets no entry at all, so no ground is
+/// called a club's home on the strength of one or two records. Two grounds used equally often leave
+/// the lower uid, so the answer never depends on calendar order.
+fn home_grounds(fixtures: &[fixtures::Fixture], minimum_fixtures: i64) -> HashMap<u32, u64> {
+    let mut votes: HashMap<u32, HashMap<u64, i64>> = HashMap::new();
+    for fixture in fixtures {
+        let (Some(club_uid), Some(stadium_uid)) = (fixture.home_club_uid, fixture.stadium_uid)
+        else {
+            continue;
+        };
+        if fixture.home_team_slot != Some(FIRST_TEAM_SLOT) {
+            continue;
+        }
+        *votes.entry(club_uid).or_default().entry(stadium_uid).or_insert(0) += 1;
+    }
+    votes
+        .into_iter()
+        .filter(|(_, counts)| counts.values().sum::<i64>() >= minimum_fixtures)
+        .map(|(club_uid, counts)| {
+            let stadium_uid = counts
+                .iter()
+                .max_by_key(|(stadium_uid, count)| (**count, std::cmp::Reverse(**stadium_uid)))
+                .map(|(stadium_uid, _)| *stadium_uid);
+            (club_uid, stadium_uid)
+        })
+        .filter_map(|(club_uid, stadium_uid)| stadium_uid.map(|uid| (club_uid, uid)))
+        .collect()
 }
 
 /// Read the stadiums table of one save.
@@ -698,6 +782,27 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable
     let started = Instant::now();
     let club_read: IndexRead = clubs::read_index(&game_db, &club_layouts)?;
     let clubs_ms = started.elapsed().as_secs_f64() * 1000.0;
+    // The home-club link is the one field a ground does not store, so it is voted over the
+    // calendar. That reader builds its own indexes from the same bytes; it is asked for the whole
+    // calendar because a vote needs every match, and only its home club, ground and slot are used.
+    let started = Instant::now();
+    let calendar = fixtures::read_table(container, info)?;
+    let home_ground = home_grounds(&calendar.fixtures, layout.home_ground_minimum_fixtures);
+    // The uids and the names of a ground's home clubs come off the same club records, so the two
+    // lists a row carries are the same length and in the same order by construction.
+    let mut home_clubs_by_stadium_uid: HashMap<u64, Vec<&clubs::Club>> = HashMap::new();
+    for (club_uid, stadium_uid) in &home_ground {
+        if let Some(club) = club_read.index.club(*club_uid) {
+            home_clubs_by_stadium_uid
+                .entry(*stadium_uid)
+                .or_default()
+                .push(club);
+        }
+    }
+    for home_clubs in home_clubs_by_stadium_uid.values_mut() {
+        home_clubs.sort_by_key(|club| club.uid);
+    }
+    let calendar_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
     let stadiums: Vec<Stadium> = index
         .rows
@@ -706,6 +811,10 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable
             let owner_club_uid = row
                 .owner_club_index
                 .and_then(|club_index| club_read.index.club_uid_by_index(club_index));
+            let home_clubs = home_clubs_by_stadium_uid
+                .get(&row.uid)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             Stadium {
                 uid: row.uid,
                 name: row.name.clone(),
@@ -716,6 +825,11 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable
                 owner_club_uid,
                 owner_club_name: owner_club_uid
                     .and_then(|uid| club_read.index.club(uid).map(|club| club.name.clone())),
+                home_club_uids: home_clubs.iter().map(|club| club.uid).collect(),
+                home_club_names: home_clubs
+                    .iter()
+                    .map(|club| club.name.clone())
+                    .collect(),
                 pitch_length_dm: row.pitch_length,
                 pitch_width_dm: row.pitch_width,
                 pitch_min_length_dm: row.pitch_min_length,
@@ -741,6 +855,9 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<StadiumTable
         walk_ms: index.walk_ms,
         clubs_ms,
         join_ms,
+        calendar_ms,
+        clubs_with_home_ground: home_ground.len(),
+        grounds_with_home_clubs: home_clubs_by_stadium_uid.len(),
     })
 }
 
@@ -944,6 +1061,33 @@ mod tests {
     }
 
     #[test]
+    fn home_grounds_vote_only_for_a_clubs_first_team() {
+        let at = |club: u32, stadium: u64, slot: u32| {
+            fixtures::Fixture::for_home_ground(Some(club), Some(stadium), slot)
+        };
+        let mut calendar = Vec::new();
+        // The first team's ground wins over a reserve side's, however often the reserves play.
+        calendar.extend((0..4).map(|_| at(1, 10, 0)));
+        calendar.extend((0..5).map(|_| at(1, 11, 1)));
+        // A club with fewer than the minimum matches has no home ground at all.
+        calendar.extend((0..3).map(|_| at(2, 12, 0)));
+        let grounds = home_grounds(&calendar, 4);
+        assert_eq!(grounds.get(&1), Some(&10));
+        assert_eq!(grounds.get(&2), None);
+        // Two grounds used equally often leave the lower uid, so record order never decides.
+        let tie: Vec<_> = [at(3, 21, 0), at(3, 20, 0), at(3, 21, 0), at(3, 20, 0)]
+            .into_iter()
+            .collect();
+        assert_eq!(home_grounds(&tie, 4).get(&3), Some(&20));
+        // A match whose club or ground does not resolve contributes no vote.
+        let unresolved = [
+            fixtures::Fixture::for_home_ground(None, Some(30), 0),
+            fixtures::Fixture::for_home_ground(Some(4), None, 0),
+        ];
+        assert!(home_grounds(&unresolved, 1).is_empty());
+    }
+
+    #[test]
     fn a_stadium_json_line_matches_the_reference_shape() {
         let stadium = Stadium {
             uid: 601,
@@ -954,6 +1098,8 @@ mod tests {
             capacity: Some(5450),
             owner_club_uid: Some(601),
             owner_club_name: Some("Altrincham".into()),
+            home_club_uids: vec![601],
+            home_club_names: vec!["Altrincham".into()],
             pitch_length_dm: 1005,
             pitch_width_dm: 694,
             pitch_min_length_dm: 900,
@@ -975,7 +1121,8 @@ mod tests {
             stadium.json_line(),
             "{\"uid\":601,\"name\":null,\"total_capacity\":6085,\"seated_capacity\":1323,\
              \"expansion_capacity\":7000,\"capacity\":5450,\"owner_club_uid\":601,\
-             \"owner_club_name\":\"Altrincham\",\"pitch_length_dm\":1005,\"pitch_width_dm\":694,\
+             \"owner_club_name\":\"Altrincham\",\"home_club_uids\":[601],\
+             \"home_club_names\":[\"Altrincham\"],\"pitch_length_dm\":1005,\"pitch_width_dm\":694,\
              \"pitch_min_length_dm\":900,\"pitch_min_width_dm\":550,\"pitch_max_length_dm\":1200,\
              \"pitch_max_width_dm\":900,\"built_date\":\"1910-01-01\",\"rebuilt_date\":null,\
              \"unknown\":{\"u17\":1323,\"u25\":0,\"b33\":15,\"date_58\":124518401,\
