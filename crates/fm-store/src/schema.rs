@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 const APPLICATION_ID: i64 = 0x464D5343;
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 const CATALOG: &str = "
 CREATE TABLE snapshots (
@@ -79,6 +79,7 @@ pub(super) const TABLES: &[Table] = &[
         columns: &[
             integer("uid", "$.uid", true),
             text("name", "$.name", false),
+            text("short_name", "$.short_name", false),
             integer("nation_id", "$.nation_id", true),
             integer("reputation", "$.reputation", false),
         ],
@@ -235,6 +236,9 @@ pub(super) const TABLES: &[Table] = &[
             text("name", "$.name", false),
             integer("club_uid", "$.club_uid", true),
             text("job", "$.job", false),
+            integer("age", "$.age", false),
+            integer("current_ability", "$.ability.current", false),
+            integer("potential_ability", "$.ability.potential", false),
         ],
     },
     Table {
@@ -333,11 +337,18 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
                 transaction.execute_batch(&table(name)?.schema())?;
             }
         }
-        if (2..4).contains(&version) {
-            // `competitions` is created with the column from version 2 on, so only a catalog
-            // that already had the table needs it added. A version 1 catalog gains the table
-            // whole, with the column, in the step above.
-            transaction.execute_batch("ALTER TABLE competitions ADD COLUMN name TEXT;")?;
+        // A column is added only where the table lacks it: a catalog this build created
+        // already declares the ones its migrations would add, and SQLite refuses a second
+        // column of the same name.
+        if version < 4 {
+            add_column(&transaction, "competitions", "name", "TEXT")?;
+        }
+        if version < 5 {
+            // The columns the window's club and staff views read.
+            add_column(&transaction, "clubs", "short_name", "TEXT")?;
+            add_column(&transaction, "staff", "age", "INTEGER")?;
+            add_column(&transaction, "staff", "current_ability", "INTEGER")?;
+            add_column(&transaction, "staff", "potential_ability", "INTEGER")?;
         }
         if version < VERSION {
             transaction.pragma_update(None, "user_version", VERSION)?;
@@ -345,6 +356,24 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     }
     transaction.commit()?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(())
+}
+
+/// Add one column to a migrated catalog, unless the table already declares it.
+fn add_column(
+    transaction: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+    sql_type: &str,
+) -> Result<()> {
+    let exists: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        (table, column),
+        |row| row.get(0),
+    )?;
+    if !exists {
+        transaction.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {sql_type};"))?;
+    }
     Ok(())
 }
 

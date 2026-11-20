@@ -10,9 +10,11 @@ mod ingest;
 mod players;
 mod schema;
 mod table_writer;
+mod views;
 
 pub use ingest::Progress;
 pub use players::PlayerRow;
+pub use views::{CatalogRow, CatalogTable, View};
 
 const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 const DICTIONARY_BYTES: usize = 32 * 1024;
@@ -219,6 +221,23 @@ impl Catalog {
                 name: row.get(2)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The uids of one table whose name matches, with the FTS5 prefix and accent folding the
+    /// catalog's name search uses.
+    pub fn search_kind(&self, save_id: i64, kind: &str, name: &str, limit: u32) -> Result<Vec<i64>> {
+        self.require_snapshot(save_id)?;
+        let terms = fts_terms(name);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT uid FROM search_names
+             WHERE search_names MATCH ?1 AND save_id = ?2 AND kind = ?3
+             ORDER BY rank, uid LIMIT ?4",
+        )?;
+        let rows = statement.query_map(params![terms, save_id, kind, limit], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
