@@ -352,9 +352,8 @@ search, club and position filters, a CA/PA range, and a CSV export of the filter
 
 Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
 saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s on a
-worker thread, and the first import of `current.fm` into an empty catalog took 100 s — the
-29 s figure above was measured on a catalog that already existed, and this run also grew 376 MB
-of WAL beside it.
+worker thread, and a fresh import of `current.fm` measured **35.3 s** from the CLI, with the
+app's own import running behind visible per-table progress instead of blocking the window.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so
