@@ -1,11 +1,11 @@
 //! The money a club keeps inside its own record, and the search that finds it.
 //!
-//! Ported from `fmsave`'s `readers/finances.py`, quirks included. Three readers need the search:
-//! a club's monthly snapshots and the sponsor contracts that follow them (`finances.rs` and
-//! `sponsorships.rs`), and the corporate facilities rating a fixed distance past the end of the
-//! snapshots (`facilities.rs`). It lives here because it is the one thing all three need, and
-//! because a club record is searched the way the reference searches it: by span, never by
-//! scanning the section.
+//! Ported from `fmsave`'s `readers/finances.py`, quirks included. Three tables need the search:
+//! the monthly snapshots this module reads, the sponsor contracts that follow them
+//! (`sponsorships.rs`), and the corporate facilities rating a fixed distance past their end
+//! (`facilities.rs`). It lives here because it is the one thing all three need, and because a
+//! club record is searched the way the reference searches it: by span, never by scanning the
+//! section.
 //!
 //! A club's record holds a **chain**: a u32 row count four bytes before a tag byte, then that
 //! many fixed-size rows. Nothing marks the chain as the club's money, so a candidate is accepted
@@ -351,7 +351,6 @@ pub(crate) fn locate_finance_chain(
     Some(located)
 }
 
-
 /// One club's money in one month.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinanceMonth {
@@ -442,8 +441,8 @@ impl FinanceTable {
         format!(
             "{} finance months over {} club(s) with a series in {:.1} ms: search {:.1} ms, club \
              index {:.1} ms (game_db section {:.1} ms); {} record(s) searched, {} club(s) with \
-             two chains, {} net-identity row(s), {} balance step(s) of which {} continue and {} \
-             open a series",
+             two chains, {} net-identity row(s), {} row(s) splitting expenditure inside its \
+             total, {} balance step(s) of which {} continue and {} open a series",
             self.months.len(),
             self.clubs_with_series,
             self.section_ms + self.clubs_ms + self.search_ms,
@@ -453,6 +452,7 @@ impl FinanceTable {
             self.records_searched,
             self.clubs_with_two_chains,
             self.net_identity_rows,
+            self.expenditure_split_rows,
             self.balance_steps,
             self.balance_continuous_steps,
             self.opening_balance_steps,

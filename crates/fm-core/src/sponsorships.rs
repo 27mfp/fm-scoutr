@@ -33,7 +33,10 @@ use std::time::Instant;
 use crate::bytes::{byte_at, starts_with, u16_at, u32_at};
 use crate::clubs::ClubSpan;
 use crate::container::{Container, Result};
-use crate::finances::{self, day_number, locate_finance_chain, searched_record};
+use crate::finances::{
+    day_number, finance_chain_layout_for, locate_finance_chain, searched_record,
+    sponsor_chain_layout_for,
+};
 use crate::info::{decode_date, Date, SaveInfo};
 use crate::json;
 use crate::layouts::SponsorChainLayout;
@@ -154,8 +157,8 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<SponsorshipT
 }
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<SponsorshipTable> {
-    let chains = finances::finance_chain_layout_for(session.info)?;
-    let sponsors = finances::sponsor_chain_layout_for(session.info)?;
+    let chains = finance_chain_layout_for(session.info)?;
+    let sponsors = sponsor_chain_layout_for(session.info)?;
     let database = session.game_db()?;
     let section_ms = database.elapsed_ms;
     let game_db = database.bytes.as_slice();
