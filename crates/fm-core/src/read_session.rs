@@ -10,6 +10,7 @@ use crate::info::SaveInfo;
 use crate::layouts::{fm26, fm27};
 use crate::names::CompetitionNames;
 use crate::players::{self, Player, PlayerBatch, PlayerIndex, PlayerWindow};
+use crate::scan::{self, NamePools};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
@@ -64,6 +65,7 @@ pub struct ReadSession<'a> {
     competition_names: Option<&'a CompetitionNames>,
     game_db: OnceCell<GameDatabase>,
     clubs: OnceCell<IndexRead>,
+    name_pools: OnceCell<NamePools>,
     players: OnceCell<PlayerIndex>,
     player_table: OnceCell<PlayerBatch>,
     grounds: OnceCell<GroundIndex>,
@@ -94,6 +96,7 @@ impl<'a> ReadSession<'a> {
             competition_names: None,
             game_db: OnceCell::new(),
             clubs: OnceCell::new(),
+            name_pools: OnceCell::new(),
             players: OnceCell::new(),
             player_table: OnceCell::new(),
             grounds: OnceCell::new(),
@@ -178,6 +181,27 @@ impl<'a> ReadSession<'a> {
         get_or_load(&self.clubs, || {
             let layout = clubs::club_layouts_for(self.info)?;
             clubs::read_index(&self.game_db()?.bytes, &layout)
+        })
+    }
+
+    /// The three name pools, located but not decoded: a person field needs only these, so a
+    /// reader that names people without reading player records never pays for the records.
+    pub(crate) fn name_pools(&self) -> Result<&NamePools> {
+        get_or_load(&self.name_pools, || {
+            let layout = self
+                .info
+                .game
+                .strip_prefix("FM")
+                .and_then(|major| major.parse::<u16>().ok())
+                .and_then(scan::player_layouts)
+                .map(|(_, _, pools)| pools)
+                .ok_or_else(|| {
+                    Error::Corrupt(format!(
+                        "{} is a game this reader carries no name pools for",
+                        self.info.game
+                    ))
+                })?;
+            scan::locate_name_pools(&self.game_db()?.bytes, layout)
         })
     }
 
