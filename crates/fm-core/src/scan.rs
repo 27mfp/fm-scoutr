@@ -879,72 +879,7 @@ mod tests {
     use super::*;
     use crate::layouts::{fm26, fm27};
 
-    /// A minimal synthetic `game_db`: the fm27 name pools with two first names and one
-    /// surname, then zero padding up to `record_base`.
-    fn synthetic_game_db(record_base: usize) -> Vec<u8> {
-        let layout = &fm27::NAME_POOLS;
-        let mut buf = Vec::new();
-        buf.extend_from_slice(layout.signature);
-        buf.extend_from_slice(&2u32.to_le_bytes()); // first names
-        for (id, name) in [(0u32, b"John".as_slice()), (1, b"Jane".as_slice())] {
-            buf.extend_from_slice(&id.to_le_bytes());
-            buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
-            buf.extend_from_slice(name);
-        }
-        buf.extend_from_slice(&1u32.to_le_bytes()); // surnames
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&5u32.to_le_bytes());
-        buf.extend_from_slice(b"Smith");
-        buf.extend_from_slice(&0u32.to_le_bytes()); // common names: none
-        buf.resize(record_base, 0);
-        buf
-    }
-
-    fn write_u16(buf: &mut [u8], at: usize, value: u16) {
-        buf[at..at + 2].copy_from_slice(&value.to_le_bytes());
-    }
-
-    /// Fill a record at `base` with plausible fm27 field values; the record region is
-    /// zeroed first. The marker sits at base + 102; ratings and attributes are in range so
-    /// both scans can find it.
-    fn write_record(buf: &mut [u8], base: usize) {
-        // The overrun test deliberately truncates the buffer, so the record's own region
-        // may run past the end; only the bytes the acceptance checks read need to exist.
-        let end = (base + 122).min(buf.len());
-        buf[base - 19..end].fill(0);
-        buf[base - 19..base - 15].copy_from_slice(&777u32.to_le_bytes()); // pindex
-        buf[base - 15..base - 11].copy_from_slice(&1000u32.to_le_bytes()); // uid
-        buf[base - 11..base - 7].copy_from_slice(&1000u32.to_le_bytes()); // uid copy
-        buf[base - 7] = 2; // object kind: a player
-        write_u16(buf, base - 6, 8000); // home reputation
-        write_u16(buf, base - 4, 9000); // current reputation
-        write_u16(buf, base - 2, 8500); // world reputation
-        write_u16(buf, base, 140); // current ability
-        write_u16(buf, base + 2, 160u16); // potential ability
-        buf[base + 8] = 155; // reputation bucket
-        buf[base + 16..base + 20].copy_from_slice(&555u32.to_le_bytes()); // team id
-        for (index, rating) in
-            [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4].into_iter().enumerate()
-        {
-            buf[base + 24 + index] = rating;
-        }
-        for (index, byte) in buf[base + 39..base + 93].iter_mut().enumerate() {
-            *byte = (index as u8 % 40) + 1; // attributes 1..=40
-        }
-        buf[base + 39 + 24] = 8; // raw left foot
-        buf[base + 39 + 25] = 60; // raw right foot
-        buf[base + 93..base + 97].copy_from_slice(&1500000u32.to_le_bytes()); // transfer value
-        // club join date: day 60 of 2000.
-        buf[base + 98..base + 102].copy_from_slice(&(60u32 | (2000u32 << 16)).to_le_bytes());
-        buf[base + 102..base + 106].copy_from_slice(b"\x01\x00l\x07"); // marker
-        if base + 112 <= buf.len() {
-            write_u16(buf, base + 106, 9800); // match sharpness
-            write_u16(buf, base + 110, 9900); // condition
-        }
-        if base + 121 < buf.len() {
-            buf[base + 121] = 181; // height cm
-        }
-    }
+    use super::fixtures::{synthetic_game_db, write_record, write_u16};
 
     #[test]
     fn name_pools_are_located_and_decoded() {
@@ -1164,4 +1099,80 @@ mod tests {
         assert_ne!(fm26::PERSON_BLOCKS.personality_offset_from_birth, fm27::PERSON_BLOCKS.personality_offset_from_birth);
         assert!(fm27::PERSON_BLOCKS.require_unique_candidate);
     }
+}
+
+/// Synthetic `game_db` bytes and one player record in them, shared by the tests that need a
+/// save-shaped buffer: the scan's own, and the patch's, which writes into the very fields the
+/// scan reads to accept a record.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use crate::layouts::fm27;
+
+    /// A minimal synthetic `game_db`: the fm27 name pools with two first names and one
+    /// surname, then zero padding up to `record_base`.
+    pub(crate) fn synthetic_game_db(record_base: usize) -> Vec<u8> {
+        let layout = &fm27::NAME_POOLS;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(layout.signature);
+        buf.extend_from_slice(&2u32.to_le_bytes()); // first names
+        for (id, name) in [(0u32, b"John".as_slice()), (1, b"Jane".as_slice())] {
+            buf.extend_from_slice(&id.to_le_bytes());
+            buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            buf.extend_from_slice(name);
+        }
+        buf.extend_from_slice(&1u32.to_le_bytes()); // surnames
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&5u32.to_le_bytes());
+        buf.extend_from_slice(b"Smith");
+        buf.extend_from_slice(&0u32.to_le_bytes()); // common names: none
+        buf.resize(record_base, 0);
+        buf
+    }
+
+    pub(crate) fn write_u16(buf: &mut [u8], at: usize, value: u16) {
+        buf[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Fill a record at `base` with plausible fm27 field values; the record region is
+    /// zeroed first. The marker sits at base + 102; ratings and attributes are in range so
+    /// both scans can find it.
+    pub(crate) fn write_record(buf: &mut [u8], base: usize) {
+        // The overrun test deliberately truncates the buffer, so the record's own region
+        // may run past the end; only the bytes the acceptance checks read need to exist.
+        let end = (base + 122).min(buf.len());
+        buf[base - 19..end].fill(0);
+        buf[base - 19..base - 15].copy_from_slice(&777u32.to_le_bytes()); // pindex
+        buf[base - 15..base - 11].copy_from_slice(&1000u32.to_le_bytes()); // uid
+        buf[base - 11..base - 7].copy_from_slice(&1000u32.to_le_bytes()); // uid copy
+        buf[base - 7] = 2; // object kind: a player
+        write_u16(buf, base - 6, 8000); // home reputation
+        write_u16(buf, base - 4, 9000); // current reputation
+        write_u16(buf, base - 2, 8500); // world reputation
+        write_u16(buf, base, 140); // current ability
+        write_u16(buf, base + 2, 160u16); // potential ability
+        buf[base + 8] = 155; // reputation bucket
+        buf[base + 16..base + 20].copy_from_slice(&555u32.to_le_bytes()); // team id
+        for (index, rating) in
+            [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4].into_iter().enumerate()
+        {
+            buf[base + 24 + index] = rating;
+        }
+        for (index, byte) in buf[base + 39..base + 93].iter_mut().enumerate() {
+            *byte = (index as u8 % 40) + 1; // attributes 1..=40
+        }
+        buf[base + 39 + 24] = 8; // raw left foot
+        buf[base + 39 + 25] = 60; // raw right foot
+        buf[base + 93..base + 97].copy_from_slice(&1500000u32.to_le_bytes()); // transfer value
+        // club join date: day 60 of 2000.
+        buf[base + 98..base + 102].copy_from_slice(&(60u32 | (2000u32 << 16)).to_le_bytes());
+        buf[base + 102..base + 106].copy_from_slice(b"\x01\x00l\x07"); // marker
+        if base + 112 <= buf.len() {
+            write_u16(buf, base + 106, 9800); // match sharpness
+            write_u16(buf, base + 110, 9900); // condition
+        }
+        if base + 121 < buf.len() {
+            buf[base + 121] = 181; // height cm
+        }
+    }
+
 }

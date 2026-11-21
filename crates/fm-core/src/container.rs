@@ -66,6 +66,9 @@ pub enum Error {
     SaveNameMismatch { backup: String, target: String },
     /// Restoring would take a save back before its own progress.
     TargetIsNewer { target: String, backup: String },
+    /// A patch names something the save cannot hold: an unknown record, an unknown field, or a
+    /// value that does not fit the field's own range.
+    Patch(String),
 }
 
 impl fmt::Display for Error {
@@ -86,6 +89,7 @@ impl fmt::Display for Error {
                 "the target save is at {target}, later than the backup's {backup}; restoring \
                  would lose that progress, so pass --force to do it anyway"
             ),
+            Error::Patch(message) => write!(f, "{message}"),
         }
     }
 }

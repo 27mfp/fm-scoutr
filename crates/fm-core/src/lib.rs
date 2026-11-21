@@ -23,6 +23,7 @@ pub mod layouts;
 pub mod league_tables;
 pub mod managed_clubs;
 pub mod names;
+pub mod patch;
 pub mod nations;
 pub mod officials;
 mod persons;
