@@ -30,6 +30,7 @@ mod persons;
 pub mod player_matches;
 pub mod players;
 mod read_session;
+pub mod rewrite;
 pub mod scan;
 pub mod season;
 pub mod sponsorships;
