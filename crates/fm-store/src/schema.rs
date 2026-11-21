@@ -193,6 +193,16 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "mentoring",
+        sql: "mentoring",
+        search: None,
+        columns: &[
+            integer("team_id", "$.team_id", true),
+            integer("club_uid", "$.club_uid", true),
+            integer("group_number", "$.group_number", false),
+        ],
+    },
+    Table {
         name: "nations",
         sql: "nations",
         search: None,
@@ -330,6 +340,16 @@ pub(super) const TABLES: &[Table] = &[
             integer("player_uid", "$.player_uid", true),
             integer("competition_id", "$.competition_id", true),
             text("issued_date", "$.issued_date", false),
+        ],
+    },
+    Table {
+        name: "training",
+        sql: "training",
+        search: None,
+        columns: &[
+            integer("team_id", "$.team_id", true),
+            integer("club_uid", "$.club_uid", true),
+            integer("team_slot", "$.team_slot", false),
         ],
     },
     Table {

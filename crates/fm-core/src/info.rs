@@ -158,7 +158,8 @@ fn u32_at(buf: &[u8], at: u64) -> Option<u32> {
         .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
 }
 
-fn length_prefixed(buf: &[u8], at: u64, max: u32) -> Result<(&str, u64)> {
+/// A u32 length and that many UTF-8 bytes, with the offset just past the text.
+pub(crate) fn length_prefixed(buf: &[u8], at: u64, max: u32) -> Result<(&str, u64)> {
     let at_usize = usize::try_from(at)
         .map_err(|_| Error::Corrupt(format!("string offset {at} is out of range")))?;
     let length = u32_at(buf, at)
