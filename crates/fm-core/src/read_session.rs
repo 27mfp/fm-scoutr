@@ -8,6 +8,7 @@ use crate::container::{Container, Error, Result};
 use crate::fixtures::{self, CalendarRead};
 use crate::info::SaveInfo;
 use crate::layouts::{fm26, fm27};
+use crate::managed_clubs::{self, ManagedClubTable};
 use crate::names::CompetitionNames;
 use crate::players::{self, Player, PlayerBatch, PlayerIndex, PlayerWindow};
 use crate::scan::{self, NamePools};
@@ -15,6 +16,7 @@ use crate::staff::{self, StaffTable};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
+use crate::training::{self, TrainingTables};
 
 /// The catalog's projection of one row, column by column.
 ///
@@ -73,6 +75,8 @@ pub struct ReadSession<'a> {
     stages: OnceCell<StageIndex>,
     calendar: OnceCell<CalendarRead>,
     staff: OnceCell<StaffTable>,
+    managed_clubs: OnceCell<ManagedClubTable>,
+    training: OnceCell<TrainingTables>,
 }
 
 pub(crate) struct GameDatabase {
@@ -105,6 +109,8 @@ impl<'a> ReadSession<'a> {
             stages: OnceCell::new(),
             calendar: OnceCell::new(),
             staff: OnceCell::new(),
+            managed_clubs: OnceCell::new(),
+            training: OnceCell::new(),
         }
     }
 
@@ -256,6 +262,19 @@ impl<'a> ReadSession<'a> {
     /// builds: one save needs one pass over the staff objects, not one per table.
     pub(crate) fn staff(&self) -> Result<&StaffTable> {
         get_or_load(&self.staff, || staff::read_from(self))
+    }
+
+    /// The managed clubs decode, shared by the `managed-clubs` table and the two training
+    /// tables that need the club the save's manager runs: one import resolves that club once
+    /// rather than once per table that asks for it.
+    pub(crate) fn managed_clubs(&self) -> Result<&ManagedClubTable> {
+        get_or_load(&self.managed_clubs, || managed_clubs::read_from(self))
+    }
+
+    /// The training walk, shared by the `training` table and the `mentoring` table it also
+    /// builds: the section holds both, so one import walks it once, not once per table.
+    pub(crate) fn training(&self) -> Result<&TrainingTables> {
+        get_or_load(&self.training, || training::read_from(self))
     }
 
     pub(crate) fn calendar(&self) -> Result<&CalendarRead> {

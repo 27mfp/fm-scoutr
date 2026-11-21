@@ -16,7 +16,6 @@ use crate::names::CompetitionNames;
 use crate::injuries;
 use crate::job_vacancies;
 use crate::league_tables;
-use crate::managed_clubs;
 use crate::nations;
 use crate::officials;
 use crate::player_matches;
@@ -43,6 +42,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "job-vacancies",
     "league-tables",
     "managed-clubs",
+    "mentoring",
     "nations",
     "officials",
     "player-match-stats",
@@ -56,17 +56,16 @@ pub const IMPLEMENTED: &[&str] = &[
     "squad-planner",
     "stadiums",
     "suspensions",
+    "training",
     "transfer-windows",
 ];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
 pub const NOT_PORTED: &[&str] = &[
-    "mentoring",
     "selections",
     "set-pieces",
     "tactics",
-    "training",
 ];
 /// What one table read produced.
 pub struct TableRead {
@@ -143,10 +142,17 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
         }
         "league-tables" => league_tables::read_from(session)?,
         "managed-clubs" => {
-            let table = managed_clubs::read_from(session)?;
+            let table = session.managed_clubs()?;
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
+            }
+        }
+        "mentoring" => {
+            let table = session.training()?;
+            TableRead {
+                rows: table.mentoring_json_lines(),
+                summary: table.mentoring_summary(),
             }
         }
         "nations" => {
@@ -215,6 +221,13 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             TableRead {
                 rows: table.json_lines(),
                 summary: table.summary(),
+            }
+        }
+        "training" => {
+            let table = session.training()?;
+            TableRead {
+                rows: table.training_json_lines(),
+                summary: table.training_summary(),
             }
         }
         "transfer-windows" => {
