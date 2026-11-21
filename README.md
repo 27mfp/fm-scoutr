@@ -256,7 +256,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **315 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **350 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -634,8 +634,11 @@ cargo run --release -p fm-app      # the binary is target/release/fm-scout
 ```
 
 It lists the saves in the same three folders `tools/differential.py` searches (the live
-snapshot, the test saves, and the Proton prefix's `games`), recursively, with each save's name,
-in-game date and build. Selecting one shows its identity and import state; **Import** appends a
+snapshot, the test saves, and the Proton prefix's `games`), recursively, **grouped by the career
+their container names** — the eight saves on this machine are three careers, and a backup named
+for a file rather than a club still joins its career's group. Each row carries two different
+facts: the in-game date the save holds, and when the game last wrote the file. Groups and the
+saves inside them run newest-written first. Selecting one shows its identity and import state; **Import** appends a
 snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32 ported tables
 as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
 
@@ -659,11 +662,21 @@ clubs in 108–116 ms and 16,123 staff in 199 ms, all on a worker thread. A fres
 `current.fm` measures **35.3 s** from the CLI, with the app's own import running behind visible
 per-table progress instead of blocking the window.
 
+The identity area says one line about the catalog (`snapshot 2 imported 33 minutes ago`) and, when
+it applies, that the file was written after that snapshot was imported — with the import button
+that fixes it — which is what a save made in the game between two imports looks like.
+
 Opening the catalog for write at launch is what migrates a catalog written by an older build.
 **A migrated catalog has the view columns but not their values**, because the import that wrote
 those rows projected fewer columns; the view readers then read the cell back out of the row's
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
+
+Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
+— with numbers compared as numbers, text with its accents folded, and a row with no value always
+last in either direction. Machine names are written as words where the window shows them
+(`head_physio` reads as *Head Physio*, `player-season-history` as *Player Season History*), while
+a value a reader checks against the file keeps the file's own spelling.
 
 **Tables** is the sixth tab (`Alt+6`) and it is the one that reads the save file rather than the
 catalog: pick any of the 32 tables and it decodes that table straight out of the save, showing the

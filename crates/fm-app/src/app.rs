@@ -6,12 +6,13 @@
 //! or store logic into the app. Filtering runs on the UI thread because it is one FTS5 query
 //! and one pass over the rows already in memory.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use fm_core::SaveInfo;
 use fm_core::backup::{self, Backup};
@@ -34,8 +35,10 @@ mod ui_tests;
 use crate::catalog_table::{self, CatalogTableState};
 use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
 use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
+use crate::labels;
 use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
+use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
 use crate::tables_view::{self, TableState, TablesView};
 
@@ -271,6 +274,8 @@ pub struct FmScout {
     catalog_error: Option<String>,
     saves: Vec<SaveEntry>,
     scanning: bool,
+    /// The careers whose saves are folded away, by the name their containers carry.
+    collapsed: HashSet<String>,
     snapshots: Vec<Snapshot>,
     selected: Option<usize>,
     import: Option<ImportState>,
@@ -326,6 +331,7 @@ impl FmScout {
             catalog_error: None,
             saves: Vec::new(),
             scanning: true,
+            collapsed: HashSet::new(),
             snapshots: Vec::new(),
             selected: None,
             import: None,
@@ -482,6 +488,9 @@ impl FmScout {
                     self.catalog_error = None;
                     self.snapshots.retain(|known| known.id != snapshot.id);
                     self.snapshots.push(snapshot);
+                    // The file can have been written while the import ran, which is a re-import
+                    // the identity area should say is due again.
+                    self.refresh_save_time();
                     self.load_selected_snapshot();
                     self.start_compare(cx);
                 }
@@ -644,6 +653,11 @@ impl FmScout {
         self.selected.and_then(|index| self.saves.get(index))
     }
 
+    fn selected_snapshot(&self) -> Option<&Snapshot> {
+        let id = self.selected_snapshot_id()?;
+        self.snapshots.iter().find(|snapshot| snapshot.id == id)
+    }
+
     fn selected_snapshot_id(&self) -> Option<i64> {
         let entry = self.selected_entry()?;
         let canonical = entry
@@ -659,11 +673,33 @@ impl FmScout {
             .map(|snapshot| snapshot.id)
     }
 
+    /// Re-read the selected save's file time, so a save the game wrote while this window was open
+    /// shows as newer than the snapshot imported from it. Called when the list is read, when the
+    /// reader picks a save, and when an import commits.
+    fn refresh_save_time(&mut self) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        let Some(entry) = self.saves.get_mut(index) else {
+            return;
+        };
+        entry.modified = saves::file_time(&entry.path);
+    }
+
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.saves.get(index).is_none() {
             return;
         }
         self.selected = Some(index);
+        self.refresh_save_time();
+        if let Some(entry) = self.saves.get(index) {
+            // The identity read's cost, which the identity area no longer shows.
+            println!(
+                "fm-scout: showing {} · identity read in {:.1} ms",
+                saves::describe(entry),
+                entry.read_ms
+            );
+        }
         self.clear_players();
         self.clear_catalog();
         self.load_selected_snapshot();
@@ -1165,6 +1201,13 @@ impl FmScout {
         cx.notify();
     }
 
+    /// Order the Tables list by one of the fields its lines lead with. The pane keeps the
+    /// order; this only turns the click into one.
+    fn sort_table_rows(&mut self, column: usize, cx: &mut Context<Self>) {
+        self.tables.sort_by(column);
+        cx.notify();
+    }
+
     /// Rebuild the visible indices of whichever table is showing.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         match self.view {
@@ -1200,7 +1243,8 @@ impl FmScout {
         if let Some(table) = self.catalog_table.clone() {
             let visible = self.catalog_visible.clone();
             table.update(cx, |state, cx| {
-                state.delegate_mut().visible = visible;
+                // The delegate keeps the sort it holds: a search reorders what it keeps.
+                state.delegate_mut().show(visible);
                 state.refresh(cx);
             });
         }
@@ -1260,7 +1304,8 @@ impl FmScout {
         if let Some(table) = self.table.clone() {
             let visible = self.visible.clone();
             table.update(cx, |state, cx| {
-                state.delegate_mut().visible = visible;
+                // The delegate keeps the sort it holds: a filter reorders what it keeps.
+                state.delegate_mut().show(visible);
                 state.refresh(cx);
             });
         }
@@ -1352,13 +1397,19 @@ impl FmScout {
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
-        let rows = self
-            .saves
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| self.render_save_row(index, entry, selected == Some(index), cx))
-            .collect::<Vec<_>>();
-        let list: AnyElement = if rows.is_empty() {
+        let groups = saves_list::group_saves(&self.saves);
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        for (position, group) in groups.iter().enumerate() {
+            let open = !self.collapsed.contains(&group.name);
+            blocks.push(self.render_group_header(position, group, open, cx));
+            if open {
+                for index in &group.saves {
+                    let entry = &self.saves[*index];
+                    blocks.push(self.render_save_row(*index, entry, selected == Some(*index), cx));
+                }
+            }
+        }
+        let list: AnyElement = if blocks.is_empty() {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -1369,7 +1420,7 @@ impl FmScout {
                 })
                 .into_any_element()
         } else {
-            v_flex().gap_1().children(rows).into_any_element()
+            v_flex().gap_1().children(blocks).into_any_element()
         };
         v_flex()
             .w(px(340.))
@@ -1406,6 +1457,63 @@ impl FmScout {
             .child(self.render_catalog_state(cx))
     }
 
+    /// A career's heading: its name, what its saves are, and a click that folds them away.
+    fn render_group_header(
+        &self,
+        position: usize,
+        group: &Group,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = group.name.clone();
+        let heading = saves_list::group_heading(group, &self.saves);
+        let marker = if open { "▾" } else { "▸" };
+        let toggled = name.clone();
+        let shown = name.clone();
+        v_flex()
+            .id(("career", position))
+            .debug_selector(move || format!("career-{name}"))
+            .gap_0p5()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().list_hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                if !this.collapsed.remove(&toggled) {
+                    this.collapsed.insert(toggled.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(marker),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(shown),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .pl(px(16.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(heading),
+            )
+            .into_any_element()
+    }
+
     fn render_save_row(
         &self,
         index: usize,
@@ -1413,18 +1521,9 @@ impl FmScout {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let identity = match &entry.info {
-            Some(info) => format!(
-                "{}  ·  {}",
-                info.game,
-                info.game_date
-                    .map(|date| date.to_string())
-                    .unwrap_or_else(|| String::from("date unreadable"))
-            ),
-            None => String::from("metadata unreadable"),
-        };
         let mut row = v_flex()
             .id(("save", index))
+            .debug_selector(move || format!("save-{index}"))
             .gap_0p5()
             .px_2()
             .py_1p5()
@@ -1439,23 +1538,14 @@ impl FmScout {
                     .text_sm()
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(entry.name.clone()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(identity),
+                    .child(entry.file_name.clone()),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
-                    .child(match &entry.info {
-                        Some(info) => format!("{}  ·  {}", entry.file_name, info.build),
-                        None => entry.file_name.clone(),
-                    }),
+                    .child(saves_list::save_line(entry)),
             );
         if let Some(error) = &entry.error {
             row = row.child(
@@ -1585,142 +1675,78 @@ impl FmScout {
         info: &SaveInfo,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let coverage = if info.known_build {
-            "registered build: this reader carries its layouts"
-        } else {
-            "unregistered build: layouts are borrowed from the registered build"
-        };
         let date = info
             .game_date
             .map(|date| date.to_string())
-            .unwrap_or_else(|| String::from("unreadable"));
-        // Every table `fmsave` exports is ported now, so this line only appears when one is
-        // not: an empty "not ported yet:" would read as a table with no name.
-        let not_ported = fm_core::tables::NOT_PORTED.join(", ");
-        let ported = fm_core::tables::IMPLEMENTED.len();
-        let total = ported + fm_core::tables::NOT_PORTED.len();
-        v_flex()
-            .gap_2()
+            .unwrap_or_else(|| String::from("date unreadable"));
+        let snapshot = self.selected_snapshot();
+        let mut identity = v_flex()
+            .gap_1()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} {}  ·  {}  ·  {} MB",
-                                info.game,
-                                info.build,
-                                date,
-                                entry.size_bytes / 1_000_000
-                            )),
-                    ),
+                div()
+                    .text_2xl()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(entry.name.clone()),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(entry.path.display().to_string()),
+                    .child(format!(
+                        "{}  ·  {}  ·  last saved {}",
+                        date,
+                        saves_view::bytes_label(entry.size_bytes),
+                        saves::last_saved_label(entry.modified)
+                    )),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(if info.known_build {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().secondary
-                            })
-                            .text_color(if info.known_build {
-                                cx.theme().primary_foreground
-                            } else {
-                                cx.theme().secondary_foreground
-                            })
-                            .child(coverage),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(cx.theme().secondary)
-                            .text_color(cx.theme().secondary_foreground)
-                            .child(format!("{ported} of {total} tables ported")),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(cx.theme().secondary)
-                            .text_color(cx.theme().secondary_foreground)
-                            .child(format!("{} sections", info.section_schemas.len())),
-                    ),
-            )
-            .when(!not_ported.is_empty(), |identity| {
-                identity.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Not ported yet: {not_ported}")),
-                )
-            })
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Database {}  ·  identity read in {:.1} ms",
-                        info.db_version, entry.read_ms
-                    )),
-            )
-            .into_any_element()
+                    .child(saves_list::catalog_line(snapshot, SystemTime::now())),
+            );
+        // The one warning worth a line: this reader borrows another build's layouts. A build it
+        // carries layouts for needs no line at all. Everything else about the read — the build,
+        // the database version, how long it took, which tables are ported — is in the log.
+        if !info.known_build {
+            identity = identity.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("build {}  ·  layouts borrowed", info.build)),
+            );
+        }
+        // The save was written after the snapshot was imported, so the catalog holds an older
+        // save than the file does. The import button below is the one that fixes it.
+        if let Some(written) =
+            snapshot.and_then(|snapshot| saves_list::written_since_import(entry, snapshot))
+        {
+            identity = identity.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(written.line()),
+            );
+        }
+        identity.into_any_element()
     }
 
     fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let imported = self.selected_snapshot_id();
         let importing = self.import.is_some();
         let label = match (imported, importing) {
-            (Some(id), false) => format!("Re-import this save (snapshot {id} is imported)"),
-            (None, false) => String::from("Import this save into the catalog"),
             (_, true) => String::from("Importing…"),
+            (Some(_), false) => String::from("Re-import"),
+            (None, false) => String::from("Import"),
         };
-        h_flex()
-            .gap_3()
-            .items_center()
-            .child(
-                Button::new("import")
-                    .outline()
-                    .label(label)
-                    .disabled(importing)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.start_import(cx);
-                    })),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "A fresh import reads every ported table into the catalog and takes \
-                         tens of seconds; the window keeps working while it runs.",
-                    ),
-            )
+        Button::new("import")
+            .outline()
+            .label(label)
+            .disabled(importing)
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.start_import(cx);
+            }))
     }
 
     fn render_import(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2593,13 +2619,19 @@ impl FmScout {
             } else {
                 Button::new(("pick-table", index)).small().ghost()
             };
-            picker = picker.child(div().debug_selector(move || format!("table-{name}")).child(
-                button.label(name).disabled(reading).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _window, cx| {
-                        this.pick_table(name, cx);
-                    },
-                )),
-            ));
+            // The buttons are what a reader picks a table by, so they carry the table's name in
+            // the window's words; the line above the list keeps the name the save file and the
+            // CLI use, because that is the name a reader would type.
+            picker = picker.child(
+                div().debug_selector(move || format!("table-{name}")).child(
+                    button
+                        .label(labels::label(name))
+                        .disabled(reading)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.pick_table(name, cx);
+                        })),
+                ),
+            );
         }
         let body: AnyElement = match self.tables.state() {
             TableState::Idle => div()
@@ -2681,8 +2713,37 @@ impl FmScout {
                 .into_any_element();
         }
         let selected = self.tables.selected();
+        // The list has no columns to click, so its header row is the fields its lines lead
+        // with: a click orders the rows by one of them, the same click the other tables take.
+        let fields = data.headers();
+        let sort = self.tables.sort();
+        // The first 52px belong to the row numbers below, so the header names start where
+        // the first field of a line starts.
+        let mut headers = h_flex()
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_1()
+            .child(div().w(px(52.)));
+        for (column, field) in fields.iter().enumerate() {
+            let heading = sort.heading(column, &labels::label(field));
+            headers = headers.child(
+                div()
+                    .id(("table-sort", column))
+                    .debug_selector(move || format!("table-sort-{column}"))
+                    .text_xs()
+                    .truncate()
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.sort_table_rows(column, cx);
+                    }))
+                    .child(heading),
+            );
+        }
         let mut list = v_flex().gap_0p5().p_1();
-        for row in &data.rows {
+        for position in self.tables.order(&data) {
+            let row = &data.rows[position];
             let index = row.index;
             let open = selected == Some(index);
             let mut line = v_flex()
@@ -2780,6 +2841,7 @@ impl FmScout {
             .flex_1()
             .min_h(px(0.))
             .gap_2()
+            .when(!fields.is_empty(), |body| body.child(headers))
             .child(
                 div()
                     .id("table-rows")
@@ -3095,5 +3157,243 @@ impl Render for FmScout {
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
             .child(self.render_main(window, cx))
+    }
+}
+
+/// Which column a table is ordered by, and which way it runs.
+///
+/// A header click walks one column through the three: the table's own order, then ascending,
+/// then descending, then the table's own order again. The state belongs to the pane — the
+/// delegate of a virtualized table, the [`TablesView`] of the list — so a filter change keeps
+/// the order while a new row set, which rebuilds that state, starts from the table's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sort {
+    column: Option<usize>,
+    descending: bool,
+}
+
+impl Sort {
+    /// The column the list is ordered by, or `None` when it stands in the table's own order.
+    pub fn column(self) -> Option<usize> {
+        self.column
+    }
+
+    /// What a click on one header asks for: a new column sorted ascending, the column already
+    /// sorted the other way round, and the table's own order once both directions are spent.
+    pub fn cycle(self, column: usize) -> Self {
+        match (self.column == Some(column), self.descending) {
+            (false, _) => Self {
+                column: Some(column),
+                descending: false,
+            },
+            (true, false) => Self {
+                column: Some(column),
+                descending: true,
+            },
+            (true, true) => Self::default(),
+        }
+    }
+
+    /// A column's header as the window writes it: the column's name, and an arrow where it
+    /// stands. A column holding no sort is named plainly, so one arrow in a header row says
+    /// which column the order follows.
+    pub fn heading(self, column: usize, name: &str) -> String {
+        match self.arrow(column) {
+            Some(arrow) => format!("{name} {arrow}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// The arrow a column's header carries: `Some("▲")` ascending, `Some("▼")` descending,
+    /// `None` for a column the order does not follow.
+    pub fn arrow(self, column: usize) -> Option<&'static str> {
+        match (self.column == Some(column), self.descending) {
+            (false, _) => None,
+            (true, false) => Some("▲"),
+            (true, true) => Some("▼"),
+        }
+    }
+
+    /// The rows one table already holds, in the order this sort asks for — no query and no
+    /// read: `indices` is the pane's own filtered list, and `keys` holds one key per index,
+    /// aligned with it, `None` where the row has no value in the column.
+    ///
+    /// The sort is stable, so two rows with the same value keep the table's own order whichever
+    /// way the column runs.
+    pub fn order<Index: Copy>(self, indices: &[Index], keys: &[Option<String>]) -> Vec<Index> {
+        if self.column.is_none() {
+            return indices.to_vec();
+        }
+        debug_assert_eq!(
+            indices.len(),
+            keys.len(),
+            "a sort needs one key per row it orders"
+        );
+        let mut ordered: Vec<(Index, Option<&str>)> = indices
+            .iter()
+            .copied()
+            .zip(keys.iter().map(Option::as_deref))
+            .collect();
+        ordered.sort_by(|left, right| compare_cells(left.1, right.1, self.descending));
+        ordered.into_iter().map(|(index, _)| index).collect()
+    }
+}
+
+/// Compare two values as a table writes them, the way `descending` asks for: as numbers where
+/// both read as numbers — CA 9 before CA 10 rather than `"10"` before `"9"` — and otherwise by
+/// their case- and accent-folded text, the folding the name search also uses.
+///
+/// A row with no value comes last in either direction, so an empty cell never leads a list and
+/// a reader looking for the rows that *do* have a value finds them together.
+pub fn compare_cells(left: Option<&str>, right: Option<&str>, descending: bool) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let ordering = compare_values(left, right);
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// Two values as one table compares them.
+fn compare_values(left: &str, right: &str) -> Ordering {
+    match (whole_number(left), whole_number(right)) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        _ => crate::filters::fold(left).cmp(&crate::filters::fold(right)),
+    }
+}
+
+/// A cell read as a whole number, which is what makes a numeric column sort numerically. Text
+/// that is not entirely a number is not a number here: `12 cm` and an empty cell stay text.
+fn whole_number(text: &str) -> Option<i64> {
+    text.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sort state a click on `column` reaches after `clicks` clicks of it.
+    fn clicked(column: usize, clicks: usize) -> Sort {
+        let mut sort = Sort::default();
+        for _ in 0..clicks {
+            sort = sort.cycle(column);
+        }
+        sort
+    }
+
+    fn keys(values: [&str; 4]) -> Vec<Option<String>> {
+        values
+            .iter()
+            .map(|value| match *value {
+                "" => None,
+                value => Some(String::from(value)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_header_walks_from_the_tables_own_order_through_both_directions() {
+        let sort = Sort::default();
+        assert_eq!(sort.column(), None);
+        assert_eq!(sort.heading(1, "Club"), "Club");
+
+        let sort = sort.cycle(1);
+        assert_eq!(sort.column(), Some(1));
+        assert_eq!(sort.heading(1, "Club"), "Club ▲");
+
+        let sort = sort.cycle(1);
+        assert_eq!(sort.column(), Some(1));
+        assert_eq!(sort.heading(1, "Club"), "Club ▼");
+
+        let sort = sort.cycle(1);
+        assert_eq!(
+            sort.column(),
+            None,
+            "the third click left the column sorted"
+        );
+        assert_eq!(sort.heading(1, "Club"), "Club");
+    }
+
+    #[test]
+    fn a_click_on_another_column_starts_that_columns_ascending_sort() {
+        let sort = clicked(3, 2).cycle(1);
+        assert_eq!(sort.column(), Some(1));
+        assert_eq!(
+            sort.heading(3, "Age"),
+            "Age",
+            "the column that held the sort still carries an arrow"
+        );
+        assert_eq!(sort.heading(1, "Club"), "Club ▲");
+    }
+
+    #[test]
+    fn numbers_are_compared_as_numbers_in_both_directions() {
+        let indices = [0, 1, 2, 3];
+        let keys = keys(["9", "10", "100", "1"]);
+        assert_eq!(clicked(0, 1).order(&indices, &keys), [3, 0, 1, 2]);
+        assert_eq!(
+            clicked(0, 2).order(&indices, &keys),
+            [2, 1, 0, 3],
+            "descending compared the cells as text"
+        );
+    }
+
+    #[test]
+    fn a_row_with_no_value_comes_last_whichever_way_the_sort_runs() {
+        let indices = [0, 1, 2, 3];
+        let keys = keys(["10", "", "9", ""]);
+        assert_eq!(
+            clicked(0, 1).order(&indices, &keys),
+            [2, 0, 1, 3],
+            "an ascending sort put a row with no value before one with a value"
+        );
+        assert_eq!(
+            clicked(0, 2).order(&indices, &keys),
+            [0, 2, 1, 3],
+            "a descending sort led with a row that has no value"
+        );
+    }
+
+    #[test]
+    fn text_is_compared_case_and_accent_folded_and_ties_keep_the_tables_own_order() {
+        let indices = [7, 3, 5, 1];
+        let keys = keys(["Álvarez", "bo", "alvarez", "Zoe"]);
+        assert_eq!(
+            clicked(0, 1).order(&indices, &keys),
+            [7, 5, 3, 1],
+            "the fold or the stable order is wrong"
+        );
+        assert_eq!(
+            clicked(0, 2).order(&indices, &keys),
+            [1, 3, 7, 5],
+            "reversing the sort reversed equal rows as well"
+        );
+    }
+
+    #[test]
+    fn a_column_with_no_sort_leaves_the_rows_where_the_table_put_them() {
+        let indices = [4, 0, 9, 2];
+        let keys = keys(["b", "a", "c", ""]);
+        assert_eq!(Sort::default().order(&indices, &keys), [4, 0, 9, 2]);
+    }
+
+    #[test]
+    fn a_value_that_is_not_entirely_a_number_is_compared_as_text() {
+        assert_eq!(
+            compare_cells(Some("12 cm"), Some("3 cm"), false),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_cells(Some(" 007 "), Some("7"), false),
+            Ordering::Equal
+        );
+        assert_eq!(compare_cells(None, None, false), Ordering::Equal);
     }
 }
