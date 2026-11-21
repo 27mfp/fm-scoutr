@@ -28,10 +28,17 @@ pub struct PlayerTable {
 }
 
 impl PlayerTable {
-    pub fn new(players: Rc<Vec<PlayerView>>, visible: Rc<Vec<u32>>) -> Self {
+    pub fn new(players: Rc<Vec<PlayerView>>, visible: Rc<Vec<u32>>, available: f32) -> Self {
+        // Two columns take the room a narrow window does not have and the numbers keep their
+        // width, so a small window scrolls the table rather than squeezing CA into a sliver.
+        // The name is pinned at the left, which is what makes that scroll usable: the row a
+        // reader is looking at never scrolls out of sight.
+        let flexible = (available - 40. - 130. - 64. * 3.).max(300.);
+        let name = (flexible * 0.55).clamp(160., 340.);
+        let club = (flexible - name).clamp(120., 300.);
         let columns = vec![
-            Column::new("name", "Name").width(px(300.)),
-            Column::new("club", "Club").width(px(260.)),
+            Column::new("name", "Name").width(px(name)).fixed_left(),
+            Column::new("club", "Club").width(px(club)),
             Column::new("positions", "Position").width(px(130.)),
             Column::new("age", "Age").width(px(64.)).text_right(),
             Column::new("ca", "CA").width(px(64.)).text_right(),
@@ -194,7 +201,10 @@ pub fn state(
     window: &mut Window,
     cx: &mut Context<TableState<PlayerTable>>,
 ) -> TableState<PlayerTable> {
-    TableState::new(PlayerTable::new(players, visible), window, cx)
+    // The table's own width is the window's: a reader who made the window narrow gets narrow
+    // text columns and a pinned name, not a CA column squeezed to nothing.
+    let available = f32::from(window.bounds().size.width);
+    TableState::new(PlayerTable::new(players, visible, available), window, cx)
         .sortable(false)
         .col_movable(false)
 }
@@ -236,7 +246,7 @@ mod tests {
             player("Bo", None, None),
             player("Cy", Some(9), Some("alpha United")),
         ];
-        PlayerTable::new(Rc::new(players), Rc::new(vec![0, 1, 2]))
+        PlayerTable::new(Rc::new(players), Rc::new(vec![0, 1, 2]), 1200.)
     }
 
     fn names(table: &PlayerTable) -> Vec<String> {
