@@ -1816,6 +1816,7 @@ name = "fm-core"
 version = "0.1.0"
 dependencies = [
  "memmap2",
+ "ryu",
  "unicode-general-category",
  "zstd",
 ]
