@@ -84,6 +84,9 @@ pub enum Error {
     NotComparable(String),
     /// Retention was asked to keep no snapshots, which would empty the catalog's history.
     PruneEverything,
+    /// `--source` names a save the catalog holds no snapshot of, so a prune would do nothing
+    /// while reporting success.
+    UnknownSource(String),
     /// Retention deleted the snapshots but could not reclaim the file's pages.
     VacuumFailed {
         snapshots: usize,
@@ -116,6 +119,10 @@ impl fmt::Display for Error {
             ),
             Error::PruneEverything => out.write_str(
                 "keeping no snapshots would empty the catalog; keep at least one",
+            ),
+            Error::UnknownSource(source) => write!(
+                out,
+                "the catalog holds no snapshot of {source:?}; nothing would be pruned"
             ),
             Error::VacuumFailed { snapshots, source } => write!(
                 out,

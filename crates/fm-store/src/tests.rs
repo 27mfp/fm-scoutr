@@ -1006,3 +1006,45 @@ fn what_pruning_would_delete_is_answerable_without_deleting_it() {
     assert_eq!(catalog.snapshots().unwrap().len(), 3);
     assert!(matches!(catalog.prunable(0, None), Err(Error::PruneEverything)));
 }
+
+#[test]
+fn pruning_a_source_the_catalog_does_not_hold_is_an_error() {
+    let mut catalog = catalog();
+    let transaction = catalog.connection.transaction().unwrap();
+    source_snapshot(&transaction, "/saves/one.fm");
+    transaction.commit().unwrap();
+
+    assert!(matches!(
+        catalog.prune_source("/saves/typo.fm", 2),
+        Err(Error::UnknownSource(source)) if source == "/saves/typo.fm"
+    ));
+    // A prune that recognised nothing deleted nothing.
+    assert_eq!(catalog.snapshots().unwrap().len(), 1);
+}
+
+#[test]
+fn a_source_is_matched_by_its_path_rather_than_its_spelling() {
+    let folder = std::env::temp_dir().join(format!("fm-scout-prune-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let save = folder.join("one.fm");
+    std::fs::write(&save, b"").unwrap();
+    let canonical = save.canonicalize().unwrap().to_string_lossy().into_owned();
+
+    let mut catalog = catalog();
+    for _ in 0..2 {
+        let transaction = catalog.connection.transaction().unwrap();
+        source_snapshot(&transaction, &canonical);
+        transaction.commit().unwrap();
+    }
+
+    // The same file spelled through `.`, which is how a shell passes `./one.fm`.
+    let spelled = folder.join(".").join("one.fm");
+    let doomed = catalog
+        .prune_source(&spelled.to_string_lossy(), 1)
+        .expect("the file is the one the snapshots record");
+    assert_eq!(doomed.len(), 1);
+    assert_eq!(doomed[0].source, canonical);
+
+    let _ = std::fs::remove_dir_all(&folder);
+}

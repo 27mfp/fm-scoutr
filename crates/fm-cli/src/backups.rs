@@ -135,3 +135,37 @@ fn force(options: &[String]) -> Option<bool> {
     }
     Some(force)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn keeping_no_copy_is_refused() {
+        assert_eq!(keep(&options(&["--keep", "0"])), None);
+    }
+
+    #[test]
+    fn a_keep_that_does_not_parse_is_refused() {
+        assert_eq!(keep(&options(&["--keep", "abc"])), None);
+    }
+
+    #[test]
+    fn a_keep_without_a_value_is_refused() {
+        assert_eq!(keep(&options(&["--keep"])), None);
+    }
+
+    #[test]
+    fn the_default_keep_is_five() {
+        assert_eq!(keep(&options(&[])), Some(5));
+    }
+
+    #[test]
+    fn force_is_refused_twice() {
+        assert_eq!(force(&options(&["--force", "--force"])), None);
+    }
+}

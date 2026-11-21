@@ -91,6 +91,17 @@ fn parse(args: &[String]) -> Result<Request, String> {
     if sets.is_empty() {
         return Err("patch needs at least one --set UID.FIELD=VALUE".into());
     }
+    let mut named: Vec<(u32, String)> = Vec::with_capacity(sets.len());
+    for set in &sets {
+        let name = (set.uid, set.field.name());
+        if named.contains(&name) {
+            return Err(format!(
+                "uid {} {} is named twice; a patch takes one value per field",
+                name.0, name.1
+            ));
+        }
+        named.push(name);
+    }
     Ok(Request {
         save,
         out,
@@ -118,7 +129,11 @@ fn parse_set(text: &str) -> Result<Set, String> {
         "ability.current" => Field::Current,
         "ability.potential" => Field::Potential,
         name if name.starts_with("attribute.") => {
-            Field::Attribute(name["attribute.".len()..].to_owned())
+            let attribute = &name["attribute.".len()..];
+            if attribute.is_empty() {
+                return Err(String::from("attribute needs a name: attribute.<name>"));
+            }
+            Field::Attribute(attribute.to_owned())
         }
         other => {
             return Err(format!(
@@ -162,6 +177,18 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
         }
         edits.push(edit);
     }
+    if dry_run {
+        if unchanged == sets.len() {
+            println!("dry run: nothing to write; every field already holds the value asked for");
+        } else {
+            println!(
+                "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
+                edits.len(),
+                located.as_secs_f64()
+            );
+        }
+        return Ok(());
+    }
     if unchanged == sets.len() {
         return Err(String::from(
             "nothing to write: every field already holds the value asked for",
@@ -178,14 +205,6 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
                 ranges: vec![edit.range()],
             }),
         }
-    }
-    if dry_run {
-        println!(
-            "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
-            edits.len(),
-            located.as_secs_f64()
-        );
-        return Ok(());
     }
 
     let section = SectionEdit {
@@ -235,6 +254,17 @@ fn field_name(set: &Set) -> String {
         Field::Current => String::from("ability.current"),
         Field::Potential => String::from("ability.potential"),
         Field::Attribute(name) => format!("attribute.{name}"),
+    }
+}
+
+impl Field {
+    /// The field's own name, which is also how a duplicate `--set` is recognised.
+    fn name(&self) -> String {
+        match self {
+            Field::Current => String::from("ability.current"),
+            Field::Potential => String::from("ability.potential"),
+            Field::Attribute(name) => format!("attribute.{name}"),
+        }
     }
 }
 
@@ -297,4 +327,62 @@ fn reread(out: &Path, sets: &[Set]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_patch_without_an_output_is_refused() {
+        assert!(parse(&args(&["save.fm", "--set", "1.ability.current=5"])).is_err());
+    }
+
+    #[test]
+    fn a_patch_that_names_one_field_twice_is_refused() {
+        let refused = parse(&args(&[
+            "save.fm",
+            "--out",
+            "new.fm",
+            "--set",
+            "1.ability.current=41",
+            "--set",
+            "1.ability.current=42",
+        ]));
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn an_attribute_without_a_name_is_refused() {
+        assert!(parse_set("1.attribute.=5").is_err());
+    }
+
+    #[test]
+    fn a_value_that_overflows_the_field_is_refused() {
+        assert!(parse_set("1.ability.current=4294967296").is_err());
+    }
+
+    #[test]
+    fn a_dry_run_that_changes_nothing_is_still_a_patch_request() {
+        let request = parse(&args(&[
+            "save.fm",
+            "--out",
+            "new.fm",
+            "--set",
+            "1.ability.current=40",
+            "--dry-run",
+        ]))
+        .expect("a clean dry run parses");
+        assert!(request.dry_run);
+        assert_eq!(request.sets.len(), 1);
+    }
+
+    #[test]
+    fn a_field_name_that_this_build_does_not_write_is_refused() {
+        assert!(parse_set("1.something.else=5").is_err());
+    }
 }

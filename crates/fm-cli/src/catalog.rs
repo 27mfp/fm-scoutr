@@ -365,3 +365,33 @@ fn page(options: &[String], default_limit: u32) -> Option<(u32, u32)> {
     }
     Some((offset.unwrap_or_default(), limit.unwrap_or(default_limit)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_odd_number_of_options_is_refused() {
+        assert!(page(&options(&["--limit"]), 10).is_none());
+    }
+
+    #[test]
+    fn a_limit_that_does_not_parse_is_refused() {
+        assert!(page(&options(&["--limit", "abc"]), 10).is_none());
+        assert!(compare_options(&options(&["--limit", "abc"])).is_none());
+    }
+
+    #[test]
+    fn a_source_without_a_value_is_refused() {
+        assert!(prune_options(&options(&["--source"])).is_none());
+    }
+
+    #[test]
+    fn pruning_zero_snapshots_is_refused() {
+        assert!(prune_options(&options(&["--keep", "0"])).is_none());
+    }
+}
