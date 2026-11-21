@@ -5,3 +5,4 @@ pub(crate) mod compare;
 pub(crate) mod saves;
 pub(crate) mod shell;
 pub(crate) mod squad;
+pub(crate) mod tables;
