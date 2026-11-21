@@ -2,6 +2,23 @@
 
 use crate::info::Date;
 
+/// Write one decimal, in the shortest spelling that round-trips.
+///
+/// `ryu` and `{:?}` print the same text for every finite value except the decade
+/// `1e-5 .. 1e-4`, where the debug formatter writes `1e-5` and `ryu` writes `0.00001`. The
+/// payload is compared byte for byte against `fmsave`, so the divergent decade keeps the
+/// debug formatter and everything else takes the faster path.
+fn push_decimal(out: &mut String, value: f64) {
+    let magnitude = value.abs();
+    if value.is_finite() && !(1e-5..1e-4).contains(&magnitude) {
+        let mut buffer = ryu::Buffer::new();
+        out.push_str(buffer.format_finite(value));
+    } else {
+        use std::fmt::Write;
+        write!(out, "{value:?}").expect("writing to a String");
+    }
+}
+
 pub(crate) struct JsonObject<'a> {
     out: &'a mut String,
     first: bool,
@@ -53,11 +70,9 @@ impl<'a> JsonObject<'a> {
     }
 
     pub(crate) fn decimal(&mut self, name: &str, value: Option<f64>) {
-        use std::fmt::Write;
-
         self.key(name);
         match value {
-            Some(value) => write!(self.out, "{value:?}").expect("writing to a String"),
+            Some(value) => push_decimal(self.out, value),
             None => self.out.push_str("null"),
         }
     }
@@ -137,6 +152,17 @@ pub(crate) fn array<T>(
 
 pub(crate) fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
+    // A key or a name is almost always plain ASCII with nothing to escape, and the byte scan
+    // is one pass with no char decoding. Every byte of a multi-byte UTF-8 sequence is >= 0x80,
+    // so a scan for `"`, `\` and the control range cannot split a character.
+    if value
+        .bytes()
+        .all(|byte| byte != b'"' && byte != b'\\' && byte >= 0x20)
+    {
+        out.push_str(value);
+        out.push('"');
+        return;
+    }
     for character in value.chars() {
         match character {
             '"' => out.push_str("\\\""),
@@ -151,4 +177,38 @@ pub(crate) fn push_json_string(out: &mut String, value: &str) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decimal_is_spelled_the_way_the_debug_formatter_spells_it() {
+        let mut values = vec![0.0, -0.0, 1.0, -1.0, 12.5, 100.0, 1.0 / 3.0, 0.1 + 0.2, 1e16, 1e300];
+        for exponent in -12..=3 {
+            for mantissa in [1.0, 1.5, 9.0, 9.99] {
+                values.push(mantissa * 10f64.powi(exponent));
+            }
+        }
+        for step in 0..2000 {
+            values.push(step as f64 / 1024.0);
+            values.push(step as f64 / 1000.0);
+        }
+        for value in values {
+            let mut written = String::new();
+            push_decimal(&mut written, value);
+            assert_eq!(written, format!("{value:?}"), "value {value:e}");
+        }
+    }
+
+    #[test]
+    fn a_key_holding_nothing_to_escape_is_written_whole() {
+        let mut out = String::new();
+        push_json_string(&mut out, "game_info");
+        assert_eq!(out, "\"game_info\"");
+        let mut out = String::new();
+        push_json_string(&mut out, "a\"b\\c\nd\re\tf");
+        assert_eq!(out, "\"a\\\"b\\\\c\\nd\\re\\tf\"");
+    }
 }
