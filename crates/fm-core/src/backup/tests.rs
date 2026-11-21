@@ -162,7 +162,7 @@ fn write_save(path: &Path, save_name: &str, game_date: Option<Date>) {
     let trailer_offset = file.len() as u64;
     let mut payload = Vec::new();
     push_string(&mut payload, save_name.as_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes()); // a word the directory does not explain
+    payload.extend_from_slice(&(sections.len() as u32).to_le_bytes());
     for (name, offset, compressed, decompressed) in entries {
         push_string(&mut payload, name.as_bytes());
         payload.extend_from_slice(&4u32.to_le_bytes());
