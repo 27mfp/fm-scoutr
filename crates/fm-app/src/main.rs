@@ -6,6 +6,7 @@
 mod app;
 mod catalog_table;
 mod filters;
+mod names;
 mod players_table;
 mod saves;
 

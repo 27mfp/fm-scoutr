@@ -187,7 +187,9 @@ fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
 rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`
-narrows it to one table and lists the keys themselves, named where the table names its rows.
+narrows it to one table and lists the keys themselves, named where the table names its rows;
+on a changed row it also names the fields that moved, with both values
+(`ability.current 111 -> 86`), and decompresses those keys' payloads and no others.
 A table whose rows have no identity of their own is compared by row content alone, and says so.
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
@@ -229,12 +231,13 @@ python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
 against the reference rather than assumed.
 
 `cargo test --release` covers the comparison without a save: one snapshot against itself, a
-changed row, a key that came or went, a key that only gained a row, identical rows that must
-count twice, a table with no key, a table that was never imported, and a snapshot imported
-before rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
+changed row and the fields it names, a field only one side holds, a nested value that moved
+whole, a key that came or went, a key that only gained a row, identical rows that must count
+twice, a table with no key, a table that was never imported, and a snapshot imported before
+rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **210 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **219 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -429,6 +432,13 @@ The second checks the arithmetic of the multiset comparison itself: no row may b
 twice, and no row may be lost between the two counts, on any table. One older save measures
 10.1 s to import, so a comparison is cheaper than a third of an import and can be run freely.
 
+A changed key is not left as a bare count. The payloads of the changed keys — and only those —
+are decompressed and walked field by field, so the list says what moved: two seasons apart, the
+first three changed players name 50, 59 and 55 fields each, from `ability.current` 111 -> 86 to
+an attribute that moved by one. An array is compared as one value, because a field list is not a
+tree and no path descends into one, and a row whose JSON does not parse keeps the hash's answer
+without a field list rather than claiming the rows match.
+
 Two things the output does not claim. A player row is compared whole, so an attribute that
 moved makes it a changed row — two seasons apart, no player row of 74,822 is byte-identical.
 And `keys_changed` counts a key that still exists with different rows, which is why it can be
@@ -548,9 +558,14 @@ Opening the catalog for write at launch is what migrates a catalog written by an
 **A migrated catalog has the view columns but not their values**, because the import that wrote
 those rows projected fewer columns; the view readers then read the cell back out of the row's
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
-dashes. A re-import writes the columns and the fallback stops being read. Two things the
-window does not do yet: pass a competition name map to its import (`fm import --names` does),
-and compare two snapshots (`fm compare` does).
+dashes. A re-import writes the columns and the fallback stops being read.
+
+The window also names competitions, from the same two-column map `fm import --names` takes:
+`$FM_SCOUT_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
+looked for when an import starts, not when the window opened, so a file dropped in place is used
+by the next import; a map that is there but does not read stops the import with its path in the
+error, because an import that quietly leaves every competition unnamed is the worse trap. What
+the window still does not do is compare two snapshots (`fm compare` does).
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

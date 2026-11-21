@@ -13,7 +13,7 @@ mod schema;
 mod table_writer;
 mod views;
 
-pub use compare::{Change, RowDiff, SnapshotDiff, TableDiff};
+pub use compare::{ABSENT, Change, FieldChange, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::PlayerRow;
 pub use views::{CatalogRow, CatalogTable, View};

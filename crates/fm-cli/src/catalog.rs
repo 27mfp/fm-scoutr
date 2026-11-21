@@ -126,6 +126,10 @@ fn search(database: &str, id: i64, name: &str, limit: u32) -> fm_store::Result<(
     Ok(())
 }
 
+/// How many fields of one changed row the listing names before it counts the rest. A row can
+/// hold fifty fields, and the first few are what a reader acts on.
+const FIELD_CHANGES_SHOWN: usize = 8;
+
 fn compare(
     database: &str,
     old: i64,
@@ -181,6 +185,15 @@ fn compare(
     println!("{:<9}{:<30}key", "change", "name");
     for row in &rows {
         println!("{}", row_line(table.key, row));
+        for field in row.fields.iter().take(FIELD_CHANGES_SHOWN) {
+            println!("         {:<26}{} -> {}", field.path, field.old, field.new);
+        }
+        if row.fields.len() > FIELD_CHANGES_SHOWN {
+            println!(
+                "         ... {} more fields",
+                row.fields.len() - FIELD_CHANGES_SHOWN
+            );
+        }
     }
     let keys = table.keys_changed + table.keys_added + table.keys_removed;
     if (rows.len() as i64) < keys {
