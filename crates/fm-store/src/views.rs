@@ -370,7 +370,7 @@ mod tests {
             Some(String::from("Zeta"))
         );
         schema::initialize(&mut catalog.connection).unwrap();
-        assert_eq!(schema::check(&catalog.connection).unwrap(), 5);
+        assert_eq!(schema::check(&catalog.connection).unwrap(), 6);
         // The migration adds the columns; the rows it did not rewrite answer from the archive.
         assert_eq!(
             catalog.staff_table(save).unwrap().rows[0].cells[4],
