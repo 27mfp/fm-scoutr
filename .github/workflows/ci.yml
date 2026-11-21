@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The three crates that need no display and no game: the parser, the catalog and the CLI.
+  # This is the job that decides whether a push is good.
+  tests:
+    name: tests (fm-core, fm-store, fm-cli)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # `rust-toolchain.toml` names the version; `rustup show` installs it if the image's copy
+      # differs. Do not call `rustup update stable` here: it would fight the pin, and the pin is
+      # what makes clippy's lint set reproducible.
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-tests-
+
+      # `--locked` makes a Cargo.lock that disagrees with a manifest a failure, not a silent
+      # resolution: this workspace has a vendored `xattr` patch and a fixed dependency line.
+      - name: Test
+        run: cargo test --release --locked -p fm-core -p fm-store -p fm-cli
+
+      - name: Build the CLI
+        run: cargo build --release --locked --bins -p fm-cli
+
+      # Clippy's deny-level lints only. The 90-odd warnings are not errors, deliberately:
+      # a style gate nobody has cleaned up is a gate that is red from its first run.
+      - name: Lint
+        run: cargo clippy --locked --all-targets -p fm-core -p fm-store -p fm-cli
+
+  # The window needs X11 development headers to build. It is a separate job so that a runner
+  # image change breaks only the GUI build, and the reader can see which half failed.
+  app:
+    name: build (fm-app)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: X11 and input headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxcb-shm0-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxau-dev libxdmcp-dev libx11-xcb-dev
+
+      - name: Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-app-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-app-
+
+      # gpui's `test-support` platform needs no display: the app's own tests mount a window with
+      # nothing behind it, which is exactly what a headless runner can do.
+      - name: Test and build the window
+        run: |
+          cargo test --release --locked -p fm-app
+          cargo build --release --locked -p fm-app
