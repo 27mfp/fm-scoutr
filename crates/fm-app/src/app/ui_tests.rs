@@ -99,6 +99,82 @@ fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
 }
 
 #[gpui::test]
+fn only_the_history_table_offers_a_season_and_it_offers_the_save_s_own(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("seasons");
+    let (view, cx) = open(cx, catalog.clone());
+    // A save with a readable in-game date, which is what the season picker opens on. The path
+    // does not exist, so every read fails: the picker is what has to draw regardless.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves.push(fabricated(
+                "Seasoned",
+                "seasoned.fm",
+                date(2028, 7, 25),
+                None,
+            ));
+            this.selected = Some(0);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("alt-6");
+    cx.run_until_parked();
+    // The read runs on a worker thread, and every picker button is disabled while one runs: the
+    // click below has to wait for the failure this fabricated save's path produces.
+    let failed = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            matches!(
+                view.read(app).tables.state(),
+                crate::tables_view::TableState::Failed { .. }
+            )
+        })
+    };
+    let mut reported = false;
+    for _ in 0..100 {
+        cx.run_until_parked();
+        reported = failed(cx);
+        if reported {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        reported,
+        "a read of a nonexistent save did not report a failure"
+    );
+    assert_eq!(
+        cx.debug_bounds("season-picker"),
+        None,
+        "the players table, which holds no season, offered one"
+    );
+
+    let history = cx
+        .debug_bounds("table-player-season-history")
+        .expect("the history table's picker button has bounds");
+    cx.simulate_click(history.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("season-picker").is_some(),
+        "the history table drew no season picker"
+    );
+    // The save's own year first, then all of them: the seasons the table holds arrive from the
+    // worker, and a save this window cannot read never sends them.
+    let own = cx
+        .debug_bounds("season-2028")
+        .expect("the save's own season has no button");
+    let all = cx
+        .debug_bounds("season-all")
+        .expect("the all-seasons button is missing");
+    assert!(
+        own.left() < all.left(),
+        "all seasons drew before the save's own year"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn alt_6_opens_the_tables_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("alt-6");
     let (view, cx) = open(cx, catalog.clone());
@@ -246,6 +322,7 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
     select_a_save(&view, cx);
 
     for (keys, expected) in [
+        ("alt-7", View::Squad),
         ("alt-2", View::Catalog(fm_store::View::Clubs)),
         ("alt-3", View::Catalog(fm_store::View::Staff)),
         ("alt-1", View::Players),
@@ -268,6 +345,7 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             "compare" => "tab-compare",
             "saves" => "tab-saves",
             "tables" => "tab-tables",
+            "squad" => "tab-squad",
             other => panic!("the {other} tab has no selector in this test"),
         };
         assert!(
@@ -373,6 +451,25 @@ fn the_sidebar_groups_saves_by_career_and_lists_the_newest_file_first(cx: &mut T
     assert!(
         chelsea_open > chelsea_folded,
         "a second click did not open the career again"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn alt_7_opens_the_squad_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("squad");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    cx.simulate_keystrokes("alt-7");
+    cx.run_until_parked();
+
+    assert_eq!(showing(&view, cx), View::Squad);
+    // The fabricated save does not exist, so the read fails — and the pane still lays out and
+    // says why rather than blanking the window.
+    assert!(
+        cx.debug_bounds("squad-pane").is_some(),
+        "the squad pane did not lay out"
     );
     let _ = std::fs::remove_file(&catalog);
 }

@@ -84,7 +84,8 @@ fn an_attribute_reads_and_writes_in_the_levels_a_profile_shows() {
     let edit = db.set_attribute(1000, name, 20).unwrap();
     // Asked for 20, stored as the byte that displays as 20, and read back as 20.
     assert_eq!(edit.width, 1);
-    assert_eq!(edit.after, [displayed_attribute(0) * 0 + 98]);
+    // The stored byte for a displayed 20 is 98: five per level, less the two the scale adds.
+    assert_eq!(edit.after, [98]);
     assert_eq!(db.attribute(1000, name).unwrap(), 20);
 
     // The neighbouring attribute is untouched, still displaying what it displayed before.

@@ -40,6 +40,7 @@ use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
 use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
+use crate::squad_view;
 use crate::tables_view::{self, TableState, TablesView};
 
 /// How often the window looks for work finished on another thread. Fast enough that each
@@ -91,12 +92,27 @@ enum Worker {
         table: Option<&'static str>,
         error: String,
     },
+    /// The squad of the club the save's human manager runs, read out of the save file.
+    Squad {
+        save: PathBuf,
+        club: Option<String>,
+        rows: Vec<squad_view::SquadRow>,
+        summary: String,
+        ms: f64,
+    },
+    SquadFailed {
+        save: PathBuf,
+        error: String,
+    },
     /// One table of a save, read out of the save file rather than the catalog. `save` is the
     /// path the read was started for, so an outcome that arrives after the reader picked
     /// another save is only logged.
     Table {
         save: PathBuf,
         table: &'static str,
+        /// The season the read was narrowed to, so a read of a season the reader has left is
+        /// only logged rather than shown.
+        season: Option<u16>,
         rows: Vec<String>,
         summary: String,
         ms: f64,
@@ -105,6 +121,13 @@ enum Worker {
         save: PathBuf,
         table: &'static str,
         error: String,
+    },
+    /// The seasons the save's history table holds, walked out of the archive without reading a
+    /// row of it, so the pane's season picker can offer them.
+    Seasons {
+        save: PathBuf,
+        years: Vec<u16>,
+        ms: f64,
     },
     /// A copy of the selected save was written. `save` is the path the run was started for, so
     /// an outcome that arrives after the reader picked another save is only logged.
@@ -148,6 +171,7 @@ enum View {
     Compare,
     Saves,
     Tables,
+    Squad,
 }
 
 impl View {
@@ -160,6 +184,7 @@ impl View {
             View::Compare => "Compare",
             View::Saves => "Saves",
             View::Tables => "Tables",
+            View::Squad => "Squad",
         }
     }
 
@@ -172,6 +197,7 @@ impl View {
             View::Compare => "tables",
             View::Saves => "backups",
             View::Tables => "rows",
+            View::Squad => "squad players",
         }
     }
 
@@ -184,6 +210,7 @@ impl View {
             View::Compare => "table",
             View::Saves => "backup",
             View::Tables => "row",
+            View::Squad => "player",
         }
     }
 
@@ -196,17 +223,19 @@ impl View {
             View::Compare => "compare",
             View::Saves => "saves",
             View::Tables => "tables",
+            View::Squad => "squad",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    const ALL: [View; 6] = [
+    const ALL: [View; 7] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
         View::Compare,
         View::Saves,
         View::Tables,
+        View::Squad,
     ];
 }
 
@@ -293,6 +322,7 @@ pub struct FmScout {
     catalog_loaded: Option<(i64, CatalogView)>,
     catalog_search_error: Option<String>,
     compare: compare_view::CompareView,
+    squad: squad_view::SquadView,
     saves_pane: SavesView,
     tables: TablesView,
     inputs: Inputs,
@@ -349,6 +379,7 @@ impl FmScout {
             catalog_loaded: None,
             catalog_search_error: None,
             compare: compare_view::CompareView::new(),
+            squad: squad_view::SquadView::new(),
             saves_pane: SavesView::new(),
             tables: TablesView::new(),
             inputs,
@@ -459,6 +490,7 @@ impl FmScout {
                         self.load_catalog_rows();
                     }
                     self.start_compare(cx);
+                    self.start_squad(cx);
                 }
                 Worker::SnapshotsFailed(error) => self.catalog_error = Some(error),
                 Worker::Import(progress) => {
@@ -493,6 +525,7 @@ impl FmScout {
                     self.refresh_save_time();
                     self.load_selected_snapshot();
                     self.start_compare(cx);
+                    self.start_squad(cx);
                 }
                 Worker::ImportFailed(error) => {
                     println!("fm-scout: import failed: {error}");
@@ -580,9 +613,32 @@ impl FmScout {
                     }
                     self.compare.failed(old, new, table, error);
                 }
+                Worker::Squad {
+                    save,
+                    club,
+                    rows,
+                    summary,
+                    ms,
+                } => {
+                    println!(
+                        "fm-scout: read {} players of {} from {} in {ms:.0} ms: {summary}",
+                        rows.len(),
+                        club.as_deref().unwrap_or("no named club"),
+                        save.display()
+                    );
+                    self.squad.finish(&save, club, rows, summary);
+                }
+                Worker::SquadFailed { save, error } => {
+                    println!(
+                        "fm-scout: reading the squad from {} failed: {error}",
+                        save.display()
+                    );
+                    self.squad.failed(&save, error);
+                }
                 Worker::Table {
                     save,
                     table,
+                    season,
                     rows,
                     summary,
                     ms,
@@ -591,7 +647,16 @@ impl FmScout {
                         "fm-scout: read {table} from {} in {ms:.0} ms: {summary}",
                         save.display()
                     );
-                    self.tables.finish(&save, table, rows, summary);
+                    self.tables.finish(&save, table, season, rows, summary);
+                }
+                Worker::Seasons { save, years, ms } => {
+                    println!(
+                        "fm-scout: {} seasons of {} from {} in {ms:.0} ms: {years:?}",
+                        years.len(),
+                        tables_view::SEASON_TABLE,
+                        save.display()
+                    );
+                    self.tables.take_seasons(&save, years);
                 }
                 Worker::TableFailed { save, table, error } => {
                     println!(
@@ -706,6 +771,8 @@ impl FmScout {
         self.load_catalog_rows();
         self.start_saves(cx);
         self.start_tables(cx);
+        self.start_compare(cx);
+        self.start_squad(cx);
         cx.notify();
     }
 
@@ -774,6 +841,7 @@ impl FmScout {
         self.export = None;
         self.load_catalog_rows();
         self.start_compare(cx);
+        self.start_squad(cx);
         self.start_saves(cx);
         self.start_tables(cx);
         self.refilter(cx);
@@ -948,29 +1016,129 @@ impl FmScout {
             return;
         };
         let save = entry.path.clone();
-        self.tables.begin(&save);
+        // The save's own in-game year is the season the history table opens on, which is the
+        // season a reader of this save is in.
+        let year = entry
+            .info
+            .as_ref()
+            .and_then(|info| info.game_date)
+            .map(|date| date.year);
+        self.tables.begin(&save, year);
         let Some(table) = self.tables.pending() else {
             return;
         };
         self.read_table(table, &save, cx);
     }
 
-    /// Read one table of one save, capped at the rows the pane can show.
+    /// Read the squad of the club the save's human manager runs, off the UI thread.
+    ///
+    /// Two reads, both from the save file: `managed-clubs` names the club (one row), and
+    /// `players::read_club` writes that club's rows and nobody else's. The decode is what the
+    /// players table pays either way; writing 107 lines instead of 77,205 is what the club
+    /// filter buys.
+    fn start_squad(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Squad {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        if !self.squad.begin(&save) {
+            return;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let read = fm_core::Container::open(&save).and_then(|container| {
+                let info = SaveInfo::read(&container)?;
+                let named = fm_core::tables::read_limited(&container, &info, "managed-clubs", 1)?;
+                let club = named
+                    .as_ref()
+                    .and_then(|read| read.rows.first())
+                    .and_then(|row| squad_view::club(row));
+                let Some((club_uid, club_name)) = club else {
+                    return Ok((None, Vec::new(), String::new()));
+                };
+                let started = Instant::now();
+                let json = fm_core::players::read_club(&container, &info, club_uid)?;
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let rows = squad_view::rows(&json);
+                let summary = format!(
+                    "{} players of club {club_uid}, read out of the save in {ms:.0} ms",
+                    rows.len()
+                );
+                Ok((Some(club_name), rows, summary))
+            });
+            let event = match read {
+                Ok((club, rows, summary)) => Worker::Squad {
+                    save,
+                    club,
+                    rows,
+                    summary,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::SquadFailed {
+                    save,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Read one table of one save, capped at the rows the pane can show and narrowed to the
+    /// season the pane picked where the table carries one.
     fn read_table(&mut self, table: &'static str, save: &Path, cx: &mut Context<Self>) {
         self.tables.reading(table);
+        let season = self.tables.season();
+        // The seasons of the one table that has them are walked once per save, by the same
+        // worker that reads the table: one container opened, and the picker fills in while the
+        // read runs rather than after it.
+        let walk = self.tables.needs_seasons();
         let save = save.to_path_buf();
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
             let read = fm_core::Container::open(&save).and_then(|container| {
                 let info = SaveInfo::read(&container)?;
-                fm_core::tables::read_limited(&container, &info, table, tables_view::ROW_CAP)
+                if walk {
+                    let walking = Instant::now();
+                    let years = fm_core::tables::seasons(&container, &info, table);
+                    let ms = walking.elapsed().as_secs_f64() * 1000.0;
+                    let years = match years {
+                        Ok(years) => years,
+                        Err(error) => {
+                            println!(
+                                "fm-scout: walking the seasons of {} failed: {error}",
+                                save.display()
+                            );
+                            // An archive that cannot be walked is not walked again for every
+                            // click of the picker: the picker keeps the save's own year.
+                            Vec::new()
+                        }
+                    };
+                    let _ = sender.send(Worker::Seasons {
+                        save: save.clone(),
+                        years,
+                        ms,
+                    });
+                }
+                fm_core::tables::read_filtered(
+                    &container,
+                    &info,
+                    table,
+                    season,
+                    tables_view::ROW_CAP,
+                )
             });
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let event = match read {
                 Ok(Some(read)) => Worker::Table {
                     save,
                     table,
+                    season,
                     rows: read.rows,
                     summary: read.summary,
                     ms,
@@ -1002,6 +1170,21 @@ impl FmScout {
         };
         let save = entry.path.clone();
         self.read_table(picked, &save, cx);
+    }
+
+    /// Narrow the history table to one season, or to all of them, and read it again. The other
+    /// tables hold no season, so the pane never offers this for them.
+    fn pick_season(&mut self, season: Option<u16>, cx: &mut Context<Self>) {
+        if !self.tables.pick_season(season) {
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        let table = self.tables.table();
+        self.read_table(table, &save, cx);
     }
 
     /// Open one row's detail, or close it when it is the row already open.
@@ -1216,6 +1399,7 @@ impl FmScout {
             View::Compare => {}
             View::Saves => {}
             View::Tables => {}
+            View::Squad => {}
         }
     }
 
@@ -1376,7 +1560,7 @@ impl FmScout {
             ),
             // The Compare pane lists differences rather than rows of its own, and only the two
             // table views offer an export; the arm keeps the match exhaustive.
-            View::Compare => (String::new(), Vec::new()),
+            View::Compare | View::Squad => (String::new(), Vec::new()),
             // The Saves pane lists copies rather than rows, and offers no export either.
             View::Saves => (String::new(), Vec::new()),
             // The Tables pane reads the save file rather than the catalog, so it has no
@@ -1661,6 +1845,7 @@ impl FmScout {
             View::Compare => self.render_compare(cx),
             View::Saves => self.render_saves(cx),
             View::Tables => self.render_tables(window, cx),
+            View::Squad => self.render_squad(window, cx),
         };
         content
             .child(self.render_import_action(cx))
@@ -2597,6 +2782,165 @@ impl FmScout {
     /// The Tables pane: the picked table's name, the read's own summary line, one line per row
     /// and, under it, the detail of the row that was clicked. The rows come out of the save file
     /// rather than the catalog, so nothing has to be imported first.
+    /// The Squad tab: the club the manager runs, its players, and the whole profile of the one
+    /// clicked. The list is the club's, not the first team's — the club field holds every team
+    /// it runs — so each row carries its team slot.
+    fn render_squad(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let club = self.squad.club().map(str::to_owned);
+        let summary = String::from(self.squad.summary());
+        let reading = self.squad.is_reading();
+        let error = self.squad.error().map(str::to_owned);
+        let mut heading = h_flex().gap_3().items_center().child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(club.clone().unwrap_or_else(|| String::from("Squad"))),
+        );
+        if !summary.is_empty() {
+            heading = heading.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary),
+            );
+        }
+        let body: AnyElement = match (error, reading, club) {
+            (Some(error), _, _) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Squad read stopped: {error}"))
+                .into_any_element(),
+            (None, _, None) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(squad_view::NO_CLUB)
+                .into_any_element(),
+            (None, true, _) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Reading the club and its players out of the save…")
+                .into_any_element(),
+            (None, false, Some(_)) => self.render_squad_rows(cx),
+        };
+        v_flex()
+            .debug_selector(|| String::from("squad-pane"))
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(heading)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The squad's rows above, the open player's profile below.
+    fn render_squad_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<squad_view::SquadRow> = self.squad.rows().to_vec();
+        if rows.is_empty() {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("The club this save names holds no players in it.")
+                .into_any_element();
+        }
+        let opened = self.squad.opened().map(|row| row.uid);
+        let widths: [f32; 7] = [230., 52., 90., 52., 52., 96., 56.];
+        let mut header = h_flex().gap_2().px_2().py_1();
+        for (column, label) in squad_view::HEADERS.iter().enumerate() {
+            header = header.child(
+                div()
+                    .w(px(widths[column]))
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(*label),
+            );
+        }
+        let mut list = v_flex()
+            .id("squad-list")
+            .debug_selector(|| String::from("squad-list"))
+            .gap_1()
+            .p_1()
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .child(header);
+        let shown = rows.len().min(squad_view::CAP);
+        for (index, row) in rows.iter().take(shown).enumerate() {
+            let selected = opened == Some(row.uid);
+            let mut cells = h_flex().gap_2().items_center();
+            for (column, cell) in row.cells.iter().enumerate() {
+                cells = cells.child(div().w(px(widths[column])).truncate().text_sm().child(cell.clone()));
+            }
+            list = list.child(
+                div()
+                    .id(("squad-row", index))
+                    .debug_selector(move || format!("squad-row-{index}"))
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(cx.theme().secondary))
+                    .child(cells)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.squad.open(index);
+                        cx.notify();
+                    })),
+            );
+        }
+        let profile: AnyElement = match self.squad.opened() {
+            Some(row) => {
+                let mut block = v_flex()
+                    .id("squad-profile")
+                    .debug_selector(|| String::from("squad-profile"))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .gap_1()
+                    .p_2()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("{} · every field the save holds", row.name)),
+                    );
+                for line in squad_view::profile_lines(&row.json) {
+                    block = block.child(
+                        div()
+                            .text_xs()
+                            .pl(px(12. * line.depth as f32))
+                            .child(line.text),
+                    );
+                }
+                block.into_any_element()
+            }
+            None => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Click a player to open every field of his row.")
+                .into_any_element(),
+        };
+        if rows.len() > shown {
+            list = list.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "the list holds the first {shown} of {} players",
+                        rows.len()
+                    )),
+            );
+        }
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(list)
+            .child(profile)
+            .into_any_element()
+    }
+
     fn render_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let table = self.tables.table();
         let reading = self.tables.is_reading();
@@ -2633,6 +2977,10 @@ impl FmScout {
                 ),
             );
         }
+        // Only the one table whose rows carry a season gets a season row: for the other thirty
+        // a picker would be a control that changes nothing.
+        let season_picker =
+            (table == tables_view::SEASON_TABLE).then(|| self.render_season_picker(reading, cx));
         let body: AnyElement = match self.tables.state() {
             TableState::Idle => div()
                 .p_3()
@@ -2682,6 +3030,7 @@ impl FmScout {
                     ),
             )
             .child(picker)
+            .when_some(season_picker, |pane, row| pane.child(row))
             .child(
                 div()
                     .text_xs()
@@ -2693,6 +3042,61 @@ impl FmScout {
             .into_any_element()
     }
 
+    /// The history table's season picker: the save's own in-game year first, then every season
+    /// the table holds, newest first, then all of them at once. A click re-reads the table with
+    /// that season, which the summary line above the list then says.
+    fn render_season_picker(&self, reading: bool, cx: &mut Context<Self>) -> AnyElement {
+        let picked = self.tables.season();
+        let own = self.tables.save_year();
+        let mut choices: Vec<Option<u16>> = Vec::new();
+        if let Some(year) = own {
+            choices.push(Some(year));
+        }
+        for &year in self.tables.seasons().unwrap_or_default() {
+            if Some(year) != own {
+                choices.push(Some(year));
+            }
+        }
+        // Every season at once, after the years a reader might pick instead.
+        choices.push(None);
+        let mut row = h_flex()
+            .debug_selector(|| String::from("season-picker"))
+            .gap_1()
+            .items_center()
+            .flex_wrap()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Season"),
+            );
+        for (index, choice) in choices.into_iter().enumerate() {
+            let selector = match choice {
+                Some(year) => format!("season-{year}"),
+                None => String::from("season-all"),
+            };
+            let label = match choice {
+                Some(year) => year.to_string(),
+                None => String::from(tables_view::ALL_SEASONS),
+            };
+            // As with the table picker, every season button is disabled while a read runs
+            // rather than queueing reads behind each other.
+            let button = if choice == picked {
+                Button::new(("pick-season", index)).small().primary()
+            } else {
+                Button::new(("pick-season", index)).small().ghost()
+            };
+            row = row.child(div().debug_selector(move || selector.clone()).child(
+                button.label(label).disabled(reading).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _window, cx| {
+                        this.pick_season(choice, cx);
+                    },
+                )),
+            ));
+        }
+        row.into_any_element()
+    }
+
     /// One table's rows, numbered with their leading fields, and the detail of the row that was
     /// clicked: every field it holds, in the JSON's own order.
     fn render_table_rows(
@@ -2702,14 +3106,24 @@ impl FmScout {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if data.rows.is_empty() {
+            // A table read with a season can be empty of that season and full of others, so the
+            // line names the season it was read with rather than the whole save.
+            let table = self.tables.table();
+            let message = match self.tables.season() {
+                Some(year) => {
+                    format!(
+                        "{table} holds no rows for season {year}; the summary above is the read."
+                    )
+                }
+                None => format!(
+                    "{table} holds no rows in this save; the summary above is the whole read."
+                ),
+            };
             return div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{} holds no rows in this save; the summary above is the whole read.",
-                    self.tables.table()
-                ))
+                .child(message)
                 .into_any_element();
         }
         let selected = self.tables.selected();
@@ -3103,7 +3517,8 @@ gpui::actions!(
         ShowStaff,
         ShowCompare,
         ShowSaves,
-        ShowTables
+        ShowTables,
+        ShowSquad
     ]
 );
 
@@ -3118,6 +3533,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
         KeyBinding::new("alt-4", ShowCompare, None),
         KeyBinding::new("alt-5", ShowSaves, None),
         KeyBinding::new("alt-6", ShowTables, None),
+        KeyBinding::new("alt-7", ShowSquad, None),
     ]);
     let players = view.clone();
     cx.on_action(move |_: &ShowPlayers, cx| {
@@ -3140,11 +3556,15 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
         let _ = compare.update(cx, |this, cx| this.set_view(View::Compare, cx));
     });
     let tables = view.clone();
+    let squad = view.clone();
     cx.on_action(move |_: &ShowSaves, cx| {
         let _ = view.update(cx, |this, cx| this.set_view(View::Saves, cx));
     });
     cx.on_action(move |_: &ShowTables, cx| {
         let _ = tables.update(cx, |this, cx| this.set_view(View::Tables, cx));
+    });
+    cx.on_action(move |_: &ShowSquad, cx| {
+        let _ = squad.update(cx, |this, cx| this.set_view(View::Squad, cx));
     });
 }
 
