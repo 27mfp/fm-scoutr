@@ -101,6 +101,34 @@ fn alt_4_opens_the_compare_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn alt_5_opens_the_saves_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("alt-5");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert_eq!(showing(&view, cx), View::Players);
+    assert_eq!(
+        cx.debug_bounds("saves-pane"),
+        None,
+        "the saves pane drew before its tab was opened"
+    );
+
+    cx.simulate_keystrokes("alt-5");
+    cx.run_until_parked();
+
+    assert_eq!(showing(&view, cx), View::Saves);
+    assert!(
+        cx.debug_bounds("saves-pane").is_some(),
+        "the saves pane did not lay out"
+    );
+    assert!(
+        cx.debug_bounds("tab-saves").is_some(),
+        "the Saves tab is missing from the switcher"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn clicking_the_compare_tab_is_the_same_as_its_key(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("click");
     let (view, cx) = open(cx, catalog.clone());
@@ -140,16 +168,18 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             "{keys} did not open {expected:?}"
         );
     }
-    // The switcher names the fourth tab, so a reader knows it is there.
+    // Every tab the switcher lists is drawn, named by the slug its own button carries.
     for view in View::ALL {
+        let selector = match view.slug() {
+            "players" => "tab-players",
+            "clubs" => "tab-clubs",
+            "staff" => "tab-staff",
+            "compare" => "tab-compare",
+            "saves" => "tab-saves",
+            other => panic!("the {other} tab has no selector in this test"),
+        };
         assert!(
-            cx.debug_bounds(match view.slug() {
-                "players" => "tab-players",
-                "clubs" => "tab-clubs",
-                "staff" => "tab-staff",
-                _ => "tab-compare",
-            })
-            .is_some(),
+            cx.debug_bounds(selector).is_some(),
             "the {} tab is missing",
             view.label()
         );

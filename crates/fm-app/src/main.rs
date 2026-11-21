@@ -10,6 +10,7 @@ mod filters;
 mod names;
 mod players_table;
 mod saves;
+mod saves_view;
 
 use std::path::PathBuf;
 use std::time::Instant;
