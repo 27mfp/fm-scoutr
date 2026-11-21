@@ -1312,6 +1312,7 @@ impl FmScout {
             return;
         }
         let save = entry.path.clone();
+        let root = backup::root();
         let sender = self.sender.clone();
         self.saves_pane.restoring();
         println!(
@@ -1322,8 +1323,8 @@ impl FmScout {
         );
         thread::spawn(move || {
             let started = Instant::now();
-            let event = match backup::restore(&backup, &save, force) {
-                Ok(()) => Worker::Restored {
+            let event = match backup::restore(&backup, &save, &root, force) {
+                Ok(_) => Worker::Restored {
                     save,
                     backup,
                     ms: started.elapsed().as_secs_f64() * 1000.0,

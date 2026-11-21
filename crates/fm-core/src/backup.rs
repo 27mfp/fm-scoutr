@@ -30,7 +30,7 @@ const RESTORING_SUFFIX: &str = ".restoring";
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// One backup file, as its name and size describe it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backup {
     pub path: PathBuf,
     /// The save file's stem, reduced to what a file name may hold. A listing takes it from
@@ -128,11 +128,27 @@ pub fn list_save(save: &Path, root: &Path) -> Result<Vec<Backup>> {
     folder_backups(&save_folder(save, root))
 }
 
+/// What a restore put back, and what it kept of the save it replaced.
+///
+/// A restore is the one action that cannot be undone from the save itself, so the copy it takes
+/// of the target is part of its result rather than a side effect a caller can forget to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    /// The copy taken of the save this restore replaced; `None` when the target held no save.
+    pub copy: Option<Backup>,
+    /// Copies the retention policy deleted to make room for it, oldest first.
+    pub evicted: Vec<PathBuf>,
+}
+
 /// Put `backup` back over `target`.
 ///
 /// Refuses a backup that does not open, a target that holds another career, and a target the
 /// game has played past the backup; the last of these is what `force` overrides.
-pub fn restore(backup: &Path, target: &Path, force: bool) -> Result<()> {
+///
+/// The save being replaced is copied into `root` first, so a restore can always be undone to
+/// the state it overwrote. A target that is not a save is not copied, because there is nothing
+/// there to lose.
+pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result<Replaced> {
     // A backup that does not open is not a save, and copying it back would replace a working
     // save with nothing.
     let source = Container::open(backup)?;
@@ -141,8 +157,10 @@ pub fn restore(backup: &Path, target: &Path, force: bool) -> Result<()> {
     // holds, and the copy is exact either way.
     let backup_date = SaveInfo::read(&source).ok().and_then(|info| info.game_date);
     let bytes = fs::metadata(backup)?.len();
+    let mut replaces_a_save = false;
     match Container::open(target) {
         Ok(existing) => {
+            replaces_a_save = true;
             if existing.save_name != save_name {
                 return Err(Error::SaveNameMismatch {
                     backup: save_name,
@@ -178,8 +196,29 @@ pub fn restore(backup: &Path, target: &Path, force: bool) -> Result<()> {
         let _ = fs::remove_file(&partial);
         return Err(error);
     }
+    // The incoming save is now whole on disk and verified, so a failure below still leaves both
+    // the target and the copy it came from intact.
+    let mut replaced = Replaced {
+        copy: None,
+        evicted: Vec::new(),
+    };
+    if replaces_a_save {
+        // The path parameter shares the function's name, so the module's own `backup` is named.
+        match self::backup(target, root, DEFAULT_KEEP) {
+            Ok((copy, evicted)) => {
+                replaced = Replaced {
+                    copy: Some(copy),
+                    evicted,
+                }
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&partial);
+                return Err(error);
+            }
+        }
+    }
     fs::rename(&partial, target)?;
-    Ok(())
+    Ok(replaced)
 }
 
 /// The UTC stamp a backup name carries: `YYYYMMDDTHHMMSSmmmZ`, which sorts as it reads.
