@@ -59,6 +59,13 @@ pub enum Error {
     NotASave,
     Corrupt(String),
     Zstd(String),
+    /// A backup or restore the save bytes cannot explain: a retention count of zero, an
+    /// existing file that is not a save, or a copy that did not come out whole.
+    Backup(String),
+    /// The backup and the file it would overwrite name different careers.
+    SaveNameMismatch { backup: String, target: String },
+    /// Restoring would take a save back before its own progress.
+    TargetIsNewer { target: String, backup: String },
 }
 
 impl fmt::Display for Error {
@@ -68,6 +75,17 @@ impl fmt::Display for Error {
             Error::NotASave => write!(f, "not a Football Manager save"),
             Error::Corrupt(m) => write!(f, "{m}"),
             Error::Zstd(m) => write!(f, "could not decompress: {m}"),
+            Error::Backup(m) => write!(f, "{m}"),
+            Error::SaveNameMismatch { backup, target } => write!(
+                f,
+                "the backup holds {backup:?} and the target holds {target:?}, so that is a \
+                 different career, not a restore"
+            ),
+            Error::TargetIsNewer { target, backup } => write!(
+                f,
+                "the target save is at {target}, later than the backup's {backup}; restoring \
+                 would lose that progress, so pass --force to do it anyway"
+            ),
         }
     }
 }

@@ -828,3 +828,164 @@ fn an_unchanged_row_asks_for_no_payload() {
             .is_empty()
     );
 }
+
+/// A snapshot of a named source, so retention has sources to group by.
+fn source_snapshot(transaction: &rusqlite::Transaction<'_>, source: &str) -> i64 {
+    transaction
+        .execute(
+            "INSERT INTO snapshots(source, save_name, game, build, size_bytes)
+             VALUES (?1, 'Sample', 'FM27', 'test', 1)",
+            [source],
+        )
+        .unwrap();
+    transaction.last_insert_rowid()
+}
+
+#[test]
+fn pruning_keeps_the_newest_snapshots_of_each_save() {
+    let mut catalog = catalog();
+    let mut ids = Vec::new();
+    for at in 0..3 {
+        let transaction = catalog.connection.transaction().unwrap();
+        let save = source_snapshot(&transaction, "/saves/one.fm");
+        let rows = [player(at, "A", 100)];
+        insert_table(&transaction, schema::table("players").unwrap(), save, &rows).unwrap();
+        transaction.commit().unwrap();
+        ids.push(save);
+    }
+    let other = {
+        let transaction = catalog.connection.transaction().unwrap();
+        let save = source_snapshot(&transaction, "/saves/two.fm");
+        insert_table(
+            &transaction,
+            schema::table("players").unwrap(),
+            save,
+            &[player(9, "B", 100)],
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+        save
+    };
+
+    let pruned = catalog.prune(2).unwrap();
+    assert_eq!(pruned.iter().map(|snapshot| snapshot.id).collect::<Vec<_>>(), [ids[0]]);
+    // The newest two of the first save and the only one of the second survive.
+    let survivors: Vec<i64> = catalog
+        .snapshots()
+        .unwrap()
+        .iter()
+        .map(|snapshot| snapshot.id)
+        .collect();
+    assert_eq!(survivors, [other, ids[2], ids[1]]);
+}
+
+#[test]
+fn a_pruned_snapshot_takes_its_rows_and_its_names_with_it() {
+    let mut catalog = catalog();
+    let transaction = catalog.connection.transaction().unwrap();
+    let old = source_snapshot(&transaction, "/saves/one.fm");
+    insert_table(
+        &transaction,
+        schema::table("players").unwrap(),
+        old,
+        &[player(1, "José Sá", 150)],
+    )
+    .unwrap();
+    let new = source_snapshot(&transaction, "/saves/one.fm");
+    insert_table(
+        &transaction,
+        schema::table("players").unwrap(),
+        new,
+        &[player(1, "José Sá", 151)],
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(catalog.search(old, "jose", 10).unwrap().len(), 1);
+
+    assert_eq!(catalog.prune(1).unwrap().len(), 1);
+    // The snapshot is gone, so reading it is an error rather than an empty table.
+    assert!(matches!(
+        catalog.table_counts(old),
+        Err(Error::MissingSnapshot(id)) if id == old
+    ));
+    // Its rows, its imported-table ledger and its name-search entries went with it.
+    for table in ["players", "imported_tables", "search_names"] {
+        let left: i64 = catalog
+            .connection
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE save_id = ?1"),
+                [old],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "{table} kept rows for a snapshot that was pruned");
+    }
+    assert!(matches!(
+        catalog.search(old, "jose", 10),
+        Err(Error::MissingSnapshot(id)) if id == old
+    ));
+    assert_eq!(catalog.table_counts(new).unwrap(), [("players".into(), 1)]);
+    assert_eq!(catalog.search(new, "jose", 10).unwrap().len(), 1);
+}
+
+#[test]
+fn pruning_one_save_leaves_the_others_alone() {
+    let mut catalog = catalog();
+    for source in ["/saves/one.fm", "/saves/two.fm"] {
+        for _ in 0..2 {
+            let transaction = catalog.connection.transaction().unwrap();
+            let save = source_snapshot(&transaction, source);
+            insert_table(
+                &transaction,
+                schema::table("players").unwrap(),
+                save,
+                &[player(1, "A", 100)],
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+        }
+    }
+
+    let pruned = catalog.prune_source("/saves/two.fm", 1).unwrap();
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(pruned[0].source, "/saves/two.fm");
+    // Three of the four remain: the first save kept both, the second kept its newest.
+    assert_eq!(catalog.snapshots().unwrap().len(), 3);
+}
+
+#[test]
+fn pruning_to_nothing_is_refused() {
+    let mut catalog = catalog();
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = source_snapshot(&transaction, "/saves/one.fm");
+    transaction.commit().unwrap();
+
+    assert!(matches!(catalog.prune(0), Err(Error::PruneEverything)));
+    assert_eq!(catalog.snapshots().unwrap().len(), 1);
+    assert_eq!(catalog.snapshots().unwrap()[0].id, save);
+}
+
+#[test]
+fn what_pruning_would_delete_is_answerable_without_deleting_it() {
+    let mut catalog = catalog();
+    let mut ids = Vec::new();
+    for at in 0..3 {
+        let transaction = catalog.connection.transaction().unwrap();
+        let save = source_snapshot(&transaction, "/saves/one.fm");
+        insert_table(
+            &transaction,
+            schema::table("players").unwrap(),
+            save,
+            &[player(at, "A", 100)],
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+        ids.push(save);
+    }
+
+    let doomed = catalog.prunable(1, None).unwrap();
+    assert_eq!(doomed.iter().map(|snapshot| snapshot.id).collect::<Vec<_>>(), [ids[1], ids[0]]);
+    // Nothing went: the preview is a read.
+    assert_eq!(catalog.snapshots().unwrap().len(), 3);
+    assert!(matches!(catalog.prunable(0, None), Err(Error::PruneEverything)));
+}

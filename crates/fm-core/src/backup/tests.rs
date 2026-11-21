@@ -1,0 +1,416 @@
+//! Backup and restore against real files: the logic copies bytes, so its tests copy too.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use super::*;
+use crate::container::{Container, FILE_MAGIC, FRAME_BASE, HEADER_SIZE, TRAILER_POINTER_AT};
+use crate::info::{Date, decode_date};
+
+const SAVE_NAME: &str = "Miguel Paulo - Benfica";
+
+fn date(year: u16, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+/// A folder of its own for one test, removed when the test ends however it ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!(
+            "fm-scout-backup-{}-{unique}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("the scratch folder is made");
+        Scratch(folder)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// A save at this path, and the backup root beside it.
+    fn save(&self, name: &str, save_name: &str, game_date: Option<Date>) -> PathBuf {
+        let path = self.0.join(name);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).expect("the save's folder is made");
+        }
+        write_save(&path, save_name, game_date);
+        path
+    }
+
+    fn root(&self) -> PathBuf {
+        self.0.join("backups")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn put(buf: &mut [u8], at: usize, bytes: &[u8]) {
+    buf[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn push_string(buf: &mut Vec<u8>, text: &[u8]) {
+    buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    buf.extend_from_slice(text);
+}
+
+/// A date as the save stores it: the day of the year, then the year. The decoder is the only
+/// day-of-year table in the crate, so the fixture asks it instead of repeating one.
+fn packed_date(date: Date) -> [u8; 4] {
+    let day_of_year = (1..=366)
+        .find(|day| {
+            let word = date_word(*day as u16, date.year);
+            decode_date(&word, 0) == Some(date)
+        })
+        .expect("a real date has a day of the year");
+    date_word(day_of_year as u16, date.year)
+}
+
+fn date_word(day_of_year: u16, year: u16) -> [u8; 4] {
+    let mut word = [0u8; 4];
+    put(&mut word, 0, &day_of_year.to_le_bytes());
+    put(&mut word, 2, &year.to_le_bytes());
+    word
+}
+
+/// The build whose layout the fixture is written to, and its build word.
+const BUILD: &str = "27.0.0+2486695";
+const BUILD_NUMBER: u32 = 2_486_695;
+/// Where FM27's `game_info` layout reads each field, from the end of the database version.
+const BUILD_WORD_AFTER_VERSION: usize = 38;
+const FILENAME_COUNT_AFTER_VERSION: usize = 167;
+const GAME_DATE_AFTER_VERSION: usize = 174;
+const LATE_BUILD_WORD_AFTER_VERSION: usize = 400;
+
+fn game_info(game_date: Date) -> Vec<u8> {
+    let mut bytes = vec![0u8; 8];
+    push_string(&mut bytes, b"27.0");
+    let version_end = bytes.len();
+    bytes.resize(version_end + 512, 0);
+    put(
+        &mut bytes,
+        version_end + BUILD_WORD_AFTER_VERSION,
+        &BUILD_NUMBER.to_le_bytes(),
+    );
+    // An empty filename list, so the clock sits at its unshifted offset.
+    put(
+        &mut bytes,
+        version_end + FILENAME_COUNT_AFTER_VERSION,
+        &0u32.to_le_bytes(),
+    );
+    put(
+        &mut bytes,
+        version_end + GAME_DATE_AFTER_VERSION,
+        &packed_date(game_date),
+    );
+    put(
+        &mut bytes,
+        version_end + LATE_BUILD_WORD_AFTER_VERSION,
+        &BUILD_NUMBER.to_le_bytes(),
+    );
+    bytes
+}
+
+/// The summary's own clock, which is the one the game displays: a setup string, the build
+/// string, the division names, the manager header, manager and club, a club uid, then the day.
+fn save_game_summary(game_date: Date) -> Vec<u8> {
+    let mut bytes = vec![0u8; 8];
+    push_string(&mut bytes, b"fixture setup");
+    push_string(&mut bytes, BUILD.as_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 8]);
+    push_string(&mut bytes, b"miguel paulo");
+    push_string(&mut bytes, b"benfica");
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&packed_date(game_date));
+    bytes
+}
+
+/// A save file the container reads: header, one frame per section, then the trailer
+/// directory. A save's clock is all a backup test needs, since no record is decoded.
+fn write_save(path: &Path, save_name: &str, game_date: Option<Date>) {
+    let sections: Vec<(&str, Vec<u8>)> = match game_date {
+        Some(game_date) => vec![
+            ("game_info", game_info(game_date)),
+            ("save_game_summary", save_game_summary(game_date)),
+        ],
+        None => vec![("game_db", vec![7u8; 64])],
+    };
+    let mut file = Vec::new();
+    file.extend_from_slice(FILE_MAGIC);
+    file.resize(TRAILER_POINTER_AT as usize, 0);
+    file.extend_from_slice(&0u64.to_le_bytes()); // the trailer pointer, patched below
+    file.resize(HEADER_SIZE as usize, 0);
+    let mut entries = Vec::new();
+    for (name, bytes) in &sections {
+        let compressed = zstd::bulk::compress(bytes, 1).expect("zstd compresses");
+        let offset = file.len() as u64;
+        file.extend_from_slice(&compressed);
+        entries.push((*name, offset, compressed.len() as u64, bytes.len() as u64));
+    }
+    let trailer_offset = file.len() as u64;
+    let mut payload = Vec::new();
+    push_string(&mut payload, save_name.as_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes()); // a word the directory does not explain
+    for (name, offset, compressed, decompressed) in entries {
+        push_string(&mut payload, name.as_bytes());
+        payload.extend_from_slice(&4u32.to_le_bytes());
+        payload.extend_from_slice(b".dat");
+        payload.extend_from_slice(&(offset - FRAME_BASE).to_le_bytes());
+        payload.extend_from_slice(&compressed.to_le_bytes());
+        payload.extend_from_slice(&decompressed.to_le_bytes());
+        payload.extend_from_slice(&0u64.to_le_bytes());
+        payload.extend_from_slice(&0u64.to_le_bytes());
+    }
+    file.extend_from_slice(FILE_MAGIC);
+    let trailer_header = crate::container::TRAILER_HEADER_SIZE as usize;
+    file.resize(file.len() + trailer_header - FILE_MAGIC.len(), 0);
+    file.extend_from_slice(&zstd::bulk::compress(&payload, 1).expect("zstd compresses"));
+    put(
+        &mut file,
+        TRAILER_POINTER_AT as usize,
+        &(trailer_offset - TRAILER_POINTER_AT).to_le_bytes(),
+    );
+    fs::write(path, &file).expect("the fixture writes");
+}
+
+/// Backups written before a run, named the way the module names them. Only the names matter
+/// to retention, which evicts by the stamp a name carries.
+fn earlier_backups(folder: &Path, count: usize) -> Vec<PathBuf> {
+    fs::create_dir_all(folder).expect("the backup folder is made");
+    (1..=count)
+        .map(|day| {
+            let path = folder.join(format!("Benfica-no-date-2020010{day}T120000000Z.fm"));
+            fs::write(&path, b"an earlier backup").expect("the earlier backup writes");
+            path
+        })
+        .collect()
+}
+
+#[test]
+fn retention_keeps_the_newest_backups_and_evicts_the_oldest_first() {
+    let scratch = Scratch::new("retention");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    let earlier = earlier_backups(&root.join("Benfica"), DEFAULT_KEEP);
+
+    let (made, evicted) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
+
+    assert_eq!(evicted, vec![earlier[0].clone()]);
+    assert!(!earlier[0].exists());
+    let listed = list_save(&save, &root).expect("the folder lists");
+    assert_eq!(listed.len(), DEFAULT_KEEP);
+    assert_eq!(listed[0].path, made.path, "the new copy is the newest");
+    assert!(earlier[1..].iter().all(|path| path.exists()));
+}
+
+#[test]
+fn keeping_one_copy_evicts_every_earlier_backup() {
+    let scratch = Scratch::new("keep-one");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+    let earlier = earlier_backups(&root.join("Benfica"), 3);
+
+    let (made, evicted) = backup(&save, &root, 1).expect("the save backs up");
+
+    assert_eq!(evicted, earlier);
+    let listed = list_save(&save, &root).expect("the folder lists");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, made.path);
+}
+
+#[test]
+fn a_backup_may_not_keep_nothing_at_all() {
+    let scratch = Scratch::new("keep-zero");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+
+    let error = backup(&save, &root, 0).expect_err("keeping nothing is refused");
+
+    assert!(error.to_string().contains("at least one"), "{error}");
+    assert!(!root.exists(), "a refused run copies nothing");
+}
+
+#[test]
+fn a_backup_is_named_for_its_save_its_game_date_and_its_time() {
+    let scratch = Scratch::new("naming");
+    let save = scratch.save(
+        "Miguel Paulo - Benfica.fm",
+        SAVE_NAME,
+        Some(date(2026, 11, 1)),
+    );
+    let root = scratch.root();
+
+    let (made, evicted) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
+
+    assert!(evicted.is_empty());
+    assert_eq!(
+        made.path.parent().and_then(Path::file_name),
+        Some(std::ffi::OsStr::new("Miguel_Paulo_-_Benfica")),
+        "the folder is the save's stem, made safe"
+    );
+    let name = made
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a backup name reads as text");
+    assert!(
+        name.starts_with("Miguel_Paulo_-_Benfica-2026-11-01-"),
+        "{name}"
+    );
+    let listed = list(&root).expect("the root lists");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].save_name, "Miguel_Paulo_-_Benfica");
+    assert_eq!(listed[0].game_date, Some(date(2026, 11, 1)));
+    assert_eq!(listed[0].bytes, made.bytes);
+    assert_eq!(timestamp(listed[0].created), timestamp(made.created));
+}
+
+#[test]
+fn a_backup_name_reads_back_as_the_fields_it_holds() {
+    let named = parse_name("Miguel_Paulo_-_Benfica-2026-11-01-20261121T101112123Z.fm")
+        .expect("a backup name parses");
+    assert_eq!(named.0, "Miguel_Paulo_-_Benfica");
+    assert_eq!(named.1, Some(date(2026, 11, 1)));
+    assert_eq!(timestamp(named.2), "20261121T101112123Z");
+
+    let undated =
+        parse_name("Benfica-no-date-20200101T120000000Z.fm").expect("a name with no date parses");
+    assert_eq!(undated.0, "Benfica");
+    assert_eq!(undated.1, None);
+
+    // Anything that is not a backup name is left alone rather than read as one.
+    assert_eq!(parse_name("Benfica.fm"), None);
+    assert_eq!(parse_name("Benfica-2026-11-01-nope.fm"), None);
+    assert_eq!(
+        parse_name("Benfica-2026-11-01-20261121T101112123Z.txt"),
+        None
+    );
+}
+
+#[test]
+fn a_restore_refuses_a_target_the_game_has_played_past() {
+    let scratch = Scratch::new("newer-target");
+    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    let (made, _) = backup(&earlier, &root, DEFAULT_KEEP).expect("the save backs up");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+    let before = fs::read(&target).expect("the target reads");
+
+    let error = restore(&made.path, &target, false).expect_err("a later target is refused");
+
+    assert!(error.to_string().contains("2026-12-01"), "{error}");
+    assert_eq!(fs::read(&target).expect("the target reads"), before);
+    assert!(!target.with_extension("fm.restoring").exists());
+
+    restore(&made.path, &target, true).expect("--force restores anyway");
+    assert_eq!(
+        fs::read(&target).expect("the target reads"),
+        fs::read(&earlier).expect("the backup reads")
+    );
+}
+
+#[test]
+fn a_restore_refuses_a_backup_of_another_career() {
+    let scratch = Scratch::new("another-career");
+    let other = scratch.save("Sporting.fm", "Ana Silva - Sporting", None);
+    let root = scratch.root();
+    let (made, _) = backup(&other, &root, DEFAULT_KEEP).expect("the save backs up");
+    let target = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let before = fs::read(&target).expect("the target reads");
+
+    let error = restore(&made.path, &target, true).expect_err("another career is refused");
+
+    let message = error.to_string();
+    assert!(message.contains("Ana Silva - Sporting"), "{message}");
+    assert!(message.contains(SAVE_NAME), "{message}");
+    assert_eq!(fs::read(&target).expect("the target reads"), before);
+}
+
+#[test]
+fn a_file_that_is_not_a_save_is_neither_backed_up_nor_restored() {
+    let scratch = Scratch::new("not-a-save");
+    let junk = scratch.path().join("junk.fm");
+    fs::write(&junk, b"not a save at all").expect("the junk file writes");
+    let root = scratch.root();
+
+    assert!(backup(&junk, &root, DEFAULT_KEEP).is_err());
+    assert!(!root.exists(), "a refused run copies nothing");
+
+    let target = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let before = fs::read(&target).expect("the target reads");
+    assert!(restore(&junk, &target, true).is_err());
+    assert_eq!(fs::read(&target).expect("the target reads"), before);
+}
+
+#[test]
+fn a_restore_will_not_replace_something_that_was_never_a_save() {
+    let scratch = Scratch::new("junk-target");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+    let (made, _) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
+    let target = scratch.path().join("live/Benfica.fm");
+    fs::create_dir_all(target.parent().expect("the target has a folder"))
+        .expect("the target folder is made");
+    fs::write(&target, b"notes, not a save").expect("the stray file writes");
+
+    let error = restore(&made.path, &target, false).expect_err("a stray file is refused");
+
+    assert!(error.to_string().contains("--force"), "{error}");
+    restore(&made.path, &target, true).expect("--force restores over it");
+    assert_eq!(
+        fs::read(&target).expect("the target reads"),
+        fs::read(&save).expect("the save reads")
+    );
+}
+
+#[test]
+fn a_round_trip_leaves_the_save_byte_identical() {
+    let scratch = Scratch::new("round-trip");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    let (made, _) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
+    let fresh = scratch.path().join("restored/Benfica.fm");
+    fs::create_dir_all(fresh.parent().expect("the fresh target has a folder"))
+        .expect("the fresh folder is made");
+
+    restore(&made.path, &fresh, false).expect("a new target restores");
+
+    assert_eq!(
+        fs::read(&fresh).expect("the restored save reads"),
+        fs::read(&save).expect("the save reads")
+    );
+    let container = Container::open(&fresh).expect("the restored save opens");
+    assert_eq!(container.save_name, SAVE_NAME);
+    assert_eq!(
+        crate::info::SaveInfo::read(&container)
+            .expect("the restored save reads its clock")
+            .game_date,
+        Some(date(2026, 11, 1))
+    );
+}
+
+#[test]
+fn a_stamp_reads_back_as_the_moment_it_was_written_for() {
+    let now = SystemTime::now();
+    let stamp = timestamp(now);
+    assert_eq!(stamp.len(), 19);
+    let read = parse_timestamp(&stamp).expect("a stamp parses");
+    // A stamp carries milliseconds, so it comes back within one of them.
+    let drift = now
+        .duration_since(read)
+        .or_else(|_| read.duration_since(now))
+        .expect("both are times");
+    assert!(drift < Duration::from_millis(1), "{drift:?}");
+}

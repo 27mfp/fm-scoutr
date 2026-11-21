@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use fm_core::{Container, SaveInfo};
 
+mod backups;
 mod catalog;
 
 const USAGE: &str = "\
@@ -32,15 +33,25 @@ Usage:
                                   one JSON object per line, in table order
   fm search <catalog.sqlite> <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
+  fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
+                                  keep the newest N snapshots (3 by default) of each
+                                  imported save and delete the rest, then reclaim the
+                                  file's pages; a snapshot is ~400 MB
   fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
                                   what changed between two imported snapshots: per
                                   table, rows and keys added, removed and changed;
                                   --table adds the keys, and the fields that moved
+  fm backup <save.fm> [--keep N]  copy the save into its own backup folder; --keep N
+                                  (5 by default) is how many copies to keep
+  fm backups [<save.fm>]          the backups taken, newest first
+  fm restore <backup.fm> <save.fm> [--force]
+                                  put a backup back over a save; a save the game has
+                                  played past is only replaced with --force
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
-fm never modifies a save.";
+fm only writes a save with `fm restore`.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
@@ -78,6 +89,9 @@ fn main() -> ExitCode {
     };
     let names = names.as_ref();
     if let Some(result) = catalog::run(command, rest, names) {
+        return result;
+    }
+    if let Some(result) = backups::run(command, rest) {
         return result;
     }
     let json = rest.iter().any(|arg| arg == "--json");

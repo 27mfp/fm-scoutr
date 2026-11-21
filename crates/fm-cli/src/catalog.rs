@@ -25,6 +25,12 @@ pub(super) fn run(
             }
         }
         ("catalog", [database]) => snapshots(database),
+        ("catalog-prune", [database, options @ ..]) => {
+            let Some((keep, source, dry_run)) = prune_options(options) else {
+                return Some(super::usage_error());
+            };
+            prune(database, keep, source, dry_run)
+        }
         ("compare", [database, old, new, options @ ..]) => {
             let (Ok(old), Ok(new), Some((table, limit))) =
                 (old.parse(), new.parse(), compare_options(options))
@@ -51,7 +57,10 @@ pub(super) fn run(
             };
             search(database, id, name, limit)
         }
-        ("catalog" | "catalog-tables" | "catalog-table" | "search" | "compare", _) => {
+        (
+            "catalog" | "catalog-tables" | "catalog-table" | "search" | "compare" | "catalog-prune",
+            _,
+        ) => {
             return Some(super::usage_error());
         }
         _ => return None,
@@ -116,6 +125,74 @@ fn table_rows(
         println!("{row}");
     }
     Ok(())
+}
+
+/// How many snapshots of each save a prune keeps unless the caller asks for another count.
+const DEFAULT_KEEP: u32 = 3;
+
+fn prune(
+    database: &str,
+    keep: u32,
+    source: Option<&str>,
+    dry_run: bool,
+) -> fm_store::Result<()> {
+    // Opening a catalog creates one, and a retention command that made an empty catalog out of
+    // a mistyped path would be worse than the error.
+    if !std::path::Path::new(database).exists() {
+        return Err(fm_store::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no catalog at {database}"),
+        )));
+    }
+    let bytes = |path: &str| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or_default();
+    let before = bytes(database);
+    let mut catalog = Catalog::open(database)?;
+    let pruned = match (dry_run, source) {
+        (true, _) => catalog.prunable(keep, source)?,
+        (false, Some(source)) => catalog.prune_source(source, keep)?,
+        (false, None) => catalog.prune(keep)?,
+    };
+    // Oldest first, which is the order they go in and the order a reader checks them.
+    for snapshot in pruned.iter().rev() {
+        println!(
+            "{}\t{}\t{}\t{}",
+            snapshot.id,
+            snapshot.game_date.as_deref().unwrap_or("-"),
+            snapshot.save_name,
+            snapshot.source
+        );
+    }
+    let after = bytes(database);
+    match dry_run {
+        true => println!(
+            "would prune {} snapshot(s), keeping {keep} per save; the catalog stays {before} bytes",
+            pruned.len()
+        ),
+        false => println!(
+            "pruned {} snapshot(s), keeping {keep} per save; the catalog went from {before} to \
+             {after} bytes",
+            pruned.len()
+        ),
+    }
+    Ok(())
+}
+
+fn prune_options(options: &[String]) -> Option<(u32, Option<&str>, bool)> {
+    let mut keep = None;
+    let mut source = None;
+    let mut dry_run = false;
+    let mut rest = options.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--keep" if keep.is_none() => {
+                keep = Some(rest.next()?.parse::<u32>().ok().filter(|keep| *keep >= 1)?);
+            }
+            "--source" if source.is_none() => source = Some(rest.next()?.as_str()),
+            "--dry-run" if !dry_run => dry_run = true,
+            _ => return None,
+        }
+    }
+    Some((keep.unwrap_or(DEFAULT_KEEP), source, dry_run))
 }
 
 fn search(database: &str, id: i64, name: &str, limit: u32) -> fm_store::Result<()> {
