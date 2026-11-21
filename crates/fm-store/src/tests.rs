@@ -444,3 +444,294 @@ fn snapshot(transaction: &rusqlite::Transaction<'_>) -> i64 {
         .unwrap();
     transaction.last_insert_rowid()
 }
+
+/// A catalog in memory, ready to take snapshots.
+fn catalog() -> Catalog {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    Catalog { connection }
+}
+
+/// One committed snapshot holding one table's rows.
+fn imported(catalog: &mut Catalog, table: &'static str, rows: &[String]) -> i64 {
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    insert_table(&transaction, schema::table(table).unwrap(), save, rows).unwrap();
+    transaction.commit().unwrap();
+    save
+}
+
+fn player(uid: u64, name: &str, ability: u64) -> String {
+    format!(r#"{{"uid":{uid},"name":"{name}","ability":{{"current":{ability}}}}}"#)
+}
+
+fn table_diff<'a>(diff: &'a SnapshotDiff, name: &str) -> &'a TableDiff {
+    diff.tables
+        .iter()
+        .find(|table| table.table == name)
+        .unwrap_or_else(|| panic!("{name} is not in the diff"))
+}
+
+#[test]
+fn every_row_key_is_a_projected_column() {
+    for table in schema::TABLES {
+        for key in table.key() {
+            assert!(
+                table.projects(key),
+                "{} declares the row key column {key}, which it does not project",
+                table.name
+            );
+        }
+    }
+}
+
+#[test]
+fn comparing_a_snapshot_with_itself_finds_no_change() {
+    let mut catalog = catalog();
+    let rows = [player(1, "A", 100), player(2, "B", 120)];
+    let first = imported(&mut catalog, "players", &rows);
+    let second = imported(&mut catalog, "players", &rows);
+
+    let diff = catalog.compare(first, second).unwrap();
+    let players = table_diff(&diff, "players");
+    assert_eq!(players.key, ["uid"]);
+    assert!(players.comparable && players.old_imported && players.new_imported);
+    assert_eq!((players.old_rows, players.new_rows), (2, 2));
+    assert_eq!(players.unchanged, 2);
+    assert_eq!((players.added, players.removed), (0, 0));
+    assert_eq!(
+        (players.keys_added, players.keys_removed, players.keys_changed),
+        (0, 0, 0)
+    );
+    // A table neither snapshot imported is not the same as one imported and empty.
+    let clubs = table_diff(&diff, "clubs");
+    assert!(!clubs.old_imported && !clubs.new_imported);
+    assert!(clubs.comparable);
+    assert!(catalog.compare_rows(first, second, "players", 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_changed_row_is_one_changed_key() {
+    let mut catalog = catalog();
+    let first = imported(
+        &mut catalog,
+        "players",
+        &[player(1, "A", 100), player(2, "B", 120)],
+    );
+    let second = imported(
+        &mut catalog,
+        "players",
+        &[player(1, "A", 130), player(2, "B", 120)],
+    );
+
+    let diff = catalog.compare(first, second).unwrap();
+    let players = table_diff(&diff, "players");
+    assert_eq!(players.unchanged, 1);
+    assert_eq!((players.added, players.removed), (1, 1));
+    assert_eq!(
+        (players.keys_added, players.keys_removed, players.keys_changed),
+        (0, 0, 1)
+    );
+
+    // The row is named from the newer snapshot, which is the one a reader looks at.
+    assert_eq!(
+        catalog.compare_rows(first, second, "players", 10).unwrap(),
+        [RowDiff {
+            key: vec!["1".into()],
+            name: Some("A".into()),
+            change: Change::Changed,
+        }]
+    );
+}
+
+#[test]
+fn a_key_that_came_or_went_is_named_with_its_row() {
+    let mut catalog = catalog();
+    let first = imported(
+        &mut catalog,
+        "players",
+        &[player(1, "Old", 100), player(2, "Kept", 100)],
+    );
+    let second = imported(
+        &mut catalog,
+        "players",
+        &[player(2, "Kept", 100), player(3, "New", 100)],
+    );
+
+    let diff = catalog.compare(first, second).unwrap();
+    let players = table_diff(&diff, "players");
+    assert_eq!(players.unchanged, 1);
+    assert_eq!((players.added, players.removed), (1, 1));
+    assert_eq!(
+        (players.keys_added, players.keys_removed, players.keys_changed),
+        (1, 1, 0)
+    );
+
+    let rows = catalog.compare_rows(first, second, "players", 10).unwrap();
+    assert_eq!(
+        rows,
+        [
+            RowDiff {
+                key: vec!["3".into()],
+                name: Some("New".into()),
+                change: Change::Added,
+            },
+            RowDiff {
+                key: vec!["1".into()],
+                name: Some("Old".into()),
+                change: Change::Removed,
+            },
+        ]
+    );
+    // A limit is spent on changed keys first, then added, then removed.
+    let limited = catalog.compare_rows(first, second, "players", 1).unwrap();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].change, Change::Added);
+}
+
+#[test]
+fn identical_rows_are_counted_rather_than_collapsed() {
+    let mut catalog = catalog();
+    let contract = String::from(r#"{"player_uid":7,"club_uid":9,"end_date":"2029-06-30"}"#);
+    let first = imported(
+        &mut catalog,
+        "contracts",
+        &[contract.clone(), contract.clone()],
+    );
+    let second = imported(
+        &mut catalog,
+        "contracts",
+        &[contract.clone(), contract.clone()],
+    );
+    let diff = catalog.compare(first, second).unwrap();
+    let contracts = table_diff(&diff, "contracts");
+    assert_eq!(contracts.unchanged, 2);
+    assert_eq!((contracts.added, contracts.removed), (0, 0));
+
+    // One more copy of the same row is a change to its group, not an untouched row.
+    let third = imported(
+        &mut catalog,
+        "contracts",
+        &[contract.clone(), contract.clone(), contract],
+    );
+    let diff = catalog.compare(second, third).unwrap();
+    let contracts = table_diff(&diff, "contracts");
+    assert_eq!(contracts.unchanged, 0);
+    assert_eq!((contracts.added, contracts.removed), (3, 2));
+    assert_eq!(contracts.keys_changed, 1);
+}
+
+#[test]
+fn a_table_without_a_key_is_compared_by_content() {
+    let mut catalog = catalog();
+    let group = String::from(r#"{"group_index":0,"club_uids":[1]}"#);
+    let other = String::from(r#"{"group_index":1,"club_uids":[2]}"#);
+    let first = imported(&mut catalog, "affiliates", std::slice::from_ref(&group));
+    let second = imported(&mut catalog, "affiliates", &[group, other]);
+
+    let diff = catalog.compare(first, second).unwrap();
+    let affiliates = table_diff(&diff, "affiliates");
+    assert!(affiliates.key.is_empty());
+    assert_eq!(affiliates.unchanged, 1);
+    assert_eq!(affiliates.added, 1);
+    assert_eq!(
+        (affiliates.keys_added, affiliates.keys_removed, affiliates.keys_changed),
+        (0, 0, 0)
+    );
+    assert!(matches!(
+        catalog.compare_rows(first, second, "affiliates", 10),
+        Err(Error::NoRowKey(name)) if name == "affiliates"
+    ));
+}
+
+#[test]
+fn rows_imported_before_hashing_are_not_comparable() {
+    let mut catalog = catalog();
+    let rows = [player(1, "A", 100)];
+    let first = imported(&mut catalog, "players", &rows);
+    let second = imported(&mut catalog, "players", &rows);
+    catalog
+        .connection
+        .execute("UPDATE players SET row_hash = NULL WHERE save_id = ?1", [first])
+        .unwrap();
+
+    let diff = catalog.compare(first, second).unwrap();
+    let players = table_diff(&diff, "players");
+    assert!(!players.comparable);
+    // The counts are still what the snapshot says it imported.
+    assert_eq!(players.old_rows, 1);
+    assert_eq!((players.unchanged, players.added, players.removed), (0, 0, 0));
+    assert!(matches!(
+        catalog.compare_rows(first, second, "players", 10),
+        Err(Error::NotComparable(name)) if name == "players"
+    ));
+}
+
+#[test]
+fn a_catalog_written_before_row_hashes_gains_the_column() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    connection
+        .execute_batch("ALTER TABLE players DROP COLUMN row_hash;")
+        .unwrap();
+    let mut catalog = Catalog { connection };
+
+    schema::initialize(&mut catalog.connection).unwrap();
+    let save = imported(&mut catalog, "players", &[player(1, "A", 100)]);
+    let hash: Option<i64> = catalog
+        .connection
+        .query_row(
+            "SELECT row_hash FROM players WHERE save_id = ?1",
+            [save],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(hash.is_some());
+}
+
+#[test]
+fn comparing_a_snapshot_that_is_not_there_is_an_error() {
+    let mut catalog = catalog();
+    let first = imported(&mut catalog, "players", &[player(1, "A", 100)]);
+    assert!(matches!(
+        catalog.compare(first, 99),
+        Err(Error::MissingSnapshot(99))
+    ));
+}
+
+#[test]
+fn a_key_that_only_gained_a_row_is_changed_rather_than_untouched() {
+    let mut catalog = catalog();
+    let first = imported(
+        &mut catalog,
+        "facilities",
+        &[String::from(
+            r#"{"club_uid":7,"corporate_facilities_code":1}"#,
+        )],
+    );
+    let second = imported(
+        &mut catalog,
+        "facilities",
+        &[
+            String::from(r#"{"club_uid":7,"corporate_facilities_code":1}"#),
+            String::from(r#"{"club_uid":7,"corporate_facilities_code":2}"#),
+        ],
+    );
+
+    let diff = catalog.compare(first, second).unwrap();
+    let facilities = table_diff(&diff, "facilities");
+    assert_eq!((facilities.added, facilities.removed), (1, 0));
+    // The key was in both snapshots, so it is neither added nor removed: it changed.
+    assert_eq!(
+        (facilities.keys_added, facilities.keys_removed, facilities.keys_changed),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        catalog.compare_rows(first, second, "facilities", 10).unwrap(),
+        [RowDiff {
+            key: vec!["7".into()],
+            name: None,
+            change: Change::Changed,
+        }]
+    );
+}

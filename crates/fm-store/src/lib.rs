@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+mod compare;
 mod ingest;
 mod players;
 mod schema;
 mod table_writer;
 mod views;
 
+pub use compare::{Change, RowDiff, SnapshotDiff, TableDiff};
 pub use ingest::Progress;
 pub use players::PlayerRow;
 pub use views::{CatalogRow, CatalogTable, View};
@@ -19,11 +21,28 @@ pub use views::{CatalogRow, CatalogTable, View};
 const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 const DICTIONARY_BYTES: usize = 32 * 1024;
 
+/// The snapshot columns, in the order [`snapshot_row`] reads them.
+const SNAPSHOT_COLUMNS: &str =
+    "id, source, save_name, game, build, game_date, size_bytes, imported_at";
+
+fn snapshot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
+    Ok(Snapshot {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        save_name: row.get(2)?,
+        game: row.get(3)?,
+        build: row.get(4)?,
+        game_date: row.get(5)?,
+        size_bytes: row.get(6)?,
+        imported_at: row.get(7)?,
+    })
+}
+
 pub struct Catalog {
     connection: Connection,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub id: i64,
     pub source: String,
@@ -58,6 +77,10 @@ pub enum Error {
     WrongCatalog(String),
     MissingSnapshot(i64),
     UnknownTable(String),
+    /// The table has no key of its own, so a row-level diff has nothing to name a row by.
+    NoRowKey(String),
+    /// One snapshot's rows carry no hash, because it was imported before rows were hashed.
+    NotComparable(String),
     SourceChanged,
 }
 
@@ -74,6 +97,15 @@ impl fmt::Display for Error {
             Error::WrongCatalog(message) => out.write_str(message),
             Error::MissingSnapshot(id) => write!(out, "no imported save has id {id}"),
             Error::UnknownTable(name) => write!(out, "the catalog has no table named {name:?}"),
+            Error::NoRowKey(name) => write!(
+                out,
+                "the {name} table has no row key; only its row counts are compared"
+            ),
+            Error::NotComparable(name) => write!(
+                out,
+                "the {name} rows of one snapshot were imported before rows were hashed; \
+                 re-import that save to compare its rows"
+            ),
             Error::SourceChanged => out.write_str("the source save changed during import"),
         }
     }
@@ -129,23 +161,23 @@ impl Catalog {
     }
 
     pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, source, save_name, game, build, game_date, size_bytes, imported_at
-             FROM snapshots ORDER BY id DESC",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(Snapshot {
-                id: row.get(0)?,
-                source: row.get(1)?,
-                save_name: row.get(2)?,
-                game: row.get(3)?,
-                build: row.get(4)?,
-                game_date: row.get(5)?,
-                size_bytes: row.get(6)?,
-                imported_at: row.get(7)?,
-            })
-        })?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SNAPSHOT_COLUMNS} FROM snapshots ORDER BY id DESC"
+        ))?;
+        let rows = statement.query_map([], snapshot_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One committed snapshot by id.
+    pub fn snapshot(&self, id: i64) -> Result<Snapshot> {
+        self.connection
+            .query_row(
+                &format!("SELECT {SNAPSHOT_COLUMNS} FROM snapshots WHERE id = ?1"),
+                [id],
+                snapshot_row,
+            )
+            .optional()?
+            .ok_or(Error::MissingSnapshot(id))
     }
 
     pub fn table_counts(&self, save_id: i64) -> Result<Vec<(String, i64)>> {

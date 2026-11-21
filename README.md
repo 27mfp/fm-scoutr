@@ -166,13 +166,31 @@ every snapshot it committed and gains the tables the current one reads. `fm impo
 writes the supplied competition names into that column; without a map it stays null, as the
 save's own data is.
 
+Every row's hash is written beside it, and the columns that name a row's identity are declared
+in the table's schema. A comparison groups rows by both and compares the two snapshots'
+groups as multisets, so a key that repeats is compared rather than rejected, and rows that are
+identical count twice. The hash is the first eight bytes of the SHA-256 of the row's JSON —
+the compressed payload cannot serve, because each snapshot trains its own Zstandard dictionary
+from its own rows and so compresses a byte-identical row differently. `row_hash` was added the
+way a table is, without spending a catalog version: a snapshot imported before it existed has
+the column empty, and a comparison reports that snapshot as not comparable rather than reading
+2.4 GB of payload back to pretend otherwise.
+
 ```sh
 fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
 fm catalog <catalog.sqlite>
 fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
+fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 ```
+
+`fm compare` reads two committed snapshots of one catalog and reports, per table, how many
+rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`
+narrows it to one table and lists the keys themselves, named where the table names its rows.
+A table whose rows have no identity of their own is compared by row content alone, and says so.
+It never reads a save: both sides are what the catalog already holds, so a comparison costs a
+few seconds rather than two imports.
 
 `tools/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
@@ -210,7 +228,13 @@ python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
 `--names` hands the same map to both readers, so the name column is checked field by field
 against the reference rather than assumed.
 
-All **200 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+`cargo test --release` covers the comparison without a save: one snapshot against itself, a
+changed row, a key that came or went, a key that only gained a row, identical rows that must
+count twice, a table with no key, a table that was never imported, and a snapshot imported
+before rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
+1 2` on one save imported twice reports no change on any of the 32 tables.
+
+All **210 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -389,6 +413,28 @@ rather than the section itself.
 Reading is now the larger half of the remaining cost, so the next lever is emitting the
 archive payload without building it as JSON text first.
 
+### Comparing two snapshots
+
+A comparison never reads a save: it compares what two snapshots already hold. Three snapshots
+were imported into one catalog to measure it — `current.fm` twice, and
+`Miguel Paulo - Benfica-before-namefix.fm`, which is two seasons earlier.
+
+| comparison | wall time | result |
+|---|---|---|
+| `current.fm` against itself | 4.7–5.1 s | all 32 tables, **0 rows and 0 keys changed** |
+| two seasons apart | 3.6 s | every table's `unchanged + removed` equals its old row count, and `unchanged + added` its new one |
+
+The first is the invariant a hash has to keep: the same save imported twice is the same save.
+The second checks the arithmetic of the multiset comparison itself: no row may be counted
+twice, and no row may be lost between the two counts, on any table. One older save measures
+10.1 s to import, so a comparison is cheaper than a third of an import and can be run freely.
+
+Two things the output does not claim. A player row is compared whole, so an attribute that
+moved makes it a changed row — two seasons apart, no player row of 74,822 is byte-identical.
+And `keys_changed` counts a key that still exists with different rows, which is why it can be
+smaller than the added and removed rows of the same table: one changed player is one key and
+two rows.
+
 ### Where the import time goes
 
 The catalog ingest reports per-table read and write seconds, so the split is measured rather
@@ -452,12 +498,17 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     mentoring, tactics, set pieces, selections, officials and the squad planner. All 32 tables
     `fmsave` exports are now decoded here, and the sweep is 32 of 32 tables compared on all
     eight saves (the two build-scoped ones on the two saves that register their layout).
-16. **Save management** — compare snapshots, then add backup and restore. This is the only
-    item left on this list.
+16. **Compare snapshots — done.** `fm compare` reports, per table, rows and keys unchanged,
+    added, removed and changed between two committed snapshots, without reading a save. All 32
+    tables are compared, added and removed rows are named by key where the table has one, and a
+    snapshot imported before row hashes existed is reported as not comparable rather than
+    guessed at. **Still open: backup and restore of saves**, which needs the retention policy
+    below first, and the same comparison in the window.
 
-Disk was at 94% with about 24 GB free when that was measured; it is at 72% now, with the
-`target` tree at 2.1 GB. Retention for saves and snapshots still needs a policy before the app
-starts copying them.
+Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 48 GB free
+now, with the `target` tree at 6.0 GB. Retention for saves and snapshots still needs a policy
+before the app starts copying them: the three snapshots the comparison above was measured on
+are a 1.2 GB catalog.
 
 ## App
 
@@ -497,9 +548,9 @@ Opening the catalog for write at launch is what migrates a catalog written by an
 **A migrated catalog has the view columns but not their values**, because the import that wrote
 those rows projected fewer columns; the view readers then read the cell back out of the row's
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
-dashes. A re-import writes the columns and the fallback stops being read. The one thing the
-window still does not do is pass a competition name map to its import (`fm import --names`
-does).
+dashes. A re-import writes the columns and the fallback stops being read. Two things the
+window does not do yet: pass a competition name map to its import (`fm import --names` does),
+and compare two snapshots (`fm compare` does).
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so
