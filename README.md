@@ -631,7 +631,12 @@ policy above rather than by disk luck: the three snapshots the comparison was me
 
 ```sh
 cargo run --release -p fm-app      # the binary is target/release/fm-scout
+./tools/install-app.sh             # build it and put it in the desktop's launcher
 ```
+
+`tools/install-app.sh` writes the binary to `~/.local/bin/fm-scout`, a `.desktop` entry and the
+icon under `~/.local/share`, and validates the entry, so an update after a build is one command
+rather than a sequence to remember. It writes nothing inside the repository.
 
 It lists the saves in the same three folders `tools/differential.py` searches (the live
 snapshot, the test saves, and the Proton prefix's `games`), recursively, **grouped by the career
@@ -671,6 +676,12 @@ Opening the catalog for write at launch is what migrates a catalog written by an
 those rows projected fewer columns; the view readers then read the cell back out of the row's
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
+
+The layout bends rather than truncates where it can: the seven tabs wrap onto a second line in a
+narrow window, the sidebar's save rows drop the career name their group already carries
+(`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) and their two dates wrap instead
+of being cut, the filter bar wraps, and the squad list keeps the five columns a squad is read for
+and drops the value and team columns below 760 px.
 
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always
