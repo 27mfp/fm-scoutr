@@ -25,6 +25,7 @@ use crate::sponsorships;
 use crate::squad_planner;
 use crate::stadiums;
 use crate::stages;
+use crate::tactics;
 use crate::transfer_windows;
 use crate::ReadSession;
 
@@ -49,6 +50,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "player-season-history",
     "player-season-stats",
     "players",
+    "selections",
+    "set-pieces",
     "staff",
     "staff-lists",
     "stages",
@@ -56,18 +59,13 @@ pub const IMPLEMENTED: &[&str] = &[
     "squad-planner",
     "stadiums",
     "suspensions",
+    "tactics",
     "transfer-windows",
 ];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
-pub const NOT_PORTED: &[&str] = &[
-    "mentoring",
-    "selections",
-    "set-pieces",
-    "tactics",
-    "training",
-];
+pub const NOT_PORTED: &[&str] = &["mentoring", "training"];
 /// What one table read produced.
 pub struct TableRead {
     /// One JSON object per line, in the shape `fmsave.export.record_to_dict(record,
@@ -208,6 +206,9 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "squad-planner" => squad_planner::read_from(session)?,
+        "tactics" => tactics::read_tactics(session)?,
+        "set-pieces" => tactics::read_set_pieces(session)?,
+        "selections" => tactics::read_selections(session)?,
         "officials" => officials::read_from(session)?,
         "stages" => stages::read_from(session)?,
         "stadiums" => {
