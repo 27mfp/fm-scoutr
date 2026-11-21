@@ -19,4 +19,7 @@ fm-core = { path = "../fm-core" }
 fm-store = { path = "../fm-store" }
 gpui = "0.2.2"
 gpui-component = "0.5.1"
+# The Tables tab lists every field of a row in the JSON's own order, which the default
+# (alphabetical) map does not keep: `preserve_order` keeps the reader's key order.
+serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"

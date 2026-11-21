@@ -37,6 +37,7 @@ use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADE
 use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
 use crate::saves_view::{self, SavesView};
+use crate::tables_view::{self, TableState, TablesView};
 
 /// How often the window looks for work finished on another thread. Fast enough that each
 /// imported table's progress line appears as it lands, cheap enough to cost nothing while idle.
@@ -87,6 +88,21 @@ enum Worker {
         table: Option<&'static str>,
         error: String,
     },
+    /// One table of a save, read out of the save file rather than the catalog. `save` is the
+    /// path the read was started for, so an outcome that arrives after the reader picked
+    /// another save is only logged.
+    Table {
+        save: PathBuf,
+        table: &'static str,
+        rows: Vec<String>,
+        summary: String,
+        ms: f64,
+    },
+    TableFailed {
+        save: PathBuf,
+        table: &'static str,
+        error: String,
+    },
     /// A copy of the selected save was written. `save` is the path the run was started for, so
     /// an outcome that arrives after the reader picked another save is only logged.
     Backed {
@@ -128,6 +144,7 @@ enum View {
     Catalog(CatalogView),
     Compare,
     Saves,
+    Tables,
 }
 
 impl View {
@@ -139,6 +156,7 @@ impl View {
             View::Catalog(CatalogView::Staff) => "Staff",
             View::Compare => "Compare",
             View::Saves => "Saves",
+            View::Tables => "Tables",
         }
     }
 
@@ -150,6 +168,7 @@ impl View {
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "tables",
             View::Saves => "backups",
+            View::Tables => "rows",
         }
     }
 
@@ -161,6 +180,7 @@ impl View {
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "table",
             View::Saves => "backup",
+            View::Tables => "row",
         }
     }
 
@@ -172,16 +192,18 @@ impl View {
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "compare",
             View::Saves => "saves",
+            View::Tables => "tables",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    const ALL: [View; 5] = [
+    const ALL: [View; 6] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
         View::Compare,
         View::Saves,
+        View::Tables,
     ];
 }
 
@@ -267,6 +289,7 @@ pub struct FmScout {
     catalog_search_error: Option<String>,
     compare: compare_view::CompareView,
     saves_pane: SavesView,
+    tables: TablesView,
     inputs: Inputs,
     filter: PlayerFilter,
     filter_error: Option<String>,
@@ -321,6 +344,7 @@ impl FmScout {
             catalog_search_error: None,
             compare: compare_view::CompareView::new(),
             saves_pane: SavesView::new(),
+            tables: TablesView::new(),
             inputs,
             filter: PlayerFilter::default(),
             filter_error: None,
@@ -547,6 +571,26 @@ impl FmScout {
                     }
                     self.compare.failed(old, new, table, error);
                 }
+                Worker::Table {
+                    save,
+                    table,
+                    rows,
+                    summary,
+                    ms,
+                } => {
+                    println!(
+                        "fm-scout: read {table} from {} in {ms:.0} ms: {summary}",
+                        save.display()
+                    );
+                    self.tables.finish(&save, table, rows, summary);
+                }
+                Worker::TableFailed { save, table, error } => {
+                    println!(
+                        "fm-scout: reading {table} from {} failed: {error}",
+                        save.display()
+                    );
+                    self.tables.failed(&save, table, error);
+                }
                 Worker::Backed {
                     save,
                     made,
@@ -625,6 +669,7 @@ impl FmScout {
         self.load_selected_snapshot();
         self.load_catalog_rows();
         self.start_saves(cx);
+        self.start_tables(cx);
         cx.notify();
     }
 
@@ -694,6 +739,7 @@ impl FmScout {
         self.load_catalog_rows();
         self.start_compare(cx);
         self.start_saves(cx);
+        self.start_tables(cx);
         self.refilter(cx);
         cx.notify();
     }
@@ -852,6 +898,79 @@ impl FmScout {
         let root = backup::root();
         let listing = backup::list_save(&save, &root).map_err(|error| error.to_string());
         self.saves_pane.folder(listing, &root);
+        cx.notify();
+    }
+
+    /// Point the Tables pane at the selected save and read the table its picker marks, out of
+    /// the save file itself. Decoding a big table costs a second and the history table several,
+    /// so the read always runs on a worker and the pane keeps its rows between visits.
+    fn start_tables(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Tables {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        self.tables.begin(&save);
+        let Some(table) = self.tables.pending() else {
+            return;
+        };
+        self.read_table(table, &save, cx);
+    }
+
+    /// Read one table of one save, capped at the rows the pane can show.
+    fn read_table(&mut self, table: &'static str, save: &Path, cx: &mut Context<Self>) {
+        self.tables.reading(table);
+        let save = save.to_path_buf();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let read = fm_core::Container::open(&save).and_then(|container| {
+                let info = SaveInfo::read(&container)?;
+                fm_core::tables::read_limited(&container, &info, table, tables_view::ROW_CAP)
+            });
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let event = match read {
+                Ok(Some(read)) => Worker::Table {
+                    save,
+                    table,
+                    rows: read.rows,
+                    summary: read.summary,
+                    ms,
+                },
+                Ok(None) => Worker::TableFailed {
+                    save,
+                    table,
+                    error: format!("{table} is not a table this reader decodes"),
+                },
+                Err(error) => Worker::TableFailed {
+                    save,
+                    table,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Move the Tables pane's picker, and read the table it lands on.
+    fn pick_table(&mut self, table: &'static str, cx: &mut Context<Self>) {
+        let Some(picked) = self.tables.pick(table) else {
+            cx.notify();
+            return;
+        };
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        self.read_table(picked, &save, cx);
+    }
+
+    /// Open one row's detail, or close it when it is the row already open.
+    fn select_table_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tables.select_row(index);
         cx.notify();
     }
 
@@ -1053,6 +1172,7 @@ impl FmScout {
             View::Catalog(view) => self.refilter_catalog(view, cx),
             View::Compare => {}
             View::Saves => {}
+            View::Tables => {}
         }
     }
 
@@ -1214,6 +1334,9 @@ impl FmScout {
             View::Compare => (String::new(), Vec::new()),
             // The Saves pane lists copies rather than rows, and offers no export either.
             View::Saves => (String::new(), Vec::new()),
+            // The Tables pane reads the save file rather than the catalog, so it has no
+            // catalog rows to write; it offers no export.
+            View::Tables => (String::new(), Vec::new()),
         };
         let mut csv = String::with_capacity(lines.len() * 48 + header.len());
         csv.push_str(&header);
@@ -1447,6 +1570,7 @@ impl FmScout {
             View::Catalog(_) => self.render_catalog_view(window, cx),
             View::Compare => self.render_compare(cx),
             View::Saves => self.render_saves(cx),
+            View::Tables => self.render_tables(window, cx),
         };
         content
             .child(self.render_import_action(cx))
@@ -1698,7 +1822,7 @@ impl FmScout {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare · Alt+5 saves"),
+                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare · Alt+5 saves · Alt+6 tables"),
         )
         .into_any_element()
     }
@@ -2444,6 +2568,248 @@ impl FmScout {
             .into_any_element()
     }
 
+    /// The Tables pane: the picked table's name, the read's own summary line, one line per row
+    /// and, under it, the detail of the row that was clicked. The rows come out of the save file
+    /// rather than the catalog, so nothing has to be imported first.
+    fn render_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let table = self.tables.table();
+        let reading = self.tables.is_reading();
+        let summary = match self.tables.state() {
+            TableState::Ready { data } => data.summary.clone(),
+            TableState::Reading { table } => format!("reading {table} out of the save file…"),
+            TableState::Idle | TableState::Failed { .. } => String::new(),
+        };
+        let mut picker = h_flex()
+            .debug_selector(|| String::from("tables-picker"))
+            .gap_1()
+            .flex_wrap();
+        for (index, name) in fm_core::tables::IMPLEMENTED.iter().enumerate() {
+            let name: &'static str = name;
+            let picked = name == table;
+            // Picking a table decodes it, which takes the worker a second: while one read runs
+            // every picker button is disabled rather than queueing reads behind each other.
+            let button = if picked {
+                Button::new(("pick-table", index)).small().primary()
+            } else {
+                Button::new(("pick-table", index)).small().ghost()
+            };
+            picker = picker.child(div().debug_selector(move || format!("table-{name}")).child(
+                button.label(name).disabled(reading).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _window, cx| {
+                        this.pick_table(name, cx);
+                    },
+                )),
+            ));
+        }
+        let body: AnyElement = match self.tables.state() {
+            TableState::Idle => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("No {table} rows read from this save yet."))
+                .into_any_element(),
+            TableState::Reading { table } => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Reading {table} from the save…"))
+                .into_any_element(),
+            TableState::Failed { error, .. } => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Table read stopped: {error}"))
+                .into_any_element(),
+            TableState::Ready { data } => self.render_table_rows(window, data.clone(), cx),
+        };
+        v_flex()
+            .debug_selector(|| String::from("tables-pane"))
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Tables"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{table}  ·  read straight out of the save file, not the catalog"
+                            )),
+                    ),
+            )
+            .child(picker)
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// One table's rows, numbered with their leading fields, and the detail of the row that was
+    /// clicked: every field it holds, in the JSON's own order.
+    fn render_table_rows(
+        &self,
+        window: &mut Window,
+        data: Rc<tables_view::TableData>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if data.rows.is_empty() {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{} holds no rows in this save; the summary above is the whole read.",
+                    self.tables.table()
+                ))
+                .into_any_element();
+        }
+        let selected = self.tables.selected();
+        let mut list = v_flex().gap_0p5().p_1();
+        for row in &data.rows {
+            let index = row.index;
+            let open = selected == Some(index);
+            let mut line = v_flex()
+                .id(("table-row", index))
+                .gap_0p5()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().list_hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.select_table_row(index, cx);
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .w(px(52.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(row.index.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(row.line.clone()),
+                        ),
+                );
+            if let Some(note) = &row.note {
+                line = line.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(note.clone()),
+                );
+            }
+            if open {
+                line = line.bg(cx.theme().list_active);
+            }
+            list = list.child(line);
+        }
+        let cap = tables_view::cap_note(data.rows.len(), tables_view::ROW_CAP);
+        let detail: AnyElement = match selected.and_then(|index| data.row(index)) {
+            None => div()
+                .p_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Click a row to see every field it holds.")
+                .into_any_element(),
+            Some(row) => {
+                let mut detail = v_flex().gap_0p5().p_2().child(
+                    div()
+                        .text_xs()
+                        .pb_1()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("row {} of {}", row.index, data.rows.len())),
+                );
+                if let Some(note) = &row.note {
+                    detail = detail.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(note.clone()),
+                    );
+                }
+                // One level of nesting is one indent, so a club's fields read as the club's.
+                for field in &row.fields {
+                    detail = detail.child(
+                        div()
+                            .text_xs()
+                            .pl(px(tables_view::INDENT * field.depth as f32))
+                            .child(field.text.clone()),
+                    );
+                }
+                if let Some(raw) = &row.raw {
+                    detail = detail.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(raw.clone()),
+                    );
+                }
+                detail.into_any_element()
+            }
+        };
+        // The list is given a pixel height, as every scroll container in this window is: a
+        // percentage height leaves it with no viewport until the next layout.
+        let height = (window.viewport_size().height - px(560.)).max(px(180.));
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(
+                div()
+                    .id("table-rows")
+                    .h(height)
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .when_some(cap, |body, note| {
+                body.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(note),
+                )
+            })
+            .child(
+                div()
+                    .id("table-detail")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .overflow_y_scroll()
+                    .child(detail),
+            )
+            .into_any_element()
+    }
+
     fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let total = self.players.len();
         let visible = self.visible.len();
@@ -2669,7 +3035,14 @@ fn labeled_input(
 
 gpui::actions!(
     fm_scout,
-    [ShowPlayers, ShowClubs, ShowStaff, ShowCompare, ShowSaves]
+    [
+        ShowPlayers,
+        ShowClubs,
+        ShowStaff,
+        ShowCompare,
+        ShowSaves,
+        ShowTables
+    ]
 );
 
 /// Bind the table shortcuts. They are actions rather than a key handler on the window so they
@@ -2682,6 +3055,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
         KeyBinding::new("alt-3", ShowStaff, None),
         KeyBinding::new("alt-4", ShowCompare, None),
         KeyBinding::new("alt-5", ShowSaves, None),
+        KeyBinding::new("alt-6", ShowTables, None),
     ]);
     let players = view.clone();
     cx.on_action(move |_: &ShowPlayers, cx| {
@@ -2703,8 +3077,12 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
     cx.on_action(move |_: &ShowCompare, cx| {
         let _ = compare.update(cx, |this, cx| this.set_view(View::Compare, cx));
     });
+    let tables = view.clone();
     cx.on_action(move |_: &ShowSaves, cx| {
         let _ = view.update(cx, |this, cx| this.set_view(View::Saves, cx));
+    });
+    cx.on_action(move |_: &ShowTables, cx| {
+        let _ = tables.update(cx, |this, cx| this.set_view(View::Tables, cx));
     });
 }
 

@@ -256,7 +256,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **298 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **315 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -664,6 +664,13 @@ Opening the catalog for write at launch is what migrates a catalog written by an
 those rows projected fewer columns; the view readers then read the cell back out of the row's
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
+
+**Tables** is the sixth tab (`Alt+6`) and it is the one that reads the save file rather than the
+catalog: pick any of the 32 tables and it decodes that table straight out of the save, showing the
+first 200 rows, the read's own summary — `77205 rows decoded in 2.20 s; the first 200 of them
+kept` — and, for the row clicked, **every field it holds**, in the JSON's order, nested objects
+indented a level per depth. That is the answer to "can I see everything": no import, no catalog,
+about two seconds for the largest player table and a second or less for most.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with

@@ -65,6 +65,63 @@ fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
 }
 
 #[gpui::test]
+fn alt_6_opens_the_tables_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("alt-6");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert_eq!(showing(&view, cx), View::Players);
+    assert_eq!(
+        cx.debug_bounds("tables-pane"),
+        None,
+        "the tables pane drew before its tab was opened"
+    );
+
+    cx.simulate_keystrokes("alt-6");
+    cx.run_until_parked();
+
+    assert_eq!(showing(&view, cx), View::Tables);
+    assert!(
+        cx.debug_bounds("tables-pane").is_some(),
+        "the tables pane did not lay out"
+    );
+    // The fabricated save's path does not exist, so the read fails; the picker is what has to
+    // survive a failure, so that is what this asserts rather than any row.
+    assert!(
+        cx.debug_bounds("tables-picker").is_some(),
+        "the table picker is missing after a failed read"
+    );
+    assert!(
+        cx.debug_bounds("table-players").is_some(),
+        "the players table's picker button is missing"
+    );
+    let failed = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            matches!(
+                view.read(app).tables.state(),
+                crate::tables_view::TableState::Failed { .. }
+            )
+        })
+    };
+    // The read runs on a worker thread, so the failure arrives on a later turn of the window's
+    // poll loop rather than during the frame the tab was opened.
+    let mut reported = false;
+    for _ in 0..100 {
+        cx.run_until_parked();
+        reported = failed(cx);
+        if reported {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        reported,
+        "a read of a nonexistent save did not report a failure"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn alt_4_opens_the_compare_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("alt-4");
     let (view, cx) = open(cx, catalog.clone());
@@ -176,6 +233,7 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             "staff" => "tab-staff",
             "compare" => "tab-compare",
             "saves" => "tab-saves",
+            "tables" => "tab-tables",
             other => panic!("the {other} tab has no selector in this test"),
         };
         assert!(
