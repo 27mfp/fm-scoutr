@@ -305,7 +305,7 @@ impl Catalog {
                 let columns = table
                     .key()
                     .iter()
-                    .map(|key| format!("{key} = ?"))
+                    .map(|key| format!("{key} IS ?"))
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 format!("({columns})")
