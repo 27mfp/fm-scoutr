@@ -7,9 +7,11 @@ mod app;
 mod catalog_table;
 mod compare_view;
 mod filters;
+mod labels;
 mod names;
 mod players_table;
 mod saves;
+mod saves_list;
 mod saves_view;
 mod tables_view;
 

@@ -1,0 +1,457 @@
+//! What the window says about the saves it lists: one group per career with its newest file
+//! first, and whether a save was written after the snapshot it was imported as.
+//!
+//! Nothing here reads a save, stats a file or renders a row: the window hands over what
+//! discovery found and this module decides the words and the order, so the grouping and the
+//! save-watch comparison are tested without a window.
+
+use std::cmp::Ordering;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fm_store::Snapshot;
+
+use crate::saves::{self, SaveEntry};
+use crate::saves_view::count_of;
+
+const SECONDS_PER_MINUTE: u64 = 60;
+const SECONDS_PER_HOUR: u64 = 3_600;
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// One career in the sidebar: the name its containers carry, and its saves newest file first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    /// Indices into the window's save list, newest file first.
+    pub saves: Vec<usize>,
+}
+
+/// Group the saves by the career their container names, the most recently written career first.
+///
+/// The career comes from the container, not from the file name: `last save overwrite backup.fm`
+/// is the Chelsea career, and grouped by file name it would read as a career of its own. Inside a
+/// group the newest file is first, because the file written last is the one a reader opens. A
+/// save whose metadata did not read keeps its file stem as its name and so groups alone, which
+/// says what is known rather than guessing a career for it.
+pub fn group_saves(entries: &[SaveEntry]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match groups.iter_mut().find(|group| group.name == entry.name) {
+            Some(group) => group.saves.push(index),
+            None => groups.push(Group {
+                name: entry.name.clone(),
+                saves: vec![index],
+            }),
+        }
+    }
+    for group in &mut groups {
+        group
+            .saves
+            .sort_by(|a, b| newest_first(&entries[*a], &entries[*b]));
+    }
+    // Descending by newest file, so the career written last is the first heading; a career whose
+    // files report no time at all sorts after every career that reports one.
+    groups.sort_by(|a, b| {
+        newest_of(b, entries)
+            .cmp(&newest_of(a, entries))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    groups
+}
+
+/// The newest file time of a group, or `None` when none of its files reports one.
+fn newest_of(group: &Group, entries: &[SaveEntry]) -> Option<SystemTime> {
+    group
+        .saves
+        .iter()
+        .filter_map(|index| entries.get(*index)?.modified)
+        .max()
+}
+
+/// Newest first, and a file with no readable time after every file that has one.
+fn newest_first(a: &SaveEntry, b: &SaveEntry) -> Ordering {
+    b.modified.cmp(&a.modified)
+}
+
+/// A group's heading under the career name: how many saves it holds, and its newest save's
+/// in-game date and last-saved time.
+pub fn group_heading(group: &Group, entries: &[SaveEntry]) -> String {
+    let newest = group.saves.first().and_then(|index| entries.get(*index));
+    let count = count_of(group.saves.len(), "save");
+    match newest {
+        Some(newest) => format!(
+            "{count}  ·  newest {}  ·  last saved {}",
+            date_label(newest),
+            saves::last_saved_label(newest.modified)
+        ),
+        None => count,
+    }
+}
+
+/// One save's line under its career: its in-game date, then when the game last wrote the file.
+pub fn save_line(entry: &SaveEntry) -> String {
+    format!(
+        "{}  ·  last saved {}",
+        date_label(entry),
+        saves::last_saved_label(entry.modified)
+    )
+}
+
+/// A save's in-game date, or that its own metadata did not read.
+fn date_label(entry: &SaveEntry) -> String {
+    match &entry.info {
+        Some(info) => info
+            .game_date
+            .map(|date| date.to_string())
+            .unwrap_or_else(|| String::from("no date")),
+        None => String::from("date unreadable"),
+    }
+}
+
+/// A save whose file was written after the snapshot imported from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub snapshot_id: i64,
+    pub last_saved: String,
+}
+
+impl Written {
+    /// The line the identity area carries, naming the snapshot a re-import would replace.
+    pub fn line(&self) -> String {
+        format!(
+            "This save was written after snapshot {} was imported (last saved {}).",
+            self.snapshot_id, self.last_saved
+        )
+    }
+}
+
+/// Whether the save's file is newer than the snapshot the catalog imported from it.
+///
+/// The two times are compared as instants, never as strings: `Snapshot::imported_at` is SQLite's
+/// `CURRENT_TIMESTAMP`, `YYYY-MM-DD HH:MM:SS` in UTC, while the file's time is whatever the
+/// disk's metadata says. A stamp that is not that shape means the comparison cannot be made, and
+/// the window says nothing rather than warning on a guess.
+pub fn written_since_import(entry: &SaveEntry, snapshot: &Snapshot) -> Option<Written> {
+    let modified = entry.modified?;
+    let imported = imported_at(&snapshot.imported_at)?;
+    if modified <= imported {
+        return None;
+    }
+    Some(Written {
+        snapshot_id: snapshot.id,
+        last_saved: saves::last_saved_label(entry.modified),
+    })
+}
+
+/// Parse SQLite's `YYYY-MM-DD HH:MM:SS` as the UTC instant it wrote, or `None` when the string is
+/// not that shape.
+pub fn imported_at(stamp: &str) -> Option<SystemTime> {
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 19 {
+        return None;
+    }
+    let shapes = bytes.iter().enumerate().all(|(index, byte)| match index {
+        4 | 7 => *byte == b'-',
+        // SQLite writes a space between the date and the clock; a stamp that spells the
+        // separator out is read as well.
+        10 => *byte == b' ' || *byte == b'T',
+        13 | 16 => *byte == b':',
+        _ => byte.is_ascii_digit(),
+    });
+    if !shapes {
+        return None;
+    }
+    let field = |from: usize, to: usize| stamp.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month as u32, day as u32);
+    if days < 0 {
+        return None;
+    }
+    let seconds = days as u64 * SECONDS_PER_DAY
+        + hour as u64 * SECONDS_PER_HOUR
+        + minute as u64 * SECONDS_PER_MINUTE
+        + second as u64;
+    Some(UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date: Howard Hinnant's `days_from_civil`, the
+/// inverse of the `civil_from_days` that `fm_core::backup` formats a file's stamp with.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_from_march = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// How long ago an instant was, in the unit a reader would use.
+pub fn ago(at: SystemTime, now: SystemTime) -> String {
+    let seconds = now
+        .duration_since(at)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    match seconds {
+        0..SECONDS_PER_MINUTE => String::from("just now"),
+        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!(
+            "{} ago",
+            count_of((seconds / SECONDS_PER_MINUTE) as usize, "minute")
+        ),
+        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!(
+            "{} ago",
+            count_of((seconds / SECONDS_PER_HOUR) as usize, "hour")
+        ),
+        days => format!("{} ago", count_of((days / SECONDS_PER_DAY) as usize, "day")),
+    }
+}
+
+/// The identity area's one line about the catalog: the snapshot this save was imported as and how
+/// long ago, or that there is none.
+pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime) -> String {
+    let Some(snapshot) = snapshot else {
+        return String::from("not in the catalog yet");
+    };
+    match imported_at(&snapshot.imported_at) {
+        Some(at) => format!("snapshot {} imported {}", snapshot.id, ago(at, now)),
+        None => format!("snapshot {} imported", snapshot.id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use fm_core::{Date, SaveInfo};
+
+    /// A save as discovery hands one over: named by its container, timed by its file.
+    fn save(name: &str, file_name: &str, game_date: Date, saved: u64) -> SaveEntry {
+        SaveEntry {
+            path: PathBuf::from(format!("/saves/{file_name}")),
+            name: String::from(name),
+            file_name: String::from(file_name),
+            size_bytes: 148_000_000,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(saved)),
+            info: Some(SaveInfo {
+                game: String::from("FM27"),
+                build: String::from("27.0.0+2493426"),
+                build_number: 2_493_426,
+                known_build: true,
+                db_version: String::from("27.0.0+0"),
+                game_date: Some(game_date),
+                time_slot: 2,
+                section_schemas: Vec::new(),
+            }),
+            error: None,
+            read_ms: 5.0,
+        }
+    }
+
+    fn date(year: u16, month: u8, day: u8) -> Date {
+        Date { year, month, day }
+    }
+
+    fn snapshot(id: i64, imported_at: &str) -> Snapshot {
+        Snapshot {
+            id,
+            source: String::from("/saves/Benfica.fm"),
+            save_name: String::from("Miguel Paulo - Benfica"),
+            game: String::from("FM27"),
+            build: String::from("27.0.0+2493426"),
+            game_date: Some(String::from("2034-06-30")),
+            size_bytes: 148_000_000,
+            imported_at: String::from(imported_at),
+        }
+    }
+
+    /// The three careers of this machine in the order discovery lists them: the live snapshot, the
+    /// test folder's saves, then the game's own folder.
+    fn machine() -> Vec<SaveEntry> {
+        vec![
+            save(
+                "Miguel Paulo - Benfica",
+                "current.fm",
+                date(2028, 7, 25),
+                1_790_000_000,
+            ),
+            save(
+                "Miguel Paulo - Benfica",
+                "Miguel Paulo - Benfica-before-direct-display.fm",
+                date(2026, 7, 13),
+                1_780_000_000,
+            ),
+            save(
+                "Miguel Paulo - Benfica",
+                "Benfica-before-startup-repair-20261110.fm",
+                date(2027, 6, 6),
+                1_785_000_000,
+            ),
+            save(
+                "Miguel Paulo - Chelsea",
+                "Miguel Paulo - Chelsea.fm",
+                date(2026, 7, 20),
+                1_770_000_000,
+            ),
+            save(
+                "Miguel Paulo - Chelsea",
+                "last save overwrite backup.fm",
+                date(2026, 7, 20),
+                1_769_000_000,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_career_groups_by_the_name_its_container_carries_not_its_file_name() {
+        let entries = machine();
+        let groups = group_saves(&entries);
+        assert_eq!(groups.len(), 2, "the sidebar invented a career: {groups:?}");
+        assert_eq!(groups[0].name, "Miguel Paulo - Benfica");
+        assert_eq!(groups[0].saves, vec![0, 2, 1]);
+        assert_eq!(groups[1].name, "Miguel Paulo - Chelsea");
+        // The overwrite backup is Chelsea's, though nothing in its file name says so.
+        assert_eq!(groups[1].saves, vec![3, 4]);
+    }
+
+    #[test]
+    fn the_most_recently_written_career_comes_first_and_its_newest_file_with_it() {
+        let entries = machine();
+        let groups = group_saves(&entries);
+        assert_eq!(groups[0].name, "Miguel Paulo - Benfica");
+        let newest = groups[0].saves[0];
+        let older = groups[0].saves[1];
+        assert!(
+            entries[newest].modified > entries[older].modified,
+            "the group's first save is not its newest"
+        );
+        assert_eq!(entries[newest].file_name, "current.fm");
+    }
+
+    #[test]
+    fn a_career_whose_files_report_no_time_sorts_last_and_keeps_discovery_order() {
+        let mut entries = vec![
+            save("Untimed", "untimed.fm", date(2026, 7, 13), 0),
+            save("Timed", "timed.fm", date(2026, 7, 13), 1_780_000_000),
+        ];
+        entries[0].modified = None;
+        let groups = group_saves(&entries);
+        assert_eq!(groups[0].name, "Timed");
+        assert_eq!(groups[1].name, "Untimed");
+        assert_eq!(
+            group_heading(&groups[1], &entries),
+            "1 save  ·  newest 2026-07-13  ·  last saved unknown"
+        );
+    }
+
+    #[test]
+    fn a_career_heading_names_the_count_and_its_newest_save_two_facts() {
+        let entries = machine();
+        let groups = group_saves(&entries);
+        assert_eq!(
+            group_heading(&groups[0], &entries),
+            "3 saves  ·  newest 2028-07-25  ·  last saved 2026-09-21 14:13"
+        );
+        assert_eq!(
+            group_heading(&groups[1], &entries),
+            "2 saves  ·  newest 2026-07-20  ·  last saved 2026-02-02 02:40"
+        );
+    }
+
+    #[test]
+    fn a_row_names_the_in_game_date_and_when_the_game_last_saved_the_file() {
+        let entries = machine();
+        assert_eq!(
+            save_line(&entries[2]),
+            "2027-06-06  ·  last saved 2026-07-25 17:20"
+        );
+        let mut unreadable = entries[2].clone();
+        unreadable.info = None;
+        assert_eq!(
+            save_line(&unreadable),
+            "date unreadable  ·  last saved 2026-07-25 17:20"
+        );
+    }
+
+    #[test]
+    fn a_sqlite_stamp_parses_into_the_instant_it_records() {
+        let parsed = imported_at("2026-11-21 18:04:05").expect("a CURRENT_TIMESTAMP stamp parses");
+        assert_eq!(fm_core::backup::timestamp(parsed), "20261121T180405000Z");
+        assert_eq!(imported_at("1970-01-01 00:00:00"), Some(UNIX_EPOCH));
+        for malformed in [
+            "",
+            "2026-11-21",
+            "2026-11-21 18:04",
+            "2026-13-21 18:04:05",
+            "2026-11-21 24:04:05",
+            "2026/11/21 18:04:05",
+            "2026-11-21T18:04:0x",
+            "1969-12-31 23:59:59",
+        ] {
+            assert_eq!(imported_at(malformed), None, "{malformed:?} parsed");
+        }
+    }
+
+    #[test]
+    fn a_save_written_after_its_import_says_so_and_one_written_before_says_nothing() {
+        let imported = imported_at("2026-11-21 18:04:00").expect("a stamp");
+        let seconds = imported.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let entry = save(
+            "Miguel Paulo - Benfica",
+            "current.fm",
+            date(2028, 7, 25),
+            seconds,
+        );
+        assert_eq!(
+            written_since_import(&entry, &snapshot(2, "2026-11-21 18:04:00")),
+            None
+        );
+
+        let written = written_since_import(&entry, &snapshot(2, "2026-11-21 17:04:00"))
+            .expect("a newer file says so");
+        assert_eq!(written.snapshot_id, 2);
+        assert_eq!(
+            written.line(),
+            "This save was written after snapshot 2 was imported (last saved 2026-11-21 18:04)."
+        );
+
+        // A day later in the file's own time is later than a stamp written out in a month whose
+        // name sorts before it: the two are compared as instants, not as strings.
+        let later = save(
+            "Miguel Paulo - Benfica",
+            "current.fm",
+            date(2028, 7, 25),
+            seconds + 86_400,
+        );
+        assert!(written_since_import(&later, &snapshot(2, "2026-12-01 09:00:00")).is_none());
+        assert!(written_since_import(&later, &snapshot(2, "2026-11-21 17:04:00")).is_some());
+        // A stamp the catalog cannot explain is not a reason to warn.
+        assert!(written_since_import(&later, &snapshot(2, "yesterday")).is_none());
+    }
+
+    #[test]
+    fn the_catalog_line_names_the_snapshot_and_how_long_ago_it_was_imported() {
+        let now = imported_at("2026-11-21 20:04:00").expect("a stamp");
+        assert_eq!(
+            catalog_line(Some(&snapshot(2, "2026-11-21 18:04:00")), now),
+            "snapshot 2 imported 2 hours ago"
+        );
+        assert_eq!(catalog_line(None, now), "not in the catalog yet");
+        assert_eq!(
+            catalog_line(Some(&snapshot(3, "bad stamp")), now),
+            "snapshot 3 imported"
+        );
+        assert_eq!(ago(now, now), "just now");
+        assert_eq!(ago(now - Duration::from_secs(90), now), "1 minute ago");
+        assert_eq!(
+            ago(now - Duration::from_secs(3 * 86_400), now),
+            "3 days ago"
+        );
+    }
+}

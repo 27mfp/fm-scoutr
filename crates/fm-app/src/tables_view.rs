@@ -2,15 +2,19 @@
 //!
 //! Nothing here opens a save, decodes a table or reads the catalog: the window starts each read
 //! on a worker thread and hands the rows back through this module. What lives here is the
-//! pane's state — the picked table, the read in flight, the row whose detail is open — and every
-//! pure rule that turns one row's JSON into the lines the pane shows: the leading fields of a
-//! list line, the full field list of the detail pane with its nesting, and the shortening of a
-//! value. That keeps the shape of every line testable without a window.
+//! pane's state — the picked table, the read in flight, the row whose detail is open, the order
+//! a header click put the list in — and every pure rule that turns one row's JSON into the lines
+//! the pane shows: the leading fields of a list line, the full field list of the detail pane with
+//! its nesting, the shortening of a value, and the order the rows stand in. That keeps the shape
+//! of every line testable without a window.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Map, Value};
+
+use crate::app::Sort;
+use crate::labels;
 
 /// How many rows one read keeps. The pane is for reading a table, not for paging through one: a
 /// couple of hundred rows scroll, while the summary still counts every row the table holds.
@@ -45,6 +49,9 @@ pub struct Row {
     pub line: String,
     /// Every field of the row, in the JSON's own order, nested objects split out by depth.
     pub fields: Vec<FieldLine>,
+    /// The row's own fields by name, as a sort reads them: the value as text, `None` where the
+    /// row holds null or has no such field.
+    pub values: Vec<(String, Option<String>)>,
     /// Why the row is not shown field by field, when it could not be read as an object.
     pub note: Option<String>,
     /// The row exactly as the reader wrote it, for a row with no fields to show.
@@ -81,6 +88,10 @@ pub struct TablesView {
     state: TableState,
     /// The row whose detail is open, by position in the read.
     selected: Option<usize>,
+    /// The order the list stands in: the leading field a header click picked, if any. Part of
+    /// the pane, so it survives opening one row's detail and is lost only when the rows are
+    /// replaced, which is when the fields a sort can pick by change too.
+    sort: Sort,
 }
 
 impl Default for TablesView {
@@ -96,6 +107,7 @@ impl TablesView {
             table: DEFAULT_TABLE,
             state: TableState::Idle,
             selected: None,
+            sort: Sort::default(),
         }
     }
 
@@ -112,6 +124,37 @@ impl TablesView {
     /// The row whose detail is open.
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// Where the list's order stands, for the header row to write.
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Order the list by one of its leading fields, as a click on that header asks: the same
+    /// field again reverses the order, and a third click gives the read's own order back.
+    pub fn sort_by(&mut self, column: usize) {
+        self.sort = self.sort.cycle(column);
+    }
+
+    /// The rows in the order the list shows them: the read's own order, or the one a header
+    /// click asked for. A row is compared by the value that field holds, so the order follows
+    /// what the detail pane would write for it, and a row without the field comes last.
+    pub fn order(&self, data: &TableData) -> Vec<usize> {
+        let rows: Vec<usize> = (0..data.rows.len()).collect();
+        let Some(field) = self
+            .sort
+            .column()
+            .and_then(|column| data.headers().get(column).copied())
+        else {
+            return rows;
+        };
+        let keys: Vec<Option<String>> = data
+            .rows
+            .iter()
+            .map(|row| row.value(field).map(str::to_owned))
+            .collect();
+        self.sort.order(&rows, &keys)
     }
 
     /// Whether a read is running, which is what disables the picker.
@@ -175,6 +218,8 @@ impl TablesView {
             data: Rc::new(TableData::new(summary, &rows)),
         };
         self.selected = None;
+        // The fields a sort can pick by belong to the rows that were just replaced.
+        self.sort = Sort::default();
         true
     }
 
@@ -221,6 +266,23 @@ impl TableData {
     pub fn row(&self, index: usize) -> Option<&Row> {
         self.rows.get(index)
     }
+
+    /// The fields the list leads with: the first readable row's own field names, as many as one
+    /// line carries. This is what the header row is built from, so a header names a field the
+    /// rows actually hold rather than one a table is expected to.
+    pub fn headers(&self) -> Vec<&str> {
+        self.rows
+            .iter()
+            .find(|row| !row.values.is_empty())
+            .map(|row| {
+                row.values
+                    .iter()
+                    .take(ROW_FIELDS)
+                    .map(|(field, _)| field.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl Row {
@@ -240,6 +302,7 @@ impl Row {
                         leading
                     },
                     fields,
+                    values: row_values(&object),
                     note: None,
                     raw: None,
                 }
@@ -248,6 +311,7 @@ impl Row {
                 index,
                 line: shorten(&compact(&other), VALUE_CHARS),
                 fields: Vec::new(),
+                values: Vec::new(),
                 note: Some(format!(
                     "the row is a JSON {}, not an object, so it has no fields",
                     kind(&other)
@@ -258,11 +322,39 @@ impl Row {
                 index,
                 line: shorten(line, VALUE_CHARS),
                 fields: Vec::new(),
+                values: Vec::new(),
                 note: Some(format!("the row did not parse as JSON: {error}")),
                 raw: Some(String::from(line)),
             },
         }
     }
+
+    /// The value one field holds as a sort compares it, `None` where the row has no such field
+    /// or holds null there.
+    fn value(&self, field: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(name, _)| name == field)
+            .and_then(|(_, value)| value.as_deref())
+    }
+}
+
+/// The row's own fields as a sort reads them: the value as text, numbers as themselves so that
+/// 9 comes before 10, and `None` where the row holds null there.
+fn row_values(object: &Map<String, Value>) -> Vec<(String, Option<String>)> {
+    object
+        .iter()
+        .map(|(field, value)| {
+            let text = match value {
+                Value::Null => None,
+                // A string is compared as its own text, without the quotes the pane writes
+                // around it, so a name sorts by its letters.
+                Value::String(text) => Some(text.clone()),
+                other => Some(compact(other)),
+            };
+            (field.clone(), text)
+        })
+        .collect()
 }
 
 /// Every field of one object, in the JSON's own order. A nested object names itself on its own
@@ -280,15 +372,24 @@ fn push_fields(object: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLin
             Value::Object(nested) if !nested.is_empty() => {
                 out.push(FieldLine {
                     depth,
-                    text: format!("{key}:"),
+                    text: format!("{}:", labels::label(key)),
                 });
                 push_fields(nested, depth + 1, out);
             }
             other => out.push(FieldLine {
                 depth,
-                text: format!("{key}={}", compact(other)),
+                text: format!("{}={}", labels::label(key), shown(key, other)),
             }),
         }
+    }
+}
+
+/// A value as the detail pane writes it: a string quoted as it was written, unless the field's
+/// values are codes — a staff member's `job`, a season line's `kind` — which read as words.
+fn shown(field: &str, value: &Value) -> String {
+    match value {
+        Value::String(text) => quote(&labels::value(field, text)),
+        other => compact(other),
     }
 }
 
@@ -388,15 +489,28 @@ mod tests {
     }
 
     #[test]
-    fn every_field_is_listed_in_the_json_order() {
+    fn every_field_is_listed_in_the_json_order_under_the_name_the_window_writes() {
         let row = object(r#"{"uid":7,"name":"Ada","note":null,"tags":[1,"two",null]}"#);
         assert_eq!(
             texts(&field_lines(&row)),
             [
-                "uid=7",
-                r#"name="Ada""#,
-                "note=null",
-                r#"tags=[1, "two", null]"#,
+                "UID=7",
+                r#"Name="Ada""#,
+                "Note=null",
+                r#"Tags=[1, "two", null]"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_coded_value_is_written_as_its_label_beside_the_name_it_belongs_to() {
+        let row = object(r#"{"player_uid":7,"kind":"non_competitive","job":"head_physio"}"#);
+        assert_eq!(
+            texts(&field_lines(&row)),
+            [
+                "Player UID=7",
+                r#"Kind="Non Competitive""#,
+                r#"Job="Head Physio""#,
             ]
         );
     }
@@ -407,12 +521,12 @@ mod tests {
         assert_eq!(
             texts(&field_lines(&row)),
             [
-                "uid=1",
-                "profile:",
-                "  club:",
-                "    uid=3",
-                r#"    name="City""#,
-                "  empty={}",
+                "UID=1",
+                "Profile:",
+                "  Club:",
+                "    UID=3",
+                r#"    Name="City""#,
+                "  Empty={}",
             ]
         );
     }
@@ -422,7 +536,7 @@ mod tests {
         let row = object(r#"{"chain":[{"uid":1,"name":"A"},{"uid":2,"name":"B"}]}"#);
         assert_eq!(
             texts(&field_lines(&row)),
-            [r#"chain=[{uid: 1, name: "A"}, {uid: 2, name: "B"}]"#]
+            [r#"Chain=[{uid: 1, name: "A"}, {uid: 2, name: "B"}]"#]
         );
     }
 
@@ -506,7 +620,94 @@ mod tests {
         );
         assert_eq!(data.rows[0].line, "uid=1");
         assert!(data.rows[1].raw.is_some());
-        assert_eq!(texts(&data.rows[2].fields), ["uid=3", "nested:", "  a=1"]);
+        assert_eq!(texts(&data.rows[2].fields), ["UID=3", "Nested:", "  A=1"]);
+    }
+
+    #[test]
+    fn the_header_row_names_the_fields_the_rows_lead_with() {
+        let data = TableData::new(
+            String::from("2 rows decoded in 0.00 s"),
+            &[
+                String::from("{not json"),
+                String::from(r#"{"uid":7,"name":"Ada","age":30}"#),
+            ],
+        );
+        assert_eq!(
+            data.headers(),
+            ["uid", "name", "age"],
+            "the header row is read off a row that failed to parse"
+        );
+        assert_eq!(
+            data.rows[0].line, "{not json",
+            "a header row was found in a row with no fields"
+        );
+    }
+
+    #[test]
+    fn a_header_click_orders_the_list_by_that_fields_value() {
+        let data = TableData::new(
+            String::from("3 rows decoded in 0.00 s"),
+            &[
+                String::from(r#"{"uid":10,"name":"Ada"}"#),
+                String::from(r#"{"uid":9,"name":"bo"}"#),
+                String::from(r#"{"uid":100,"name":"Cy"}"#),
+            ],
+        );
+        let mut pane = TablesView::new();
+        // The uid column, ordered as numbers rather than as text.
+        pane.sort_by(0);
+        assert_eq!(pane.order(&data), [1, 0, 2]);
+        pane.sort_by(0);
+        assert_eq!(pane.order(&data), [2, 0, 1]);
+        pane.sort_by(0);
+        assert_eq!(pane.order(&data), [0, 1, 2], "the read's own order");
+    }
+
+    #[test]
+    fn a_row_without_the_sorted_field_comes_last_whichever_way_the_list_runs() {
+        let data = TableData::new(
+            String::from("3 rows decoded in 0.00 s"),
+            &[
+                String::from(r#"{"uid":1,"name":"Ada"}"#),
+                String::from(r#"{"uid":2}"#),
+                String::from(r#"{"uid":3,"name":"Cy"}"#),
+            ],
+        );
+        let mut pane = TablesView::new();
+        // The name column: the second row has no name at all.
+        pane.sort_by(1);
+        assert_eq!(pane.order(&data), [0, 2, 1]);
+        pane.sort_by(1);
+        assert_eq!(pane.order(&data), [2, 0, 1]);
+    }
+
+    #[test]
+    fn another_table_drops_the_order_the_last_one_had() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save);
+        pane.reading("players");
+        pane.finish(
+            save,
+            "players",
+            vec![String::from(r#"{"uid":7}"#), String::from(r#"{"uid":3}"#)],
+            String::from("2 rows decoded in 0.00 s"),
+        );
+        pane.sort_by(0);
+        assert_eq!(pane.sort().column(), Some(0));
+
+        // Opening a row's detail is not a replacement: the order stands.
+        pane.select_row(1);
+        assert_eq!(pane.sort().column(), Some(0));
+
+        pane.reading("clubs");
+        pane.finish(
+            save,
+            "clubs",
+            vec![String::from(r#"{"uid":7}"#)],
+            String::from("1 rows decoded in 0.00 s"),
+        );
+        assert_eq!(pane.sort().column(), None, "a new read kept the old order");
     }
 
     #[test]

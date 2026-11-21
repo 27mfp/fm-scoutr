@@ -7,8 +7,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
+use fm_core::backup;
 use fm_core::{Container, SaveInfo};
 
 /// How deep below a save root to look. Saves are copied one or two folders deep by the game
@@ -19,12 +20,51 @@ const MAX_DEPTH: usize = 4;
 #[derive(Clone)]
 pub struct SaveEntry {
     pub path: PathBuf,
+    /// The career, as the save's own container names it, which is not its file name.
     pub name: String,
     pub file_name: String,
     pub size_bytes: u64,
+    /// When the machine last received a write to this file: when the game last saved it.
+    ///
+    /// Two different facts from the in-game date beside it. The in-game date is the football
+    /// calendar the save holds inside, so a file written today can still say the season ended on
+    /// 2034-06-30; and a file copied or restored by hand keeps its in-game date under a new file
+    /// time. A save written after the import of it is exactly that: the same in-game date, a
+    /// newer file.
+    pub modified: Option<SystemTime>,
     pub info: Option<SaveInfo>,
     pub error: Option<String>,
     pub read_ms: f64,
+}
+
+/// When the file system says a save was last written, or `None` when its metadata carries no
+/// usable time.
+pub fn file_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// A save's last-saved time as `YYYY-MM-DD HH:MM`, or `unknown` when the file carries no time.
+///
+/// Minutes are enough: a reader compares saves with each other, not frames. The clock is UTC —
+/// the one SQLite writes `imported_at` on — so a row's last-saved time and a snapshot's import
+/// time can be read side by side without arithmetic.
+pub fn last_saved_label(modified: Option<SystemTime>) -> String {
+    let Some(modified) = modified else {
+        return String::from("unknown");
+    };
+    // `timestamp` always writes `YYYYMMDDTHHMMSSmmmZ`, so every field sits at a fixed offset.
+    let stamp = backup::timestamp(modified);
+    let field = |from: usize, to: usize| stamp.get(from..to).unwrap_or_default();
+    format!(
+        "{}-{}-{} {}:{}",
+        field(0, 4),
+        field(4, 6),
+        field(6, 8),
+        field(9, 11),
+        field(11, 13)
+    )
 }
 
 /// The folders the tools search, in the order they are searched: the live snapshot first, then
@@ -99,6 +139,7 @@ fn read(path: &Path) -> SaveEntry {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
         size_bytes: 0,
+        modified: file_time(path),
         info: None,
         error: None,
         read_ms: 0.0,

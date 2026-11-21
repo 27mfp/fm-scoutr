@@ -11,8 +11,9 @@
 //! real save would only run on a machine that keeps one.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
+use fm_core::{Date, SaveInfo};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{FmScout, View};
@@ -48,6 +49,7 @@ fn select_a_save(view: &Entity<FmScout>, cx: &mut VisualTestContext) {
                 name: String::from("Synthetic"),
                 file_name: String::from("synthetic.fm"),
                 size_bytes: 0,
+                modified: None,
                 info: None,
                 error: Some(String::from("fabricated for the test")),
                 read_ms: 0.0,
@@ -57,6 +59,38 @@ fn select_a_save(view: &Entity<FmScout>, cx: &mut VisualTestContext) {
         });
     });
     cx.run_until_parked();
+}
+
+/// One fabricated save, named by the career its container would carry and timed by its file.
+fn fabricated(
+    career: &str,
+    file_name: &str,
+    game_date: Date,
+    modified: Option<SystemTime>,
+) -> SaveEntry {
+    SaveEntry {
+        path: PathBuf::from(format!("/nonexistent/{file_name}")),
+        name: String::from(career),
+        file_name: String::from(file_name),
+        size_bytes: 148_000_000,
+        modified,
+        info: Some(SaveInfo {
+            game: String::from("FM27"),
+            build: String::from("27.0.0+2493426"),
+            build_number: 2_493_426,
+            known_build: true,
+            db_version: String::from("27.0.0+0"),
+            game_date: Some(game_date),
+            time_slot: 2,
+            section_schemas: Vec::new(),
+        }),
+        error: None,
+        read_ms: 1.0,
+    }
+}
+
+fn date(year: u16, month: u8, day: u8) -> Date {
+    Date { year, month, day }
 }
 
 /// The view the window is showing, read through the test app rather than the context.
@@ -242,5 +276,103 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             view.label()
         );
     }
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn the_sidebar_groups_saves_by_career_and_lists_the_newest_file_first(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("sidebar");
+    let (view, cx) = open(cx, catalog.clone());
+
+    // Three saves forming two careers, listed the way discovery lists them: an older Benfica file
+    // first, then Chelsea's, then the newest Benfica file. The times are relative to now so that
+    // this machine's own saves, which the window also reads, stay older than these three.
+    let now = SystemTime::now();
+    let hour = Duration::from_secs(3_600);
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![
+                fabricated(
+                    "Miguel Paulo - Benfica",
+                    "Miguel Paulo - Benfica-before-logos.fm",
+                    date(2026, 7, 13),
+                    Some(now - 48 * hour),
+                ),
+                fabricated(
+                    "Miguel Paulo - Chelsea",
+                    "last save overwrite backup.fm",
+                    date(2026, 7, 20),
+                    Some(now - 24 * hour),
+                ),
+                fabricated(
+                    "Miguel Paulo - Benfica",
+                    "Benfica-before-startup-repair-20261110.fm",
+                    date(2027, 6, 6),
+                    Some(now - hour),
+                ),
+            ];
+            this.selected = Some(2);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    let bounds =
+        |cx: &mut VisualTestContext, selector: &'static str| match cx.debug_bounds(selector) {
+            Some(bounds) => bounds,
+            None => panic!("{selector} did not lay out"),
+        };
+    let benfica = bounds(cx, "career-Miguel Paulo - Benfica");
+    let newest = bounds(cx, "save-2");
+    let older = bounds(cx, "save-0");
+    let chelsea = bounds(cx, "career-Miguel Paulo - Chelsea");
+    let backup = bounds(cx, "save-1");
+
+    // One heading per career, the more recently written career first, and inside a career the
+    // file written last above the file written before it.
+    assert!(
+        benfica.top() < newest.top(),
+        "the newest Benfica save drew above its own career heading"
+    );
+    assert!(
+        newest.bottom() <= older.top(),
+        "the older Benfica save drew above the newer one"
+    );
+    assert!(
+        older.top() < chelsea.top(),
+        "the Benfica career did not stay above Chelsea's"
+    );
+    assert!(
+        chelsea.top() < backup.top(),
+        "Chelsea's only save drew above its heading"
+    );
+    assert!(
+        cx.debug_bounds("career-Miguel Paulo - Porto").is_none(),
+        "a career nobody has drew a heading"
+    );
+
+    // A heading folds its saves away and gives them back, and it stays to be clicked again. The
+    // test platform keeps the last bounds an element drew, so a folded row cannot be read by its
+    // absence: the fold shows as the career below moving up into the space the rows gave back.
+    let chelsea_before = chelsea.top();
+    cx.simulate_click(benfica.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let chelsea_folded = bounds(cx, "career-Miguel Paulo - Chelsea").top();
+    assert!(
+        chelsea_folded < chelsea_before,
+        "a click on the heading did not fold its saves away"
+    );
+    let benfica = bounds(cx, "career-Miguel Paulo - Benfica");
+    assert!(
+        benfica.top() < chelsea_folded,
+        "the heading folded itself away with its saves"
+    );
+    cx.simulate_click(benfica.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let chelsea_open = bounds(cx, "career-Miguel Paulo - Chelsea").top();
+    assert!(
+        chelsea_open > chelsea_folded,
+        "a second click did not open the career again"
+    );
     let _ = std::fs::remove_file(&catalog);
 }
