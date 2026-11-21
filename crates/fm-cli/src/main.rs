@@ -19,9 +19,10 @@ Usage:
                                   per-match files the directory also lists
   fm hashes <save.fm>             sha256 of every decompressed section
   fm tables <save.fm>             the tables this reader decodes, and the ones it does not yet
-  fm table <save.fm> <name> --json [--limit N] [--names NAMES.csv]
+  fm table <save.fm> <name> --json [--limit N] [--season YEAR] [--names NAMES.csv]
                                   one table, one JSON object per line; --names fills
-                                  competition names from a database_id,name CSV
+                                  competition names from a database_id,name CSV, and
+                                  --season narrows player-season-history to one season
   fm players <save.fm> --json [--limit N]
                                   every player, one JSON object per line
   fm perf <save.fm>               how long each stage of a read takes
@@ -111,6 +112,18 @@ fn main() -> ExitCode {
         .position(|arg| arg == "--limit")
         .and_then(|at| rest.get(at + 1))
         .and_then(|text| text.parse::<usize>().ok());
+    // A season that is not a number is a usage error, not a table read whole.
+    let season = match rest
+        .iter()
+        .position(|arg| arg == "--season")
+        .and_then(|at| rest.get(at + 1))
+    {
+        Some(text) => match text.parse::<u16>() {
+            Ok(season) => Some(season),
+            Err(_) => return usage_error(),
+        },
+        None => None,
+    };
     // Every positional argument, which is the save and, for `fm table`, the table name. A
     // `--limit` or `--names` value is the one positional-shaped thing that is not one.
     let positionals: Vec<&String> = rest
@@ -141,7 +154,7 @@ fn main() -> ExitCode {
             None => return usage_error(),
         },
         "table" => match (path, positionals.get(1)) {
-            (Some(path), Some(name)) => table(path, name, json, limit, names),
+            (Some(path), Some(name)) => table(path, name, json, limit, season, names),
             _ => return usage_error(),
         },
         "perf" => match path {
@@ -155,7 +168,7 @@ fn main() -> ExitCode {
         // A ported table name is its own command: `fm players <save>` is the players table.
         name if fm_core::tables::is_implemented(name) => match path {
             Some(path) if name == "players" => players(path, json, limit, names),
-            Some(path) => table(path, name, json, limit, names),
+            Some(path) => table(path, name, json, limit, season, names),
             None => return usage_error(),
         },
         _ => return usage_error(),
@@ -326,7 +339,7 @@ fn players(
     names: Option<&fm_core::names::CompetitionNames>,
 ) -> fm_core::Result<()> {
     if json {
-        return table(path, "players", json, limit, names);
+        return table(path, "players", json, limit, None, names);
     }
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
@@ -350,16 +363,31 @@ fn table(
     name: &str,
     json: bool,
     limit: Option<usize>,
+    season: Option<u16>,
     names: Option<&fm_core::names::CompetitionNames>,
 ) -> fm_core::Result<()> {
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
     warn_unregistered_build(&info);
+    // A season narrows the one table that carries seasons; asking for it anywhere else is a
+    // mistake the command refuses instead of quietly returning every row.
+    if season.is_some() && name != "player-season-history" {
+        return Err(fm_core::Error::Corrupt(format!(
+            "--season applies to player-season-history, the only table that carries a season; \
+             {name} has none (player-season-stats is the current season by construction)"
+        )));
+    }
     // A limited read stops keeping rows at the limit instead of materialising a table that is
     // about to be thrown away; `fm table <save> players --limit 1` should cost one row, not 77k.
-    let read = match limit {
-        Some(limit) => fm_core::tables::read_limited(&container, &info, name, limit)?,
-        None => fm_core::tables::read_with(&container, &info, name, names)?,
+    let read = match (limit, season) {
+        (None, None) => fm_core::tables::read_with(&container, &info, name, names)?,
+        (limit, season) => fm_core::tables::read_filtered(
+            &container,
+            &info,
+            name,
+            season,
+            limit.unwrap_or(usize::MAX),
+        )?,
     };
     let Some(read) = read else {
         return Err(fm_core::Error::Corrupt(format!(
