@@ -1,0 +1,128 @@
+# The tables
+
+`crates/fm-core` — the container layer, layout-free:
+
+- `container.rs` — maps a save read-only, parses the 26-byte header and the trailer directory,
+  validates every entry's frame bounds and declared size, and decompresses named sections,
+  section heads and unnamed regions. The region reader walks Zstandard frames between directory
+  entries and bounds decompression per frame and across the read.
+- `info.rs` — game, build, build number, database version, in-game date and time slot, and
+  every section's schema number.
+- `backup.rs` — byte copies of a save, one folder per save, with the in-game date and a UTC
+  stamp in the file name so a listing is a directory read; restoring verifies the copy before
+  renaming it into place. Nothing here reads a save's contents beyond its header and clock.
+- `rewrite.rs` — the save's write path: unedited frames are copied verbatim, a replaced section
+  is recompressed, the trailer directory and the header pointer are rebuilt to match, and the
+  output lands by rename. `verify` then compares the written file with its source and allows a
+  difference only inside the byte ranges the caller meant to change. The directory turned out to
+  list **1384 entries, not the 220 the reader models**: after the root list comes a `rgman` block
+  naming 1164 more frames, 22.7 MB the reader reads as one unlisted gap. The writer parses the
+  whole payload and patches three `u64`s per entry in place, so a block this reader does not model
+  is neither dropped nor reinterpreted, and a no-edit rewrite reproduces the directory byte for
+  byte.
+- `patch.rs` — the fields a write may touch, at the offset and width the reader decodes them,
+  with the value checked against the field's own range.
+- `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
+  dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
+  FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen_layouts.py
+  --verify` compiles the generated Rust and asserts all 80 constants — 1,904 fields — equal
+  their Python source, down to the exact 64-bit float pattern. Byte offsets are data, not
+  logic, so transcribing them by hand would be a slow way to introduce silent drift.
+
+`crates/fm-cli` — `fm`, which needs no game install and no Python:
+
+```
+fm info <save.fm> [--json]
+fm sections <save.fm> [--json] [--all]
+fm hashes <save.fm>
+fm tables <save.fm>
+fm table <save.fm> <name> --json [--limit N] [--names NAMES.csv]
+fm players <save.fm> --json [--limit N]
+fm perf <save.fm>
+```
+
+`--names` takes a two-column `database_id,name` CSV and fills competition names from it, on
+`competitions` and on every stage row. No save stores a competition name — the game renders
+them from its own installed database — so a name comes from such a map or is null. The map is
+keyed on the **editor database** id, never on the save-local competition id, which differs
+between saves. `crates/fm-core/src/names.rs` reads the file with the reference's rules: a
+header row is skipped, blank lines are skipped, quoted names keep their commas, one id may
+repeat under one name but not two, and every error names the file without its folder.
+
+`crates/fm-store` — a SQLite catalog of imported snapshots. Each native table has its own
+schema with typed query columns and indexes, plus the complete JSON payload compressed with a
+Zstandard dictionary for that table and snapshot. Each import
+appends a separate snapshot and commits its metadata, table rows and FTS5 index together.
+SQLite WAL lets another connection read previously committed snapshots while an import runs.
+Name search matches prefixes and folds accents across players, staff, clubs and stadiums.
+The import reuses one read session per save for `game_db`, the club and player data, the stage
+and stadium indexes, and the match calendar. Season history and statistics are encoded and
+inserted in batches of up to 256 rows. The CLI reports read time (including JSON encoding)
+and write time (including Zstandard compression and SQLite).
+
+Schema version 2 adds `competitions` and `stages`, version 3 `affiliates` and
+`transfer_windows`, version 4 the `competitions.name` column, and version 5 the columns the
+window's club and staff views read (`clubs.short_name`; `staff.age`, `current_ability` and
+`potential_ability`). Opening an older catalog
+adds what its version lacks in one transaction, so a catalog written by any earlier build keeps
+every snapshot it committed and gains the tables the current one reads. `fm import --names`
+writes the supplied competition names into that column; without a map it stays null, as the
+save's own data is.
+
+Every row's hash is written beside it, and the columns that name a row's identity are declared
+in the table's schema. A comparison groups rows by both and compares the two snapshots'
+groups as multisets, so a key that repeats is compared rather than rejected, and rows that are
+identical count twice. The hash is the first eight bytes of the SHA-256 of the row's JSON —
+the compressed payload cannot serve, because each snapshot trains its own Zstandard dictionary
+from its own rows and so compresses a byte-identical row differently. `row_hash` was added the
+way a table is, without spending a catalog version: a snapshot imported before it existed has
+the column empty, and a comparison reports that snapshot as not comparable rather than reading
+2.4 GB of payload back to pretend otherwise.
+
+```sh
+fm import <save.fm> <catalog.sqlite> [--names NAMES.csv]
+fm catalog <catalog.sqlite>
+fm catalog-tables <catalog.sqlite> <save-id>
+fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
+fm search <catalog.sqlite> <save-id> "Benfica"
+fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
+fm backup <save.fm> [--keep N]
+fm backups [<save.fm>]
+fm restore <backup.fm> <save.fm> [--force]
+fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]
+```
+
+`fm compare` reads two committed snapshots of one catalog and reports, per table, how many
+rows are unchanged, added and removed, and how many keys appeared, went or changed. `--table`
+narrows it to one table and lists the keys themselves, named where the table names its rows;
+on a changed row it also names the fields that moved, with both values
+(`ability.current 111 -> 86`), and decompresses those keys' payloads and no others.
+A table whose rows have no identity of their own is compared by row content alone, and says so.
+It never reads a save: both sides are what the catalog already holds, so a comparison costs a
+few seconds rather than two imports.
+
+`tools/pull-lab-save.py` — **a quirk of this machine only**: the game runs inside the lab's QEMU
+guest, so a save written in it lives inside `game-root.ext4` until something takes it out. The
+script dumps the newest save with `debugfs` (read-only), refuses while the guest is running unless
+given `--force`, verifies the copy opens with `fm info`, and only then puts it in the folder the
+window watches — a torn copy is deleted rather than kept. A normal install writes its saves to a
+Documents folder, and `saves.rs` now finds those: the platform defaults, every Wine/Proton prefix,
+and `FM_SCOUT_SAVES` for anything else.
+
+`tools/save_search.py` — the one walk both harnesses and the window use: the three save roots,
+four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
+glob, which silently left two saves in `saves/from-prefix/` out of a run that reported itself
+complete.
+
+`tools/differential.py` — compares the Rust reader against `fmsave` on real saves: the save
+identity, every directory entry and frame bound, every section schema, and the sha256 of every
+decompressed section.
+
+`tools/differential_tables.py` — the gate for ported tables. Compares one table row by row
+against `fmsave`, joined on `uid` then `id` then whole content, reporting the first differing
+field paths rather than two dumps. `--only-fields` narrows the comparison to a port's current
+scope and prints how many fields were left out, so a half-finished decoder reads as partial
+coverage rather than as a pass. The join key always survives selection; without it a single
+wrong value degrades into an unrelated row appearing and disappearing. Use `--ordered` on
+large exports with a shared order to compare one pair of rows at a time.

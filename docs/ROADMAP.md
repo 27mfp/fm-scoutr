@@ -1,0 +1,42 @@
+# Roadmap
+
+1. **Done** — container, save identity, section digests, differential harness.
+2. **Done** — generated layouts, then `players`: record location and 47 of its 54 keys,
+   byte-verified against the reference on two saves.
+3. **Done** — `clubs`, the club index nearly every later table joins through, and the table
+   registry that lets a port add itself without editing the CLI.
+4. **Done** — `stadiums`, and `staff` including the contract-chain decode it needed.
+5. **Done** — unnamed container regions, `fixtures`, and both stadium home-club keys.
+6. **Done** — `contracts`, `suspensions`, and all player contract and loan fields.
+7. **Done** — league tables, competition rules, injuries and injury types, season history,
+   season stats, and match stats.
+8. **Done** — SQLite table schemas, WAL, FTS5 name searches, and per-table import progress.
+9. **Done** — shared read session, batched season data, competition and stage metadata.
+10. **Done** — `nations`, `facilities`, `sponsorships`, `finances`. 20 of 32 tables.
+11. **Done** — bind projected columns from the decoded values instead of parsing each row's
+    JSON in SQLite: 33 s → 29 s import, payload 484 → 376 MB.
+12. **Done** — GPUI shell with save discovery, import progress and a virtualized players table
+    with filters and CSV export, reading committed snapshots.
+13. **Done** — `affiliates`, `transfer_windows`, the tagged-stream walk they share, and
+    competition names from a supplied `database_id,name` map (22 of 32 tables).
+14. **Done** — club and staff views in the window, sharing one virtualized table, with the
+    archived-row fallback that lets a migrated catalog show the cells its columns cannot hold.
+15. **Done** — the last 10 tables: job vacancies, managed clubs, staff lists, training,
+    mentoring, tactics, set pieces, selections, officials and the squad planner. All 32 tables
+    `fmsave` exports are now decoded here, and the sweep is 32 of 32 tables compared on all
+    eight saves (the two build-scoped ones on the two saves that register their layout).
+16. **Save management — compare, back up, restore, prune.** `fm compare` reports what two
+    committed snapshots differ by, per table and per field, without reading a save;
+    `fm backup` and `fm restore` keep byte copies with a retention policy and refuse to lose
+    progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
+    saves too, as its fourth and fifth tabs.
+17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
+    into a copy, verifies every unedited section byte-identical, and reads the value back. **Still
+    open:** variable-length edits (names, contracts, transfers between clubs), the other entities
+    a save holds, and an edit surface in the window. The game loading a written save is no longer
+    an open question: it does.
+
+Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
+now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
+policy above rather than by disk luck: the three snapshots the comparison was measured on are a
+1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
