@@ -248,6 +248,23 @@ fn version_two_catalogs_gain_the_competition_name_column() {
 }
 
 #[test]
+fn a_table_declares_no_index_beyond_its_primary_key() {
+    let catalog = catalog();
+    for table in schema::TABLES {
+        let indexes: i64 = catalog
+            .connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = ?1
+                 AND name NOT LIKE 'sqlite_%'",
+                [table.sql],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 0, "{} declares an index", table.sql);
+    }
+}
+
+#[test]
 fn batches_keep_the_original_row_order_and_dictionary() {
     let mut connection = Connection::open_in_memory().unwrap();
     schema::initialize(&mut connection).unwrap();
