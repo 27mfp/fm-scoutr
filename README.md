@@ -667,6 +667,12 @@ clubs in 108–116 ms and 16,123 staff in 199 ms, all on a worker thread. A fres
 `current.fm` measures **35.3 s** from the CLI, with the app's own import running behind visible
 per-table progress instead of blocking the window.
 
+The save list watches the same three folders it read at launch: every three seconds it stamps
+each save with its path, size and write time — no container read — and only when that stamp
+differs does it pay for the identity read that refills the list. A save written in the game
+appears while the window is open, its row says it is newer than the snapshot it was imported as,
+and the selection follows its own file rather than shifting to whatever moved into its place.
+
 The identity area says one line about the catalog (`snapshot 2 imported 33 minutes ago`) and, when
 it applies, that the file was written after that snapshot was imported — with the import button
 that fixes it — which is what a save made in the game between two imports looks like.

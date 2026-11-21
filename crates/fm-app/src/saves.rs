@@ -92,6 +92,54 @@ pub fn roots() -> Vec<PathBuf> {
 /// and does not move when a slower disk answer arrives late. Duplicates, which the Proton folder
 /// and the test folder can share, are listed once.
 pub fn discover(mut found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
+    let paths = walk();
+    for path in &paths {
+        found(read(path));
+    }
+    paths
+}
+
+/// A save file as the file system describes it, without opening it.
+///
+/// A watcher compares these to answer "is the list I hold still the list on disk?", and opening
+/// every save to answer it would cost the identity read — about 10 ms each — every few seconds
+/// for a list that almost never changed. The size and the write time say the same thing for a
+/// file the game has just written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// Every save below the roots, stamped: the walk [`discover`] makes, with no container read.
+pub fn stamps() -> Vec<Stamp> {
+    walk()
+        .into_iter()
+        .map(|path| {
+            let metadata = std::fs::metadata(&path).ok();
+            Stamp {
+                size: metadata.as_ref().map(|meta| meta.len()).unwrap_or_default(),
+                modified: metadata.and_then(|meta| meta.modified().ok()),
+                path,
+            }
+        })
+        .collect()
+}
+
+/// Whether the list on disk differs from the list a watcher last read: a save appeared, went, or
+/// was written again.
+pub fn stamps_differ(before: &[Stamp], after: &[Stamp]) -> bool {
+    before.len() != after.len()
+        || before
+            .iter()
+            .zip(after)
+            .any(|(old, new)| old != new)
+}
+
+/// The saves below the roots, in the roots' order and then the file system's, each once: the
+/// order the window lists them in and the order a watcher compares them in.
+fn walk() -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut paths = Vec::new();
     for root in roots() {
@@ -103,7 +151,6 @@ pub fn discover(mut found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
             if !seen.insert(canonical) {
                 continue;
             }
-            found(read(&path));
             paths.push(path);
         }
     }
@@ -170,5 +217,37 @@ pub fn describe(entry: &SaveEntry) -> String {
                 .unwrap_or_else(|| "no date".into()),
         ),
         None => format!("{} (unreadable)", entry.name),
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    fn stamp(path: &str, size: u64, at: u64) -> Stamp {
+        Stamp {
+            path: PathBuf::from(path),
+            size,
+            modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)),
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_the_list_on_disk_is_not_a_change() {
+        let saves = [stamp("/saves/a.fm", 10, 1), stamp("/saves/b.fm", 20, 2)];
+        assert!(!stamps_differ(&saves, &saves));
+        assert!(!stamps_differ(&[], &[]));
+    }
+
+    #[test]
+    fn a_save_that_appeared_went_or_was_written_again_is_a_change() {
+        let one = [stamp("/saves/a.fm", 10, 1)];
+        // appeared
+        assert!(stamps_differ(&one, &[stamp("/saves/a.fm", 10, 1), stamp("/saves/b.fm", 5, 9)]));
+        // went
+        assert!(stamps_differ(&[stamp("/saves/a.fm", 10, 1), stamp("/saves/b.fm", 5, 9)], &one));
+        // written again: the game saving over the file it had open
+        assert!(stamps_differ(&one, &[stamp("/saves/a.fm", 12, 1)]));
+        assert!(stamps_differ(&one, &[stamp("/saves/a.fm", 10, 3)]));
     }
 }
