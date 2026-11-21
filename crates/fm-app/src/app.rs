@@ -436,6 +436,7 @@ impl FmScout {
         let sender = self.sender.clone();
         let started = self.started;
         thread::spawn(move || {
+            saves::log_roots();
             let count = saves::discover(|entry| {
                 let _ = sender.send(Worker::Save(entry));
             })

@@ -331,6 +331,7 @@ mod tests {
             Rc::new(rows),
             Rc::new(vec![0, 1]),
             "staff member",
+            1200.,
         )
     }
 
