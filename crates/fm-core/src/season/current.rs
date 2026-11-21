@@ -30,7 +30,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let mut rows = Vec::new();
-    let summary = visit_rows(session, |row| -> Result<()> {
+    let summary = visit_rows(session, None, |row| -> Result<()> {
         rows.push(row.json);
         Ok(())
     })?;
@@ -39,6 +39,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 
 pub(crate) fn visit_rows<E: From<Error>>(
     session: &ReadSession<'_>,
+    limit: Option<usize>,
     mut write: impl FnMut(SeasonRow) -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
     let info = session.info;
@@ -59,7 +60,8 @@ pub(crate) fn visit_rows<E: From<Error>>(
     let writer = LineWriter::new(layout, &session.clubs()?.index);
     let mut keys = HashSet::new();
     let mut row_count = 0;
-    for record in &records {
+    let mut built = 0usize;
+    'rows: for record in &records {
         if !keys.insert(record.key) {
             continue;
         }
@@ -74,6 +76,12 @@ pub(crate) fn visit_rows<E: From<Error>>(
         for (team, slots) in std::iter::once(own).chain(others) {
             for (kind, offset) in layout.slot_kinds.iter().zip(slots) {
                 if let Some(offset) = *offset {
+                    // Past the limit the row is already known to exist; building its line and its
+                    // JSON is the cost this plan removes, so stop everything rather than keep
+                    // formatting.
+                    if limit.is_some_and(|max| built >= max) {
+                        break 'rows;
+                    }
                     let bytes = &body[offset as usize..(offset + layout.line_bytes) as usize];
                     let written = writer.row(player, team, kind, bytes, None);
                     write(SeasonRow {
@@ -86,6 +94,7 @@ pub(crate) fn visit_rows<E: From<Error>>(
                         ],
                     })?;
                     row_count += 1;
+                    built += 1;
                 }
             }
         }
