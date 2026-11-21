@@ -308,13 +308,13 @@ fn a_restore_refuses_a_target_the_game_has_played_past() {
     let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
     let before = fs::read(&target).expect("the target reads");
 
-    let error = restore(&made.path, &target, false).expect_err("a later target is refused");
+    let error = restore(&made.path, &target, &root, false).expect_err("a later target is refused");
 
     assert!(error.to_string().contains("2026-12-01"), "{error}");
     assert_eq!(fs::read(&target).expect("the target reads"), before);
     assert!(!target.with_extension("fm.restoring").exists());
 
-    restore(&made.path, &target, true).expect("--force restores anyway");
+    restore(&made.path, &target, &root, true).expect("--force restores anyway");
     assert_eq!(
         fs::read(&target).expect("the target reads"),
         fs::read(&earlier).expect("the backup reads")
@@ -330,7 +330,7 @@ fn a_restore_refuses_a_backup_of_another_career() {
     let target = scratch.save("Benfica.fm", SAVE_NAME, None);
     let before = fs::read(&target).expect("the target reads");
 
-    let error = restore(&made.path, &target, true).expect_err("another career is refused");
+    let error = restore(&made.path, &target, &root, true).expect_err("another career is refused");
 
     let message = error.to_string();
     assert!(message.contains("Ana Silva - Sporting"), "{message}");
@@ -350,7 +350,7 @@ fn a_file_that_is_not_a_save_is_neither_backed_up_nor_restored() {
 
     let target = scratch.save("Benfica.fm", SAVE_NAME, None);
     let before = fs::read(&target).expect("the target reads");
-    assert!(restore(&junk, &target, true).is_err());
+    assert!(restore(&junk, &target, &root, true).is_err());
     assert_eq!(fs::read(&target).expect("the target reads"), before);
 }
 
@@ -365,10 +365,18 @@ fn a_restore_will_not_replace_something_that_was_never_a_save() {
         .expect("the target folder is made");
     fs::write(&target, b"notes, not a save").expect("the stray file writes");
 
-    let error = restore(&made.path, &target, false).expect_err("a stray file is refused");
+    let error = restore(&made.path, &target, &root, false).expect_err("a stray file is refused");
 
     assert!(error.to_string().contains("--force"), "{error}");
-    restore(&made.path, &target, true).expect("--force restores over it");
+    let report = restore(&made.path, &target, &root, true).expect("--force restores over it");
+    assert_eq!(
+        report,
+        Replaced {
+            copy: None,
+            evicted: Vec::new()
+        },
+        "a file that was never a save is not copied"
+    );
     assert_eq!(
         fs::read(&target).expect("the target reads"),
         fs::read(&save).expect("the save reads")
@@ -385,7 +393,7 @@ fn a_round_trip_leaves_the_save_byte_identical() {
     fs::create_dir_all(fresh.parent().expect("the fresh target has a folder"))
         .expect("the fresh folder is made");
 
-    restore(&made.path, &fresh, false).expect("a new target restores");
+    restore(&made.path, &fresh, &root, false).expect("a new target restores");
 
     assert_eq!(
         fs::read(&fresh).expect("the restored save reads"),
@@ -398,6 +406,79 @@ fn a_round_trip_leaves_the_save_byte_identical() {
             .expect("the restored save reads its clock")
             .game_date,
         Some(date(2026, 11, 1))
+    );
+}
+
+#[test]
+fn a_restore_keeps_the_save_it_replaces() {
+    let scratch = Scratch::new("kept-copy");
+    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    let (made, _) = backup(&earlier, &root, DEFAULT_KEEP).expect("the earlier save backs up");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+    let before = fs::read(&target).expect("the target reads before the restore");
+
+    let report =
+        restore(&made.path, &target, &root, true).expect("a forced restore replaces the save");
+
+    let copy = report.copy.expect("the save it replaced is kept");
+    assert!(
+        copy.path.starts_with(&root),
+        "{} is outside the backup root {root:?}",
+        copy.path.display()
+    );
+    assert_eq!(
+        fs::read(&copy.path).expect("the kept copy reads"),
+        before,
+        "the kept copy holds the save as it was before the restore"
+    );
+    let container = Container::open(&copy.path).expect("the kept copy opens as a save");
+    assert_eq!(container.save_name, SAVE_NAME);
+    assert_eq!(
+        crate::info::SaveInfo::read(&container)
+            .expect("the kept copy reads its clock")
+            .game_date,
+        Some(date(2026, 12, 1)),
+        "the copy carries the date the replaced save had, not the restored one"
+    );
+}
+
+#[test]
+fn a_restore_completes_when_its_own_backup_is_the_oldest() {
+    let scratch = Scratch::new("oldest-backup");
+    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    // Six copies of the same save, all kept, so the oldest is both the one to restore from and
+    // the one retention must evict once the safety copy makes seven. The stamp in a name is
+    // only millisecond-granular, so the calls are spaced to keep every name distinct.
+    let mut made = Vec::new();
+    for _ in 0..6 {
+        let (copy, _) = backup(&earlier, &root, 6).expect("the earlier save backs up");
+        made.push(copy.path);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        list_save(&earlier, &root).expect("the folder lists").len(),
+        6,
+        "six distinct copies"
+    );
+    let oldest = made[0].clone();
+    let restored_bytes = fs::read(&oldest).expect("the oldest copy reads");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+
+    let report = restore(&oldest, &target, &root, true).expect("the restore completes");
+
+    assert!(!report.evicted.is_empty(), "retention had to make room");
+    assert!(
+        report.evicted.contains(&oldest),
+        "the copy being restored from was evicted: {:?}",
+        report.evicted
+    );
+    assert!(!oldest.exists());
+    assert_eq!(
+        fs::read(&target).expect("the target reads"),
+        restored_bytes,
+        "the staged copy survived the eviction of its source"
     );
 }
 
