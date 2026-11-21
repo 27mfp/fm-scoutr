@@ -512,9 +512,14 @@ section, 1.3 s to verify, 0.6 s to read back — and writes a 162 MB save, becau
 recompressed at Zstandard level 1 is 2 MB larger than the game's own compression. `fm hashes`
 agrees with the verifier: of the save's 80 sections, exactly one differs.
 
-What is not proven is that the *game* loads a rewritten save. The game's lab was not run for it,
-so the guarantee is structural: the container reopens, every unedited section is byte-identical,
-and the reader sees the new numbers.
+And the game loads it. A save carrying five written attributes for one player — Prestianni's
+acceleration, pace, stamina, strength and agility at 20, where the save it came from holds 16,
+13, 14, 11 and 17 — was loaded in the game's own lab guest, in FM27 build 27.0.0+2493426 at 25
+July 2028. His profile shows 20 for each of the five, with the attributes beside them untouched
+(`Balance 16`, `Jumping Reach 3`), so the change reached the game as the change and nothing else
+moved. The screenshot is `~/Games/FM27-test/lab/patched-save-loaded-in-game.png` on this machine.
+That settles the one question the structural checks could not answer: a rewritten save is not
+merely readable, it is a save the game plays.
 
 ### Retention
 
@@ -612,8 +617,8 @@ readers already hold before they stringify, and keep the JSON only as the archiv
 17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
     into a copy, verifies every unedited section byte-identical, and reads the value back. **Still
     open:** variable-length edits (names, contracts, transfers between clubs), the other entities
-    a save holds, an edit surface in the window, and the only check that would settle all of it —
-    the game loading a written save, which needs its lab.
+    a save holds, and an edit surface in the window. The game loading a written save is no longer
+    an open question: it does.
 
 Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
