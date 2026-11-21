@@ -89,10 +89,10 @@ pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option
 /// Read at most `limit` rows of one table, which is what a browser needs: the rows a window can
 /// show, without materialising a table whose JSON is a gigabyte.
 ///
-/// The summary still reports the table's real row count, so a caller can say "300 of 351,589"
-/// rather than pretending the table is short. A table whose reader produces rows in batches
-/// keeps its memory to one batch; a reader that builds its whole table first — `players`,
-/// `fixtures`, `clubs` — pays its own cost either way.
+/// The season tables stop building rows once the limit is reached, so their summary counts what
+/// was decoded — `300 rows decoded` for a three-hundred-row read, not the table's 351,589. A
+/// reader that builds its whole table first — `players`, `fixtures`, `clubs` — pays its own cost
+/// either way and still reports the whole row count.
 pub fn read_limited(
     container: &Container,
     info: &SaveInfo,
@@ -123,7 +123,8 @@ pub fn read_filtered(
     let mut rows = Vec::new();
     let mut total = 0usize;
     let started = std::time::Instant::now();
-    let found = session.read_batches_season(name, season, |batch| {
+    let limited = (limit != usize::MAX).then_some(limit);
+    let found = session.read_batches_season(name, season, limited, |batch| {
         total += batch.json.len();
         if rows.len() < limit {
             let room = limit - rows.len();
@@ -382,6 +383,13 @@ mod limited_tests {
             "the summary lost the table's real count: {}",
             table.summary
         );
+        // The whole-table readers cannot stop at the limit, so the summary must still say rows
+        // were dropped; only the season readers stop building at it.
+        assert!(
+            table.summary.contains("; the first 12 of them kept"),
+            "the summary hid that rows were dropped: {}",
+            table.summary
+        );
         // The rows are the table's first ones, in reader order, not a sample.
         let whole = read(&container, &info, "players").unwrap().unwrap();
         assert_eq!(table.rows, whole.rows[..12]);
@@ -438,16 +446,17 @@ mod season_tests {
         )
         .unwrap()
         .unwrap();
-        // The whole table's count comes from a one-row read's summary, so this test never
-        // holds a gigabyte of history lines to make the point.
-        let whole = read_limited(&container, &info, "player-season-history", 1)
+        // The whole table's 351,589 rows are never held here: a limited read builds only the
+        // rows it was asked for, and the differential harness checks the unlimited read.
+        let first = read_limited(&container, &info, "player-season-history", 1)
             .unwrap()
             .unwrap();
         assert_eq!(current.rows.len(), 15_389);
+        assert_eq!(first.rows.len(), 1);
         assert!(
-            whole.summary.starts_with("351589 rows"),
+            first.summary.starts_with("1 rows decoded"),
             "{}",
-            whole.summary
+            first.summary
         );
         assert!(
             current.summary.contains("season 2028 only"),
@@ -472,6 +481,33 @@ mod season_tests {
             .unwrap();
         assert_eq!(table.rows.len(), 3);
         assert!(!table.summary.contains("season"), "{}", table.summary);
+    }
+
+    #[test]
+    fn a_limited_history_read_builds_only_the_rows_it_was_asked_for() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        let table = read_filtered(&container, &info, "player-season-history", None, 3)
+            .unwrap()
+            .unwrap();
+        assert_eq!(table.rows.len(), 3);
+        // The summary names what this read built, not the table's 351,589 rows: past the limit
+        // the walk stops, so the count of decoded rows is the limit.
+        assert!(
+            table.summary.starts_with("3 rows decoded"),
+            "the summary did not name the rows it built: {}",
+            table.summary
+        );
+        // Nothing was dropped: the walk stopped at the limit, so the suffix the whole-table
+        // readers add would be a lie here.
+        assert!(
+            !table.summary.contains("of them kept"),
+            "the summary claimed rows were dropped: {}",
+            table.summary
+        );
     }
 
     #[test]
