@@ -37,18 +37,28 @@ impl Catalog {
         if keep == 0 {
             return Err(Error::PruneEverything);
         }
+        // An import records the canonical path it read, so `--source ./saves/x.fm` has to be
+        // resolved the same way or it matches nothing and reports success.
+        let wanted = source.map(normalise);
         // `snapshots()` is newest first, so the first `keep` of a source are the ones to keep.
         let mut seen: HashMap<String, u32> = HashMap::new();
         let mut doomed = Vec::new();
+        let mut matched = false;
         for snapshot in self.snapshots()? {
-            if source.is_some_and(|source| source != snapshot.source) {
-                continue;
+            if let Some(wanted) = &wanted {
+                if *wanted != snapshot.source {
+                    continue;
+                }
+                matched = true;
             }
             let taken = seen.entry(snapshot.source.clone()).or_default();
             *taken += 1;
             if *taken > keep {
                 doomed.push(snapshot);
             }
+        }
+        if wanted.is_some() && !matched {
+            return Err(Error::UnknownSource(source.unwrap_or_default().to_owned()));
         }
         Ok(doomed)
     }
@@ -83,4 +93,13 @@ impl Catalog {
             })?;
         Ok(doomed)
     }
+}
+
+/// The path a save is known by: the same canonical form an import records, and the given spelling
+/// when the file is not there to resolve.
+fn normalise(source: &str) -> String {
+    std::path::Path::new(source)
+        .canonicalize()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| source.to_owned())
 }
