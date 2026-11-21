@@ -290,6 +290,28 @@ fn info(path: &str, json: bool) -> fm_core::Result<()> {
     let opened = started.elapsed();
     let info = SaveInfo::read(&container)?;
     let elapsed = started.elapsed();
+    // A section whose stored bytes do not cover the head the schema probe asks for is a fact about
+    // the save, not a section without a schema. `section_head` truncates by design, so the short
+    // read is detected here rather than raised there.
+    let wanted_head = 8usize;
+    let unreadable: Vec<&str> = container
+        .sections()
+        .filter(|entry| {
+            let wanted = wanted_head.min(entry.decompressed_size.min(usize::MAX as u64) as usize);
+            match container.section_head(&entry.name, wanted_head) {
+                Ok(head) => head.len() < wanted,
+                Err(_) => true,
+            }
+        })
+        .map(|entry| entry.name.as_str())
+        .collect();
+    if !unreadable.is_empty() {
+        eprintln!(
+            "fm: {} section(s) could not be read in full: {}",
+            unreadable.len(),
+            unreadable.join(", ")
+        );
+    }
     let date = info
         .game_date
         .map(|date| date.to_string())
