@@ -9,3 +9,6 @@ description = "Read Football Manager save containers and records natively."
 zstd.workspace = true
 memmap2.workspace = true
 unicode-general-category = "1.1.0"
+# The shortest round-trip spelling of a float, which `{:?}` also prints but at three times
+# the cost; one decade (`1e-5 .. 1e-4`) differs and keeps the debug formatter below.
+ryu = "1.0"
