@@ -45,6 +45,10 @@ use crate::tables_view::{self, TableState, TablesView};
 
 /// How often the window looks for work finished on another thread. Fast enough that each
 /// imported table's progress line appears as it lands, cheap enough to cost nothing while idle.
+/// How often the save folders are stamped, which is cheap enough to do while a reader works and
+/// short enough that a save written in the game shows up while they are still looking at the window.
+const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
 
 /// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
@@ -92,6 +96,9 @@ enum Worker {
         table: Option<&'static str>,
         error: String,
     },
+    /// The save list as a watcher found it: the whole list, because a file may have appeared,
+    /// gone, or been written again since the list the window holds was read.
+    SaveList(Vec<SaveEntry>),
     /// The squad of the club the save's human manager runs, read out of the save file.
     Squad {
         save: PathBuf,
@@ -393,6 +400,7 @@ impl FmScout {
         };
         this.start_snapshots_scan();
         this.start_save_scan();
+        this.start_save_watch();
         this.start_polling(cx);
         this
     }
@@ -439,6 +447,33 @@ impl FmScout {
         });
     }
 
+    /// Watch the save folders for a file that appeared, went, or was written again.
+    ///
+    /// The game writes a save whenever a reader saves, and a reader then has to restart the
+    /// window to see it or to be told the file is newer than the snapshot it is showing. This
+    /// thread compares a cheap stamp of the folder — path, size and write time, no container
+    /// read — and only when it differs does it pay for the identity read that fills the list.
+    /// The thread ends when the window's receiver is gone, which is what closing the window does.
+    fn start_save_watch(&self) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let mut known = saves::stamps();
+            loop {
+                thread::sleep(WATCH_INTERVAL);
+                let found = saves::stamps();
+                if !saves::stamps_differ(&known, &found) {
+                    continue;
+                }
+                known = found;
+                let mut entries = Vec::new();
+                saves::discover(|entry| entries.push(entry));
+                if sender.send(Worker::SaveList(entries)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     /// Drain worker events every poll interval for as long as the window exists.
     fn start_polling(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -470,6 +505,28 @@ impl FmScout {
                         );
                     }
                     self.saves.push(entry);
+                }
+                Worker::SaveList(entries) => {
+                    // The selection follows its file: a save that is still there stays selected
+                    // even if the list around it was reordered or grew.
+                    let selected = self.selected_entry().map(|entry| entry.path.clone());
+                    println!(
+                        "fm-scout: save folders changed: {} saves{}",
+                        entries.len(),
+                        selected
+                            .as_ref()
+                            .map(|path| format!(", holding the selection {}", path.display()))
+                            .unwrap_or_default()
+                    );
+                    self.saves = entries;
+                    self.selected = selected
+                        .and_then(|path| self.saves.iter().position(|entry| entry.path == path))
+                        .or_else(|| (!self.saves.is_empty()).then_some(0));
+                    self.refresh_save_time();
+                    self.load_selected_snapshot();
+                    self.start_tables(cx);
+                    self.start_squad(cx);
+                    cx.notify();
                 }
                 Worker::SavesDone { count, ms } => {
                     self.scanning = false;
