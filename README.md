@@ -175,20 +175,34 @@ python3 tools/differential.py --discover
 python3 tools/differential_tables.py --table league-tables --table competition-rules --discover
 python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
 python3 tools/differential_tables.py --table competitions --table stages --names names.csv --discover
+python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
+  affiliates clubs competition-rules competitions facilities finances fixtures injuries \
+  injury-types job-vacancies league-tables managed-clubs mentoring nations player-match-stats \
+  selections set-pieces sponsorships staff staff-lists stadiums stages tactics training \
+  transfer-windows)
 ```
 
 `--names` hands the same map to both readers, so the name column is checked field by field
 against the reference rather than assumed.
 
-All **135 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **200 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
+
+The table sweep is complete: **all 32 tables, 252 of 252 comparisons, 0 mismatches** — 25 tables
+over the eight saves, `players`, `contracts`, `suspensions` and `player-match-stats` over the
+eight, the two season tables over the eight with `--ordered`, and `officials` and `squad-planner`
+over the two saves of the build that registers their layout.
 
 ### Table registry
 
 `crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
-reads a ported table. `fm tables <save>` lists all 32 tables and their port status, including
-the 22 native readers. Each reader also has a table schema in the SQLite catalog.
+reads a ported table. `fm tables <save>` lists all 32 tables and their port status: **all 32 that
+`fmsave` exports are decoded natively**, and `NOT_PORTED` is empty rather than deleted, so a
+future reference table that gains a reader has a list to leave. Each reader also has a table
+schema in the SQLite catalog, which `initialize` applies idempotently on every open for write —
+a port adds a table without spending a catalog version, and a catalog written by any earlier
+build gains it the next time it is opened.
 
 ### Table coverage
 
@@ -205,10 +219,26 @@ database ID, and a supplied name map names them from that database ID — a data
 competitions claim is left off both of them, because nothing says which one it belongs to.
 
 `tagged.rs` walks the game database's tagged stream, the `<tag><separator><type><value>` records
-`transfer_windows.rs` reads and the tactics walk will read. It compares tags as stored rather
-than decoding them, so a walk over 232 MB allocates nothing per record, and it stops at the
-first byte it cannot read instead of resynchronising: a layout that has moved reads as an empty
-walk, never as a shorter, quietly wrong one.
+`transfer_windows.rs` reads. It compares tags as stored rather than decoding them, so a walk
+over 232 MB allocates nothing per record, and it stops at the first byte it cannot read instead
+of resynchronising: a layout that has moved reads as an empty walk, never as a shorter, quietly
+wrong one.
+
+Seven tables are two walks rather than seven: `tactics.rs` builds `tactics`, `set-pieces` and
+`selections` from one pass over `tactics_man`, `training.rs` builds `training` and `mentoring`
+from one pass over `training_man`, and `staff.rs` builds `staff-lists` from the staff decode it
+already does. `ReadSession` caches each of those (`tactics_tables()`, `training()`, `staff()`),
+so an import pays for the pass once whichever of the tables it reaches first. The same cache
+answers "which club does the manager run": `managed_clubs()` is the reference's one answer, and
+the tactics, training and mentoring readers all go through it.
+
+The tactics rows are mostly unlabelled on purpose: a mentality code carries a word only for the
+seven confirmed codes, a position bit a label only for the eleven confirmed bits and `unknown`
+with the bit number for the rest, roles and the 19 team instructions nothing at all, and setting
+units ship as raw three-word values. None of that is completed by guesswork. `officials` and
+`squad-planner` are the two tables whose layout exists for one build only: on a build that does
+not register it they report **no rows and say why**, where the reference raises
+`UnsupportedGameError`, because an import must not be aborted by a table the build cannot read.
 
 `affiliates.rs` is the other small one: `feeder_man` is a header and variable-length groups back
 to back, so the walk consumes exactly as many groups as the header claims and **has to end on
@@ -222,8 +252,11 @@ The layout generator manages `layouts.rs` as one file.
 
 The following are full-row comparisons on the current save and an older Benfica save. Fixtures,
 stadiums, league tables, competition rules, injuries, injury types, player match statistics,
-affiliates and transfer windows have also been compared on all eight discovered FM27 saves, and
-competitions and stages with a name map supplied to both readers.
+affiliates, transfer windows, job vacancies, managed clubs, staff lists, training, mentoring,
+tactics, set pieces and selections have also been compared on all eight discovered FM27 saves —
+the last eight with `--ordered` where row order is part of the table — and competitions and
+stages with a name map supplied to both readers. `officials` and `squad-planner` were compared on
+the two saves of the registered build, the only ones whose layout exists.
 
 ```
 players  77205 rows, 18037994 fields, 0 mismatches   (current.fm)
@@ -253,6 +286,16 @@ transfer-windows              54 rows,      432 fields, 0 mismatches   (current.
 transfer-windows              54 rows,      432 fields, 0 mismatches   (Chelsea.fm)
 competitions (name map)     2322 rows,    13406 fields, 0 mismatches   (current.fm)
 stages (name map)           6580 rows,    59220 fields, 0 mismatches   (current.fm)
+job-vacancies                246 rows,     3198 fields, 0 mismatches   (current.fm)
+managed-clubs                  1 row,         8 fields, 0 mismatches   (current.fm)
+staff-lists                 2397 rows,    30189 fields, 0 mismatches   (current.fm)
+training                       5 rows,    14662 fields, 0 mismatches   (current.fm)
+mentoring                      0 rows,        0 fields, 0 mismatches   (current.fm)
+tactics                        5 rows,     2430 fields, 0 mismatches   (current.fm)
+set-pieces                   100 rows,      600 fields, 0 mismatches   (current.fm)
+selections                    26 rows,      208 fields, 0 mismatches   (current.fm)
+officials                    920 rows,     2760 fields, 0 mismatches   (registered build)
+squad-planner                 81 rows,      662 fields, 0 mismatches   (registered build)
 ```
 
 The player export includes contracts, loans and pending suspensions. Match statistics cover
@@ -312,9 +355,11 @@ The catalog shrank because the JSON text is no longer pushed through SQLite as a
 parameter for every column. Row fidelity holds: 200 sampled `players` rows read back from the
 catalog are byte-identical to the rows read straight from the save.
 
-A full import of `current.fm` with all 22 tables and a name map measures **36.3 s** wall time and
-writes a **509 MB (485 MiB) catalog**: 361 MiB of it is compressed payload, and the two new
-tables cost 0.06 s of it together.
+A full import of `current.fm` with all 32 tables measures **40.5 s** wall time and writes a
+**511 MB (487 MiB) catalog**. The two walks the later tables share are the largest of them:
+`tactics` costs ~1.0 s of the walk for three tables (the reference spends 24.5 s on the same
+read), and `training` ~1.0 s, almost all of it the shared managed-club, club and player reads
+rather than the section itself.
 
 Reading is now the larger half of the remaining cost, so the next lever is emitting the
 archive payload without building it as JSON text first.
@@ -378,32 +423,16 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     competition names from a supplied `database_id,name` map (22 of 32 tables).
 14. **Done** — club and staff views in the window, sharing one virtualized table, with the
     archived-row fallback that lets a migrated catalog show the cells its columns cannot hold.
-15. **Coverage** — the remaining 10 tables: job vacancies, managed clubs, mentoring, officials,
-    selections, set pieces, squad planner, staff lists, tactics, training. Measured reference
-    cost on `current.fm`, one process, warm section cache:
+15. **Done** — the last 10 tables: job vacancies, managed clubs, staff lists, training,
+    mentoring, tactics, set pieces, selections, officials and the squad planner. All 32 tables
+    `fmsave` exports are now decoded here, and the sweep is 32 of 32 tables compared on all
+    eight saves (the two build-scoped ones on the two saves that register their layout).
+16. **Save management** — compare snapshots, then add backup and restore. This is the only
+    item left on this list.
 
-    | table | rows | fmsave |
-    |---|---|---|
-    | mentoring | 0 | 14.3 s |
-    | staff lists | 2,397 | 4.8 s |
-    | job vacancies | 246 | 0.8 s |
-    | managed clubs | 1 | 1.0 s |
-    | selections | 26 | 0.4 s |
-    | set pieces | 100 | 0.00 s |
-    | tactics | 5 | 0.00 s |
-    | training | 5 | 0.01 s |
-
-    Mentoring reads 14 s to return no rows at all, so its Rust reader has to find the feed
-    structurally rather than repeat that scan. **`officials` and `squad_planner` have no
-    oracle on the live save**: `fmsave` refuses both on build `27.0.0+2493426` ("no supported
-    layout"), and reads them only on the registered build `27.0.0+2486695`, where the two
-    `from-prefix` saves hold 920 and 81 rows. Those two ports are therefore verified on the
-    older saves, not on `current.fm`. Tactics, set pieces and selections share one walk and
-    need the player pass, so they are one port, not three.
-16. **Save management** — compare snapshots, then add backup and restore.
-
-Disk was at 94% with about 24 GB free after verification, and a `gpui` build tree is about 2 GB.
-Retention for saves and snapshots needs a policy before the app starts copying them.
+Disk was at 94% with about 24 GB free when that was measured; it is at 72% now, with the
+`target` tree at 2.1 GB. Retention for saves and snapshots still needs a policy before the app
+starts copying them.
 
 ## App
 
@@ -416,7 +445,7 @@ cargo run --release -p fm-app      # the binary is target/release/fm-scout
 It lists the saves in the same three folders `tools/differential.py` searches (the live
 snapshot, the test saves, and the Proton prefix's `games`), recursively, with each save's name,
 in-game date and build. Selecting one shows its identity and import state; **Import** appends a
-snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 22 ported tables
+snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32 ported tables
 as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
 
 Three tables read that snapshot, switched by the tabs above them or by `Alt+1`, `Alt+2` and

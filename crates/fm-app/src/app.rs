@@ -1054,7 +1054,11 @@ impl FmScout {
             .game_date
             .map(|date| date.to_string())
             .unwrap_or_else(|| String::from("unreadable"));
+        // Every table `fmsave` exports is ported now, so this line only appears when one is
+        // not: an empty "not ported yet:" would read as a table with no name.
         let not_ported = fm_core::tables::NOT_PORTED.join(", ");
+        let ported = fm_core::tables::IMPLEMENTED.len();
+        let total = ported + fm_core::tables::NOT_PORTED.len();
         v_flex()
             .gap_2()
             .child(
@@ -1114,12 +1118,7 @@ impl FmScout {
                             .rounded_md()
                             .bg(cx.theme().secondary)
                             .text_color(cx.theme().secondary_foreground)
-                            .child(format!(
-                                "{} of {} tables ported",
-                                fm_core::tables::IMPLEMENTED.len(),
-                                fm_core::tables::IMPLEMENTED.len()
-                                    + fm_core::tables::NOT_PORTED.len()
-                            )),
+                            .child(format!("{ported} of {total} tables ported")),
                     )
                     .child(
                         div()
@@ -1131,12 +1130,14 @@ impl FmScout {
                             .child(format!("{} sections", info.section_schemas.len())),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Not ported yet: {not_ported}")),
-            )
+            .when(!not_ported.is_empty(), |identity| {
+                identity.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Not ported yet: {not_ported}")),
+                )
+            })
             .child(
                 div()
                     .text_xs()
