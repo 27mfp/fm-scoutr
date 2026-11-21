@@ -25,6 +25,12 @@ snapshot folder, `<scout>/../saves`, and the Proton prefix's `games` folder, fou
 `python3 tools/gen_layouts.py --verify` need `fmsave` and the real saves, and `fm import`/the app
 need saves of their own. Without them the crate is complete, just unverified on that machine.
 
+What a machine needs beyond the toolchain is the GUI's own libraries. `target/release/fm` links
+only libc, libm and libgcc; `target/release/fm-scout` additionally links `libxcb`,
+`libxcb-xkb`, `libxkbcommon`, `libxkbcommon-x11`, `libXau` and `libXdmcp`, and needs a display
+to open its window. This build's Linux backend is X11, so it runs under XWayland where a
+Wayland session is all that is installed.
+
 ## Where Football Manager is on this machine
 
 - **Steam app 4530370**, "Football Manager 27".
