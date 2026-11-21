@@ -254,19 +254,36 @@ fn decompress(compressed: &[u8], expected: Option<u64>, cap: u64, what: &str) ->
 }
 
 /// Parse the trailer directory payload into the save name and its entries.
+///
+/// The word after the save name is how many root entries follow, and the writer's own directory
+/// parser reads it the same way (`rewrite::parse_directory`). Searching for the end instead would
+/// make a damaged entry indistinguishable from the end of the list, and a save would open with a
+/// silent prefix of its sections rather than an error.
 fn parse_directory(payload: &[u8]) -> Result<(String, Vec<DirectoryEntry>)> {
     let (save_name, mut cursor) = read_length_prefixed_string(payload, 0, 4096)
         .map_err(|e| Error::Corrupt(format!("save directory: {e}")))?;
-    cursor += 4; // a u32 whose meaning is not identified
-    let mut entries = Vec::new();
-    while let Some((entry, next)) = parse_directory_entry(payload, cursor) {
+    let root = u32_at(payload, cursor as u64)
+        .ok_or_else(|| Error::Corrupt("the save directory ends before its entry count".into()))?
+        as usize;
+    cursor += 4;
+    if root > MAX_DIRECTORY_ENTRIES {
+        return Err(Error::Corrupt(format!(
+            "the save directory claims {root} entries, more than the {MAX_DIRECTORY_ENTRIES} \
+             allowed"
+        )));
+    }
+    // A count is a claim, not an allocation: a save that claims a hundred thousand entries is
+    // refused above, but one that claims ten thousand must not cost ten thousand entries of
+    // memory before the first of them fails to parse.
+    let mut entries = Vec::with_capacity(root.min(1024));
+    for index in 0..root {
+        let (entry, next) = parse_directory_entry(payload, cursor).ok_or_else(|| {
+            Error::Corrupt(format!(
+                "the save directory's entry {index} of {root} at offset {cursor} does not parse"
+            ))
+        })?;
         entries.push(entry);
         cursor = next;
-        if entries.len() > MAX_DIRECTORY_ENTRIES {
-            return Err(Error::Corrupt(
-                "the save directory has too many directory entries".into(),
-            ));
-        }
     }
     if !entries.iter().any(DirectoryEntry::is_section) {
         return Err(Error::Corrupt(
@@ -820,6 +837,62 @@ mod tests {
         assert_eq!(read_length_prefixed_string(&buf, 0, 16).unwrap(), ("abc", 7));
         assert!(read_length_prefixed_string(&buf, 0, 2).is_err());
         assert!(read_length_prefixed_string(&buf[..5], 0, 16).is_err());
+    }
+
+    /// A directory payload: the save name, the declared entry count, and the entries as bytes.
+    fn directory_payload(name: &str, declared: u32, entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        payload.extend_from_slice(name.as_bytes());
+        payload.extend_from_slice(&declared.to_le_bytes());
+        for (entry_name, extension) in entries {
+            payload.extend_from_slice(&(entry_name.len() as u32).to_le_bytes());
+            payload.extend_from_slice(entry_name.as_bytes());
+            payload.extend_from_slice(&4u32.to_le_bytes());
+            payload.extend_from_slice(extension.as_bytes());
+            payload.extend_from_slice(&0u64.to_le_bytes()); // frame offset
+            payload.extend_from_slice(&16u64.to_le_bytes()); // compressed size
+            payload.extend_from_slice(&32u64.to_le_bytes()); // decompressed size
+            payload.extend_from_slice(&0u64.to_le_bytes()); // trailing value
+            payload.extend_from_slice(&0u64.to_le_bytes()); // trailing value
+        }
+        payload
+    }
+
+    #[test]
+    fn the_directory_reads_the_entry_count_rather_than_searching_for_its_end() {
+        let payload = directory_payload(
+            "Miguel Paulo - Benfica",
+            1,
+            &[("game_info", ".dat"), ("game_db", ".dat")],
+        );
+        let (_, entries) = parse_directory(&payload).expect("the directory parses");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "game_info");
+    }
+
+    #[test]
+    fn a_directory_entry_that_does_not_parse_is_an_error() {
+        let mut payload = directory_payload("Miguel Paulo - Benfica", 2, &[("game_info", ".dat")]);
+        payload.extend_from_slice(&u32::MAX.to_le_bytes());
+        let err = parse_directory(&payload).expect_err("the second entry does not parse");
+        assert!(err.to_string().contains("entry 1 of 2"), "{err}");
+    }
+
+    #[test]
+    fn a_directory_that_ends_before_its_entry_count_is_an_error() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(4u32).to_le_bytes());
+        payload.extend_from_slice(b"name");
+        let err = parse_directory(&payload).expect_err("there is no entry count");
+        assert!(err.to_string().contains("entry count"), "{err}");
+    }
+
+    #[test]
+    fn a_directory_that_claims_too_many_entries_is_an_error() {
+        let payload = directory_payload("Miguel Paulo - Benfica", 100_001, &[]);
+        let err = parse_directory(&payload).expect_err("the count is past the limit");
+        assert!(err.to_string().contains("100001"), "{err}");
     }
 
     fn entry(name: &str, extension: &str, frame_offset: u64, compressed_size: u64) -> DirectoryEntry {
