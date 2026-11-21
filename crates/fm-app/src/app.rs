@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Instant;
 
 use fm_core::SaveInfo;
+use fm_core::backup::{self, Backup};
 use fm_store::{
     CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView,
 };
@@ -35,6 +36,7 @@ use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
 use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
 use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
+use crate::saves_view::{self, SavesView};
 
 /// How often the window looks for work finished on another thread. Fast enough that each
 /// imported table's progress line appears as it lands, cheap enough to cost nothing while idle.
@@ -85,15 +87,47 @@ enum Worker {
         table: Option<&'static str>,
         error: String,
     },
+    /// A copy of the selected save was written. `save` is the path the run was started for, so
+    /// an outcome that arrives after the reader picked another save is only logged.
+    Backed {
+        save: PathBuf,
+        made: Backup,
+        evicted: Vec<PathBuf>,
+        ms: f64,
+    },
+    BackupFailed {
+        save: PathBuf,
+        error: String,
+    },
+    Restored {
+        save: PathBuf,
+        backup: PathBuf,
+        ms: f64,
+    },
+    RestoreFailed {
+        save: PathBuf,
+        backup: PathBuf,
+        error: String,
+    },
+    /// The catalog was pruned, and its own file size before and after the vacuum.
+    Pruned {
+        snapshots: Vec<Snapshot>,
+        before: u64,
+        after: u64,
+        ms: f64,
+    },
+    PruneFailed(String),
 }
 
 /// The table the window is showing. The two catalog views read the store's browsable rows; the
-/// players view keeps its own decoded rows because it filters on more than a name.
+/// players view keeps its own decoded rows because it filters on more than a name, and the saves
+/// view lists copies of the save rather than rows of any kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
     Players,
     Catalog(CatalogView),
     Compare,
+    Saves,
 }
 
 impl View {
@@ -104,6 +138,7 @@ impl View {
             View::Catalog(CatalogView::Clubs) => "Clubs",
             View::Catalog(CatalogView::Staff) => "Staff",
             View::Compare => "Compare",
+            View::Saves => "Saves",
         }
     }
 
@@ -114,6 +149,7 @@ impl View {
             View::Catalog(CatalogView::Clubs) => "clubs",
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "tables",
+            View::Saves => "backups",
         }
     }
 
@@ -124,6 +160,7 @@ impl View {
             View::Catalog(CatalogView::Clubs) => "club",
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "table",
+            View::Saves => "backup",
         }
     }
 
@@ -134,15 +171,17 @@ impl View {
             View::Catalog(CatalogView::Clubs) => "clubs",
             View::Catalog(CatalogView::Staff) => "staff",
             View::Compare => "compare",
+            View::Saves => "saves",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    const ALL: [View; 4] = [
+    const ALL: [View; 5] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
         View::Compare,
+        View::Saves,
     ];
 }
 
@@ -227,6 +266,7 @@ pub struct FmScout {
     catalog_loaded: Option<(i64, CatalogView)>,
     catalog_search_error: Option<String>,
     compare: compare_view::CompareView,
+    saves_pane: SavesView,
     inputs: Inputs,
     filter: PlayerFilter,
     filter_error: Option<String>,
@@ -280,6 +320,7 @@ impl FmScout {
             catalog_loaded: None,
             catalog_search_error: None,
             compare: compare_view::CompareView::new(),
+            saves_pane: SavesView::new(),
             inputs,
             filter: PlayerFilter::default(),
             filter_error: None,
@@ -383,6 +424,9 @@ impl FmScout {
                     self.snapshots = snapshots;
                     if self.selected.is_some() {
                         self.load_selected_snapshot();
+                        // A prune can delete the snapshot a browsable view is showing, which
+                        // arrives here as a snapshot list it is no longer in.
+                        self.load_catalog_rows();
                     }
                     self.start_compare(cx);
                 }
@@ -503,6 +547,50 @@ impl FmScout {
                     }
                     self.compare.failed(old, new, table, error);
                 }
+                Worker::Backed {
+                    save,
+                    made,
+                    evicted,
+                    ms,
+                } => {
+                    let line = self.saves_pane.backed_up(&save, made, evicted, ms);
+                    println!("fm-scout: {line}");
+                    // The folder gained a copy and may have lost its oldest, so it is read
+                    // again rather than guessed at from the run's own report.
+                    self.read_backup_folder(cx);
+                }
+                Worker::BackupFailed { save, error } => {
+                    let line = self.saves_pane.backup_failed(&save, error);
+                    println!("fm-scout: {line}");
+                }
+                Worker::Restored { save, backup, ms } => {
+                    let line = self.saves_pane.restored(&save, &backup, ms);
+                    println!("fm-scout: {line}");
+                }
+                Worker::RestoreFailed {
+                    save,
+                    backup,
+                    error,
+                } => {
+                    let line = self.saves_pane.restore_failed(&save, &backup, error);
+                    println!("fm-scout: {line}");
+                }
+                Worker::Pruned {
+                    snapshots,
+                    before,
+                    after,
+                    ms,
+                } => {
+                    let line = self.saves_pane.pruned(snapshots, before, after, ms);
+                    println!("fm-scout: {line}");
+                    // A pruned snapshot changes which save the views can load, so the catalog's
+                    // list is read again; that arm re-picks Compare's pair as well.
+                    self.start_snapshots_scan();
+                }
+                Worker::PruneFailed(error) => {
+                    let line = self.saves_pane.prune_failed(error);
+                    println!("fm-scout: {line}");
+                }
             }
         }
         cx.notify();
@@ -536,6 +624,7 @@ impl FmScout {
         self.clear_catalog();
         self.load_selected_snapshot();
         self.load_catalog_rows();
+        self.start_saves(cx);
         cx.notify();
     }
 
@@ -604,6 +693,7 @@ impl FmScout {
         self.export = None;
         self.load_catalog_rows();
         self.start_compare(cx);
+        self.start_saves(cx);
         self.refilter(cx);
         cx.notify();
     }
@@ -724,6 +814,178 @@ impl FmScout {
         }
     }
 
+    /// The snapshots a prune would delete, counted by the store. The catalog is opened read-only
+    /// so a mistyped path cannot be made into an empty catalog by counting it.
+    fn prunable(&self) -> Result<Vec<Snapshot>, String> {
+        fm_store::Catalog::open_read_only(&self.catalog_path)
+            .and_then(|catalog| catalog.prunable(saves_view::PRUNE_KEEP, None))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Point the Saves pane at the selected save. Leaving the tab and coming back keeps what was
+    /// read; selecting another save re-reads it.
+    fn start_saves(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Saves {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        let date = entry.info.as_ref().and_then(|info| info.game_date);
+        if !self.saves_pane.begin(&save, date, &backup::root()) {
+            return;
+        }
+        self.read_backup_folder(cx);
+        let listing = self.prunable();
+        self.saves_pane.take_prunable(listing);
+        cx.notify();
+    }
+
+    /// Read the selected save's backup folder. A directory read of a handful of files, so it
+    /// runs here; the copy that fills the folder takes a worker thread.
+    fn read_backup_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        let root = backup::root();
+        let listing = backup::list_save(&save, &root).map_err(|error| error.to_string());
+        self.saves_pane.folder(listing, &root);
+        cx.notify();
+    }
+
+    /// Take a copy of the selected save. A save is 70–160 MB, so the copy runs on a worker and
+    /// the window keeps working while it is written.
+    fn start_backup(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        if self.saves_pane.backup_action().running() {
+            return;
+        }
+        let save = entry.path.clone();
+        let sender = self.sender.clone();
+        self.saves_pane.backing_up();
+        println!("fm-scout: backing up {}", save.display());
+        thread::spawn(move || {
+            let started = Instant::now();
+            let root = backup::root();
+            let event = match backup::backup(&save, &root, backup::DEFAULT_KEEP) {
+                Ok((made, evicted)) => Worker::Backed {
+                    save,
+                    made,
+                    evicted,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::BackupFailed {
+                    save,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// A click on one copy's Restore. A copy older than the save opens the pane's question rather
+    /// than replacing anything, so the reader is the one who decides to lose the games since.
+    fn restore_backup(&mut self, backup: PathBuf, cx: &mut Context<Self>) {
+        if self.saves_pane.restore_action().running() {
+            return;
+        }
+        let Some(copy) = self.saves_pane.backup_at(&backup).cloned() else {
+            return;
+        };
+        match saves_view::restore_step(self.saves_pane.save_date(), &copy) {
+            saves_view::Step::Apply => self.start_restore(backup, false, cx),
+            saves_view::Step::Confirm(confirm) => {
+                self.saves_pane.ask(confirm);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Put one copy back over the selected save. The store guards the replacement, and `force`
+    /// is only ever the reader's answer to the pane's question.
+    fn start_restore(&mut self, backup: PathBuf, force: bool, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        if self.saves_pane.restore_action().running() {
+            return;
+        }
+        let save = entry.path.clone();
+        let sender = self.sender.clone();
+        self.saves_pane.restoring();
+        println!(
+            "fm-scout: restoring {} over {}{}",
+            backup.display(),
+            save.display(),
+            if force { " (forced)" } else { "" }
+        );
+        thread::spawn(move || {
+            let started = Instant::now();
+            let event = match backup::restore(&backup, &save, force) {
+                Ok(()) => Worker::Restored {
+                    save,
+                    backup,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::RestoreFailed {
+                    save,
+                    backup,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Prune the catalog: delete the snapshots beyond the newest few of each save, then vacuum
+    /// the file, which can be a gigabyte, so it runs on a worker. The button is only enabled when
+    /// the pane listed something to delete, and that listing had to open the catalog.
+    fn start_prune(&mut self, cx: &mut Context<Self>) {
+        if self.saves_pane.prune_action().running() {
+            return;
+        }
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        self.saves_pane.pruning();
+        println!("fm-scout: pruning the catalog at {}", path.display());
+        thread::spawn(move || {
+            let started = Instant::now();
+            let bytes = |path: &Path| {
+                std::fs::metadata(path)
+                    .map(|meta| meta.len())
+                    .unwrap_or_default()
+            };
+            let before = bytes(&path);
+            let event = match fm_store::Catalog::open(&path)
+                .and_then(|mut catalog| catalog.prune(saves_view::PRUNE_KEEP))
+            {
+                Ok(snapshots) => Worker::Pruned {
+                    snapshots,
+                    before,
+                    after: bytes(&path),
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::PruneFailed(error.to_string()),
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// The dry run: the query a prune acts on, counted again and reported, with nothing deleted.
+    fn start_prune_dry_run(&mut self, cx: &mut Context<Self>) {
+        let listing = self.prunable();
+        let line = self.saves_pane.dry_run(listing);
+        println!("fm-scout: {line}");
+        cx.notify();
+    }
+
     fn start_import(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry() else {
             return;
@@ -790,6 +1052,7 @@ impl FmScout {
             View::Players => self.refilter_players(cx),
             View::Catalog(view) => self.refilter_catalog(view, cx),
             View::Compare => {}
+            View::Saves => {}
         }
     }
 
@@ -949,6 +1212,8 @@ impl FmScout {
             // The Compare pane lists differences rather than rows of its own, and only the two
             // table views offer an export; the arm keeps the match exhaustive.
             View::Compare => (String::new(), Vec::new()),
+            // The Saves pane lists copies rather than rows, and offers no export either.
+            View::Saves => (String::new(), Vec::new()),
         };
         let mut csv = String::with_capacity(lines.len() * 48 + header.len());
         csv.push_str(&header);
@@ -1181,6 +1446,7 @@ impl FmScout {
             View::Players => self.render_players(window, cx),
             View::Catalog(_) => self.render_catalog_view(window, cx),
             View::Compare => self.render_compare(cx),
+            View::Saves => self.render_saves(cx),
         };
         content
             .child(self.render_import_action(cx))
@@ -1404,8 +1670,9 @@ impl FmScout {
             .into_any_element()
     }
 
-    /// The four tables, as tabs. The players view is the one the app opened on, and every view
-    /// reads the snapshot the selected save was imported as.
+    /// The five tabs, as tabs. The players view is the one the app opened on, and every view
+    /// reads the snapshot the selected save was imported as, but the Saves tab, which acts on
+    /// the save itself.
     fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = h_flex().gap_1().items_center();
         for view in View::ALL {
@@ -1431,7 +1698,7 @@ impl FmScout {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare"),
+                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare · Alt+5 saves"),
         )
         .into_any_element()
     }
@@ -1901,6 +2168,282 @@ impl FmScout {
         }
     }
 
+    /// The Saves pane: this save's backup folder, the copy a click takes, the copies it already
+    /// holds, and the catalog's prune. Every action here runs on a worker thread, so the pane
+    /// starts one, disables its own buttons while it runs, and reports what came back.
+    fn render_saves(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let folder = self.saves_pane.folder_label();
+        let folder_error = self.saves_pane.folder_error().map(String::from);
+        let backups = self.saves_pane.backups().to_vec();
+        let backup_action = self.saves_pane.backup_action().clone();
+        let restore_action = self.saves_pane.restore_action().clone();
+        let prune_action = self.saves_pane.prune_action().clone();
+        let confirm = self.saves_pane.confirm().cloned();
+        let prunable = self.saves_pane.prunable().to_vec();
+        let prunable_error = self.saves_pane.prunable_error().map(String::from);
+        let prunable_bytes = saves_view::prunable_bytes(&prunable);
+        let restoring = restore_action.running();
+
+        let mut rows = v_flex().gap_1();
+        for (index, backup) in backups.iter().enumerate() {
+            let path = backup.path.clone();
+            rows = rows.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .child(
+                        div()
+                            .text_sm()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(saves_view::backup_row(backup)),
+                    )
+                    .child(
+                        Button::new(("restore", index))
+                            .small()
+                            .outline()
+                            .label("Restore")
+                            .disabled(restoring)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.restore_backup(path.clone(), cx);
+                            })),
+                    ),
+            );
+            // The question hangs under the row it is about, so the two dates and the copy they
+            // name are read together.
+            let Some(asked) = confirm.as_ref().filter(|asked| asked.backup == backup.path) else {
+                continue;
+            };
+            let path = backup.path.clone();
+            rows = rows.child(
+                v_flex()
+                    .gap_1()
+                    .px_2()
+                    .pb_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(asked.question()),
+                    )
+                    .child(
+                        Button::new(("restore-anyway", index))
+                            .small()
+                            .danger()
+                            .label("Restore anyway")
+                            .disabled(restoring)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.start_restore(path.clone(), true, cx);
+                            })),
+                    ),
+            );
+        }
+        let list: AnyElement = if backups.is_empty() {
+            div()
+                .px_2()
+                .py_1()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No copies of this save yet; Back up writes the first one.")
+                .into_any_element()
+        } else {
+            div()
+                .id("backup-rows")
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .child(rows)
+                .into_any_element()
+        };
+
+        let backups_section = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(cx.theme().group_box)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Backups"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(folder),
+                    )
+                    .child(
+                        Button::new("backup")
+                            .outline()
+                            .small()
+                            .label("Back up")
+                            .disabled(backup_action.running())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.start_backup(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(saves_view::backup_effect(backup::DEFAULT_KEEP)),
+            )
+            .when_some(folder_error, |section, error| {
+                section.child(div().text_xs().text_color(cx.theme().danger).child(error))
+            })
+            .child(action_line(
+                &backup_action,
+                "Backing up: copying the save into its backup folder…",
+                "Backup stopped",
+                cx,
+            ))
+            .child(list)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(saves_view::RESTORE_EFFECT),
+            )
+            .child(action_line(
+                &restore_action,
+                "Restoring: replacing the save with the copy…",
+                "Restore stopped",
+                cx,
+            ));
+
+        let mut doomed = v_flex().gap_0p5();
+        for line in saves_view::snapshot_lines(&prunable) {
+            doomed = doomed.child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(line),
+            );
+        }
+        let prune_section = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(cx.theme().group_box)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Prune catalog"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{}  ·  {} of rows across every save",
+                                saves_view::count_of(prunable.len(), "snapshot"),
+                                saves_view::bytes_label(prunable_bytes),
+                            )),
+                    )
+                    .child(
+                        Button::new("prune")
+                            .small()
+                            .outline()
+                            .label("Prune")
+                            .disabled(prune_action.running() || prunable.is_empty())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.start_prune(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("prune-dry-run")
+                            .small()
+                            .ghost()
+                            .label("Dry run")
+                            .disabled(prune_action.running())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.start_prune_dry_run(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(saves_view::prune_effect(
+                        saves_view::PRUNE_KEEP,
+                        prunable.len(),
+                        prunable_bytes,
+                    )),
+            )
+            .when_some(prunable_error, |section, error| {
+                section.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(format!("The catalog could not be counted: {error}")),
+                )
+            })
+            .child(action_line(
+                &prune_action,
+                "Pruning: deleting the snapshots and vacuuming the catalog…",
+                "Prune stopped",
+                cx,
+            ))
+            .when(!prunable.is_empty(), |section| {
+                section.child(
+                    div()
+                        .id("prunable")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .child(doomed),
+                )
+            });
+
+        v_flex()
+            .id("saves-pane")
+            .debug_selector(|| String::from("saves-pane"))
+            .flex_1()
+            .min_h(px(0.))
+            .gap_3()
+            .overflow_y_scroll()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Saves"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("copies of the selected save, and the catalog's retention"),
+                    ),
+            )
+            .child(backups_section)
+            .child(prune_section)
+            .into_any_element()
+    }
+
     fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let total = self.players.len();
         let visible = self.visible.len();
@@ -2065,6 +2608,47 @@ fn compare_cell(text: impl Into<SharedString>, column: usize) -> Div {
     if column == 0 { cell } else { cell.text_right() }
 }
 
+/// One section's line for its action: what it is doing, what it refused, or what it did.
+fn action_line(
+    action: &saves_view::Action,
+    running: &'static str,
+    prefix: &str,
+    cx: &Context<FmScout>,
+) -> AnyElement {
+    if action.running() {
+        return div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(running)
+            .into_any_element();
+    }
+    let Some(outcome) = action.outcome() else {
+        return div().into_any_element();
+    };
+    let summary = match outcome.failed {
+        true => format!("{prefix}: {}", outcome.summary),
+        false => String::from(outcome.summary),
+    };
+    let mut block = v_flex().gap_0p5().child(
+        div()
+            .text_xs()
+            .text_color(match outcome.failed {
+                true => cx.theme().danger,
+                false => cx.theme().foreground,
+            })
+            .child(summary),
+    );
+    for detail in outcome.details {
+        block = block.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(detail.clone()),
+        );
+    }
+    block.into_any_element()
+}
+
 fn labeled_input(
     label: &'static str,
     state: &Entity<InputState>,
@@ -2083,7 +2667,10 @@ fn labeled_input(
         .into_any_element()
 }
 
-gpui::actions!(fm_scout, [ShowPlayers, ShowClubs, ShowStaff, ShowCompare]);
+gpui::actions!(
+    fm_scout,
+    [ShowPlayers, ShowClubs, ShowStaff, ShowCompare, ShowSaves]
+);
 
 /// Bind the table shortcuts. They are actions rather than a key handler on the window so they
 /// fire wherever the focus sits: a key handler only sees keys once a node on the focus path
@@ -2094,6 +2681,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
         KeyBinding::new("alt-2", ShowClubs, None),
         KeyBinding::new("alt-3", ShowStaff, None),
         KeyBinding::new("alt-4", ShowCompare, None),
+        KeyBinding::new("alt-5", ShowSaves, None),
     ]);
     let players = view.clone();
     cx.on_action(move |_: &ShowPlayers, cx| {
@@ -2111,8 +2699,12 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
             this.set_view(View::Catalog(CatalogView::Staff), cx)
         });
     });
+    let compare = view.clone();
     cx.on_action(move |_: &ShowCompare, cx| {
-        let _ = view.update(cx, |this, cx| this.set_view(View::Compare, cx));
+        let _ = compare.update(cx, |this, cx| this.set_view(View::Compare, cx));
+    });
+    cx.on_action(move |_: &ShowSaves, cx| {
+        let _ = view.update(cx, |this, cx| this.set_view(View::Saves, cx));
     });
 }
 

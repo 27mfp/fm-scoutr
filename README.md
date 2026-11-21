@@ -244,7 +244,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **256 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **284 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -259,8 +259,8 @@ The window's own tests run on `gpui`'s test platform: the `test-support` feature
 dev-dependency only (the release build carries none of it), returns a window with no display
 behind it. The view mounts in it, `alt-4` travels through the same key bindings `main` installs,
 a click lands on a real element's bounds, and the pane reports that it laid out through a debug
-selector. Three tests cover the tab, its key, a click on the tab, and all four tabs — in 0.06 s,
-with no display and no session to disturb.
+selector. Four tests cover both new tabs, their keys, a click on one of them, and all five tabs —
+in 0.08 s, with no display and no session to disturb.
 
 What it cannot do is look at pixels: the test platform paints into an empty frame, so a visual
 regression passes. That is why the comparison pane was also looked at once in the running
@@ -564,9 +564,9 @@ readers already hold before they stringify, and keep the JSON only as the archiv
 16. **Save management — compare, back up, restore, prune.** `fm compare` reports what two
     committed snapshots differ by, per table and per field, without reading a save;
     `fm backup` and `fm restore` keep byte copies with a retention policy and refuse to lose
-    progress; `fm catalog-prune` bounds the catalog's own growth. The window compares too, as
-    its fourth tab. **Still open:** the save-management side in the window — a backup, a
-    restore and a prune are commands, not buttons.
+    progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
+    saves too, as its fourth and fifth tabs. **Still open:** editing a save — the write path
+    below.
 
 Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
@@ -587,8 +587,8 @@ in-game date and build. Selecting one shows its identity and import state; **Imp
 snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32 ported tables
 as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
 
-Three tables read that snapshot, and a fourth tab compares two of them, switched by the tabs
-above them or by `Alt+1` to `Alt+4`:
+Three tables read that snapshot and two further tabs work on the saves themselves, switched by
+the tabs above them or by `Alt+1` to `Alt+5`:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
   and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
@@ -613,6 +613,15 @@ those rows projected fewer columns; the view readers then read the cell back out
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
 
+**Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
+`fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
+the date it holds, restore one, or prune the catalog. A copy older than the save asks before it
+is put back — the question names both dates, and *Restore anyway* is the `--force` path — and a
+refused restore keeps the list it came from. Pruning always shows what it would delete and how
+much of the catalog that is, with a dry run beside the button, because the vacuum is the one
+action here that cannot be undone. Each of the three runs on a worker thread and disables only
+its own buttons.
+
 **Compare** is the fourth tab (`Alt+4`), and it reads what `fm compare` reads: one row per table
 either snapshot imported, with the rows and keys unchanged, added, removed and changed, then the
 differing keys of the table picked from that list, each changed key naming up to eight of the
@@ -634,8 +643,7 @@ The window also names competitions, from the same two-column map `fm import --na
 looked for when an import starts, not when the window opened, so a file dropped in place is used
 by the next import; a map that is there but does not read stops the import with its path in the
 error, because an import that quietly leaves every competition unnamed is the worse trap. What
-the window still does not do is manage saves: backing one up, restoring it, or pruning the
-catalog are commands (`fm backup`, `fm restore`, `fm catalog-prune`), not buttons.
+the window still does not do is edit a save — that is the next section.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so
