@@ -269,6 +269,29 @@ pub(super) const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "selections",
+        sql: "selections",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            integer("team_id", "$.team_id", true),
+            integer("player_uid", "$.player_uid", true),
+            integer("substitute", "$.substitute", false),
+            integer("slot", "$.slot", false),
+        ],
+    },
+    Table {
+        name: "set-pieces",
+        sql: "set_pieces",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            integer("team_id", "$.team_id", true),
+            integer("slot", "$.slot", false),
+            text("name", "$.name", false),
+        ],
+    },
+    Table {
         name: "staff",
         sql: "staff",
         search: Some(("uid", "name")),
@@ -340,6 +363,19 @@ pub(super) const TABLES: &[Table] = &[
             integer("player_uid", "$.player_uid", true),
             integer("competition_id", "$.competition_id", true),
             text("issued_date", "$.issued_date", false),
+        ],
+    },
+    Table {
+        name: "tactics",
+        sql: "tactics",
+        search: None,
+        columns: &[
+            integer("club_uid", "$.club_uid", true),
+            text("club_name", "$.club_name", false),
+            integer("team_id", "$.team_id", true),
+            integer("tactic_index", "$.index", false),
+            text("name", "$.name", false),
+            text("mentality", "$.mentality", false),
         ],
     },
     Table {

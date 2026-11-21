@@ -364,6 +364,76 @@ fn bound_columns_write_what_json_projection_writes() {
     );
 }
 
+#[test]
+fn the_tactics_tables_project_the_json_they_archive() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    let rows = [
+        (
+            "tactics",
+            r#"{"club_uid":1487,"club_name":"SL Benfica","team_id":1206,"team_slot":0,"index":1,"name":"Positive","style_name":"","mentality":"positive","mentality_code":5,"slots":[],"unknown":{}}"#,
+        ),
+        (
+            "set-pieces",
+            r#"{"club_uid":1487,"club_name":"SL Benfica","team_id":1206,"team_slot":0,"slot":2,"name":null}"#,
+        ),
+        (
+            "selections",
+            r#"{"club_uid":1487,"club_name":"SL Benfica","team_id":1206,"team_slot":0,"substitute":true,"slot":0,"player_uid":71101331,"player_name":"Anatolii Trubin"}"#,
+        ),
+    ];
+    for (name, row) in rows {
+        let table = schema::table(name).unwrap();
+        insert_table(&transaction, table, save, &[row.to_string()]).unwrap();
+    }
+    transaction.commit().unwrap();
+
+    let tactic: (i64, String, i64, i64, String, String) = catalog
+        .connection
+        .query_row(
+            "SELECT club_uid, club_name, team_id, tactic_index, name, mentality FROM tactics \
+             WHERE save_id = ?1",
+            [save],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        tactic,
+        (1487, "SL Benfica".to_string(), 1206, 1, "Positive".to_string(), "positive".to_string())
+    );
+    let routine: (i64, i64, Option<String>) = catalog
+        .connection
+        .query_row(
+            "SELECT team_id, slot, name FROM set_pieces WHERE save_id = ?1",
+            [save],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(routine, (1206, 2, None));
+    let selection: (i64, i64, i64, Option<i64>) = catalog
+        .connection
+        .query_row(
+            "SELECT team_id, substitute, slot, player_uid FROM selections WHERE save_id = ?1",
+            [save],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    // A JSON boolean projects as the integer 1 the column declares.
+    assert_eq!(selection, (1206, 1, 0, Some(71101331)));
+}
+
 fn snapshot(transaction: &rusqlite::Transaction<'_>) -> i64 {
     transaction
         .execute(
