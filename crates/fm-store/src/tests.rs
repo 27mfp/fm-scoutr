@@ -568,6 +568,40 @@ fn a_changed_row_is_one_changed_key() {
 }
 
 #[test]
+fn a_changed_row_whose_key_is_null_still_names_its_fields() {
+    let mut catalog = catalog();
+    // A contract whose club is not set: the player is between clubs, so club_uid is NULL. A key
+    // column that holds NULL is still a key.
+    let first = imported(
+        &mut catalog,
+        "contracts",
+        &[String::from(
+            r#"{"player_uid":7,"club_uid":null,"wage":1000,"end":"2029-06-30"}"#,
+        )],
+    );
+    let second = imported(
+        &mut catalog,
+        "contracts",
+        &[String::from(
+            r#"{"player_uid":7,"club_uid":null,"wage":2000,"end":"2029-06-30"}"#,
+        )],
+    );
+
+    let rows = catalog.compare_rows(first, second, "contracts", 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].change, Change::Changed);
+    // The row is listed either way; the field that moved is what the command exists to show.
+    assert_eq!(
+        rows[0].fields,
+        [FieldChange {
+            path: "wage".into(),
+            old: "1000".into(),
+            new: "2000".into(),
+        }]
+    );
+}
+
+#[test]
 fn a_key_that_came_or_went_is_named_with_its_row() {
     let mut catalog = catalog();
     let first = imported(
