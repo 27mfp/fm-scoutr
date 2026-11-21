@@ -6,6 +6,7 @@
 
 mod bytes;
 pub mod affiliates;
+pub mod backup;
 pub mod clubs;
 pub mod competition_rules;
 mod competitions;

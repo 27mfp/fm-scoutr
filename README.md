@@ -119,6 +119,9 @@ then use `ENOATTR_VALUE` in place of `::libc::ENOATTR` inside the `platforms!` m
   entries and bounds decompression per frame and across the read.
 - `info.rs` — game, build, build number, database version, in-game date and time slot, and
   every section's schema number.
+- `backup.rs` — byte copies of a save, one folder per save, with the in-game date and a UTC
+  stamp in the file name so a listing is a directory read; restoring verifies the copy before
+  renaming it into place. Nothing here reads a save's contents beyond its header and clock.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
   dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
   FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen_layouts.py
@@ -183,6 +186,10 @@ fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
+fm backup <save.fm> [--keep N]
+fm backups [<save.fm>]
+fm restore <backup.fm> <save.fm> [--force]
 ```
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
@@ -445,6 +452,31 @@ And `keys_changed` counts a key that still exists with different rows, which is 
 smaller than the added and removed rows of the same table: one changed player is one key and
 two rows.
 
+### Retention
+
+Two things grow without a bound: the catalog and the save files themselves. Both have a policy
+rather than a promise.
+
+**Snapshots.** `fm catalog-prune <catalog> [--keep N] [--source SAVE] [--dry-run]` keeps the
+newest N (3 by default) snapshots of each imported save, deletes the rest in one transaction,
+and vacuums the file — deleting rows from SQLite frees pages inside the file, not space on the
+disk. It refuses `--keep 0`, and `--dry-run` says what it would delete without touching it. A
+prune is never a side effect of an import: a snapshot a comparison was about to read must not
+disappear because the app wrote another one. Measured on the three-snapshot catalog below,
+keeping one per save: **1,216,106,496 → 679,161,856 bytes, 537 MB reclaimed in 8.3 s**,
+vacuum included.
+
+**Save files.** `fm backup <save> [--keep N]` copies the save into `fm-scout/backups/<save>/`
+under a name carrying its own in-game date and a UTC stamp, keeps the newest 5 by default, and
+prints every path it evicts; `$FM_SCOUT_BACKUPS` moves the folder. The copy is read back as a
+save before it counts, so a torn copy of a save the game was writing is deleted rather than
+kept. `fm restore <backup> <save>` refuses a backup that is not a save, a target holding a
+different career — the containers' `save_name` decides that — and a target the game has played
+*past* the backup, which is the one refusal `--force` overrides. It writes `<save>.restoring`
+beside the target, verifies the copy's size and name, then renames it into place, so a failure
+part-way leaves the old save whole. The CLI's own promise changed with it: `fm only writes a
+save with fm restore`.
+
 ### Where the import time goes
 
 The catalog ingest reports per-table read and write seconds, so the split is measured rather
@@ -508,17 +540,16 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     mentoring, tactics, set pieces, selections, officials and the squad planner. All 32 tables
     `fmsave` exports are now decoded here, and the sweep is 32 of 32 tables compared on all
     eight saves (the two build-scoped ones on the two saves that register their layout).
-16. **Compare snapshots — done.** `fm compare` reports, per table, rows and keys unchanged,
-    added, removed and changed between two committed snapshots, without reading a save. All 32
-    tables are compared, added and removed rows are named by key where the table has one, and a
-    snapshot imported before row hashes existed is reported as not comparable rather than
-    guessed at. **Still open: backup and restore of saves**, which needs the retention policy
-    below first, and the same comparison in the window.
+16. **Save management — compare, back up, restore, prune.** `fm compare` reports what two
+    committed snapshots differ by, per table and per field, without reading a save.
+    `fm backup` and `fm restore` keep byte copies with a retention policy and refuse to lose
+    progress; `fm catalog-prune` bounds the catalog's own growth. **Still open:** the same in
+    the window, which still only imports and browses.
 
-Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 48 GB free
-now, with the `target` tree at 6.0 GB. Retention for saves and snapshots still needs a policy
-before the app starts copying them: the three snapshots the comparison above was measured on
-are a 1.2 GB catalog.
+Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
+now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
+policy above rather than by disk luck: the three snapshots the comparison was measured on are a
+1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
 
 ## App
 

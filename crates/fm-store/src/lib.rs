@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 mod compare;
 mod ingest;
 mod players;
+mod prune;
 mod schema;
 mod table_writer;
 mod views;
@@ -81,6 +82,13 @@ pub enum Error {
     NoRowKey(String),
     /// One snapshot's rows carry no hash, because it was imported before rows were hashed.
     NotComparable(String),
+    /// Retention was asked to keep no snapshots, which would empty the catalog's history.
+    PruneEverything,
+    /// Retention deleted the snapshots but could not reclaim the file's pages.
+    VacuumFailed {
+        snapshots: usize,
+        source: rusqlite::Error,
+    },
     SourceChanged,
 }
 
@@ -106,6 +114,14 @@ impl fmt::Display for Error {
                 "the {name} rows of one snapshot were imported before rows were hashed; \
                  re-import that save to compare its rows"
             ),
+            Error::PruneEverything => out.write_str(
+                "keeping no snapshots would empty the catalog; keep at least one",
+            ),
+            Error::VacuumFailed { snapshots, source } => write!(
+                out,
+                "deleted {snapshots} snapshot(s), but the catalog could not be vacuumed ({source}); \
+                 the file keeps their pages"
+            ),
             Error::SourceChanged => out.write_str("the source save changed during import"),
         }
     }
@@ -119,6 +135,7 @@ impl std::error::Error for Error {
             Error::Save(error) => Some(error),
             Error::TableRead { source, .. } => Some(source),
             Error::TableWrite { source, .. } => Some(source),
+            Error::VacuumFailed { source, .. } => Some(source),
             _ => None,
         }
     }

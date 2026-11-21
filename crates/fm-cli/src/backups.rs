@@ -1,0 +1,126 @@
+//! `fm backup`, `fm backups` and `fm restore`: the save's own copies, and putting one back.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use fm_core::backup::{self, Backup};
+
+pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
+    let result = match (command, args) {
+        ("backup", [save, options @ ..]) => match keep(options) {
+            Some(keep) => taken(save, keep),
+            None => return Some(super::usage_error()),
+        },
+        ("backups", []) => listed(None),
+        ("backups", [save]) => listed(Some(save)),
+        ("restore", [backup, save, options @ ..]) => match force(options) {
+            Some(force) => restored(backup, save, force),
+            None => return Some(super::usage_error()),
+        },
+        ("backup" | "backups" | "restore", _) => return Some(super::usage_error()),
+        _ => return None,
+    };
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("fm: {error}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn taken(save: &str, keep: usize) -> fm_core::Result<()> {
+    let (made, evicted) = backup::backup(Path::new(save), &backup::root(), keep)?;
+    println!("{}", made.path.display());
+    for path in evicted {
+        println!("evicted {}", path.display());
+    }
+    Ok(())
+}
+
+fn listed(save: Option<&str>) -> fm_core::Result<()> {
+    let root = backup::root();
+    let backups = match save {
+        Some(save) => backup::list_save(Path::new(save), &root)?,
+        None => backup::list(&root)?,
+    };
+    for backup in backups {
+        println!("{}", line(&backup));
+    }
+    Ok(())
+}
+
+/// One backup as one line: when it was taken, whose it is, its date, its size and where it is.
+fn line(backup: &Backup) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        backup::timestamp(backup.created),
+        backup.save_name,
+        backup
+            .game_date
+            .map(|date| date.to_string())
+            .unwrap_or_else(|| String::from("no-date")),
+        backup.bytes,
+        backup.path.display(),
+    )
+}
+
+fn restored(backup: &str, save: &str, force: bool) -> fm_core::Result<()> {
+    // What is about to be replaced is read first, while it is still there to read.
+    let replaced = replaced(save);
+    backup::restore(Path::new(backup), Path::new(save), force)?;
+    println!("restored {backup} into {save}");
+    println!("replaced {replaced}");
+    Ok(())
+}
+
+fn replaced(target: &str) -> String {
+    let Ok(container) = fm_core::Container::open(target) else {
+        return if Path::new(target).exists() {
+            String::from("a file that was not a save")
+        } else {
+            String::from("nothing; the target is new")
+        };
+    };
+    let date = fm_core::SaveInfo::read(&container)
+        .ok()
+        .and_then(|info| info.game_date);
+    format!(
+        "{} at {} ({} bytes)",
+        container.save_name,
+        date.map(|date| date.to_string())
+            .unwrap_or_else(|| String::from("no date")),
+        container.file_size(),
+    )
+}
+
+/// `--keep N`, where a run that keeps no copy is a run that deletes them all.
+fn keep(options: &[String]) -> Option<usize> {
+    let mut keep = None;
+    let mut rest = options.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--keep" if keep.is_none() => {
+                keep = Some(
+                    rest.next()?
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|keep| *keep >= 1)?,
+                );
+            }
+            _ => return None,
+        }
+    }
+    Some(keep.unwrap_or(backup::DEFAULT_KEEP))
+}
+
+fn force(options: &[String]) -> Option<bool> {
+    let mut force = false;
+    for option in options {
+        match option.as_str() {
+            "--force" if !force => force = true,
+            _ => return None,
+        }
+    }
+    Some(force)
+}
