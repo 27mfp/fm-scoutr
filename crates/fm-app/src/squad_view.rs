@@ -1,0 +1,425 @@
+//! The Squad tab: the club the save's human manager runs, its players, and one player's whole
+//! profile.
+//!
+//! Two reads answer it, both straight from the save file. `managed-clubs` names the club (one
+//! row), and `players::read_club` writes the rows of that club and nobody else's — the decode is
+//! what the players table pays either way, and writing 107 lines instead of 77,205 is the part
+//! that is worth filtering.
+//!
+//! Everything here is the list's shape and the profile's text; the reading and the drawing live
+//! in the window. The club field holds every team a club runs, youth and loans included, which
+//! is why each row carries its team slot: the senior team is one, and a reader can see at a
+//! glance which rows are not it.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+/// The list's headers, in the order [`SquadRow::cells`] fills them.
+pub const HEADERS: &[&str] = &["Name", "Age", "Position", "CA", "PA", "Value", "Team"];
+
+/// How many rows the pane keeps of a club that somehow holds more.
+pub const CAP: usize = 200;
+
+/// What the pane says when the save names no club to show.
+pub const NO_CLUB: &str =
+    "This save does not name the club its human manager runs, so there is no squad to show. \
+     The managed-clubs table in the Tables tab is where that row would be.";
+
+/// One player as the list shows him, with the row he came from kept for his profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SquadRow {
+    pub uid: u64,
+    pub name: String,
+    /// One value per [`HEADERS`] entry, empty where the save holds nothing.
+    pub cells: Vec<String>,
+    /// The row's JSON, exactly as the reader wrote it.
+    pub json: String,
+}
+
+/// One line of a player's profile: a field's name and value, or a nested object's own line with
+/// the fields under it indented one level further.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldLine {
+    pub depth: usize,
+    pub text: String,
+}
+
+/// The club the manager runs, from the one `managed-clubs` row.
+pub fn club(row: &str) -> Option<(u32, String)> {
+    let value: Value = serde_json::from_str(row).ok()?;
+    let club_uid = value.get("club_uid")?.as_u64()?;
+    let name = value.get("club_name")?.as_str().unwrap_or("").to_owned();
+    Some((club_uid as u32, name))
+}
+
+/// The club's players as list rows, senior team first and then by name inside each team.
+///
+/// A row that does not parse is dropped from the list — it could not be named, and a line of
+/// raw JSON among players reads as a bug — while the profile pane says so for a row it is asked
+/// about directly, which cannot happen if the row never reached the list.
+pub fn rows(json_rows: &[String]) -> Vec<SquadRow> {
+    let mut rows: Vec<SquadRow> = json_rows
+        .iter()
+        .filter_map(|json| {
+            let value: Value = serde_json::from_str(json).ok()?;
+            let object = value.as_object()?;
+            let uid = object.get("uid")?.as_u64()?;
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("unnamed (uid {uid})"));
+            let cells = vec![
+                name.clone(),
+                number(object, &["age"]).unwrap_or_default(),
+                position(object),
+                number(object, &["ability", "current"]).unwrap_or_default(),
+                potential(object),
+                value_of(object),
+                number(object, &["team_slot"]).unwrap_or_default(),
+            ];
+            Some(SquadRow {
+                uid,
+                name,
+                cells,
+                json: json.clone(),
+            })
+        })
+        .collect();
+    // The senior team's slot is 0, so it reads first; inside a team, by name. The slot is a
+    // number, so it is compared as one — as text, "10" would sort before "2".
+    let slot = |row: &SquadRow| {
+        row.cells
+            .get(6)
+            .and_then(|cell| cell.parse::<u32>().ok())
+            .unwrap_or(u32::MAX)
+    };
+    rows.sort_by(|left, right| {
+        (slot(left), left.name.to_lowercase()).cmp(&(slot(right), right.name.to_lowercase()))
+    });
+    rows
+}
+
+/// A number at a path, as a cell: `None` when the field is absent or null, which is different
+/// from a zero the save actually holds.
+fn number(object: &Map<String, Value>, path: &[&str]) -> Option<String> {
+    let mut value = object.get(path[0])?;
+    for step in &path[1..] {
+        value = value.get(step)?;
+    }
+    value.as_u64().map(|number| number.to_string())
+}
+
+/// The first natural position, which is what a squad list shows; a player with none shows `-`.
+fn position(object: &Map<String, Value>) -> String {
+    object
+        .get("natural_positions")
+        .and_then(Value::as_array)
+        .and_then(|positions| positions.first())
+        .and_then(Value::as_str)
+        .unwrap_or("-")
+        .to_owned()
+}
+
+/// Potential is a number or, where the save keeps a range code, not a number at all.
+fn potential(object: &Map<String, Value>) -> String {
+    match number(object, &["ability", "potential"]) {
+        Some(potential) => potential,
+        None => String::from("-"),
+    }
+}
+
+/// A transfer value the save puts no number on is not worth zero: it is not for sale, and the
+/// window says so rather than printing a zero a reader would believe.
+fn value_of(object: &Map<String, Value>) -> String {
+    match object.get("transfer_value") {
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Null) | None => String::from("not for sale"),
+        Some(_) => String::from("?"),
+    }
+}
+
+/// A player's whole profile, every field the reader wrote, in the row's own order, with nested
+/// objects on their own line and their fields indented under them.
+pub fn profile_lines(json: &str) -> Vec<FieldLine> {
+    let mut lines = Vec::new();
+    match serde_json::from_str::<Value>(json) {
+        Ok(Value::Object(object)) => push_fields(&object, 0, &mut lines),
+        Ok(other) => lines.push(FieldLine {
+            depth: 0,
+            text: format!("the row is {}, not an object", compact(&other)),
+        }),
+        Err(error) => lines.push(FieldLine {
+            depth: 0,
+            text: format!("the row did not parse as JSON: {error}"),
+        }),
+    }
+    lines
+}
+
+fn push_fields(object: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLine>) {
+    for (key, value) in object {
+        match value {
+            Value::Object(nested) if !nested.is_empty() => {
+                out.push(FieldLine {
+                    depth,
+                    text: format!("{}:", crate::labels::label(key)),
+                });
+                push_fields(nested, depth + 1, out);
+            }
+            other => out.push(FieldLine {
+                depth,
+                text: format!(
+                    "{}={}",
+                    crate::labels::label(key),
+                    crate::labels::value(key, &compact(other))
+                ),
+            }),
+        }
+    }
+}
+
+/// A value as one line: a string as itself, everything else as compact JSON.
+fn compact(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::from("null"),
+        other => other.to_string(),
+    }
+}
+
+/// The pane's state across renders: which save it holds, what it read, and which player is open.
+///
+/// Kept beside the list because a reader flips between tabs: coming back to the Squad tab shows
+/// the squad it read rather than reading the save again, and only a different save resets it.
+#[derive(Default)]
+pub struct SquadView {
+    save: Option<PathBuf>,
+    reading: bool,
+    club: Option<String>,
+    rows: Vec<SquadRow>,
+    summary: String,
+    error: Option<String>,
+    profile: Option<usize>,
+}
+
+impl SquadView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when the pane holds nothing for this save, which is when a read should start.
+    pub fn begin(&mut self, save: &Path) -> bool {
+        let held = self.save.as_deref() == Some(save);
+        if held && (self.reading || self.club.is_some() || self.error.is_some()) {
+            return false;
+        }
+        self.save = Some(save.to_path_buf());
+        self.reading = true;
+        self.club = None;
+        self.rows.clear();
+        self.summary.clear();
+        self.error = None;
+        self.profile = None;
+        true
+    }
+
+    pub fn finish(
+        &mut self,
+        save: &Path,
+        club: Option<String>,
+        rows: Vec<SquadRow>,
+        summary: String,
+    ) {
+        if self.save.as_deref() != Some(save) {
+            return;
+        }
+        self.reading = false;
+        self.club = club;
+        self.rows = rows;
+        self.summary = summary;
+        self.profile = None;
+    }
+
+    pub fn failed(&mut self, save: &Path, error: String) {
+        if self.save.as_deref() != Some(save) {
+            return;
+        }
+        self.reading = false;
+        self.error = Some(error);
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+
+    pub fn club(&self) -> Option<&str> {
+        self.club.as_deref()
+    }
+
+    pub fn rows(&self) -> &[SquadRow] {
+        &self.rows
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The player whose profile is open, or none.
+    pub fn opened(&self) -> Option<&SquadRow> {
+        self.profile.and_then(|index| self.rows.get(index))
+    }
+
+    /// Open a player by his place in the list, or close the one already open.
+    pub fn open(&mut self, index: usize) {
+        self.profile = match self.profile {
+            Some(open) if open == index => None,
+            _ => Some(index),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(uid: u64, name: &str, slot: u64, potential: Value) -> String {
+        format!(
+            r#"{{"uid":{uid},"name":"{name}","age":22,"team_slot":{slot},
+                "natural_positions":["AM (L)","ST (C)"],
+                "ability":{{"current":162,"potential":{potential}}},
+                "transfer_value":174000000,"contract":{{"wage":367000,"end":"2032-06-30"}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_row_shows_the_numbers_a_squad_list_needs() {
+        let rows = rows(&[player(1, "Prestianni", 0, Value::from(180))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].uid, 1);
+        assert_eq!(rows[0].cells, ["Prestianni", "22", "AM (L)", "162", "180", "174000000", "0"]);
+    }
+
+    #[test]
+    fn a_potential_the_save_keeps_as_a_range_is_not_a_number() {
+        let rows = rows(&[player(1, "Youth", 0, Value::Null)]);
+        assert_eq!(rows[0].cells[4], "-");
+    }
+
+    #[test]
+    fn a_player_the_save_puts_no_price_on_is_not_worth_zero() {
+        let row = r#"{"uid":2,"name":"Free","transfer_value":null}"#;
+        let rows = rows(&[String::from(row)]);
+        assert_eq!(rows[0].cells[5], "not for sale");
+        // Everything the row does not hold is empty, never a zero.
+        assert_eq!(rows[0].cells[1], "");
+        assert_eq!(rows[0].cells[2], "-");
+    }
+
+    #[test]
+    fn the_senior_team_reads_first_and_names_break_ties() {
+        let rows = rows(&[
+            player(1, "Youth B", 2, Value::from(100)),
+            player(2, "Senior", 0, Value::from(100)),
+            player(3, "Youth A", 2, Value::from(100)),
+        ]);
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["Senior", "Youth A", "Youth B"]
+        );
+    }
+
+    #[test]
+    fn a_row_that_is_not_a_player_is_not_a_row() {
+        assert!(rows(&[String::from("not json"), String::from(r#"{"no_uid":1}"#)]).is_empty());
+        // A player with no name is still a player, and says which one he is.
+        let rows = rows(&[String::from(r#"{"uid":9,"team_slot":0}"#)]);
+        assert_eq!(rows[0].name, "unnamed (uid 9)");
+    }
+
+    #[test]
+    fn a_profile_lists_every_field_in_order_with_objects_indented() {
+        let lines = profile_lines(&player(1, "Prestianni", 0, Value::from(180)));
+        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts[0], "UID=1");
+        assert_eq!(texts[1], "Name=Prestianni");
+        assert!(texts.contains(&"Ability:"));
+        let ability_at = texts.iter().position(|text| *text == "Ability:").unwrap();
+        assert_eq!(lines[ability_at + 1].depth, 1);
+        assert_eq!(lines[ability_at + 1].text, "Current=162");
+        // The profile names fields as words, and keeps their order.
+        assert!(texts.contains(&"Transfer Value=174000000"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_profile_of_a_row_that_does_not_parse_says_so_rather_than_showing_nothing() {
+        let lines = profile_lines("{oops");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].text.starts_with("the row did not parse"));
+    }
+
+    #[test]
+    fn the_pane_reads_a_save_once_and_comes_back_to_what_it_read() {
+        let mut view = SquadView::default();
+        let save = Path::new("/saves/one.fm");
+        assert!(view.begin(save), "an empty pane starts a read");
+        assert!(view.is_reading());
+        view.finish(
+            save,
+            Some(String::from("SL Benfica")),
+            rows(&[player(1, "Prestianni", 0, Value::from(180))]),
+            String::from("107 players"),
+        );
+        assert!(!view.begin(save), "a read pane does not read again");
+        assert_eq!(view.club(), Some("SL Benfica"));
+        assert_eq!(view.rows().len(), 1);
+
+        // A different save is a different squad.
+        assert!(view.begin(Path::new("/saves/two.fm")));
+        assert_eq!(view.rows().len(), 0);
+    }
+
+    #[test]
+    fn opening_a_player_opens_that_one_and_clicking_him_again_closes_him() {
+        let mut view = SquadView::default();
+        let save = Path::new("/saves/one.fm");
+        view.begin(save);
+        view.finish(
+            save,
+            Some(String::from("SL Benfica")),
+            rows(&[player(1, "A", 0, Value::from(1)), player(2, "B", 0, Value::from(2))]),
+            String::new(),
+        );
+        assert!(view.opened().is_none());
+        view.open(1);
+        assert_eq!(view.opened().map(|row| row.name.as_str()), Some("B"));
+        view.open(1);
+        assert!(view.opened().is_none());
+    }
+
+    #[test]
+    fn an_outcome_for_a_save_the_pane_has_left_is_dropped() {
+        let mut view = SquadView::default();
+        view.begin(Path::new("/saves/one.fm"));
+        view.finish(
+            Path::new("/saves/two.fm"),
+            Some(String::from("Wrong")),
+            rows(&[player(1, "A", 0, Value::from(1))]),
+            String::new(),
+        );
+        assert!(view.is_reading(), "another save's read must not settle this one");
+        assert_eq!(view.rows().len(), 0);
+    }
+
+    #[test]
+    fn the_club_row_names_the_club_the_manager_runs() {
+        let row = r#"{"club_uid":1487,"club_name":"SL Benfica","manager_staff_uid":99}"#;
+        assert_eq!(club(row), Some((1487, String::from("SL Benfica"))));
+        assert_eq!(club("{}"), None);
+    }
+}

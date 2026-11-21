@@ -3,10 +3,10 @@
 //! Nothing here opens a save, decodes a table or reads the catalog: the window starts each read
 //! on a worker thread and hands the rows back through this module. What lives here is the
 //! pane's state — the picked table, the read in flight, the row whose detail is open, the order
-//! a header click put the list in — and every pure rule that turns one row's JSON into the lines
-//! the pane shows: the leading fields of a list line, the full field list of the detail pane with
-//! its nesting, the shortening of a value, and the order the rows stand in. That keeps the shape
-//! of every line testable without a window.
+//! a header click put the list in, the season the history table is narrowed to — and every pure
+//! rule that turns one row's JSON into the lines the pane shows: the leading fields of a list
+//! line, the full field list of the detail pane with its nesting, the shortening of a value, and
+//! the order the rows stand in. That keeps the shape of every line testable without a window.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,6 +22,14 @@ pub const ROW_CAP: usize = 200;
 
 /// The table a fresh pane picks, and the one most readers open the tab for.
 pub const DEFAULT_TABLE: &str = "players";
+
+/// The only table whose rows carry a season, and so the only one the pane offers a season for.
+/// The current season's statistics are that season by construction, and the other thirty tables
+/// hold no season at all.
+pub const SEASON_TABLE: &str = "player-season-history";
+
+/// The button that reads every season of the history table rather than one.
+pub const ALL_SEASONS: &str = "All seasons";
 
 /// How many of a row's fields its line in the list leads with, in the JSON's own order.
 pub const ROW_FIELDS: usize = 6;
@@ -92,6 +100,15 @@ pub struct TablesView {
     /// the pane, so it survives opening one row's detail and is lost only when the rows are
     /// replaced, which is when the fields a sort can pick by change too.
     sort: Sort,
+    /// The save's own in-game year, which is the season the history table opens on. `None` where
+    /// the save's date could not be read, which opens the table on every season.
+    save_year: Option<u16>,
+    /// The season the pane asked the history table for: `None` reads all of them. The other
+    /// thirty tables hold no season, so it is `Some` only for [`SEASON_TABLE`].
+    season: Option<u16>,
+    /// The seasons the save's history table holds, newest first, once the save has been walked
+    /// for them. Walked once per save rather than once per picker click.
+    seasons: Option<Vec<u16>>,
 }
 
 impl Default for TablesView {
@@ -108,6 +125,9 @@ impl TablesView {
             state: TableState::Idle,
             selected: None,
             sort: Sort::default(),
+            save_year: None,
+            season: None,
+            seasons: None,
         }
     }
 
@@ -129,6 +149,39 @@ impl TablesView {
     /// Where the list's order stands, for the header row to write.
     pub fn sort(&self) -> Sort {
         self.sort
+    }
+
+    /// The save's own in-game year, which the season picker offers first.
+    pub fn save_year(&self) -> Option<u16> {
+        self.save_year
+    }
+
+    /// The season the picked table is read with: `None` reads every season, which is what a
+    /// table that holds no season is read with and what picking all seasons asks for.
+    pub fn season(&self) -> Option<u16> {
+        self.season
+    }
+
+    /// The seasons the picked table holds, newest first, once the save has been walked for them.
+    pub fn seasons(&self) -> Option<&[u16]> {
+        self.seasons.as_deref()
+    }
+
+    /// Whether the pane is showing the one table a season narrows and does not yet know which
+    /// seasons it holds, which is when a read also walks the save for them.
+    pub fn needs_seasons(&self) -> bool {
+        self.table == SEASON_TABLE && self.seasons.is_none()
+    }
+
+    /// Take the seasons a worker walked out of the save, unless the pane has moved to another
+    /// save. An empty list is taken too: a save whose archive could not be walked is not walked
+    /// again for every click of the picker.
+    pub fn take_seasons(&mut self, save: &Path, seasons: Vec<u16>) -> bool {
+        if self.save.as_deref() != Some(save) {
+            return false;
+        }
+        self.seasons = Some(seasons);
+        true
     }
 
     /// Order the list by one of its leading fields, as a click on that header asks: the same
@@ -162,16 +215,30 @@ impl TablesView {
         matches!(self.state, TableState::Reading { .. })
     }
 
-    /// Point the pane at a save, forgetting the rows of another one. Returns whether the save
-    /// moved, which is when the caller has to read again.
-    pub fn begin(&mut self, save: &Path) -> bool {
+    /// Point the pane at a save and its in-game year, forgetting what was read of another one.
+    /// Returns whether the save moved, which is when the caller has to read again.
+    pub fn begin(&mut self, save: &Path, save_year: Option<u16>) -> bool {
         if self.save.as_deref() == Some(save) {
             return false;
         }
         self.save = Some(save.to_path_buf());
         self.state = TableState::Idle;
         self.selected = None;
+        self.save_year = save_year;
+        self.season = self.opening_season(self.table);
+        // Another save's seasons are not this save's.
+        self.seasons = None;
         true
+    }
+
+    /// The season a table opens on: the save's own year for the one table whose rows carry a
+    /// season, and nothing at all for every other table.
+    fn opening_season(&self, table: &str) -> Option<u16> {
+        if table == SEASON_TABLE {
+            self.save_year
+        } else {
+            None
+        }
     }
 
     /// The table to read: the picked one, unless the pane already shows it or is reading it. A
@@ -189,10 +256,29 @@ impl TablesView {
         if self.table == table && self.pending().is_none() {
             return None;
         }
+        // Another table forgets the season the last one was read with, so a table that holds no
+        // season cannot be read as if it did, and neither does retrying a failed read of the
+        // same table: that keeps the season the reader chose.
+        let moved = self.table != table;
         self.table = table;
         self.selected = None;
         self.state = TableState::Idle;
+        if moved {
+            self.season = self.opening_season(table);
+        }
         Some(table)
+    }
+
+    /// Narrow the picked table to one season, or to all of them. Returns whether the click
+    /// changed anything, which is when the caller has to read again.
+    pub fn pick_season(&mut self, season: Option<u16>) -> bool {
+        if self.table != SEASON_TABLE || self.season == season {
+            return false;
+        }
+        self.season = season;
+        self.selected = None;
+        self.state = TableState::Idle;
+        true
     }
 
     /// Record that the picked table is being read, and drop the detail of the last one.
@@ -202,16 +288,17 @@ impl TablesView {
         self.selected = None;
     }
 
-    /// Take what a worker read, unless the pane has moved on to another save or table. Returns
-    /// whether it was taken.
+    /// Take what a worker read, unless the pane has moved on to another save, table or season.
+    /// Returns whether it was taken.
     pub fn finish(
         &mut self,
         save: &Path,
         table: &'static str,
+        season: Option<u16>,
         rows: Vec<String>,
         summary: String,
     ) -> bool {
-        if !self.holds(save, table) {
+        if !self.holds(save, table) || self.season != season {
             return false;
         }
         self.state = TableState::Ready {
@@ -685,11 +772,12 @@ mod tests {
     fn another_table_drops_the_order_the_last_one_had() {
         let save = Path::new("/saves/a.fm");
         let mut pane = TablesView::new();
-        pane.begin(save);
+        pane.begin(save, None);
         pane.reading("players");
         pane.finish(
             save,
             "players",
+            None,
             vec![String::from(r#"{"uid":7}"#), String::from(r#"{"uid":3}"#)],
             String::from("2 rows decoded in 0.00 s"),
         );
@@ -704,6 +792,7 @@ mod tests {
         pane.finish(
             save,
             "clubs",
+            None,
             vec![String::from(r#"{"uid":7}"#)],
             String::from("1 rows decoded in 0.00 s"),
         );
@@ -734,16 +823,17 @@ mod tests {
         let save = Path::new("/saves/a.fm");
         let other = Path::new("/saves/b.fm");
         let mut pane = TablesView::new();
-        pane.begin(save);
+        pane.begin(save, None);
         pane.reading("players");
 
-        assert!(!pane.finish(other, "players", Vec::new(), String::from("x")));
-        assert!(!pane.finish(save, "clubs", Vec::new(), String::from("x")));
+        assert!(!pane.finish(other, "players", None, Vec::new(), String::from("x")));
+        assert!(!pane.finish(save, "clubs", None, Vec::new(), String::from("x")));
         assert!(matches!(pane.state(), TableState::Reading { .. }));
 
         assert!(pane.finish(
             save,
             "players",
+            None,
             vec![String::from(r#"{"uid":1}"#)],
             String::from("1 rows decoded in 0.00 s"),
         ));
@@ -754,11 +844,12 @@ mod tests {
     fn picking_another_table_reads_it_and_picking_the_shown_one_does_not() {
         let save = Path::new("/saves/a.fm");
         let mut pane = TablesView::new();
-        pane.begin(save);
+        pane.begin(save, None);
         pane.reading("players");
         pane.finish(
             save,
             "players",
+            None,
             Vec::new(),
             String::from("0 rows decoded in 0.00 s"),
         );
@@ -786,7 +877,7 @@ mod tests {
     fn a_failed_read_keeps_the_picker_usable_and_the_table_retryable() {
         let save = Path::new("/saves/a.fm");
         let mut pane = TablesView::new();
-        pane.begin(save);
+        pane.begin(save, None);
         pane.reading("players");
         assert!(pane.failed(save, "players", String::from("no such file")));
         assert!(!pane.is_reading());
@@ -803,17 +894,128 @@ mod tests {
     #[test]
     fn another_save_forgets_the_rows_of_the_last_one() {
         let mut pane = TablesView::new();
-        assert!(pane.begin(Path::new("/saves/a.fm")));
-        assert!(!pane.begin(Path::new("/saves/a.fm")));
+        assert!(pane.begin(Path::new("/saves/a.fm"), None));
+        assert!(!pane.begin(Path::new("/saves/a.fm"), None));
         pane.reading("players");
         pane.finish(
             Path::new("/saves/a.fm"),
             "players",
+            None,
             vec![String::from(r#"{"uid":1}"#)],
             String::from("1 rows decoded in 0.00 s"),
         );
-        assert!(pane.begin(Path::new("/saves/b.fm")));
+        assert!(pane.begin(Path::new("/saves/b.fm"), None));
         assert!(matches!(pane.state(), TableState::Idle));
         assert_eq!(pane.pending(), Some("players"));
+    }
+
+    #[test]
+    fn the_history_table_opens_on_the_save_s_own_year_and_the_other_tables_hold_none() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save, Some(2028));
+
+        // The table a fresh pane opens with carries no season, so nothing narrows it and there
+        // is no season to walk the save for.
+        assert_eq!(pane.table(), "players");
+        assert_eq!(pane.season(), None);
+        assert!(!pane.needs_seasons());
+
+        assert_eq!(pane.pick(SEASON_TABLE), Some(SEASON_TABLE));
+        assert_eq!(
+            pane.season(),
+            Some(2028),
+            "the history table did not open on the save's own year"
+        );
+        assert!(
+            pane.needs_seasons(),
+            "the pane reads the history table without asking for its seasons"
+        );
+
+        // Another table forgets the season, and coming back to the history table opens it on the
+        // save's year again rather than on the last season read.
+        assert_eq!(pane.pick("players"), Some("players"));
+        assert_eq!(pane.season(), None);
+        assert!(!pane.needs_seasons());
+        pane.pick(SEASON_TABLE);
+        assert_eq!(pane.season(), Some(2028));
+    }
+
+    #[test]
+    fn a_save_with_no_readable_year_opens_the_history_table_on_every_season() {
+        let mut pane = TablesView::new();
+        pane.begin(Path::new("/saves/a.fm"), None);
+        pane.pick(SEASON_TABLE);
+        assert_eq!(pane.season(), None);
+        assert_eq!(pane.save_year(), None);
+    }
+
+    #[test]
+    fn a_season_click_reads_the_same_table_again_and_a_late_read_of_another_season_is_dropped() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save, Some(2028));
+        pane.pick(SEASON_TABLE);
+        pane.reading(SEASON_TABLE);
+
+        // All seasons, while the 2028 read is still in flight.
+        assert!(pane.pick_season(None));
+        assert_eq!(pane.season(), None);
+        assert_eq!(
+            pane.pending(),
+            Some(SEASON_TABLE),
+            "the seasons are not read with the table they narrow"
+        );
+        assert!(
+            !pane.finish(
+                save,
+                SEASON_TABLE,
+                Some(2028),
+                Vec::new(),
+                String::from("x")
+            ),
+            "a read of a season the pane left was taken"
+        );
+
+        pane.reading(SEASON_TABLE);
+        assert!(pane.finish(
+            save,
+            SEASON_TABLE,
+            None,
+            Vec::new(),
+            String::from("0 rows decoded in 0.00 s"),
+        ));
+        // A click on the season already read changes nothing, so nothing is read again.
+        assert!(!pane.pick_season(None));
+        // The season buttons belong to the one table that holds a season.
+        pane.pick("players");
+        assert!(!pane.pick_season(Some(2027)));
+    }
+
+    #[test]
+    fn the_seasons_a_save_holds_are_taken_once_and_another_save_s_are_not() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save, Some(2028));
+        pane.pick(SEASON_TABLE);
+        assert_eq!(pane.seasons(), None);
+
+        assert!(!pane.take_seasons(Path::new("/saves/b.fm"), vec![2028]));
+        assert_eq!(pane.seasons(), None, "another save's seasons were taken");
+
+        assert!(pane.take_seasons(save, vec![2028, 2027, 2026, 2025]));
+        assert_eq!(pane.seasons(), Some([2028, 2027, 2026, 2025].as_slice()));
+        assert!(
+            !pane.needs_seasons(),
+            "the seasons were walked again for a table the pane already knows"
+        );
+
+        // Coming back to the tab is the same save, so the season and its list stand.
+        assert!(!pane.begin(save, Some(2028)));
+        assert_eq!(pane.seasons(), Some([2028, 2027, 2026, 2025].as_slice()));
+        // Another save forgets them, because they are that save's archive.
+        assert!(pane.begin(Path::new("/saves/b.fm"), Some(2029)));
+        assert_eq!(pane.seasons(), None);
+        assert_eq!(pane.season(), Some(2029));
     }
 }

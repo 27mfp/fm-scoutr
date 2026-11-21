@@ -10,6 +10,7 @@ mod filters;
 mod labels;
 mod names;
 mod players_table;
+mod squad_view;
 mod saves;
 mod saves_list;
 mod saves_view;

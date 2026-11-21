@@ -9,7 +9,7 @@ use crate::ReadSession;
 use crate::affiliates;
 use crate::competition_rules;
 use crate::competitions;
-use crate::container::{Container, Result};
+use crate::container::{Container, Error, Result};
 use crate::facilities;
 use crate::finances;
 use crate::info::SaveInfo;
@@ -145,6 +145,53 @@ pub fn read_filtered(
         summary.push_str(&format!("; the first {} of them kept", rows.len()));
     }
     Ok(Some(TableRead { rows, summary }))
+}
+
+/// The seasons one table holds, newest first, without building a row of it.
+///
+/// `player-season-history` is the only table whose rows carry a season, so it is the only table
+/// this answers: the current season's statistics are that season by construction, and the other
+/// thirty tables hold no seasons at all. Anything else — including a name this reader does not
+/// decode — is an empty list, which is how a picker learns it has nothing to offer.
+///
+/// This is the history table's archive read with the line building left out: one pass over the
+/// archive's units for the year each one holds, where the table's own read also decodes every
+/// row and writes its JSON.
+pub fn seasons(container: &Container, info: &SaveInfo, name: &str) -> Result<Vec<u16>> {
+    if name != "player-season-history" {
+        return Ok(Vec::new());
+    }
+    let layout = match info.game.as_str() {
+        "FM26" => &crate::layouts::fm26::SEASON_HISTORY,
+        "FM27" => &crate::layouts::fm27::SEASON_HISTORY,
+        game => {
+            return Err(Error::Corrupt(format!(
+                "{game} has no season statistics layout"
+            )));
+        }
+    };
+    let archive = container.section("player_stats_hist_dt")?;
+    let body = archive.strip_prefix(layout.archive_header).ok_or_else(|| {
+        Error::Corrupt(String::from(
+            "season history: the archive header did not match",
+        ))
+    })?;
+    let units = body.chunks_exact(layout.unit_bytes as usize);
+    if !units.remainder().is_empty() {
+        return Err(Error::Corrupt(String::from(
+            "season history: the archive is not aligned to whole units",
+        )));
+    }
+    // A unit holds its season at the offset the history read takes it from; a unit too short to
+    // hold one cannot have passed the alignment above, so a missing year is skipped rather than
+    // ending the pass.
+    let mut years = std::collections::BTreeSet::new();
+    for unit in units {
+        if let Some(year) = crate::bytes::u16_at(unit, 11) {
+            years.insert(year);
+        }
+    }
+    Ok(years.into_iter().rev().collect())
 }
 
 /// Read one table, naming competitions from `names` when one is supplied.
@@ -425,5 +472,51 @@ mod season_tests {
             .unwrap();
         assert_eq!(table.rows.len(), 3);
         assert!(!table.summary.contains("season"), "{}", table.summary);
+    }
+
+    #[test]
+    fn a_table_that_holds_no_season_has_none_to_offer() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        // The current season's statistics are that season by construction, and the rest of the
+        // tables have no season column at all.
+        for name in ["players", "clubs", "player-season-stats", "no-such-table"] {
+            let years = seasons(&container, &info, name).unwrap();
+            assert!(years.is_empty(), "{name} offered the season {years:?}");
+        }
+    }
+
+    #[test]
+    fn the_seasons_the_history_table_holds_are_listed_newest_first() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        let years = seasons(&container, &info, "player-season-history").unwrap();
+        assert_eq!(years, [2028, 2027, 2026, 2025]);
+        assert!(
+            years.windows(2).all(|pair| pair[0] > pair[1]),
+            "the seasons are not newest first: {years:?}"
+        );
+        // A season the walk names is one the filtered read answers with rows.
+        let table = read_filtered(
+            &container,
+            &info,
+            "player-season-history",
+            Some(years[1]),
+            5,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(table.rows.len(), 5);
+        assert!(
+            table.summary.contains("season 2027 only"),
+            "{}",
+            table.summary
+        );
     }
 }

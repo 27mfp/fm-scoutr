@@ -256,7 +256,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **350 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **370 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -685,13 +685,26 @@ kept` — and, for the row clicked, **every field it holds**, in the JSON's orde
 indented a level per depth. That is the answer to "can I see everything": no import, no catalog,
 about two seconds for the largest player table and a second or less for most.
 
-The one table that reads slowly is the season history, 351,589 rows and about a gigabyte of JSON
-if it is written whole. It carries a season per row, so it can be narrowed before a line is
+The one table that reads slowly is the season history, and the pane gives it a season row: the
+save's own in-game year first, then every season the archive holds, then *all seasons* — 2028,
+2027, 2026, 2025 on the machine's save, found by a walk that costs ~0.1 s because it is the same
+archive decompression a read pays. `player-season-history` narrowed to 2028 reads in 1.3–2.5 s
+instead of 5–6 s. The row is drawn for that table alone: `player-season-stats` is the current
+season by construction, and the other thirty tables hold no season at all.
+
+It carries a season per row, so it can be narrowed before a line is
 built: `fm table <save> player-season-history --season 2028` keeps the save's current season's
 15,389 rows and takes **2.5 s instead of 6.3 s**, the walk over the archive still happening but
 the lines nobody asked for never being written. `player-season-stats` has no season to narrow —
 it is the current season by construction — and the other thirty tables hold none at all, which
 the CLI says rather than pretending the flag worked.
+
+**Squad** is the seventh tab (`Alt+7`): the club the save's human manager runs, read out of the
+save file — the `managed-clubs` row names it, and `players::read_club` writes that club's rows
+instead of all 77,205 — with each player's age, position, ability and value in the list and his
+whole row one click below it. On the machine's save the club is SL Benfica and the read is 107
+players in 1.9 s, of which 1.2 s is the players decode the Players tab pays anyway; the list
+carries its team slot because the club field holds every team it runs, youth and loans included.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
