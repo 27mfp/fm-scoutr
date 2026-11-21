@@ -103,7 +103,7 @@ fn version_one_snapshots_read_before_and_after_additive_migration() {
     assert_eq!(schema::check(&catalog.connection).unwrap(), 1);
     assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
     schema::initialize(&mut catalog.connection).unwrap();
-    assert_eq!(schema::check(&catalog.connection).unwrap(), 5);
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 6);
     assert_eq!(catalog.table_counts(save).unwrap(), [("players".into(), 1)]);
     assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
 
@@ -167,7 +167,7 @@ fn a_catalog_written_before_a_table_existed_gains_it_on_the_next_open() {
     transaction.commit().unwrap();
 
     schema::initialize(&mut catalog.connection).unwrap();
-    assert_eq!(schema::check(&catalog.connection).unwrap(), 5);
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 6);
 
     // The tables an import would write now exist, and a row lands in each.
     let transaction = catalog.connection.transaction().unwrap();
@@ -220,7 +220,7 @@ fn version_two_catalogs_gain_the_competition_name_column() {
 
     assert_eq!(schema::check(&catalog.connection).unwrap(), 2);
     schema::initialize(&mut catalog.connection).unwrap();
-    assert_eq!(schema::check(&catalog.connection).unwrap(), 5);
+    assert_eq!(schema::check(&catalog.connection).unwrap(), 6);
     assert_eq!(catalog.table_rows(save, "players", 0, 1).unwrap(), rows);
 
     let transaction = catalog.connection.transaction().unwrap();
