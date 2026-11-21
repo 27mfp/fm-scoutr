@@ -845,7 +845,7 @@ pub fn closing_person_header(
     uid_floor: u32,
     uid_ceiling: Option<u32>,
 ) -> Option<(usize, u32)> {
-    if person_id >= MISSING_REFERENCE || search_start >= search_end {
+    if person_id == MISSING_REFERENCE || search_start >= search_end {
         return None;
     }
     let needle = (person_id + 1).to_le_bytes();

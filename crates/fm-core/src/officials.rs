@@ -377,7 +377,7 @@ fn candidates(game_db: &[u8], walk: &SummaryWalk<'_>) -> (Vec<Candidate>, Offici
         let Some(referee_id) = index.checked_add(1) else {
             return;
         };
-        if referee_id >= MISSING_REFERENCE {
+        if referee_id == MISSING_REFERENCE {
             return;
         }
         let Some(person_uid) = u32_at(game_db, at + layout.uid_offset) else {
