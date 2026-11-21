@@ -2033,7 +2033,7 @@ impl FmScout {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare · Alt+5 saves · Alt+6 tables"),
+                .child("Alt+1-7 switch tabs"),
         )
         .into_any_element()
     }
