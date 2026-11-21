@@ -1,0 +1,618 @@
+//! The Tables tab: one table of the selected save, read out of the save file itself.
+//!
+//! Nothing here opens a save, decodes a table or reads the catalog: the window starts each read
+//! on a worker thread and hands the rows back through this module. What lives here is the
+//! pane's state — the picked table, the read in flight, the row whose detail is open — and every
+//! pure rule that turns one row's JSON into the lines the pane shows: the leading fields of a
+//! list line, the full field list of the detail pane with its nesting, and the shortening of a
+//! value. That keeps the shape of every line testable without a window.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use serde_json::{Map, Value};
+
+/// How many rows one read keeps. The pane is for reading a table, not for paging through one: a
+/// couple of hundred rows scroll, while the summary still counts every row the table holds.
+pub const ROW_CAP: usize = 200;
+
+/// The table a fresh pane picks, and the one most readers open the tab for.
+pub const DEFAULT_TABLE: &str = "players";
+
+/// How many of a row's fields its line in the list leads with, in the JSON's own order.
+pub const ROW_FIELDS: usize = 6;
+
+/// How many characters of one value a row's line keeps: enough to recognise it, not enough to
+/// push the rest of the row off the line.
+pub const VALUE_CHARS: usize = 48;
+
+/// What one level of a nested object indents in the detail pane.
+pub const INDENT: f32 = 14.0;
+
+/// One line of the detail pane: the field's text, and how deep the object it belongs to sits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldLine {
+    pub depth: usize,
+    pub text: String,
+}
+
+/// One row of a table as the pane shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The row's position in the table, from zero: what the list numbers it by.
+    pub index: usize,
+    /// The line the list shows: the leading fields, `key=value`, shortened.
+    pub line: String,
+    /// Every field of the row, in the JSON's own order, nested objects split out by depth.
+    pub fields: Vec<FieldLine>,
+    /// Why the row is not shown field by field, when it could not be read as an object.
+    pub note: Option<String>,
+    /// The row exactly as the reader wrote it, for a row with no fields to show.
+    pub raw: Option<String>,
+}
+
+/// What one read produced: the summary `read_limited` wrote, and the rows it kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableData {
+    pub summary: String,
+    pub rows: Vec<Row>,
+}
+
+/// What the pane holds for the picked table of the selected save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableState {
+    /// Nothing has been read for this save and table yet.
+    Idle,
+    /// A worker thread is reading the table.
+    Reading { table: &'static str },
+    /// The rows, and the summary the reader wrote for them.
+    Ready { data: Rc<TableData> },
+    /// The read stopped; the picker stays usable and the message stays in the pane.
+    Failed { table: &'static str, error: String },
+}
+
+/// The Tables pane's state. It outlives a visit to the tab, so leaving and coming back shows the
+/// rows that were read rather than decoding the table again.
+pub struct TablesView {
+    /// The save the pane was pointed at: another save forgets what was read.
+    save: Option<PathBuf>,
+    /// The table the picker marks.
+    table: &'static str,
+    state: TableState,
+    /// The row whose detail is open, by position in the read.
+    selected: Option<usize>,
+}
+
+impl Default for TablesView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TablesView {
+    pub fn new() -> Self {
+        Self {
+            save: None,
+            table: DEFAULT_TABLE,
+            state: TableState::Idle,
+            selected: None,
+        }
+    }
+
+    /// The table the picker marks.
+    pub fn table(&self) -> &'static str {
+        self.table
+    }
+
+    /// What the pane holds for it.
+    pub fn state(&self) -> &TableState {
+        &self.state
+    }
+
+    /// The row whose detail is open.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Whether a read is running, which is what disables the picker.
+    pub fn is_reading(&self) -> bool {
+        matches!(self.state, TableState::Reading { .. })
+    }
+
+    /// Point the pane at a save, forgetting the rows of another one. Returns whether the save
+    /// moved, which is when the caller has to read again.
+    pub fn begin(&mut self, save: &Path) -> bool {
+        if self.save.as_deref() == Some(save) {
+            return false;
+        }
+        self.save = Some(save.to_path_buf());
+        self.state = TableState::Idle;
+        self.selected = None;
+        true
+    }
+
+    /// The table to read: the picked one, unless the pane already shows it or is reading it. A
+    /// pane whose last read failed offers the table again, so a failed read is one click away
+    /// from another try rather than a dead pane.
+    pub fn pending(&self) -> Option<&'static str> {
+        match self.state {
+            TableState::Reading { .. } | TableState::Ready { .. } => None,
+            TableState::Idle | TableState::Failed { .. } => Some(self.table),
+        }
+    }
+
+    /// Pick a table. Returns the table to read, or `None` when the click changed nothing.
+    pub fn pick(&mut self, table: &'static str) -> Option<&'static str> {
+        if self.table == table && self.pending().is_none() {
+            return None;
+        }
+        self.table = table;
+        self.selected = None;
+        self.state = TableState::Idle;
+        Some(table)
+    }
+
+    /// Record that the picked table is being read, and drop the detail of the last one.
+    pub fn reading(&mut self, table: &'static str) {
+        self.table = table;
+        self.state = TableState::Reading { table };
+        self.selected = None;
+    }
+
+    /// Take what a worker read, unless the pane has moved on to another save or table. Returns
+    /// whether it was taken.
+    pub fn finish(
+        &mut self,
+        save: &Path,
+        table: &'static str,
+        rows: Vec<String>,
+        summary: String,
+    ) -> bool {
+        if !self.holds(save, table) {
+            return false;
+        }
+        self.state = TableState::Ready {
+            data: Rc::new(TableData::new(summary, &rows)),
+        };
+        self.selected = None;
+        true
+    }
+
+    /// Take a failed read. The picker keeps working: the message stays in the pane, beside a
+    /// table list that is still clickable.
+    pub fn failed(&mut self, save: &Path, table: &'static str, error: String) -> bool {
+        if !self.holds(save, table) {
+            return false;
+        }
+        self.state = TableState::Failed { table, error };
+        self.selected = None;
+        true
+    }
+
+    /// Open a row's detail, or close it when it is the one already open.
+    pub fn select_row(&mut self, index: usize) {
+        self.selected = match self.selected {
+            Some(open) if open == index => None,
+            _ => Some(index),
+        };
+    }
+
+    /// Whether a read that just arrived is still the one the pane is waiting for.
+    fn holds(&self, save: &Path, table: &'static str) -> bool {
+        self.save.as_deref() == Some(save) && self.table == table
+    }
+}
+
+impl TableData {
+    /// The rows of one read, each parsed once: the list line and the detail of a row are built
+    /// here rather than on every redraw.
+    pub fn new(summary: String, lines: &[String]) -> Self {
+        Self {
+            summary,
+            rows: lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| Row::new(index, line))
+                .collect(),
+        }
+    }
+
+    /// The row whose detail is open.
+    pub fn row(&self, index: usize) -> Option<&Row> {
+        self.rows.get(index)
+    }
+}
+
+impl Row {
+    /// One row of the reader's JSON lines. A row that does not parse as an object is kept with
+    /// its raw text and a note, never dropped: the pane is where a reader finds out that a row
+    /// is not what the table promised.
+    pub fn new(index: usize, line: &str) -> Self {
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(object)) => {
+                let fields = field_lines(&object);
+                let leading = leading_fields(&object);
+                Self {
+                    index,
+                    line: if leading.is_empty() {
+                        String::from("{}")
+                    } else {
+                        leading
+                    },
+                    fields,
+                    note: None,
+                    raw: None,
+                }
+            }
+            Ok(other) => Self {
+                index,
+                line: shorten(&compact(&other), VALUE_CHARS),
+                fields: Vec::new(),
+                note: Some(format!(
+                    "the row is a JSON {}, not an object, so it has no fields",
+                    kind(&other)
+                )),
+                raw: Some(String::from(line)),
+            },
+            Err(error) => Self {
+                index,
+                line: shorten(line, VALUE_CHARS),
+                fields: Vec::new(),
+                note: Some(format!("the row did not parse as JSON: {error}")),
+                raw: Some(String::from(line)),
+            },
+        }
+    }
+}
+
+/// Every field of one object, in the JSON's own order. A nested object names itself on its own
+/// line and its fields follow, one level deeper each time; an empty object and an array stay on
+/// the line of the field that holds them, so `clauses[3]` does not unfold into forty lines.
+pub fn field_lines(object: &Map<String, Value>) -> Vec<FieldLine> {
+    let mut lines = Vec::new();
+    push_fields(object, 0, &mut lines);
+    lines
+}
+
+fn push_fields(object: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLine>) {
+    for (key, value) in object {
+        match value {
+            Value::Object(nested) if !nested.is_empty() => {
+                out.push(FieldLine {
+                    depth,
+                    text: format!("{key}:"),
+                });
+                push_fields(nested, depth + 1, out);
+            }
+            other => out.push(FieldLine {
+                depth,
+                text: format!("{key}={}", compact(other)),
+            }),
+        }
+    }
+}
+
+/// A value on one line: a string quoted, a number and a bool as themselves, `null` as `null`,
+/// an array as `[a, b]` and an object as `{key: value}`. Nothing is left out; nothing is
+/// pretty-printed into a tree of its own.
+pub fn compact(value: &Value) -> String {
+    match value {
+        Value::Null => String::from("null"),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => quote(text),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(compact).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(object) => format!(
+            "{{{}}}",
+            object
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", compact(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// A string as the pane shows it: quoted, so an empty name or a name with a trailing space
+/// cannot be mistaken for a missing value.
+fn quote(text: &str) -> String {
+    format!("{text:?}")
+}
+
+/// A row's line in the list: the first [`ROW_FIELDS`] fields, `key=value`, values shortened.
+pub fn leading_fields(object: &Map<String, Value>) -> String {
+    object
+        .iter()
+        .take(ROW_FIELDS)
+        .map(|(key, value)| format!("{key}={}", shorten(&compact(value), VALUE_CHARS)))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// A value cut to `limit` characters with the cut marked. Counted in characters, so a
+/// multi-byte name is never split in half.
+pub fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut cut = text
+        .chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>();
+    cut.push('…');
+    cut
+}
+
+/// What the pane says when the list holds every row the read kept: the summary above counts the
+/// whole table, so the cap is named rather than left to look like the table's size.
+pub fn cap_note(shown: usize, cap: usize) -> Option<String> {
+    if shown < cap {
+        return None;
+    }
+    Some(format!(
+        "The list holds the first {cap} rows of the table; the summary above counts all of them."
+    ))
+}
+
+/// What a JSON value is, for the note a row that is not an object carries.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(text: &str) -> Map<String, Value> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(object)) => object,
+            other => panic!("{text} is not a JSON object: {other:?}"),
+        }
+    }
+
+    fn texts(lines: &[FieldLine]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| format!("{}{}", "  ".repeat(line.depth), line.text))
+            .collect()
+    }
+
+    #[test]
+    fn every_field_is_listed_in_the_json_order() {
+        let row = object(r#"{"uid":7,"name":"Ada","note":null,"tags":[1,"two",null]}"#);
+        assert_eq!(
+            texts(&field_lines(&row)),
+            [
+                "uid=7",
+                r#"name="Ada""#,
+                "note=null",
+                r#"tags=[1, "two", null]"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nested_object_is_split_out_one_level_per_depth() {
+        let row = object(r#"{"uid":1,"profile":{"club":{"uid":3,"name":"City"},"empty":{}}}"#);
+        assert_eq!(
+            texts(&field_lines(&row)),
+            [
+                "uid=1",
+                "profile:",
+                "  club:",
+                "    uid=3",
+                r#"    name="City""#,
+                "  empty={}",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_object_inside_an_array_stays_compact_on_its_line() {
+        let row = object(r#"{"chain":[{"uid":1,"name":"A"},{"uid":2,"name":"B"}]}"#);
+        assert_eq!(
+            texts(&field_lines(&row)),
+            [r#"chain=[{uid: 1, name: "A"}, {uid: 2, name: "B"}]"#]
+        );
+    }
+
+    #[test]
+    fn a_row_line_leads_with_six_fields_and_none_beyond_them() {
+        let row = object(r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":"x","g":7}"#);
+        assert_eq!(leading_fields(&row), r#"a=1  b=2  c=3  d=4  e=5  f="x""#);
+    }
+
+    #[test]
+    fn a_long_value_is_shortened_without_losing_the_fields_after_it() {
+        let row =
+            object(r#"{"name":"a name far longer than one line of the row has room for","uid":7}"#);
+        let line = leading_fields(&row);
+        assert!(
+            line.contains('…'),
+            "the long value was not shortened: {line}"
+        );
+        assert!(
+            !line.contains("room for"),
+            "the tail of the long value was listed: {line}"
+        );
+        assert!(
+            line.chars().count() <= "name=".len() + VALUE_CHARS + "  uid=7".len(),
+            "the shortened value still fills the line: {line}"
+        );
+        assert!(
+            line.contains("uid=7"),
+            "the field after the long value was lost: {line}"
+        );
+    }
+
+    #[test]
+    fn shortening_counts_characters_and_marks_the_cut() {
+        assert_eq!(shorten("abc", 3), "abc");
+        assert_eq!(shorten("abcdef", 3), "ab…");
+        assert_eq!(shorten("éééé", 2), "é…");
+        assert_eq!(shorten("", 0), "");
+    }
+
+    #[test]
+    fn a_row_that_does_not_parse_keeps_its_raw_text_and_a_note() {
+        let row = Row::new(3, "{not json");
+        assert_eq!(row.index, 3);
+        assert_eq!(row.raw.as_deref(), Some("{not json"));
+        assert!(
+            row.note
+                .as_deref()
+                .is_some_and(|note| note.starts_with("the row did not parse")),
+            "an unparsable row carries no note: {:?}",
+            row.note
+        );
+        assert!(row.fields.is_empty());
+
+        let scalar = Row::new(4, "17");
+        assert_eq!(scalar.raw.as_deref(), Some("17"));
+        assert!(
+            scalar
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("number")),
+            "a scalar row says what it is: {:?}",
+            scalar.note
+        );
+    }
+
+    #[test]
+    fn rows_are_indexed_from_zero_and_none_is_dropped() {
+        let data = TableData::new(
+            String::from("3 rows decoded in 0.01 s"),
+            &[
+                String::from(r#"{"uid":1}"#),
+                String::from("{oops"),
+                String::from(r#"{"uid":3,"nested":{"a":1}}"#),
+            ],
+        );
+        assert_eq!(data.rows.len(), 3);
+        assert_eq!(
+            data.rows.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(data.rows[0].line, "uid=1");
+        assert!(data.rows[1].raw.is_some());
+        assert_eq!(texts(&data.rows[2].fields), ["uid=3", "nested:", "  a=1"]);
+    }
+
+    #[test]
+    fn the_pane_picks_players_by_default() {
+        let pane = TablesView::new();
+        assert_eq!(pane.table(), DEFAULT_TABLE);
+        assert!(fm_core::tables::IMPLEMENTED.contains(&DEFAULT_TABLE));
+        assert!(matches!(pane.state(), TableState::Idle));
+        assert_eq!(pane.pending(), Some("players"));
+    }
+
+    #[test]
+    fn the_cap_note_names_the_cap_only_when_the_list_stops_there() {
+        assert_eq!(cap_note(ROW_CAP - 1, ROW_CAP), None);
+        let note = cap_note(ROW_CAP, ROW_CAP).expect("a full list says it stopped at the cap");
+        assert!(
+            note.contains("200"),
+            "the note does not name the cap: {note}"
+        );
+    }
+
+    #[test]
+    fn a_read_is_taken_only_while_the_pane_still_holds_its_save_and_table() {
+        let save = Path::new("/saves/a.fm");
+        let other = Path::new("/saves/b.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save);
+        pane.reading("players");
+
+        assert!(!pane.finish(other, "players", Vec::new(), String::from("x")));
+        assert!(!pane.finish(save, "clubs", Vec::new(), String::from("x")));
+        assert!(matches!(pane.state(), TableState::Reading { .. }));
+
+        assert!(pane.finish(
+            save,
+            "players",
+            vec![String::from(r#"{"uid":1}"#)],
+            String::from("1 rows decoded in 0.00 s"),
+        ));
+        assert!(matches!(pane.state(), TableState::Ready { .. }));
+    }
+
+    #[test]
+    fn picking_another_table_reads_it_and_picking_the_shown_one_does_not() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save);
+        pane.reading("players");
+        pane.finish(
+            save,
+            "players",
+            Vec::new(),
+            String::from("0 rows decoded in 0.00 s"),
+        );
+        pane.select_row(2);
+        assert_eq!(pane.selected(), Some(2));
+
+        assert_eq!(pane.pick("players"), None, "the table shown was read again");
+        assert_eq!(
+            pane.selected(),
+            Some(2),
+            "a click on the shown table closed the detail"
+        );
+
+        assert_eq!(pane.pick("clubs"), Some("clubs"));
+        assert_eq!(pane.table(), "clubs");
+        assert_eq!(
+            pane.selected(),
+            None,
+            "another table kept a detail from the last one"
+        );
+        assert_eq!(pane.pending(), Some("clubs"));
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_picker_usable_and_the_table_retryable() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = TablesView::new();
+        pane.begin(save);
+        pane.reading("players");
+        assert!(pane.failed(save, "players", String::from("no such file")));
+        assert!(!pane.is_reading());
+        assert!(matches!(pane.state(), TableState::Failed { .. }));
+        assert_eq!(
+            pane.pending(),
+            Some("players"),
+            "a failed table cannot be retried"
+        );
+        assert_eq!(pane.pick("clubs"), Some("clubs"));
+        assert_eq!(pane.pending(), Some("clubs"));
+    }
+
+    #[test]
+    fn another_save_forgets_the_rows_of_the_last_one() {
+        let mut pane = TablesView::new();
+        assert!(pane.begin(Path::new("/saves/a.fm")));
+        assert!(!pane.begin(Path::new("/saves/a.fm")));
+        pane.reading("players");
+        pane.finish(
+            Path::new("/saves/a.fm"),
+            "players",
+            vec![String::from(r#"{"uid":1}"#)],
+            String::from("1 rows decoded in 0.00 s"),
+        );
+        assert!(pane.begin(Path::new("/saves/b.fm")));
+        assert!(matches!(pane.state(), TableState::Idle));
+        assert_eq!(pane.pending(), Some("players"));
+    }
+}

@@ -1798,6 +1798,7 @@ dependencies = [
  "fm-store",
  "gpui",
  "gpui-component",
+ "serde_json",
  "unicode-normalization",
 ]
 
