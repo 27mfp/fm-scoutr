@@ -6,6 +6,25 @@ This file records what was measured on this machine, the decisions those measure
 forced, and what is built so far. It is the project's only design note; keep it current
 rather than adding a second one.
 
+## Working on another machine
+
+The repository carries everything that is not machine-specific: the vendored `xattr` patch
+(`vendor/xattr`, wired by `[patch.crates-io]` in the workspace `Cargo.toml`), the generated
+`layouts.rs`, and every test. Three things live outside it, each with an override:
+
+| what | default | override |
+|---|---|---|
+| the scout folder: test saves and the `fmsave` venv | `~/Games/FM27-test/scout` | `FM27_SCOUT` |
+| that venv's Python | `$FM27_SCOUT/.venv/bin/python` | `FM27_SCOUT_VENV` |
+| the app's catalog | `$XDG_DATA_HOME/fm-scout/catalog.sqlite3` | `FM_SCOUT_CATALOG` |
+
+The save roots are the ones the app and both harnesses share (`tools/save_search.py`): the live
+snapshot folder, `<scout>/../saves`, and the Proton prefix's `games` folder, four folders deep.
+
+`cargo build` and `cargo test` need none of the three. Only the differential harnesses and
+`python3 tools/gen_layouts.py --verify` need `fmsave` and the real saves, and `fm import`/the app
+need saves of their own. Without them the crate is complete, just unverified on that machine.
+
 ## Where Football Manager is on this machine
 
 - **Steam app 4530370**, "Football Manager 27".
