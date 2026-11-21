@@ -19,15 +19,15 @@ use std::time::Instant;
 use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::contracts::{Contract, chain::ContractDecoder};
-use crate::info::{decode_date, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date};
 use crate::json::{self, push_json_string};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout, fm26, fm27};
 use crate::persons::PersonDecoder;
 pub use crate::persons::{Personality, TraitCode};
 use crate::read_session::{ColumnValue, ReadSession};
 use crate::scan::{
-    closing_person_header, locate_name_pools, locate_player_records, player_layouts, NamePools, PlayerRecords,
-    MISSING_REFERENCE,
+    MISSING_REFERENCE, NamePools, PlayerRecords, closing_person_header, locate_name_pools,
+    locate_player_records, player_layouts,
 };
 use crate::suspensions::{self, Suspension};
 
@@ -306,12 +306,10 @@ impl<'a> PlayerDecoder<'a> {
             .ok_or_else(|| Error::Corrupt("game_db: a player record is truncated".into()))?;
         let pindex = u32_at(buf, at(layout.pindex_offset))
             .ok_or_else(|| Error::Corrupt("game_db: a player record is truncated".into()))?;
-        let home_reputation =
-            u16_at(buf, at(layout.home_reputation_offset)).unwrap_or(0) as u32;
+        let home_reputation = u16_at(buf, at(layout.home_reputation_offset)).unwrap_or(0) as u32;
         let current_reputation =
             u16_at(buf, at(layout.current_reputation_offset)).unwrap_or(0) as u32;
-        let world_reputation =
-            u16_at(buf, at(layout.world_reputation_offset)).unwrap_or(0) as u32;
+        let world_reputation = u16_at(buf, at(layout.world_reputation_offset)).unwrap_or(0) as u32;
         let current_ability = u16_at(buf, at(layout.current_ability_offset)).unwrap_or(0) as u32;
         let potential_raw = i16_at(buf, at(layout.potential_ability_offset)).unwrap_or(0);
         let reputation_bucket = buf[at(layout.reputation_bucket_offset)] as u32;
@@ -339,7 +337,8 @@ impl<'a> PlayerDecoder<'a> {
         let team_id = (stored_team_id != MISSING_REFERENCE).then_some(stored_team_id);
         let fields = team_id.and_then(|team_id| self.teams.get(&team_id));
 
-        let ratings = &buf[at(layout.ratings_offset)..at(layout.ratings_offset) + layout.ratings_count as usize];
+        let ratings = &buf
+            [at(layout.ratings_offset)..at(layout.ratings_offset) + layout.ratings_count as usize];
         let positions = Positions {
             values: ratings
                 .try_into()
@@ -380,8 +379,8 @@ impl<'a> PlayerDecoder<'a> {
             attributes.values[output_index] = scale_attribute(raw);
         }
 
-        let transfer_value_raw = u32_at(buf, at(layout.transfer_value_offset))
-            .unwrap_or(MISSING_REFERENCE);
+        let transfer_value_raw =
+            u32_at(buf, at(layout.transfer_value_offset)).unwrap_or(MISSING_REFERENCE);
         let (transfer_value, transfer_value_state) =
             transfer_value(transfer_value_raw, layout.transfer_value_placeholder);
         let club_join_date = decode_date(buf, at(layout.club_join_date_offset) as u64);
@@ -449,8 +448,22 @@ impl<'a> PlayerDecoder<'a> {
                 person.traits,
             ),
             None => (
-                None, None, None, None, None, None, None, None, None, Vec::new(), Vec::new(),
-                Vec::new(), Vec::new(), None, None, Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
             ),
         };
 
@@ -543,10 +556,15 @@ pub(crate) struct PlayerIndex {
 
 impl PlayerIndex {
     pub fn load(bytes: &[u8], info: &SaveInfo) -> Result<Self> {
-        let major = info.game.strip_prefix("FM").and_then(|major| major.parse::<u16>().ok());
-        let Some((record_layout, person_layout, pool_layout)) = major.and_then(player_layouts) else {
+        let major = info
+            .game
+            .strip_prefix("FM")
+            .and_then(|major| major.parse::<u16>().ok());
+        let Some((record_layout, person_layout, pool_layout)) = major.and_then(player_layouts)
+        else {
             return Err(Error::Corrupt(format!(
-                "{} is a game this reader carries no player layouts for", info.game
+                "{} is a game this reader carries no player layouts for",
+                info.game
             )));
         };
         let Some(clock) = info.game_date else {
@@ -558,7 +576,11 @@ impl PlayerIndex {
         let pools = locate_name_pools(bytes, pool_layout)?;
         let records = locate_player_records(bytes, pools.end_offset, record_layout)?;
         Ok(Self {
-            records, clock, pools, record_layout, person_layout,
+            records,
+            clock,
+            pools,
+            record_layout,
+            person_layout,
             major: major.expect("a resolved layout has a major version"),
             locate_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
@@ -570,12 +592,21 @@ impl PlayerIndex {
         clubs: &'a ClubIndex,
     ) -> impl Iterator<Item = Result<(Player, PlayerWindow)>> + 'a {
         let decoder = PlayerDecoder::new(
-            self.record_layout, self.person_layout, &self.pools, self.clock, clubs,
+            self.record_layout,
+            self.person_layout,
+            &self.pools,
+            self.clock,
+            clubs,
         );
         let offsets = &self.records.record_offsets;
         offsets.iter().enumerate().map(move |(position, &offset)| {
             let next = offsets.get(position + 1).copied();
-            decoder.decode_record(bytes, offset, next.unwrap_or(bytes.len() as u64), next.is_none())
+            decoder.decode_record(
+                bytes,
+                offset,
+                next.unwrap_or(bytes.len() as u64),
+                next.is_none(),
+            )
         })
     }
 }
@@ -589,6 +620,24 @@ impl PlayerBatch {
     pub fn rows(&self) -> impl ExactSizeIterator<Item = (&Player, PlayerWindow)> {
         self.table.players.iter().zip(self.windows.iter().copied())
     }
+}
+
+/// One club's players, as the players table writes them: the squad a reader wants, without
+/// writing the other seventy-odd thousand rows it takes to find it.
+///
+/// The decode is the same one the players table pays — the records have to be found and read
+/// either way — but only the club's rows are turned into JSON, which is the larger half of that
+/// table's cost.
+pub fn read_club(container: &Container, info: &SaveInfo, club_uid: u32) -> Result<Vec<String>> {
+    let session = ReadSession::with_rules(container, info, false);
+    let batch = session.players()?;
+    let table = &batch.table;
+    Ok(table
+        .players
+        .iter()
+        .filter(|player| player.club_uid == Some(club_uid))
+        .map(|player| player.json_line(table.layout))
+        .collect())
 }
 
 /// Locate and decode every player of one save with their contracts and suspensions.
@@ -607,7 +656,11 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<PlayerBatch> {
     };
     let started = Instant::now();
     let contract_decoder = ContractDecoder::new(contract_layout, &clubs.index);
-    let mut bans = suspensions::locate(&bytes.bytes, &index.records.record_offsets, suspension_layout);
+    let mut bans = suspensions::locate(
+        &bytes.bytes,
+        &index.records.record_offsets,
+        suspension_layout,
+    );
     let suspensions_located = Instant::now();
     let mut players = Vec::with_capacity(index.records.record_offsets.len());
     let mut windows = Vec::with_capacity(index.records.record_offsets.len());
@@ -643,16 +696,18 @@ impl PlayerTable {
     }
 
     pub(crate) fn contract_json_lines(&self) -> Vec<String> {
-        self.players.iter()
+        self.players
+            .iter()
             .filter_map(|player| player.contract.as_deref())
             .map(Contract::json_line)
             .collect()
     }
 
     pub(crate) fn suspension_json_lines(&self) -> Vec<String> {
-        self.players.iter().flat_map(|player| {
-            player.suspensions.iter().map(|ban| ban.row_json(player))
-        }).collect()
+        self.players
+            .iter()
+            .flat_map(|player| player.suspensions.iter().map(|ban| ban.row_json(player)))
+            .collect()
     }
 
     /// The one-line report `fm` prints to stderr.
@@ -712,7 +767,11 @@ impl Player {
         push_option_u32_field(&mut out, "age", self.age);
         push_option_u32_field(&mut out, "nation_id", self.nation_id);
         push_u32_list_field(&mut out, "second_nation_ids", &self.second_nation_ids);
-        push_u32_list_field(&mut out, "home_grown_nation_ids", &self.home_grown_nation_ids);
+        push_u32_list_field(
+            &mut out,
+            "home_grown_nation_ids",
+            &self.home_grown_nation_ids,
+        );
         push_option_u32_list_field(&mut out, "home_grown_club_uids", &self.home_grown_club_uids);
         push_option_string_list_field(
             &mut out,
@@ -723,7 +782,11 @@ impl Player {
         out.push_str("\"ability\":{");
         push_u32_field(&mut out, "current", self.ability.current);
         push_option_u32_field(&mut out, "potential", self.ability.potential);
-        push_option_i32_field(&mut out, "potential_range_code", self.ability.potential_range_code);
+        push_option_i32_field(
+            &mut out,
+            "potential_range_code",
+            self.ability.potential_range_code,
+        );
         trim_trailing_comma(&mut out);
         out.push_str("},");
         out.push_str("\"reputation\":{");
@@ -750,7 +813,11 @@ impl Player {
         push_option_string_field(&mut out, "team_club_name", &self.team_club_name);
         push_option_date_field(&mut out, "club_join_date", self.club_join_date);
         push_string_list_field(&mut out, "natural_positions", &self.natural_positions);
-        push_string_list_field(&mut out, "accomplished_positions", &self.accomplished_positions);
+        push_string_list_field(
+            &mut out,
+            "accomplished_positions",
+            &self.accomplished_positions,
+        );
         out.push_str("\"personality\":{");
         const PERSONALITY_NAMES: [&str; 8] = [
             "adaptability",
@@ -788,7 +855,12 @@ impl Player {
         }
         out.push_str("},");
         push_attributes_field(&mut out, "attributes", self.attributes.values, layout);
-        push_attributes_field(&mut out, "raw_attributes", self.raw_attributes.values, layout);
+        push_attributes_field(
+            &mut out,
+            "raw_attributes",
+            self.raw_attributes.values,
+            layout,
+        );
         push_u32_field(&mut out, "left_foot", self.left_foot);
         push_u32_field(&mut out, "right_foot", self.right_foot);
         push_u32_field(&mut out, "raw_left_foot", self.raw_left_foot);
@@ -842,8 +914,16 @@ impl Player {
             Some(false) => "false,",
             None => "null,",
         });
-        push_option_u32_field(out, "loan_parent_club_uid", loan.and_then(|loan| loan.parent_club_uid));
-        push_option_string_field(out, "loan_parent_club_name", loan.map_or(&None, |loan| &loan.parent_club_name));
+        push_option_u32_field(
+            out,
+            "loan_parent_club_uid",
+            loan.and_then(|loan| loan.parent_club_uid),
+        );
+        push_option_string_field(
+            out,
+            "loan_parent_club_name",
+            loan.map_or(&None, |loan| &loan.parent_club_name),
+        );
         push_option_date_field(out, "loan_start", loan.and_then(|loan| loan.start));
         push_option_date_field(out, "loan_end", loan.and_then(|loan| loan.end));
         out.push_str("\"contract\":");
@@ -989,7 +1069,12 @@ fn push_string_list_field(out: &mut String, name: &str, values: &[&'static str])
     out.push_str("],");
 }
 
-fn push_attributes_field(out: &mut String, name: &str, values: [u8; 52], layout: &PlayerRecordLayout) {
+fn push_attributes_field(
+    out: &mut String,
+    name: &str,
+    values: [u8; 52],
+    layout: &PlayerRecordLayout,
+) {
     out.push('"');
     out.push_str(name);
     out.push_str("\":{");
@@ -1007,3 +1092,42 @@ fn push_attributes_field(out: &mut String, name: &str, values: [u8; 52], layout:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod club_tests {
+    use super::*;
+
+    fn real_save() -> Option<std::path::PathBuf> {
+        let scout = std::env::var_os("FM27_SCOUT")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::PathBuf::from(home).join("Games/FM27-test/scout"))
+            })?;
+        let path = scout.join("state/current.fm");
+        path.is_file().then_some(path)
+    }
+
+    #[test]
+    fn a_club_squad_is_that_clubs_players_and_no_one_elses() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        // SL Benfica: the club the save's human manager runs, and the club of the player this
+        // project wrote an attribute for.
+        let squad = read_club(&container, &info, 1487).unwrap();
+        // The club field holds every team it runs, youth and loans included, so this is the
+        // whole club rather than the eleven; a first-team-only view filters on `team_slot`.
+        assert!(
+            (10..300).contains(&squad.len()),
+            "a club of {} players is not a club",
+            squad.len()
+        );
+        assert!(squad.iter().all(|row| row.contains("\"club_uid\":1487")));
+        assert!(squad.iter().any(|row| row.contains("Gianluca Prestianni")));
+        // A club nobody plays for is an empty squad, not an error.
+        assert!(read_club(&container, &info, 1).unwrap().is_empty());
+    }
+}
