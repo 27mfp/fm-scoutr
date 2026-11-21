@@ -646,9 +646,7 @@ cargo run --release -p fm-app      # the binary is target/release/fm-scout
 icon under `~/.local/share`, and validates the entry, so an update after a build is one command
 rather than a sequence to remember. It writes nothing inside the repository.
 
-It lists the saves in the same three folders `tools/differential.py` searches (the live
-snapshot, the test saves, and the Proton prefix's `games`), recursively, **grouped by the career
-their container names** — the eight saves on this machine are three careers, and a backup named
+It lists the saves it finds, recursively, **grouped by the career their container names** — the eight saves on this machine are three careers, and a backup named
 for a file rather than a club still joins its career's group. Each row carries two different
 facts: the in-game date the save holds, and when the game last wrote the file. Groups and the
 saves inside them run newest-written first. Selecting one shows its identity and import state; **Import** appends a
@@ -725,6 +723,13 @@ built: `fm table <save> player-season-history --season 2028` keeps the save's cu
 the lines nobody asked for never being written. `player-season-stats` has no season to narrow —
 it is the current season by construction — and the other thirty tables hold none at all, which
 the CLI says rather than pretending the flag worked.
+
+The folders it searches are the ones the game writes to, resolved on the machine it runs on:
+`FM27_SCOUT` and `FM_SCOUT_SAVES` first when they are set, then **every** Wine/Proton prefix
+under the Steam libraries (`.local/share/Steam`, `.steam/steam`, the Flatpak library, `~/.wine`),
+then a native Linux or macOS install, then Windows' `Documents` and its OneDrive redirection — the
+probing costs about 1 ms, and each root it finds is logged so "it finds nothing" is answerable.
+No Steam app id is written down anywhere: the ids differ per version.
 
 **Squad** is the seventh tab (`Alt+7`): the club the save's human manager runs, read out of the
 save file — the `managed-clubs` row names it, and `players::read_club` writes that club's rows
