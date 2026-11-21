@@ -213,6 +213,14 @@ A table whose rows have no identity of their own is compared by row content alon
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
 
+`tools/pull-lab-save.py` — **a quirk of this machine only**: the game runs inside the lab's QEMU
+guest, so a save written in it lives inside `game-root.ext4` until something takes it out. The
+script dumps the newest save with `debugfs` (read-only), refuses while the guest is running unless
+given `--force`, verifies the copy opens with `fm info`, and only then puts it in the folder the
+window watches — a torn copy is deleted rather than kept. A normal install writes its saves to a
+Documents folder, and `saves.rs` now finds those: the platform defaults, every Wine/Proton prefix,
+and `FM_SCOUT_SAVES` for anything else.
+
 `tools/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
 glob, which silently left two saves in `saves/from-prefix/` out of a run that reported itself
@@ -683,7 +691,9 @@ those rows projected fewer columns; the view readers then read the cell back out
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
 
-The layout bends rather than truncates where it can: the seven tabs wrap onto a second line in a
+The two data tables size their text columns from the window's own width and pin the name to the
+left, so a narrow window scrolls a table sideways with the row's name still in view, rather than
+squeezing a CA column into a sliver. The layout bends rather than truncates where it can: the seven tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
 (`before-logos.fm`, not `Carlos Silva - Benfica-before-logos.fm`) and their two dates wrap instead
 of being cut, the filter bar wraps, and the squad list keeps the five columns a squad is read for

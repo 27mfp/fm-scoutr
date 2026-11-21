@@ -25,12 +25,17 @@ use crate::labels;
 /// How wide one column is, and whether its values line up on the right. The match is on the
 /// store's own header rather than the one the table writes, so a header that gains its capital
 /// from [`labels::label`] keeps its width.
-fn column_width(header: &str) -> (f32, bool) {
+/// A column's width and whether its values are numbers.
+///
+/// The two text columns a reader reads by — the name and the club or job beside it — take a
+/// share of the window's width instead of a fixed one, so a narrow window makes them narrow and
+/// a wide one makes them wide. The numbers keep their width: a CA squeezed to 40 px is a column
+/// nobody can read.
+fn column_width(header: &str, flexible: f32) -> (f32, bool) {
     match header {
-        "Name" => (320., false),
-        "Short name" => (200., false),
-        "Club" => (280., false),
-        "Job" => (180., false),
+        "Name" => ((flexible * 0.55).clamp(150., 340.), false),
+        "Club" => ((flexible * 0.45).clamp(110., 300.), false),
+        "Job" | "Short name" => ((flexible * 0.45).clamp(110., 260.), false),
         "Nation" | "Reputation" | "Age" | "CA" | "PA" => (92., true),
         _ => (140., false),
     }
@@ -64,13 +69,23 @@ impl CatalogTableDelegate {
         rows: Rc<Vec<CatalogRow>>,
         visible: Rc<Vec<u32>>,
         noun: &'static str,
+        available: f32,
     ) -> Self {
+        let numbers = headers
+            .iter()
+            .filter(|header| column_width(header, 0.).1)
+            .count() as f32;
+        let flexible = (available - 40. - 92. * numbers).max(260.);
         let columns = headers
             .iter()
             .map(|&header| {
-                let (width, right) = column_width(header);
-                let column =
-                    Column::new(SharedString::from(header), labels::label(header)).width(px(width));
+                let (width, right) = column_width(header, flexible);
+                // The name is pinned: in a window too narrow for every column, the table
+                // scrolls sideways and the name stays where a reader reads from.
+                let pinned = header == "Name";
+                let column = Column::new(SharedString::from(header), labels::label(header))
+                    .width(px(width));
+                let column = if pinned { column.fixed_left() } else { column };
                 if right { column.text_right() } else { column }
             })
             .collect();
@@ -230,8 +245,9 @@ pub fn state(
     window: &mut Window,
     cx: &mut Context<TableState<CatalogTableDelegate>>,
 ) -> TableState<CatalogTableDelegate> {
+    let available = f32::from(window.bounds().size.width);
     TableState::new(
-        CatalogTableDelegate::new(headers, rows, visible, noun),
+        CatalogTableDelegate::new(headers, rows, visible, noun, available),
         window,
         cx,
     )
