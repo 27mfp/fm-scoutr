@@ -15,6 +15,7 @@ use crate::staff::{self, StaffTable};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
+use crate::tactics::TacticsTables;
 
 /// The catalog's projection of one row, column by column.
 ///
@@ -73,6 +74,8 @@ pub struct ReadSession<'a> {
     stages: OnceCell<StageIndex>,
     calendar: OnceCell<CalendarRead>,
     staff: OnceCell<StaffTable>,
+    managed_club_uid: OnceCell<Option<u32>>,
+    tactics: OnceCell<TacticsTables>,
 }
 
 pub(crate) struct GameDatabase {
@@ -105,6 +108,8 @@ impl<'a> ReadSession<'a> {
             stages: OnceCell::new(),
             calendar: OnceCell::new(),
             staff: OnceCell::new(),
+            managed_club_uid: OnceCell::new(),
+            tactics: OnceCell::new(),
         }
     }
 
@@ -256,6 +261,26 @@ impl<'a> ReadSession<'a> {
     /// builds: one save needs one pass over the staff objects, not one per table.
     pub(crate) fn staff(&self) -> Result<&StaffTable> {
         get_or_load(&self.staff, || staff::read_from(self))
+    }
+
+    /// The uid of the club the save's first human manager runs, or None when he runs none.
+    ///
+    /// The managed-club reader is the reference's one answer to that question, so the tables
+    /// that need the club go through it rather than through a second reading of `humans` and
+    /// `game_db`; the answer is resolved once per open save.
+    pub(crate) fn managed_club_uid(&self) -> Result<Option<u32>> {
+        get_or_load(&self.managed_club_uid, || {
+            let table = crate::managed_clubs::read_from(self)?;
+            Ok(table.clubs.first().map(|club| club.club_uid))
+        })
+        .map(|uid| *uid)
+    }
+
+    /// The `tactics`, `set-pieces` and `selections` tables, which are one walk over
+    /// `tactics_man`: whichever of the three is asked for first pays for the walk, and the three
+    /// share its result.
+    pub(crate) fn tactics_tables(&self) -> Result<&TacticsTables> {
+        get_or_load(&self.tactics, || crate::tactics::read_tables(self))
     }
 
     pub(crate) fn calendar(&self) -> Result<&CalendarRead> {
