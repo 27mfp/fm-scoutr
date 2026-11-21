@@ -5,6 +5,7 @@
 //! this reader does not decode yet are named beside the ones it does, so a missing table
 //! reads as "not ported", never as an empty table.
 
+use crate::ReadSession;
 use crate::affiliates;
 use crate::competition_rules;
 use crate::competitions;
@@ -12,10 +13,10 @@ use crate::container::{Container, Result};
 use crate::facilities;
 use crate::finances;
 use crate::info::SaveInfo;
-use crate::names::CompetitionNames;
 use crate::injuries;
 use crate::job_vacancies;
 use crate::league_tables;
+use crate::names::CompetitionNames;
 use crate::nations;
 use crate::officials;
 use crate::player_matches;
@@ -26,7 +27,6 @@ use crate::stadiums;
 use crate::stages;
 use crate::tactics;
 use crate::transfer_windows;
-use crate::ReadSession;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
 pub const IMPLEMENTED: &[&str] = &[
@@ -84,6 +84,47 @@ pub fn is_implemented(name: &str) -> bool {
 /// Read one table of an open save, or None when this reader has no reader for `name`.
 pub fn read(container: &Container, info: &SaveInfo, name: &str) -> Result<Option<TableRead>> {
     read_with(container, info, name, None)
+}
+
+/// Read at most `limit` rows of one table, which is what a browser needs: the rows a window can
+/// show, without materialising a table whose JSON is a gigabyte.
+///
+/// The summary still reports the table's real row count, so a caller can say "300 of 351,589"
+/// rather than pretending the table is short. A table whose reader produces rows in batches
+/// keeps its memory to one batch; a reader that builds its whole table first — `players`,
+/// `fixtures`, `clubs` — pays its own cost either way.
+pub fn read_limited(
+    container: &Container,
+    info: &SaveInfo,
+    name: &str,
+    limit: usize,
+) -> Result<Option<TableRead>> {
+    if limit == 0 {
+        return Ok(None);
+    }
+    let session = ReadSession::with_rules(container, info, name == "competition-rules");
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let started = std::time::Instant::now();
+    let found = session.read_batches(name, |batch| {
+        total += batch.json.len();
+        if rows.len() < limit {
+            let room = limit - rows.len();
+            rows.extend(batch.json.iter().take(room).cloned());
+        }
+        Ok::<(), crate::Error>(())
+    })?;
+    if !found {
+        return Ok(None);
+    }
+    let mut summary = format!(
+        "{total} rows decoded in {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    if total > rows.len() {
+        summary.push_str(&format!("; the first {} of them kept", rows.len()));
+    }
+    Ok(Some(TableRead { rows, summary }))
 }
 
 /// Read one table, naming competitions from `names` when one is supplied.
@@ -187,10 +228,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             } else {
                 format!("{} {name} from {}", rows.len(), table.summary())
             };
-            TableRead {
-                rows,
-                summary,
-            }
+            TableRead { rows, summary }
         }
         "selections" => tactics::read_selections(session)?,
         "set-pieces" => tactics::read_set_pieces(session)?,
@@ -242,4 +280,62 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
         _ => return Ok(None),
     };
     Ok(Some(read))
+}
+
+#[cfg(test)]
+mod limited_tests {
+    use super::*;
+
+    /// The machine's live save, when it has one: a browser reads a real table, and a machine
+    /// without saves skips this rather than failing.
+    fn real_save() -> Option<std::path::PathBuf> {
+        let scout = std::env::var_os("FM27_SCOUT")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::PathBuf::from(home).join("Games/FM27-test/scout"))
+            })?;
+        let path = scout.join("state/current.fm");
+        path.is_file().then_some(path)
+    }
+
+    #[test]
+    fn a_limited_read_keeps_the_limit_and_reports_the_whole_table() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        let table = read_limited(&container, &info, "players", 12)
+            .unwrap()
+            .unwrap();
+        assert_eq!(table.rows.len(), 12);
+        assert!(
+            table.summary.starts_with("77205 rows"),
+            "the summary lost the table's real count: {}",
+            table.summary
+        );
+        // The rows are the table's first ones, in reader order, not a sample.
+        let whole = read(&container, &info, "players").unwrap().unwrap();
+        assert_eq!(table.rows, whole.rows[..12]);
+    }
+
+    #[test]
+    fn a_table_with_no_reader_is_not_a_short_table() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        assert!(
+            read_limited(&container, &info, "no-such-table", 5)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_limited(&container, &info, "players", 0)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

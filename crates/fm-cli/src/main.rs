@@ -117,8 +117,7 @@ fn main() -> ExitCode {
         .iter()
         .enumerate()
         .filter(|(at, arg)| {
-            let is_option_value =
-                *at > 0 && matches!(rest[at - 1].as_str(), "--limit" | "--names");
+            let is_option_value = *at > 0 && matches!(rest[at - 1].as_str(), "--limit" | "--names");
             !arg.starts_with("--") && !is_option_value
         })
         .map(|(_, arg)| arg)
@@ -273,11 +272,7 @@ fn sections(path: &str, json: bool, all: bool) -> fm_core::Result<()> {
         let ratio = entry.decompressed_size as f64 / entry.compressed_size.max(1) as f64;
         println!(
             "{:<28} {:<6} schema {:<6} {:>10} -> {:>10} bytes  x{ratio:.1}",
-            entry.name,
-            entry.extension,
-            schema,
-            entry.compressed_size,
-            entry.decompressed_size,
+            entry.name, entry.extension, schema, entry.compressed_size, entry.decompressed_size,
         );
     }
     Ok(())
@@ -339,7 +334,11 @@ fn players(
     let table = fm_core::players::read_table(&container, &info)?;
     let count = limit.unwrap_or(usize::MAX).min(table.players.len());
     for player in &table.players[..count] {
-        println!("{:<10} {}", player.uid, player.name.as_deref().unwrap_or("-"));
+        println!(
+            "{:<10} {}",
+            player.uid,
+            player.name.as_deref().unwrap_or("-")
+        );
     }
     eprintln!("fm: {}", table.summary());
     Ok(())
@@ -356,7 +355,13 @@ fn table(
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
     warn_unregistered_build(&info);
-    let Some(read) = fm_core::tables::read_with(&container, &info, name, names)? else {
+    // A limited read stops keeping rows at the limit instead of materialising a table that is
+    // about to be thrown away; `fm table <save> players --limit 1` should cost one row, not 77k.
+    let read = match limit {
+        Some(limit) => fm_core::tables::read_limited(&container, &info, name, limit)?,
+        None => fm_core::tables::read_with(&container, &info, name, names)?,
+    };
+    let Some(read) = read else {
         return Err(fm_core::Error::Corrupt(format!(
             "{name} is not a table this reader decodes yet; `fm tables {path}` lists both the \
              ported tables and the ones still missing"
@@ -449,16 +454,19 @@ fn perf(path: &str) -> fm_core::Result<()> {
         slowest.1.as_secs_f64() * 1000.0
     );
     println!("build          {}", info.build);
-    println!("layout         {}", if info.known_build {
-        "registered".to_string()
-    } else {
-        let major = info
-            .game
-            .strip_prefix("FM")
-            .and_then(|major| major.parse::<u16>().ok())
-            .unwrap_or(27);
-        format!("unregistered build, borrowing {}", registered_build(major))
-    });
+    println!(
+        "layout         {}",
+        if info.known_build {
+            "registered".to_string()
+        } else {
+            let major = info
+                .game
+                .strip_prefix("FM")
+                .and_then(|major| major.parse::<u16>().ok())
+                .unwrap_or(27);
+            format!("unregistered build, borrowing {}", registered_build(major))
+        }
+    );
     // The player read reopens the save to get its own fresh timings; decompressing
     // game_db again is part of what it measures.
     match read_players(path) {
