@@ -405,6 +405,72 @@ fn rewriting_a_save_onto_itself_is_refused() {
     assert_eq!(fs::read(&save).expect("the source reads"), before);
 }
 
+#[test]
+fn rewriting_over_an_existing_file_is_refused() {
+    let scratch = Scratch::new("existing-refused");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let original = b"not a save\n".to_vec();
+    fs::write(&out, &original).expect("the output file is made");
+
+    let error = rewrite(&save, &out, &[]).expect_err("an existing file is not a destination");
+
+    assert!(error.to_string().contains("already exists"), "{error}");
+    assert_eq!(
+        fs::read(&out).expect("the output reads"),
+        original,
+        "the refused run must leave the file it found alone"
+    );
+}
+
+#[test]
+fn rewriting_over_an_existing_file_with_replace_writes_it() {
+    let scratch = Scratch::new("existing-replace");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    fs::write(&out, b"not a save\n").expect("the output file is made");
+
+    let report = rewrite_with(&save, &out, &[], Existing::Replace)
+        .expect("the replacement writes");
+
+    assert!(report.bytes > 0, "the replacement has bytes of its own");
+    let container = Container::open(&out).expect("the replacement opens as a save");
+    assert_eq!(container.save_name, SAVE_NAME);
+    assert_ne!(
+        fs::read(&out).expect("the output reads"),
+        b"not a save\n".to_vec(),
+        "the file that was there is gone"
+    );
+}
+
+#[test]
+fn a_refused_replacement_leaves_the_existing_output_untouched() {
+    let scratch = Scratch::new("refused-replacement");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let original = b"not a save\n".to_vec();
+    fs::write(&out, &original).expect("the output file is made");
+
+    // The save lists no such section, so the plan refuses before anything is written.
+    let error = rewrite_with(
+        &save,
+        &out,
+        &[SectionEdit {
+            name: "no_such_section".to_owned(),
+            decompressed: section(4000, &[3u8; 300]),
+        }],
+        Existing::Replace,
+    )
+    .expect_err("the save lists no section by that name");
+
+    assert!(error.to_string().contains("lists no section"), "{error}");
+    assert_eq!(
+        fs::read(&out).expect("the output reads"),
+        original,
+        "a replacement that never got written must not touch what it found"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_rewritten_save_is_as_private_as_the_save_it_came_from() {
