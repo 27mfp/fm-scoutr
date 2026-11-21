@@ -11,12 +11,17 @@
 //! must count twice or not at all. A table with no key of its own is compared the same way
 //! without the key, which still says how many rows appeared, changed and went, but not which.
 //!
-//! Neither side is decompressed: a snapshot imported before rows were hashed has an empty hash
-//! column, and is reported as not comparable rather than read back row by row to pretend
-//! otherwise.
+//! The row hashes answer *which* rows differ; naming the fields that moved needs the rows
+//! themselves, so `compare_rows` decompresses the payload of the changed keys and no others —
+//! a few dozen rows for a screenful, never a whole table. A snapshot imported before rows were
+//! hashed has an empty hash column, and is reported as not comparable rather than read back row
+//! by row to pretend otherwise.
+
+use std::collections::HashMap;
 
 use rusqlite::params;
-use rusqlite::types::ValueRef;
+use rusqlite::types::{Value, ValueRef};
+use serde_json::Value as Json;
 
 use crate::schema::{self, Table};
 use crate::{Catalog, Error, Result, Snapshot};
@@ -78,7 +83,25 @@ pub struct RowDiff {
     pub key: Vec<String>,
     pub name: Option<String>,
     pub change: Change,
+    /// The fields that moved, for a changed key; empty for a key that came or went, whose whole
+    /// row is the change.
+    pub fields: Vec<FieldChange>,
 }
+
+/// One field of one row, as either snapshot rendered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldChange {
+    /// The field's path in the row's JSON, dotted through nested objects: `ability.current`.
+    /// An array is compared as one value, so a path never descends into one.
+    pub path: String,
+    /// The older snapshot's value, or [`ABSENT`] when the field did not exist there.
+    pub old: String,
+    /// The newer snapshot's value, or [`ABSENT`] when the field does not exist there.
+    pub new: String,
+}
+
+/// What a field that only one snapshot's row holds renders as.
+pub const ABSENT: &str = "(absent)";
 
 impl Catalog {
     /// Every table's difference between two committed snapshots, in the registry's order.
@@ -206,6 +229,10 @@ impl Catalog {
         let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query(params![old, new, i64::from(limit)])?;
         let mut out = Vec::new();
+        // The typed key values of the changed rows, kept beside the rendered ones the caller
+        // sees: the second pass has to match rows by the column values SQLite stored, not by
+        // the text they render as.
+        let mut changed_values = Vec::new();
         while let Some(row) = rows.next()? {
             let change = match row.get::<_, i64>(0)? {
                 1 => Change::Changed,
@@ -219,7 +246,106 @@ impl Catalog {
                 ValueRef::Text(text) => Some(String::from_utf8_lossy(text).into_owned()),
                 _ => None,
             };
-            out.push(RowDiff { key, name, change });
+            if change == Change::Changed {
+                let values = (0..keys.len())
+                    .map(|index| row.get::<_, Value>(index + 1))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                changed_values.push(values);
+            }
+            out.push(RowDiff {
+                key,
+                name,
+                change,
+                fields: Vec::new(),
+            });
+        }
+        drop(rows);
+        if !changed_values.is_empty() {
+            let older = self.rows_by_key(table, old, &changed_values)?;
+            let newer = self.rows_by_key(table, new, &changed_values)?;
+            for diff in out.iter_mut().filter(|diff| diff.change == Change::Changed) {
+                diff.fields = field_changes(
+                    older.get(&diff.key).map(Vec::as_slice).unwrap_or_default(),
+                    newer.get(&diff.key).map(Vec::as_slice).unwrap_or_default(),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// The JSON of one snapshot's rows for the given keys, decompressed, by rendered key.
+    ///
+    /// Only the changed keys are asked for, so this reads a screenful of payload rather than a
+    /// table's worth. The rows under one key are ordered by their JSON so that the same two
+    /// sets compare the same way twice: a key that holds several rows is rare, and an extra row
+    /// still shows in the table's added and removed counts rather than here.
+    fn rows_by_key(
+        &self,
+        table: &Table,
+        save_id: i64,
+        keys: &[Vec<Value>],
+    ) -> Result<HashMap<Vec<String>, Vec<String>>> {
+        use rusqlite::OptionalExtension;
+        let Some(dictionary) = self
+            .connection
+            .query_row(
+                "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = ?2",
+                params![save_id, table.name],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(HashMap::new());
+        };
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        let key_list = table.key().join(", ");
+        let matched = keys
+            .iter()
+            .map(|_| {
+                let columns = table
+                    .key()
+                    .iter()
+                    .map(|key| format!("{key} = ?"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                format!("({columns})")
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!(
+            "SELECT {key_list}, payload, payload_bytes FROM {} WHERE save_id = ? AND ({matched})",
+            table.sql
+        );
+        let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&save_id];
+        for key in keys.iter().flatten() {
+            parameters.push(key);
+        }
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query(parameters.as_slice())?;
+        let mut out: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let key = (0..table.key().len())
+                .map(|index| row.get_ref(index).map(cell))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let compressed: &[u8] = row
+                .get_ref(table.key().len())?
+                .as_blob()
+                .map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(table.key().len() + 1)?;
+            if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                return Err(Error::WrongCatalog(format!(
+                    "{}: invalid row length ({size} bytes)",
+                    table.name
+                )));
+            }
+            let bytes = decoder.decompress(compressed, size as usize)?;
+            let json = String::from_utf8(bytes).map_err(|error| {
+                Error::WrongCatalog(format!("{}: decoded row is not UTF-8: {error}", table.name))
+            })?;
+            out.entry(key).or_default().push(json);
+        }
+        for rows in out.values_mut() {
+            rows.sort();
         }
         Ok(out)
     }
@@ -317,6 +443,75 @@ fn name_sql(table: &Table, alias: &str, side: u8) -> String {
         "(SELECT r.{name} FROM {table} r WHERE r.save_id = ?{side} AND {matched} LIMIT 1)",
         table = table.sql,
     )
+}
+
+/// The fields that moved between the rows of one key.
+///
+/// Only rows that pair up are compared, in JSON order, and only objects are walked: a row that
+/// does not parse keeps the hash's answer — it differs — without a field list, because a parse
+/// failure here would be this crate's own encoder, never a reason to call the rows equal.
+fn field_changes(old: &[String], new: &[String]) -> Vec<FieldChange> {
+    let mut out = Vec::new();
+    for (old_row, new_row) in old.iter().zip(new) {
+        let (Ok(older), Ok(newer)) = (
+            serde_json::from_str::<Json>(old_row),
+            serde_json::from_str::<Json>(new_row),
+        ) else {
+            continue;
+        };
+        diff_json(&older, &newer, &mut String::new(), &mut out);
+    }
+    out
+}
+
+/// Walk two rows and record every field whose value differs, naming it by its path.
+fn diff_json(old: &Json, new: &Json, path: &mut String, out: &mut Vec<FieldChange>) {
+    if let (Json::Object(older), Json::Object(newer)) = (old, new) {
+        let mut names: Vec<&str> = older
+            .keys()
+            .chain(newer.keys())
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let at = path.len();
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(name);
+            match (older.get(name), newer.get(name)) {
+                (Some(older), Some(newer)) => diff_json(older, newer, path, out),
+                (Some(older), None) => out.push(FieldChange {
+                    path: path.clone(),
+                    old: render(older),
+                    new: ABSENT.to_owned(),
+                }),
+                (None, Some(newer)) => out.push(FieldChange {
+                    path: path.clone(),
+                    old: ABSENT.to_owned(),
+                    new: render(newer),
+                }),
+                (None, None) => {}
+            }
+            path.truncate(at);
+        }
+    } else if old != new {
+        out.push(FieldChange {
+            path: path.clone(),
+            old: render(old),
+            new: render(new),
+        });
+    }
+}
+
+/// A field's value as the row holds it: a string as itself, so a name reads as a name rather
+/// than as quoted JSON; anything nested as its JSON, since a field list is not a tree.
+fn render(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// A key value as text, so a key of mixed types renders the same way everywhere.

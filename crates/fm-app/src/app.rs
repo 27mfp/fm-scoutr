@@ -616,8 +616,18 @@ impl FmScout {
         });
         println!("fm-scout: importing {}", save.display());
         thread::spawn(move || {
+            // The map is looked for here rather than when the window opened, so a file dropped
+            // in place is read by the next import without a restart. A map that is there but
+            // does not read stops the import instead of leaving every competition unnamed.
+            let names = match crate::names::load() {
+                Ok(names) => names,
+                Err(error) => {
+                    let _ = sender.send(Worker::ImportFailed(error.to_string()));
+                    return;
+                }
+            };
             let result = fm_store::Catalog::open(&path).and_then(|mut catalog| {
-                let id = catalog.ingest(&save, |progress| {
+                let id = catalog.ingest_with_names(&save, names.as_ref(), |progress| {
                     let _ = sender.send(Worker::Import(progress));
                 })?;
                 catalog

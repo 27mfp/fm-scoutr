@@ -35,7 +35,7 @@ Usage:
   fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
                                   what changed between two imported snapshots: per
                                   table, rows and keys added, removed and changed;
-                                  --table adds the keys themselves
+                                  --table adds the keys, and the fields that moved
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.

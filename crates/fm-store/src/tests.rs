@@ -533,13 +533,19 @@ fn a_changed_row_is_one_changed_key() {
         (0, 0, 1)
     );
 
-    // The row is named from the newer snapshot, which is the one a reader looks at.
+    // The row is named from the newer snapshot, which is the one a reader looks at, and the
+    // field that moved is named with both values rather than only the row.
     assert_eq!(
         catalog.compare_rows(first, second, "players", 10).unwrap(),
         [RowDiff {
             key: vec!["1".into()],
             name: Some("A".into()),
             change: Change::Changed,
+            fields: vec![FieldChange {
+                path: "ability.current".into(),
+                old: "100".into(),
+                new: "130".into(),
+            }],
         }]
     );
 }
@@ -575,11 +581,13 @@ fn a_key_that_came_or_went_is_named_with_its_row() {
                 key: vec!["3".into()],
                 name: Some("New".into()),
                 change: Change::Added,
+                fields: Vec::new(),
             },
             RowDiff {
                 key: vec!["1".into()],
                 name: Some("Old".into()),
                 change: Change::Removed,
+                fields: Vec::new(),
             },
         ]
     );
@@ -732,6 +740,91 @@ fn a_key_that_only_gained_a_row_is_changed_rather_than_untouched() {
             key: vec!["7".into()],
             name: None,
             change: Change::Changed,
+            // The row that pairs up is untouched; the extra one is in the table's counts.
+            fields: Vec::new(),
         }]
+    );
+}
+
+#[test]
+fn a_field_that_only_one_side_holds_is_named_against_an_absent_value() {
+    let mut catalog = catalog();
+    let first = imported(
+        &mut catalog,
+        "players",
+        &[String::from(
+            r#"{"uid":1,"name":"A","ability":{"current":100}}"#,
+        )],
+    );
+    let second = imported(
+        &mut catalog,
+        "players",
+        &[String::from(
+            r#"{"uid":1,"name":"A","common_name":"A.","ability":{"current":100,"potential":150}}"#,
+        )],
+    );
+
+    let rows = catalog.compare_rows(first, second, "players", 10).unwrap();
+    assert_eq!(
+        rows[0].fields,
+        [
+            FieldChange {
+                path: "ability.potential".into(),
+                old: ABSENT.into(),
+                new: "150".into(),
+            },
+            FieldChange {
+                path: "common_name".into(),
+                old: ABSENT.into(),
+                new: "A.".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_nested_value_that_moved_whole_is_one_field() {
+    let mut catalog = catalog();
+    let first = imported(
+        &mut catalog,
+        "players",
+        &[String::from(
+            r#"{"uid":1,"name":"A","positions":["dc","dm"]}"#,
+        )],
+    );
+    let second = imported(
+        &mut catalog,
+        "players",
+        &[String::from(
+            r#"{"uid":1,"name":"A","positions":["dc","dm","mc"]}"#,
+        )],
+    );
+
+    let rows = catalog.compare_rows(first, second, "players", 10).unwrap();
+    // An array is compared as one value: a field list is not a tree, and no path descends into
+    // one.
+    assert_eq!(
+        rows[0].fields,
+        [FieldChange {
+            path: "positions".into(),
+            old: r#"["dc","dm"]"#.into(),
+            new: r#"["dc","dm","mc"]"#.into(),
+        }]
+    );
+}
+
+#[test]
+fn an_unchanged_row_asks_for_no_payload() {
+    let mut catalog = catalog();
+    let rows = [player(1, "A", 100), player(2, "B", 120)];
+    let first = imported(&mut catalog, "players", &rows);
+    let second = imported(&mut catalog, "players", &rows);
+
+    // Nothing changed, so nothing is decompressed and no key is listed.
+    assert!(
+        catalog
+            .compare_rows(first, second, "players", 10)
+            .unwrap()
+            .is_empty()
     );
 }
