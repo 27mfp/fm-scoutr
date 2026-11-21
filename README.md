@@ -257,6 +257,13 @@ python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
 `--names` hands the same map to both readers, so the name column is checked field by field
 against the reference rather than assumed.
 
+A push to `master` runs `.github/workflows/ci.yml`: the three crates that need no display, their
+tests and clippy's deny-level lints, then the window's own build on a runner with X11 headers. Two
+checks are deliberately not gated: `cargo fmt` (the tree is not rustfmt-formatted, and formatting it
+would cost a 300-hunk diff for no behaviour) and the differential harnesses, which need `fmsave`, a
+Python venv and the eight saves this machine holds. `rust-toolchain.toml` pins the compiler, so the
+lint set the gate runs with is the same one this file's numbers were measured under.
+
 `cargo test --release` covers the comparison without a save: one snapshot against itself, a
 changed row and the fields it names, a field only one side holds, a nested value that moved
 whole, a key that came or went, a key that only gained a row, identical rows that must count
@@ -264,9 +271,9 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **370 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
-all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
-live save.
+`cargo test --release` runs the whole suite, and it passes. **88 of 88 container differential
+checks agree with `fmsave` across all 8 saves on this machine**, including the SHA-256 hashes of
+all 80 decompressed sections of the live save.
 
 The table sweep is complete: **all 32 tables, 252 of 252 comparisons, 0 mismatches** — 25 tables
 over the eight saves, `players`, `contracts`, `suspensions` and `player-match-stats` over the
@@ -279,8 +286,8 @@ The window's own tests run on `gpui`'s test platform: the `test-support` feature
 dev-dependency only (the release build carries none of it), returns a window with no display
 behind it. The view mounts in it, `alt-4` travels through the same key bindings `main` installs,
 a click lands on a real element's bounds, and the pane reports that it laid out through a debug
-selector. Four tests cover both new tabs, their keys, a click on one of them, and all five tabs —
-in 0.08 s, with no display and no session to disturb.
+selector. Eight of those tests cover all seven tabs — by key and by click — in well under a
+second, with no display and no session to disturb.
 
 What it cannot do is look at pixels: the test platform paints into an empty frame, so a visual
 regression passes. That is why the comparison pane was also looked at once in the running
@@ -654,7 +661,7 @@ snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32
 as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
 
 Three tables read that snapshot and two further tabs work on the saves themselves, switched by
-the tabs above them or by `Alt+1` to `Alt+5`:
+the tabs above them or by `Alt+1` to `Alt+7`:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
   and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
