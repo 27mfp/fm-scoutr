@@ -5,6 +5,7 @@
 
 mod app;
 mod catalog_table;
+mod compare_view;
 mod filters;
 mod names;
 mod players_table;

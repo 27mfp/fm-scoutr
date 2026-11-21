@@ -244,7 +244,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **219 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **253 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -541,10 +541,11 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     `fmsave` exports are now decoded here, and the sweep is 32 of 32 tables compared on all
     eight saves (the two build-scoped ones on the two saves that register their layout).
 16. **Save management — compare, back up, restore, prune.** `fm compare` reports what two
-    committed snapshots differ by, per table and per field, without reading a save.
+    committed snapshots differ by, per table and per field, without reading a save;
     `fm backup` and `fm restore` keep byte copies with a retention policy and refuse to lose
-    progress; `fm catalog-prune` bounds the catalog's own growth. **Still open:** the same in
-    the window, which still only imports and browses.
+    progress; `fm catalog-prune` bounds the catalog's own growth. The window compares too, as
+    its fourth tab. **Still open:** the save-management side in the window — a backup, a
+    restore and a prune are commands, not buttons.
 
 Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
@@ -565,8 +566,8 @@ in-game date and build. Selecting one shows its identity and import state; **Imp
 snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32 ported tables
 as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
 
-Three tables read that snapshot, switched by the tabs above them or by `Alt+1`, `Alt+2` and
-`Alt+3`:
+Three tables read that snapshot, and a fourth tab compares two of them, switched by the tabs
+above them or by `Alt+1` to `Alt+4`:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
   and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
@@ -591,12 +592,29 @@ those rows projected fewer columns; the view readers then read the cell back out
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
 
+**Compare** is the fourth tab (`Alt+4`), and it reads what `fm compare` reads: one row per table
+either snapshot imported, with the rows and keys unchanged, added, removed and changed, then the
+differing keys of the table picked from that list, each changed key naming up to eight of the
+fields that moved. Two steppers choose the pair by walking the catalog's snapshots newest first
+and never onto the snapshot the other stepper holds; with fewer than two snapshots the tab says
+so rather than showing an empty table, and a table whose rows were imported before hashes
+existed shows its counts with a note rather than zeroes. The read happens on a worker thread and
+the pane keeps what it read, so leaving the tab and coming back costs nothing.
+
+Measured on a scratch catalog holding `current.fm` and a save two seasons earlier: the window
+opened in 305 ms, listed its 8 saves in 426 ms, read 77,205 players in 786 ms, and compared the
+pair in **5.2 s, reporting 27 tables differ** — the same 27 the CLI counts on that pair. The
+pane was checked in the running window, not only compiled: it shows `affiliates 168 168 107 61
+61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
+14052`.
+
 The window also names competitions, from the same two-column map `fm import --names` takes:
 `$FM_SCOUT_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
 looked for when an import starts, not when the window opened, so a file dropped in place is used
 by the next import; a map that is there but does not read stops the import with its path in the
 error, because an import that quietly leaves every competition unnamed is the worse trap. What
-the window still does not do is compare two snapshots (`fm compare` does).
+the window still does not do is manage saves: backing one up, restoring it, or pruning the
+catalog are commands (`fm backup`, `fm restore`, `fm catalog-prune`), not buttons.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

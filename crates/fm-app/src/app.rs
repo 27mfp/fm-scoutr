@@ -18,8 +18,8 @@ use fm_store::{
     CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, IntoElement, KeyBinding, Render, Subscription,
-    WeakEntity, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, Render,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use gpui_component::input::InputState;
 use gpui_component::table::Table;
@@ -28,6 +28,7 @@ use gpui_component::{
 };
 
 use crate::catalog_table::{self, CatalogTableState};
+use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
 use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
 use crate::players_table::{self, PlayerTableState};
 use crate::saves::{self, SaveEntry};
@@ -68,6 +69,19 @@ enum Worker {
         save_id: i64,
         error: String,
     },
+    Compared {
+        old: i64,
+        new: i64,
+        read: CompareRead,
+        ms: f64,
+    },
+    CompareFailed {
+        old: i64,
+        new: i64,
+        /// The table whose keys were being read, when the failure was a key read.
+        table: Option<&'static str>,
+        error: String,
+    },
 }
 
 /// The table the window is showing. The two catalog views read the store's browsable rows; the
@@ -76,6 +90,7 @@ enum Worker {
 enum View {
     Players,
     Catalog(CatalogView),
+    Compare,
 }
 
 impl View {
@@ -85,6 +100,7 @@ impl View {
             View::Players => "Players",
             View::Catalog(CatalogView::Clubs) => "Clubs",
             View::Catalog(CatalogView::Staff) => "Staff",
+            View::Compare => "Compare",
         }
     }
 
@@ -94,6 +110,7 @@ impl View {
             View::Players => "players",
             View::Catalog(CatalogView::Clubs) => "clubs",
             View::Catalog(CatalogView::Staff) => "staff",
+            View::Compare => "tables",
         }
     }
 
@@ -103,6 +120,7 @@ impl View {
             View::Players => "player",
             View::Catalog(CatalogView::Clubs) => "club",
             View::Catalog(CatalogView::Staff) => "staff",
+            View::Compare => "table",
         }
     }
 
@@ -112,14 +130,16 @@ impl View {
             View::Players => "players",
             View::Catalog(CatalogView::Clubs) => "clubs",
             View::Catalog(CatalogView::Staff) => "staff",
+            View::Compare => "compare",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    const ALL: [View; 3] = [
+    const ALL: [View; 4] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
+        View::Compare,
     ];
 }
 
@@ -203,6 +223,7 @@ pub struct FmScout {
     catalog_headers: &'static [&'static str],
     catalog_loaded: Option<(i64, CatalogView)>,
     catalog_search_error: Option<String>,
+    compare: compare_view::CompareView,
     inputs: Inputs,
     filter: PlayerFilter,
     filter_error: Option<String>,
@@ -255,6 +276,7 @@ impl FmScout {
             catalog_headers: &[],
             catalog_loaded: None,
             catalog_search_error: None,
+            compare: compare_view::CompareView::new(),
             inputs,
             filter: PlayerFilter::default(),
             filter_error: None,
@@ -359,6 +381,7 @@ impl FmScout {
                     if self.selected.is_some() {
                         self.load_selected_snapshot();
                     }
+                    self.start_compare(cx);
                 }
                 Worker::SnapshotsFailed(error) => self.catalog_error = Some(error),
                 Worker::Import(progress) => {
@@ -389,6 +412,7 @@ impl FmScout {
                     self.snapshots.retain(|known| known.id != snapshot.id);
                     self.snapshots.push(snapshot);
                     self.load_selected_snapshot();
+                    self.start_compare(cx);
                 }
                 Worker::ImportFailed(error) => {
                     println!("fm-scout: import failed: {error}");
@@ -446,6 +470,35 @@ impl FmScout {
                     {
                         self.catalog_state = LoadState::Failed(error);
                     }
+                }
+                Worker::Compared { old, new, read, ms } => {
+                    match &read {
+                        CompareRead::Tables(diff) => println!(
+                            "fm-scout: compared snapshots {old} and {new} in {ms:.0} ms: {} tables differ",
+                            compare_view::changed_tables(diff)
+                        ),
+                        CompareRead::Keys { table, rows } => println!(
+                            "fm-scout: {} differing {table} keys of snapshots {old} and {new} read in {ms:.0} ms",
+                            rows.len()
+                        ),
+                    }
+                    self.compare.finish(old, new, read);
+                }
+                Worker::CompareFailed {
+                    old,
+                    new,
+                    table,
+                    error,
+                } => {
+                    match table {
+                        Some(table) => println!(
+                            "fm-scout: reading the differing {table} keys of snapshots {old} and {new} failed: {error}"
+                        ),
+                        None => println!(
+                            "fm-scout: comparing snapshots {old} and {new} failed: {error}"
+                        ),
+                    }
+                    self.compare.failed(old, new, table, error);
                 }
             }
         }
@@ -547,6 +600,7 @@ impl FmScout {
         self.view = view;
         self.export = None;
         self.load_catalog_rows();
+        self.start_compare(cx);
         self.refilter(cx);
         cx.notify();
     }
@@ -587,6 +641,84 @@ impl FmScout {
             };
             let _ = sender.send(event);
         });
+    }
+
+    /// Read the pair the Compare tab shows off the UI thread, once per pair. Only that tab
+    /// reads comparisons, so a caller never has to look at the view first.
+    fn start_compare(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Compare {
+            return;
+        }
+        let Some((old, new)) = self.compare.pending(&self.snapshots) else {
+            cx.notify();
+            return;
+        };
+        self.compare.reading(old, new);
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let event = match fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.compare(old, new))
+            {
+                Ok(diff) => Worker::Compared {
+                    old,
+                    new,
+                    read: CompareRead::Tables(Box::new(diff)),
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::CompareFailed {
+                    old,
+                    new,
+                    table: None,
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Pick one summary row and read its differing keys off the UI thread. The pair comes from
+    /// the pane, so a click that arrives while another read is in flight still asks for the
+    /// pair on screen rather than for the pickers' next move.
+    fn start_compare_keys(&mut self, table: &'static str, cx: &mut Context<Self>) {
+        let Some((old, new)) = self.compare.select_table(table) else {
+            cx.notify();
+            return;
+        };
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let event = match fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.compare_rows(old, new, table, compare_view::KEY_LIMIT))
+            {
+                Ok(rows) => Worker::Compared {
+                    old,
+                    new,
+                    read: CompareRead::Keys { table, rows },
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                },
+                Err(error) => Worker::CompareFailed {
+                    old,
+                    new,
+                    table: Some(table),
+                    error: error.to_string(),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Move one of the Compare tab's pickers, and read the pair it lands on.
+    fn step_compare(&mut self, picker: Picker, delta: i32, cx: &mut Context<Self>) {
+        if self.compare.step(&self.snapshots, picker, delta) {
+            self.start_compare(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn start_import(&mut self, cx: &mut Context<Self>) {
@@ -654,6 +786,7 @@ impl FmScout {
         match self.view {
             View::Players => self.refilter_players(cx),
             View::Catalog(view) => self.refilter_catalog(view, cx),
+            View::Compare => {}
         }
     }
 
@@ -810,6 +943,9 @@ impl FmScout {
                     .map(|row| catalog_table::csv_line(self.catalog_headers, row))
                     .collect::<Vec<_>>(),
             ),
+            // The Compare pane lists differences rather than rows of its own, and only the two
+            // table views offer an export; the arm keeps the match exhaustive.
+            View::Compare => (String::new(), Vec::new()),
         };
         let mut csv = String::with_capacity(lines.len() * 48 + header.len());
         csv.push_str(&header);
@@ -1041,6 +1177,7 @@ impl FmScout {
         let body: AnyElement = match self.view {
             View::Players => self.render_players(window, cx),
             View::Catalog(_) => self.render_catalog_view(window, cx),
+            View::Compare => self.render_compare(cx),
         };
         content
             .child(self.render_import_action(cx))
@@ -1264,7 +1401,7 @@ impl FmScout {
             .into_any_element()
     }
 
-    /// The three tables, as tabs. The players view is the one the app opened on, and every view
+    /// The four tables, as tabs. The players view is the one the app opened on, and every view
     /// reads the snapshot the selected save was imported as.
     fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = h_flex().gap_1().items_center();
@@ -1287,7 +1424,7 @@ impl FmScout {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff"),
+                .child("Alt+1 players · Alt+2 clubs · Alt+3 staff · Alt+4 compare"),
         )
         .into_any_element()
     }
@@ -1430,6 +1567,329 @@ impl FmScout {
                 .into_any_element();
         }
         div().flex_1().min_h(px(0.)).child(body).into_any_element()
+    }
+
+    /// The Compare pane: the pair its two pickers hold, one row per table either snapshot
+    /// imported, and the keys of the picked table. The pair, the list and the picked row live
+    /// in [`compare_view`], so leaving the tab and coming back shows what was read.
+    fn render_compare(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let ready = match self.compare.state() {
+            PairState::Ready { diff } => Some(diff.clone()),
+            _ => None,
+        };
+        let failed = match self.compare.state() {
+            PairState::Failed { error } => Some(error.clone()),
+            _ => None,
+        };
+        if matches!(self.compare.state(), PairState::NeedsTwo) {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(compare_view::NEEDS_TWO)
+                .into_any_element();
+        }
+        let summary = match ready {
+            Some(ref diff) => compare_view::pair_line(diff),
+            None if failed.is_some() => String::new(),
+            None => String::from("reading the pair from the catalog…"),
+        };
+        let counts = ready
+            .as_ref()
+            .map(|diff| compare_view::summary_line(diff))
+            .unwrap_or_default();
+        let body: AnyElement = match (ready, failed) {
+            (Some(diff), _) => self.render_compare_tables(&diff, cx),
+            (None, Some(error)) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Comparison stopped: {error}"))
+                .into_any_element(),
+            (None, None) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Comparing the two snapshots…")
+                .into_any_element(),
+        };
+        let mut heading = h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Compare"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary),
+            );
+        if !counts.is_empty() {
+            heading = heading.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(counts),
+            );
+        }
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .gap_2()
+            .child(heading)
+            .child(self.render_compare_pickers(cx))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The two pickers. Each steps through the catalog's snapshots, newest first, and never onto
+    /// the snapshot the other picker holds, so the pair is always two different snapshots.
+    fn render_compare_pickers(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let old = self.compare.picker_label(&self.snapshots, Picker::Old);
+        let new = self.compare.picker_label(&self.snapshots, Picker::New);
+        h_flex()
+            .gap_6()
+            .items_start()
+            .child(self.render_compare_picker("Older snapshot", old, Picker::Old, cx))
+            .child(self.render_compare_picker("Newer snapshot", new, Picker::New, cx))
+            .into_any_element()
+    }
+
+    fn render_compare_picker(
+        &self,
+        label: &'static str,
+        value: String,
+        picker: Picker,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // With two snapshots the pickers hold the only two there are, and a step could only land
+        // on the snapshot the other one holds.
+        let stuck = self.snapshots.len() < 3;
+        let (older, newer) = match picker {
+            Picker::Old => ("compare-old-older", "compare-old-newer"),
+            Picker::New => ("compare-new-older", "compare-new-newer"),
+        };
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .w_full()
+                    .child(
+                        Button::new(older)
+                            .small()
+                            .ghost()
+                            .label("‹ older")
+                            .disabled(stuck)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.step_compare(picker, 1, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(value),
+                    )
+                    .child(
+                        Button::new(newer)
+                            .small()
+                            .ghost()
+                            .label("newer ›")
+                            .disabled(stuck)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.step_compare(picker, -1, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The summary table, then the picked table's differing keys.
+    fn render_compare_tables(
+        &self,
+        diff: &Rc<fm_store::SnapshotDiff>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut header = h_flex().gap_2().px_2().py_1();
+        for (column, label) in compare_view::TABLE_HEADERS.iter().enumerate() {
+            header = header.child(
+                compare_cell(*label, column)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        let mut rows = v_flex().gap_1().p_1().child(header);
+        for (index, table) in diff
+            .tables
+            .iter()
+            .filter(|table| table.old_imported || table.new_imported)
+            .enumerate()
+        {
+            let name = table.table;
+            let selected = self.compare.selected() == Some(name);
+            let mut cells = h_flex().gap_2();
+            for (column, text) in compare_view::table_cells(table).into_iter().enumerate() {
+                cells = cells.child(compare_cell(text, column));
+            }
+            let row = v_flex()
+                .id(("compare-table", index))
+                .gap_1()
+                .px_1()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().list_hover))
+                .child(cells)
+                .when_some(compare_view::table_note(table), |row, note| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note),
+                    )
+                })
+                .when(selected, |row| row.bg(cx.theme().list_active))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.start_compare_keys(name, cx);
+                }));
+            rows = rows.child(row);
+        }
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .gap_3()
+            .child(
+                div()
+                    .id("compare-tables")
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .child(rows),
+            )
+            .child(self.render_compare_keys(diff, cx))
+            .into_any_element()
+    }
+
+    /// The picked table's differing keys, changed first, then added, then removed — the order
+    /// the store returns them in.
+    fn render_compare_keys(
+        &self,
+        diff: &fm_store::SnapshotDiff,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.compare.keys() {
+            KeysState::None => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Every row above is one table; select one to list the keys that differ.")
+                .into_any_element(),
+            KeysState::Loading { table } => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Reading the differing {table} keys…"))
+                .into_any_element(),
+            KeysState::Keyless { note } => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(note.clone())
+                .into_any_element(),
+            KeysState::Failed { table, error } => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!(
+                    "The differing {table} keys could not be read: {error}"
+                ))
+                .into_any_element(),
+            KeysState::Ready { table, rows } => {
+                let listed = diff.tables.iter().find(|known| known.table == *table);
+                let columns = listed.map(|known| known.key).unwrap_or(&[]);
+                let total = listed.map(compare_view::listed_keys).unwrap_or(0);
+                let mut list = v_flex().gap_2().p_1();
+                for line in compare_view::key_lines(rows, columns) {
+                    let colour = match line.change {
+                        "added" => cx.theme().success,
+                        "removed" => cx.theme().danger,
+                        _ => cx.theme().warning,
+                    };
+                    let mut entry = v_flex().gap_0p5().child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .text_xs()
+                            .child(div().w(px(64.)).text_color(colour).child(line.change))
+                            .child(div().w(px(240.)).truncate().child(line.name))
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(line.key),
+                            ),
+                    );
+                    for field in &line.fields {
+                        entry = entry.child(
+                            div()
+                                .pl(px(76.))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(field.clone()),
+                        );
+                    }
+                    list = list.child(entry);
+                }
+                v_flex()
+                    .flex_1()
+                    .min_h(px(140.))
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(format!("Differing {table} keys")),
+                            )
+                            .when_some(
+                                compare_view::cap_line(rows.len(), total),
+                                |heading, cap| {
+                                    heading.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(cap),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("compare-keys")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(list),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1584,6 +2044,18 @@ impl FmScout {
     }
 }
 
+/// The summary table's column widths: the table's name, then its eight counts.
+const COMPARE_WIDTHS: [f32; 9] = [168., 86., 86., 86., 86., 86., 86., 86., 86.];
+
+/// One cell of the Compare pane's summary table, in its column's width and alignment.
+fn compare_cell(text: impl Into<SharedString>, column: usize) -> Div {
+    let cell = div()
+        .w(px(COMPARE_WIDTHS[column]))
+        .truncate()
+        .child(text.into());
+    if column == 0 { cell } else { cell.text_right() }
+}
+
 fn labeled_input(
     label: &'static str,
     state: &Entity<InputState>,
@@ -1602,7 +2074,7 @@ fn labeled_input(
         .into_any_element()
 }
 
-gpui::actions!(fm_scout, [ShowPlayers, ShowClubs, ShowStaff]);
+gpui::actions!(fm_scout, [ShowPlayers, ShowClubs, ShowStaff, ShowCompare]);
 
 /// Bind the table shortcuts. They are actions rather than a key handler on the window so they
 /// fire wherever the focus sits: a key handler only sees keys once a node on the focus path
@@ -1612,6 +2084,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
         KeyBinding::new("alt-1", ShowPlayers, None),
         KeyBinding::new("alt-2", ShowClubs, None),
         KeyBinding::new("alt-3", ShowStaff, None),
+        KeyBinding::new("alt-4", ShowCompare, None),
     ]);
     let players = view.clone();
     cx.on_action(move |_: &ShowPlayers, cx| {
@@ -1623,10 +2096,14 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
             this.set_view(View::Catalog(CatalogView::Clubs), cx)
         });
     });
+    let staff = view.clone();
     cx.on_action(move |_: &ShowStaff, cx| {
-        let _ = view.update(cx, |this, cx| {
+        let _ = staff.update(cx, |this, cx| {
             this.set_view(View::Catalog(CatalogView::Staff), cx)
         });
+    });
+    cx.on_action(move |_: &ShowCompare, cx| {
+        let _ = view.update(cx, |this, cx| this.set_view(View::Compare, cx));
     });
 }
 
