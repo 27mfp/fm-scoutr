@@ -3,6 +3,7 @@
 use fm_core::{ColumnValue, RowBatch};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Statement, ToSql, Transaction, params};
+use sha2::{Digest, Sha256};
 
 use crate::schema;
 
@@ -111,6 +112,7 @@ impl<'tx> TableWriter<'tx> {
             self.row_count as i64,
             self.payload,
             json.len() as i64,
+            row_hash(json),
             json,
         ])?;
         Ok(())
@@ -128,8 +130,9 @@ impl<'tx> TableWriter<'tx> {
         statement.raw_bind_parameter(2, self.row_count as i64)?;
         statement.raw_bind_parameter(3, &self.payload[..])?;
         statement.raw_bind_parameter(4, json.len() as i64)?;
+        statement.raw_bind_parameter(5, row_hash(json))?;
         for (index, column) in columns.into_iter().enumerate() {
-            statement.raw_bind_parameter(index + 5, column)?;
+            statement.raw_bind_parameter(index + 6, column)?;
         }
         statement.raw_execute()?;
         Ok(())
@@ -175,6 +178,17 @@ fn owned(column: &ColumnValue<'_>) -> Value {
 
 fn compression_error(error: std::io::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+}
+
+/// A row's identity for comparing two snapshots: the first eight bytes of the SHA-256 of its
+/// JSON, the same hash the container digests use.
+///
+/// The compressed payload cannot serve this purpose: each snapshot trains its own Zstandard
+/// dictionary from its own rows, so a byte-identical row compresses differently in two
+/// snapshots. The JSON is what a row means, so the JSON is what gets hashed, as it is written.
+fn row_hash(json: &str) -> i64 {
+    let digest = Sha256::digest(json.as_bytes());
+    i64::from_be_bytes(digest[..8].try_into().expect("the first eight bytes"))
 }
 
 fn index_names(tx: &Transaction<'_>, table: &schema::Table, save_id: i64) -> rusqlite::Result<()> {

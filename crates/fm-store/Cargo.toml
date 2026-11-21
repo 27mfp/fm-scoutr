@@ -8,4 +8,5 @@ description = "SQLite catalog for imported Football Manager saves."
 [dependencies]
 fm-core = { path = "../fm-core" }
 rusqlite = { version = "0.39", features = ["bundled"] }
+sha2 = "0.10"
 zstd.workspace = true

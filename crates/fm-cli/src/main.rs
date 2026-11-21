@@ -32,6 +32,10 @@ Usage:
                                   one JSON object per line, in table order
   fm search <catalog.sqlite> <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
+  fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
+                                  what changed between two imported snapshots: per
+                                  table, rows and keys added, removed and changed;
+                                  --table adds the keys themselves
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.

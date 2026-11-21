@@ -442,6 +442,13 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         // A column is added only where the table lacks it: a table this build created already
         // declares the ones the migrations would add, and SQLite refuses a second column of
         // the same name.
+        //
+        // `row_hash` is added the way a table is, without spending a catalog version: a
+        // snapshot imported before it existed has the column empty, and `fm compare` reports
+        // such a snapshot as not comparable rather than pretending its rows match.
+        for table in TABLES {
+            add_column(&transaction, table.sql, "row_hash", "INTEGER")?;
+        }
         add_column(&transaction, "competitions", "name", "TEXT")?;
         // The columns the window's club and staff views read.
         add_column(&transaction, "clubs", "short_name", "TEXT")?;
@@ -495,6 +502,46 @@ fn application_id(connection: &Connection) -> rusqlite::Result<i64> {
 }
 
 impl Table {
+    /// The columns that name one row's identity, for comparing two snapshots.
+    ///
+    /// A key is what a diff can say "this player changed" about, so it is declared only where
+    /// the row really is one thing: a person, a club, a competition. A table whose rows have no
+    /// identity of their own — a group of affiliates, a rules preamble — declares none, and a
+    /// diff compares such a table by row content alone rather than inventing a key for it.
+    ///
+    /// A key need not be unique: two rows under one key are compared as a group, so a table
+    /// whose rows repeat a key is compared correctly rather than rejected.
+    pub fn key(&self) -> &'static [&'static str] {
+        match self.name {
+            "clubs" | "players" | "staff" | "stadiums" => &["uid"],
+            "competitions" | "injury-types" | "stages" => &["id"],
+            "nations" => &["nation_id"],
+            "managed-clubs" | "facilities" => &["club_uid"],
+            "finances" => &["club_uid", "month"],
+            "league-tables" => &["competition_id"],
+            "officials" => &["referee_id"],
+            "job-vacancies" => &["team_id"],
+            "staff-lists" => &["club_uid", "list_index"],
+            "squad-planner" => &["season_offset", "slot"],
+            "tactics" => &["club_uid", "team_id", "tactic_index"],
+            "training" => &["club_uid", "team_id", "team_slot"],
+            "mentoring" => &["club_uid", "team_id", "group_number"],
+            "set-pieces" => &["club_uid", "team_id", "slot"],
+            "selections" => &["club_uid", "team_id", "player_uid"],
+            "contracts" => &["player_uid", "club_uid", "end_date"],
+            "fixtures" => &["date", "stage_id", "home_team_id", "away_team_id"],
+            "injuries" => &["player_uid", "date"],
+            "suspensions" => &["player_uid", "competition_id", "issued_date"],
+            "player-match-stats" => &["player_uid", "date", "competition_id"],
+            "player-season-history" => &["player_uid", "club_uid", "season_year", "kind"],
+            "player-season-stats" => &["player_uid", "club_uid", "kind"],
+            "sponsorships" => &["club_uid", "kind_code", "start"],
+            "transfer-windows" => &["start_month", "end_month", "start_day", "end_day"],
+            "affiliates" | "competition-rules" => &[],
+            _ => &[],
+        }
+    }
+
     fn schema(&self) -> String {
         let table = self.sql;
         let mut sql = format!(
@@ -502,7 +549,8 @@ impl Table {
                  save_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
                  ordinal INTEGER NOT NULL,
                  payload BLOB NOT NULL,
-                 payload_bytes INTEGER NOT NULL CHECK(payload_bytes > 0 AND payload_bytes <= {}),",
+                 payload_bytes INTEGER NOT NULL CHECK(payload_bytes > 0 AND payload_bytes <= {}),
+                 row_hash INTEGER,",
             crate::MAX_ROW_BYTES,
         );
         for column in self.columns {
@@ -525,27 +573,37 @@ impl Table {
         self.columns.len()
     }
 
+    /// Whether the table projects a column, which a row key has to be.
+    ///
+    /// Only the tests ask: a key that names a column the reader does not project would compare
+    /// every row under the same `NULL`, which is exactly the silent wrong answer a test is for.
+    #[cfg(test)]
+    pub fn projects(&self, name: &str) -> bool {
+        self.columns.iter().any(|column| column.name == name)
+    }
+
     /// The insert that projects every column out of the row's JSON in SQLite: the fallback for
     /// tables whose reader does not project them yet.
     pub fn insert_sql(&self) -> String {
-        self.insert_sql_with(|_, column| format!("json_extract(?5, '{}')", column.path))
+        self.insert_sql_with(|_, column| format!("json_extract(?6, '{}')", column.path))
     }
 
     /// The insert that binds every projected column as its own parameter, in schema order
-    /// after the row's four positional ones: `save_id`, `ordinal`, `payload`, `payload_bytes`.
+    /// after the row's five positional ones: `save_id`, `ordinal`, `payload`, `payload_bytes`,
+    /// `row_hash`.
     pub fn insert_columns_sql(&self) -> String {
-        self.insert_sql_with(|index, _| format!("?{}", index + 5))
+        self.insert_sql_with(|index, _| format!("?{}", index + 6))
     }
 
     fn insert_sql_with(&self, value: impl Fn(usize, &Column) -> String) -> String {
         let mut sql = format!(
-            "INSERT INTO {} (save_id, ordinal, payload, payload_bytes",
+            "INSERT INTO {} (save_id, ordinal, payload, payload_bytes, row_hash",
             self.sql
         );
         for column in self.columns {
             write!(sql, ", {}", column.name).expect("writing to a String");
         }
-        sql.push_str(") VALUES (?1, ?2, ?3, ?4");
+        sql.push_str(") VALUES (?1, ?2, ?3, ?4, ?5");
         for (index, column) in self.columns.iter().enumerate() {
             write!(sql, ", {}", value(index, column)).expect("writing to a String");
         }
