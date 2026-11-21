@@ -63,6 +63,100 @@ Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 fm writes a save only with `fm restore` and `fm patch`, and both write to a
 file you name: no command here edits a save in place.";
 
+/// `--limit=200` and `--limit 200` mean the same thing.
+///
+/// A joined flag is expanded before any command parses its arguments, so every flag accepts both
+/// spellings — and a flag written the joined way can no longer disappear without a word. Only
+/// arguments that begin with `--` are split, so a value that holds an `=` (`--set uid.field=5`)
+/// is untouched.
+fn expand_option_values(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    for argument in args {
+        match argument.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                out.push(flag.to_owned());
+                out.push(value.to_owned());
+            }
+            _ => out.push(argument),
+        }
+    }
+    out
+}
+
+/// The flags every table command shares, once parsed.
+struct Options {
+    json: bool,
+    all: bool,
+    limit: Option<usize>,
+    season: Option<u16>,
+}
+
+/// Parse the shared flags, refusing a value that does not parse.
+///
+/// `--limit abc` reading the whole table because the value was quietly dropped is the opposite of
+/// what the caller asked for, so a bad value is a usage error the way a bad `--season` already is.
+fn options(rest: &[String]) -> Result<Options, String> {
+    let mut parsed = Options { json: false, all: false, limit: None, season: None };
+    let mut index = 0;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        index += 1;
+        match flag {
+            "--json" => parsed.json = true,
+            "--all" => parsed.all = true,
+            "--limit" | "--season" | "--names" => {
+                let value = rest
+                    .get(index)
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                index += 1;
+                match flag {
+                    "--limit" => {
+                        parsed.limit = Some(
+                            value
+                                .parse()
+                                .map_err(|_| format!("{value:?} is not a limit"))?,
+                        )
+                    }
+                    "--season" => {
+                        parsed.season = Some(
+                            value
+                                .parse()
+                                .map_err(|_| format!("{value:?} is not a season year"))?,
+                        )
+                    }
+                    // The name map is read before dispatch; this only keeps its value out of the
+                    // positionals.
+                    _ => {}
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("{other} is not an option here"))
+            }
+            _ => {}
+        }
+    }
+    Ok(parsed)
+}
+
+/// Every positional argument: the save, and for `fm table` the table name.
+///
+/// The value after an option is never one, which is what keeps `--season 2028` from being read as
+/// a table name.
+fn positionals(rest: &[String]) -> Vec<&String> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let argument = &rest[index];
+        index += 1;
+        match argument.as_str() {
+            "--limit" | "--season" | "--names" => index += 1,
+            flag if flag.starts_with("--") => {}
+            _ => out.push(argument),
+        }
+    }
+    out
+}
+
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
     #[cfg(unix)]
@@ -75,7 +169,7 @@ fn main() -> ExitCode {
         signal(SIGPIPE, SIG_DFL);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = expand_option_values(std::env::args().skip(1).collect());
     let Some(command) = args.first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -107,36 +201,17 @@ fn main() -> ExitCode {
     if let Some(result) = patch::run(command, rest) {
         return result;
     }
-    let json = rest.iter().any(|arg| arg == "--json");
-    let all = rest.iter().any(|arg| arg == "--all");
-    let limit = rest
-        .iter()
-        .position(|arg| arg == "--limit")
-        .and_then(|at| rest.get(at + 1))
-        .and_then(|text| text.parse::<usize>().ok());
-    // A season that is not a number is a usage error, not a table read whole.
-    let season = match rest
-        .iter()
-        .position(|arg| arg == "--season")
-        .and_then(|at| rest.get(at + 1))
-    {
-        Some(text) => match text.parse::<u16>() {
-            Ok(season) => Some(season),
-            Err(_) => return usage_error(),
-        },
-        None => None,
+    // Only a command that reached this point is one of the table readers, so this is also the
+    // first moment every remaining flag belongs to it.
+    let parsed = match options(rest) {
+        Ok(parsed) => parsed,
+        Err(wrong) => {
+            eprintln!("fm: {wrong}");
+            return usage_error();
+        }
     };
-    // Every positional argument, which is the save and, for `fm table`, the table name. A
-    // `--limit` or `--names` value is the one positional-shaped thing that is not one.
-    let positionals: Vec<&String> = rest
-        .iter()
-        .enumerate()
-        .filter(|(at, arg)| {
-            let is_option_value = *at > 0 && matches!(rest[at - 1].as_str(), "--limit" | "--names");
-            !arg.starts_with("--") && !is_option_value
-        })
-        .map(|(_, arg)| arg)
-        .collect();
+    let positionals = positionals(rest);
+    let (json, all, limit, season) = (parsed.json, parsed.all, parsed.limit, parsed.season);
     let path = positionals.first().map(|path| path.as_str());
     let result = match command.as_str() {
         "info" => match path {
@@ -525,4 +600,63 @@ fn quote(value: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_joined_flag_is_expanded_into_a_flag_and_its_value() {
+        assert_eq!(expand_option_values(args(&["--limit=200"])), ["--limit", "200"]);
+    }
+
+    #[test]
+    fn a_value_that_holds_an_equals_sign_is_left_alone() {
+        assert_eq!(
+            expand_option_values(args(&["--set", "1.a=5"])),
+            ["--set", "1.a=5"]
+        );
+        assert_eq!(
+            expand_option_values(args(&["--set=1.a=5"])),
+            ["--set", "1.a=5"]
+        );
+    }
+
+    #[test]
+    fn a_positional_path_is_never_split() {
+        assert_eq!(
+            expand_option_values(args(&["/saves/a=b.fm"])),
+            ["/saves/a=b.fm"]
+        );
+    }
+
+    #[test]
+    fn a_limit_that_does_not_parse_is_an_error() {
+        assert!(options(&args(&["--limit", "abc"])).is_err());
+    }
+
+    #[test]
+    fn a_season_that_does_not_parse_is_an_error() {
+        assert!(options(&args(&["--season", "not-a-year"])).is_err());
+    }
+
+    #[test]
+    fn an_unknown_flag_is_an_error() {
+        assert!(options(&args(&["--nonsense"])).is_err());
+    }
+
+    #[test]
+    fn an_option_value_is_not_a_positional() {
+        let rest = args(&["save.fm", "players", "--season", "2028"]);
+        let found: Vec<&str> = positionals(&rest)
+            .iter()
+            .map(|value| value.as_str())
+            .collect();
+        assert_eq!(found, ["save.fm", "players"]);
+    }
 }
