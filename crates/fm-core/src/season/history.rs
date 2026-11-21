@@ -31,7 +31,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let mut rows = Vec::new();
-    let summary = visit_rows(session, None, |row| -> Result<()> {
+    let summary = visit_rows(session, None, None, |row| -> Result<()> {
         rows.push(row.json);
         Ok(())
     })?;
@@ -41,6 +41,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 pub(crate) fn visit_rows<E: From<Error>>(
     session: &ReadSession<'_>,
     season: Option<u16>,
+    limit: Option<usize>,
     mut write: impl FnMut(SeasonRow) -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
     let info = session.info;
@@ -60,10 +61,11 @@ pub(crate) fn visit_rows<E: From<Error>>(
     let owners = owners(bytes, session, &index, history_layout)?;
     let writer = LineWriter::new(stats_layout, &session.clubs()?.index);
     let mut row_count = 0;
+    let mut built = 0usize;
     let mut line = vec![0; stats_layout.line_bytes as usize];
     line[..2].copy_from_slice(stats_layout.line_marker);
 
-    for (player, selector) in owners {
+    'rows: for (player, selector) in owners {
         for &offset in &index.lists[selector] {
             let offset = offset as usize;
             let unit = &units[offset..offset + history_layout.unit_bytes as usize];
@@ -74,6 +76,11 @@ pub(crate) fn visit_rows<E: From<Error>>(
             // the line is what a whole-table read spends its time on.
             if season.is_some_and(|want| season_year != want) {
                 continue;
+            }
+            // Past the limit the row is already known to exist; building its line and its JSON is
+            // the cost this plan removes, so stop everything rather than keep formatting.
+            if limit.is_some_and(|max| built >= max) {
+                break 'rows;
             }
             let tag = ArchiveTag {
                 season_year,
@@ -91,6 +98,7 @@ pub(crate) fn visit_rows<E: From<Error>>(
                 ],
             })?;
             row_count += 1;
+            built += 1;
         }
     }
     Ok(format!(
