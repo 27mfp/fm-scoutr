@@ -27,12 +27,27 @@ enum Field {
     Attribute(String),
 }
 
+/// What one `fm patch` invocation asks for.
+struct Request {
+    save: String,
+    out: String,
+    sets: Vec<Set>,
+    dry_run: bool,
+    force: bool,
+}
+
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     if command != "patch" {
         return None;
     }
     let result = match parse(args) {
-        Ok((save, out, sets, dry_run)) => patch(Path::new(&save), Path::new(&out), &sets, dry_run),
+        Ok(request) => patch(
+            Path::new(&request.save),
+            Path::new(&request.out),
+            &request.sets,
+            request.dry_run,
+            request.force,
+        ),
         Err(message) => Err(message),
     };
     Some(match result {
@@ -44,15 +59,17 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]`.
+/// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]`.
 ///
 /// The output is required and may not be the save itself: nothing here writes in place, because
-/// the only copy of a career is the one a reader would be modifying.
-fn parse(args: &[String]) -> Result<(String, String, Vec<Set>, bool), String> {
+/// the only copy of a career is the one a reader would be modifying. An output that already
+/// exists is refused unless `--force` says to replace it.
+fn parse(args: &[String]) -> Result<Request, String> {
     let mut save = None;
     let mut out = None;
     let mut sets = Vec::new();
     let mut dry_run = false;
+    let mut force = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -63,6 +80,7 @@ fn parse(args: &[String]) -> Result<(String, String, Vec<Set>, bool), String> {
                 rest.next().ok_or("--set needs UID.FIELD=VALUE")?,
             )?),
             "--dry-run" if !dry_run => dry_run = true,
+            "--force" if !force => force = true,
             flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
             path if save.is_none() => save = Some(path.to_owned()),
             extra => return Err(format!("{extra} is a second save; patch takes one")),
@@ -73,7 +91,13 @@ fn parse(args: &[String]) -> Result<(String, String, Vec<Set>, bool), String> {
     if sets.is_empty() {
         return Err("patch needs at least one --set UID.FIELD=VALUE".into());
     }
-    Ok((save, out, sets, dry_run))
+    Ok(Request {
+        save,
+        out,
+        sets,
+        dry_run,
+        force,
+    })
 }
 
 /// `12306.ability.current=180`, and the two other field names a patch can name.
@@ -106,10 +130,9 @@ fn parse_set(text: &str) -> Result<Set, String> {
     Ok(Set { uid, field, value })
 }
 
-fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool) -> Result<(), String> {
+fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> Result<(), String> {
     let started = Instant::now();
-    let container = Container::open(save).map_err(|error| error.to_string())?;
-    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    let (container, info) = crate::open_save(save).map_err(|error| error.to_string())?;
     let mut db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
     let located = started.elapsed();
 
@@ -170,7 +193,12 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool) -> Result<(), Str
         decompressed: db.into_bytes(),
     };
     let rewriting = Instant::now();
-    let report = rewrite::rewrite(save, out, std::slice::from_ref(&section))
+    let existing = if force {
+        rewrite::Existing::Replace
+    } else {
+        rewrite::Existing::Refuse
+    };
+    let report = rewrite::rewrite_with(save, out, std::slice::from_ref(&section), existing)
         .map_err(|error| error.to_string())?;
     let rewritten = rewriting.elapsed();
 
