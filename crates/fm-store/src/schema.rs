@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{Error, Result};
 
 const APPLICATION_ID: i64 = 0x464D5343;
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 const CATALOG: &str = "
 CREATE TABLE snapshots (
@@ -44,24 +44,21 @@ struct Column {
     name: &'static str,
     sql_type: &'static str,
     path: &'static str,
-    indexed: bool,
 }
 
-const fn integer(name: &'static str, path: &'static str, indexed: bool) -> Column {
+const fn integer(name: &'static str, path: &'static str) -> Column {
     Column {
         name,
         sql_type: "INTEGER",
         path,
-        indexed,
     }
 }
 
-const fn text(name: &'static str, path: &'static str, indexed: bool) -> Column {
+const fn text(name: &'static str, path: &'static str) -> Column {
     Column {
         name,
         sql_type: "TEXT",
         path,
-        indexed,
     }
 }
 
@@ -70,34 +67,34 @@ pub(super) const TABLES: &[Table] = &[
         name: "affiliates",
         sql: "affiliates",
         search: None,
-        columns: &[integer("group_index", "$.group_index", true)],
+        columns: &[integer("group_index", "$.group_index")],
     },
     Table {
         name: "clubs",
         sql: "clubs",
         search: Some(("uid", "name")),
         columns: &[
-            integer("uid", "$.uid", true),
-            text("name", "$.name", false),
-            text("short_name", "$.short_name", false),
-            integer("nation_id", "$.nation_id", true),
-            integer("reputation", "$.reputation", false),
+            integer("uid", "$.uid"),
+            text("name", "$.name"),
+            text("short_name", "$.short_name"),
+            integer("nation_id", "$.nation_id"),
+            integer("reputation", "$.reputation"),
         ],
     },
     Table {
         name: "competition-rules",
         sql: "competition_rules",
         search: None,
-        columns: &[integer("competition_id", "$.competition_id", true)],
+        columns: &[integer("competition_id", "$.competition_id")],
     },
     Table {
         name: "competitions",
         sql: "competitions",
         search: None,
         columns: &[
-            integer("id", "$.id", true),
-            integer("database_id", "$.database_id", true),
-            text("name", "$.name", false),
+            integer("id", "$.id"),
+            integer("database_id", "$.database_id"),
+            text("name", "$.name"),
         ],
     },
     Table {
@@ -105,10 +102,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "contracts",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            integer("club_uid", "$.club_uid", true),
-            integer("wage", "$.wage", false),
-            text("end_date", "$.end", true),
+            integer("player_uid", "$.player_uid"),
+            integer("club_uid", "$.club_uid"),
+            integer("wage", "$.wage"),
+            text("end_date", "$.end"),
         ],
     },
     Table {
@@ -116,11 +113,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "facilities",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
+            integer("club_uid", "$.club_uid"),
             integer(
                 "corporate_facilities_code",
                 "$.corporate_facilities_code",
-                false,
             ),
         ],
     },
@@ -129,10 +125,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "finances",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            text("month", "$.month", true),
-            integer("balance", "$.balance", false),
-            integer("net", "$.net", false),
+            integer("club_uid", "$.club_uid"),
+            text("month", "$.month"),
+            integer("balance", "$.balance"),
+            integer("net", "$.net"),
         ],
     },
     Table {
@@ -140,11 +136,11 @@ pub(super) const TABLES: &[Table] = &[
         sql: "fixtures",
         search: None,
         columns: &[
-            text("date", "$.date", true),
-            integer("stage_id", "$.stage_id", true),
-            integer("competition_id", "$.competition_id", true),
-            integer("home_team_id", "$.home_team_id", true),
-            integer("away_team_id", "$.away_team_id", true),
+            text("date", "$.date"),
+            integer("stage_id", "$.stage_id"),
+            integer("competition_id", "$.competition_id"),
+            integer("home_team_id", "$.home_team_id"),
+            integer("away_team_id", "$.away_team_id"),
         ],
     },
     Table {
@@ -152,44 +148,44 @@ pub(super) const TABLES: &[Table] = &[
         sql: "injuries",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            integer("club_uid", "$.club_uid", true),
-            integer("type_id", "$.type_id", false),
-            text("date", "$.date", true),
-            text("kind", "$.kind", false),
+            integer("player_uid", "$.player_uid"),
+            integer("club_uid", "$.club_uid"),
+            integer("type_id", "$.type_id"),
+            text("date", "$.date"),
+            text("kind", "$.kind"),
         ],
     },
     Table {
         name: "injury-types",
         sql: "injury_types",
         search: None,
-        columns: &[integer("id", "$.id", true), text("name", "$.name", false)],
+        columns: &[integer("id", "$.id"), text("name", "$.name")],
     },
     Table {
         name: "job-vacancies",
         sql: "job_vacancies",
         search: None,
         columns: &[
-            integer("team_id", "$.team_id", true),
-            integer("club_uid", "$.club_uid", true),
-            text("advertised_date", "$.advertised_date", true),
-            integer("competition_id", "$.competition_id", true),
+            integer("team_id", "$.team_id"),
+            integer("club_uid", "$.club_uid"),
+            text("advertised_date", "$.advertised_date"),
+            integer("competition_id", "$.competition_id"),
         ],
     },
     Table {
         name: "league-tables",
         sql: "league_tables",
         search: None,
-        columns: &[integer("competition_id", "$.competition_id", true)],
+        columns: &[integer("competition_id", "$.competition_id")],
     },
     Table {
         name: "managed-clubs",
         sql: "managed_clubs",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            text("club_name", "$.club_name", false),
-            integer("manager_staff_uid", "$.manager_staff_uid", true),
+            integer("club_uid", "$.club_uid"),
+            text("club_name", "$.club_name"),
+            integer("manager_staff_uid", "$.manager_staff_uid"),
         ],
     },
     Table {
@@ -197,9 +193,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "mentoring",
         search: None,
         columns: &[
-            integer("team_id", "$.team_id", true),
-            integer("club_uid", "$.club_uid", true),
-            integer("group_number", "$.group_number", false),
+            integer("team_id", "$.team_id"),
+            integer("club_uid", "$.club_uid"),
+            integer("group_number", "$.group_number"),
         ],
     },
     Table {
@@ -207,8 +203,8 @@ pub(super) const TABLES: &[Table] = &[
         sql: "nations",
         search: None,
         columns: &[
-            integer("nation_id", "$.nation_id", true),
-            integer("database_id", "$.database_id", true),
+            integer("nation_id", "$.nation_id"),
+            integer("database_id", "$.database_id"),
         ],
     },
     Table {
@@ -216,9 +212,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "officials",
         search: None,
         columns: &[
-            integer("referee_id", "$.referee_id", true),
-            integer("person_uid", "$.person_uid", true),
-            text("name", "$.name", false),
+            integer("referee_id", "$.referee_id"),
+            integer("person_uid", "$.person_uid"),
+            text("name", "$.name"),
         ],
     },
     Table {
@@ -226,9 +222,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "player_match_stats",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            text("date", "$.date", false),
-            integer("competition_id", "$.competition_id", true),
+            integer("player_uid", "$.player_uid"),
+            text("date", "$.date"),
+            integer("competition_id", "$.competition_id"),
         ],
     },
     Table {
@@ -236,10 +232,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "player_season_history",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            integer("club_uid", "$.club_uid", true),
-            integer("season_year", "$.season_year", true),
-            text("kind", "$.kind", false),
+            integer("player_uid", "$.player_uid"),
+            integer("club_uid", "$.club_uid"),
+            integer("season_year", "$.season_year"),
+            text("kind", "$.kind"),
         ],
     },
     Table {
@@ -247,10 +243,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "player_season_stats",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            integer("club_uid", "$.club_uid", true),
-            text("kind", "$.kind", false),
-            integer("minutes", "$.minutes", false),
+            integer("player_uid", "$.player_uid"),
+            integer("club_uid", "$.club_uid"),
+            text("kind", "$.kind"),
+            integer("minutes", "$.minutes"),
         ],
     },
     Table {
@@ -258,14 +254,14 @@ pub(super) const TABLES: &[Table] = &[
         sql: "players",
         search: Some(("uid", "name")),
         columns: &[
-            integer("uid", "$.uid", true),
-            text("name", "$.name", false),
-            integer("club_uid", "$.club_uid", true),
-            integer("nation_id", "$.nation_id", true),
-            integer("age", "$.age", false),
-            integer("current_ability", "$.ability.current", true),
-            integer("potential_ability", "$.ability.potential", false),
-            integer("transfer_value", "$.transfer_value", false),
+            integer("uid", "$.uid"),
+            text("name", "$.name"),
+            integer("club_uid", "$.club_uid"),
+            integer("nation_id", "$.nation_id"),
+            integer("age", "$.age"),
+            integer("current_ability", "$.ability.current"),
+            integer("potential_ability", "$.ability.potential"),
+            integer("transfer_value", "$.transfer_value"),
         ],
     },
     Table {
@@ -273,11 +269,11 @@ pub(super) const TABLES: &[Table] = &[
         sql: "selections",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            integer("team_id", "$.team_id", true),
-            integer("player_uid", "$.player_uid", true),
-            integer("substitute", "$.substitute", false),
-            integer("slot", "$.slot", false),
+            integer("club_uid", "$.club_uid"),
+            integer("team_id", "$.team_id"),
+            integer("player_uid", "$.player_uid"),
+            integer("substitute", "$.substitute"),
+            integer("slot", "$.slot"),
         ],
     },
     Table {
@@ -285,10 +281,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "set_pieces",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            integer("team_id", "$.team_id", true),
-            integer("slot", "$.slot", false),
-            text("name", "$.name", false),
+            integer("club_uid", "$.club_uid"),
+            integer("team_id", "$.team_id"),
+            integer("slot", "$.slot"),
+            text("name", "$.name"),
         ],
     },
     Table {
@@ -296,13 +292,13 @@ pub(super) const TABLES: &[Table] = &[
         sql: "staff",
         search: Some(("uid", "name")),
         columns: &[
-            integer("uid", "$.uid", true),
-            text("name", "$.name", false),
-            integer("club_uid", "$.club_uid", true),
-            text("job", "$.job", false),
-            integer("age", "$.age", false),
-            integer("current_ability", "$.ability.current", false),
-            integer("potential_ability", "$.ability.potential", false),
+            integer("uid", "$.uid"),
+            text("name", "$.name"),
+            integer("club_uid", "$.club_uid"),
+            text("job", "$.job"),
+            integer("age", "$.age"),
+            integer("current_ability", "$.ability.current"),
+            integer("potential_ability", "$.ability.potential"),
         ],
     },
     Table {
@@ -310,8 +306,8 @@ pub(super) const TABLES: &[Table] = &[
         sql: "staff_lists",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            integer("list_index", "$.list_index", false),
+            integer("club_uid", "$.club_uid"),
+            integer("list_index", "$.list_index"),
         ],
     },
     Table {
@@ -319,9 +315,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "stages",
         search: None,
         columns: &[
-            integer("id", "$.id", true),
-            integer("competition_id", "$.competition_id", true),
-            integer("previous_stage_id", "$.previous_stage_id", false),
+            integer("id", "$.id"),
+            integer("competition_id", "$.competition_id"),
+            integer("previous_stage_id", "$.previous_stage_id"),
         ],
     },
     Table {
@@ -329,11 +325,11 @@ pub(super) const TABLES: &[Table] = &[
         sql: "sponsorships",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            integer("kind_code", "$.kind_code", false),
-            text("start", "$.start", true),
-            text("end", "$.end", true),
-            integer("total_value", "$.total_value", false),
+            integer("club_uid", "$.club_uid"),
+            integer("kind_code", "$.kind_code"),
+            text("start", "$.start"),
+            text("end", "$.end"),
+            integer("total_value", "$.total_value"),
         ],
     },
     Table {
@@ -341,8 +337,8 @@ pub(super) const TABLES: &[Table] = &[
         sql: "squad_planner",
         search: None,
         columns: &[
-            integer("season_offset", "$.season_offset", true),
-            integer("slot", "$.slot", true),
+            integer("season_offset", "$.season_offset"),
+            integer("slot", "$.slot"),
         ],
     },
     Table {
@@ -350,9 +346,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "stadiums",
         search: Some(("uid", "name")),
         columns: &[
-            integer("uid", "$.uid", true),
-            text("name", "$.name", false),
-            integer("owner_club_uid", "$.owner_club_uid", true),
+            integer("uid", "$.uid"),
+            text("name", "$.name"),
+            integer("owner_club_uid", "$.owner_club_uid"),
         ],
     },
     Table {
@@ -360,9 +356,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "suspensions",
         search: None,
         columns: &[
-            integer("player_uid", "$.player_uid", true),
-            integer("competition_id", "$.competition_id", true),
-            text("issued_date", "$.issued_date", false),
+            integer("player_uid", "$.player_uid"),
+            integer("competition_id", "$.competition_id"),
+            text("issued_date", "$.issued_date"),
         ],
     },
     Table {
@@ -370,12 +366,12 @@ pub(super) const TABLES: &[Table] = &[
         sql: "tactics",
         search: None,
         columns: &[
-            integer("club_uid", "$.club_uid", true),
-            text("club_name", "$.club_name", false),
-            integer("team_id", "$.team_id", true),
-            integer("tactic_index", "$.index", false),
-            text("name", "$.name", false),
-            text("mentality", "$.mentality", false),
+            integer("club_uid", "$.club_uid"),
+            text("club_name", "$.club_name"),
+            integer("team_id", "$.team_id"),
+            integer("tactic_index", "$.index"),
+            text("name", "$.name"),
+            text("mentality", "$.mentality"),
         ],
     },
     Table {
@@ -383,9 +379,9 @@ pub(super) const TABLES: &[Table] = &[
         sql: "training",
         search: None,
         columns: &[
-            integer("team_id", "$.team_id", true),
-            integer("club_uid", "$.club_uid", true),
-            integer("team_slot", "$.team_slot", false),
+            integer("team_id", "$.team_id"),
+            integer("club_uid", "$.club_uid"),
+            integer("team_slot", "$.team_slot"),
         ],
     },
     Table {
@@ -393,10 +389,10 @@ pub(super) const TABLES: &[Table] = &[
         sql: "transfer_windows",
         search: None,
         columns: &[
-            integer("start_day", "$.start_day", false),
-            integer("start_month", "$.start_month", true),
-            integer("end_day", "$.end_day", false),
-            integer("end_month", "$.end_month", true),
+            integer("start_day", "$.start_day"),
+            integer("start_month", "$.start_month"),
+            integer("end_day", "$.end_day"),
+            integer("end_month", "$.end_month"),
         ],
     },
 ];
@@ -432,6 +428,12 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         // Every step only adds objects, so a catalog written by an older build keeps every
         // snapshot it committed and gains what the newer one reads.
         let version = check(&transaction)?;
+        // A catalog written before the projection indexes were dropped still carries them.
+        // Dropping is the one non-additive migration here: it is safe because no query plans to
+        // these objects, and it runs once, on the version bump.
+        if version < VERSION {
+            drop_projection_indexes(&transaction)?;
+        }
         // A port adds a table without a version bump of its own: the declared schema is
         // applied idempotently, so a catalog written before that port existed gains the table
         // the next time it is opened for write. Without this an import into an older catalog
@@ -461,6 +463,23 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     }
     transaction.commit()?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(())
+}
+
+/// Drop every `{table}_{column}` index an older build created for a projected column.
+///
+/// The objects are named from the table's SQL name and the column's name, so the list can be
+/// rebuilt from the schema this build declares; `IF EXISTS` makes a catalog that never had one
+/// a no-op.
+fn drop_projection_indexes(transaction: &rusqlite::Transaction<'_>) -> Result<()> {
+    for table in TABLES {
+        for column in table.columns {
+            transaction.execute_batch(&format!(
+                "DROP INDEX IF EXISTS {}_{};",
+                table.sql, column.name
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -542,6 +561,10 @@ impl Table {
         }
     }
 
+    /// The table's own DDL, with no secondary index: every reader filters on `save_id` first, and
+    /// the primary key `(save_id, ordinal)` already serves that as a range scan. The indexes this
+    /// used to declare cost 42.7 MB of a 496 MB catalog and ~1.2 s per import, and no query
+    /// planned to them.
     fn schema(&self) -> String {
         let table = self.sql;
         let mut sql = format!(
@@ -557,14 +580,6 @@ impl Table {
             write!(sql, "{} {},", column.name, column.sql_type).expect("writing to a String");
         }
         sql.push_str("PRIMARY KEY (save_id, ordinal)) STRICT, WITHOUT ROWID;");
-        for column in self.columns.iter().filter(|column| column.indexed) {
-            let name = column.name;
-            write!(
-                sql,
-                "CREATE INDEX IF NOT EXISTS {table}_{name} ON {table}(save_id, {name});"
-            )
-            .expect("writing to a String");
-        }
         sql
     }
 
