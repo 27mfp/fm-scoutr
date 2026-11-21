@@ -79,7 +79,7 @@ pub fn group_heading(group: &Group, entries: &[SaveEntry]) -> String {
     let count = count_of(group.saves.len(), "save");
     match newest {
         Some(newest) => format!(
-            "{count}  ·  newest {}  ·  last saved {}",
+            "{count}  ·  {}  ·  saved {}",
             date_label(newest),
             saves::last_saved_label(newest.modified)
         ),
@@ -90,10 +90,24 @@ pub fn group_heading(group: &Group, entries: &[SaveEntry]) -> String {
 /// One save's line under its career: its in-game date, then when the game last wrote the file.
 pub fn save_line(entry: &SaveEntry) -> String {
     format!(
-        "{}  ·  last saved {}",
+        "{}  ·  saved {}",
         date_label(entry),
         saves::last_saved_label(entry.modified)
     )
+}
+
+/// A save's row title: its file name without the career the group above it already names, so
+/// the part that tells two saves apart is the part that survives a narrow sidebar. A file that
+/// does not start with its career's name keeps the whole name.
+pub fn row_name(entry: &SaveEntry, career: &str) -> String {
+    let file = entry.file_name.as_str();
+    if let Some(rest) = file.strip_prefix(career) {
+        let rest = rest.trim_start_matches([' ', '-', '_']);
+        if !rest.is_empty() {
+            return rest.to_owned();
+        }
+    }
+    file.to_owned()
 }
 
 /// A save's in-game date, or that its own metadata did not read.
@@ -346,7 +360,7 @@ mod tests {
         assert_eq!(groups[1].name, "Untimed");
         assert_eq!(
             group_heading(&groups[1], &entries),
-            "1 save  ·  newest 2026-07-13  ·  last saved unknown"
+            "1 save  ·  2026-07-13  ·  saved unknown"
         );
     }
 
@@ -356,11 +370,28 @@ mod tests {
         let groups = group_saves(&entries);
         assert_eq!(
             group_heading(&groups[0], &entries),
-            "3 saves  ·  newest 2028-07-25  ·  last saved 2026-09-21 14:13"
+            "3 saves  ·  2028-07-25  ·  saved 2026-09-21 14:13"
         );
         assert_eq!(
             group_heading(&groups[1], &entries),
-            "2 saves  ·  newest 2026-07-20  ·  last saved 2026-02-02 02:40"
+            "2 saves  ·  2026-07-20  ·  saved 2026-02-02 02:40"
+        );
+    }
+
+    #[test]
+    fn a_row_drops_the_career_its_group_already_names() {
+        let entries = machine();
+        let career = entries[2].name.clone();
+        let row = row_name(&entries[2], &career);
+        assert!(
+            !row.starts_with(&career),
+            "{row:?} repeats the career {career:?} above it"
+        );
+        assert!(entries[2].file_name.ends_with(&row), "{row:?}");
+        // A file whose name is not the career's keeps its whole name.
+        assert_eq!(
+            row_name(&entries[2], "Some Other Career"),
+            entries[2].file_name
         );
     }
 
@@ -369,13 +400,13 @@ mod tests {
         let entries = machine();
         assert_eq!(
             save_line(&entries[2]),
-            "2027-06-06  ·  last saved 2026-07-25 17:20"
+            "2027-06-06  ·  saved 2026-07-25 17:20"
         );
         let mut unreadable = entries[2].clone();
         unreadable.info = None;
         assert_eq!(
             save_line(&unreadable),
-            "date unreadable  ·  last saved 2026-07-25 17:20"
+            "date unreadable  ·  saved 2026-07-25 17:20"
         );
     }
 

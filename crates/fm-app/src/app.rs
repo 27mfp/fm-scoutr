@@ -1589,7 +1589,13 @@ impl FmScout {
             if open {
                 for index in &group.saves {
                     let entry = &self.saves[*index];
-                    blocks.push(self.render_save_row(*index, entry, selected == Some(*index), cx));
+                    blocks.push(self.render_save_row(
+                        *index,
+                        entry,
+                        &group.name,
+                        selected == Some(*index),
+                        cx,
+                    ));
                 }
             }
         }
@@ -1690,7 +1696,6 @@ impl FmScout {
             .child(
                 div()
                     .text_xs()
-                    .truncate()
                     .pl(px(16.))
                     .text_color(cx.theme().muted_foreground)
                     .child(heading),
@@ -1702,6 +1707,7 @@ impl FmScout {
         &self,
         index: usize,
         entry: &SaveEntry,
+        career: &str,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1722,13 +1728,14 @@ impl FmScout {
                     .text_sm()
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(entry.file_name.clone()),
+                    .child(saves_list::row_name(entry, career)),
             )
             .child(
+                // Wrapped rather than cut: in a narrow sidebar the two facts are worth two
+                // lines, and a truncated date reads as a different date.
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .truncate()
                     .child(saves_list::save_line(entry)),
             );
         if let Some(error) = &entry.error {
@@ -1753,18 +1760,13 @@ impl FmScout {
                 .child(error.clone())
                 .into_any_element()
         } else {
-            match self.selected_snapshot_id() {
-                Some(id) => div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Snapshot {id} holds this save"))
-                    .into_any_element(),
-                None => div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("This save is not in the catalog yet")
-                    .into_any_element(),
-            }
+            // The identity above already says whether this save is imported and how old that
+            // snapshot is; the footer is where the catalog itself is named, and nowhere else.
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.catalog_path.display().to_string())
+                .into_any_element()
         };
         v_flex()
             .gap_1()
@@ -1879,7 +1881,7 @@ impl FmScout {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                        "{}  ·  {}  ·  last saved {}",
+                        "{}  ·  {}  ·  saved {}",
                         date,
                         saves_view::bytes_label(entry.size_bytes),
                         saves::last_saved_label(entry.modified)
@@ -2009,7 +2011,9 @@ impl FmScout {
     /// reads the snapshot the selected save was imported as, but the Saves tab, which acts on
     /// the save itself.
     fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = h_flex().gap_1().items_center();
+        // Seven tabs do not fit one line in a narrow window, and a clipped tab is a tab a
+        // reader cannot click, so the row wraps instead.
+        let mut row = h_flex().gap_1().items_center().flex_wrap();
         for view in View::ALL {
             let active = self.view == view;
             // The showing table is filled, the others ghosted, which is the pair this
@@ -2785,7 +2789,7 @@ impl FmScout {
     /// The Squad tab: the club the manager runs, its players, and the whole profile of the one
     /// clicked. The list is the club's, not the first team's — the club field holds every team
     /// it runs — so each row carries its team slot.
-    fn render_squad(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_squad(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let club = self.squad.club().map(str::to_owned);
         let summary = String::from(self.squad.summary());
         let reading = self.squad.is_reading();
@@ -2823,7 +2827,7 @@ impl FmScout {
                 .text_color(cx.theme().muted_foreground)
                 .child("Reading the club and its players out of the save…")
                 .into_any_element(),
-            (None, false, Some(_)) => self.render_squad_rows(cx),
+            (None, false, Some(_)) => self.render_squad_rows(window, cx),
         };
         v_flex()
             .debug_selector(|| String::from("squad-pane"))
@@ -2836,7 +2840,7 @@ impl FmScout {
     }
 
     /// The squad's rows above, the open player's profile below.
-    fn render_squad_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_squad_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rows: Vec<squad_view::SquadRow> = self.squad.rows().to_vec();
         if rows.is_empty() {
             return div()
@@ -2847,16 +2851,24 @@ impl FmScout {
                 .into_any_element();
         }
         let opened = self.squad.opened().map(|row| row.uid);
+        // A narrow window keeps the columns a squad list is read for and drops the two that are
+        // a glance rather than a question, so nothing has to be cut to fit.
+        let width = window.bounds().size.width;
+        let columns: Vec<usize> = if width < px(760.) {
+            vec![0, 1, 2, 3, 4]
+        } else {
+            (0..squad_view::HEADERS.len()).collect()
+        };
         let widths: [f32; 7] = [230., 52., 90., 52., 52., 96., 56.];
         let mut header = h_flex().gap_2().px_2().py_1();
-        for (column, label) in squad_view::HEADERS.iter().enumerate() {
+        for column in &columns {
             header = header.child(
                 div()
-                    .w(px(widths[column]))
+                    .w(px(widths[*column]))
                     .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(*label),
+                    .child(squad_view::HEADERS[*column]),
             );
         }
         let mut list = v_flex()
@@ -2871,8 +2883,14 @@ impl FmScout {
         for (index, row) in rows.iter().take(shown).enumerate() {
             let selected = opened == Some(row.uid);
             let mut cells = h_flex().gap_2().items_center();
-            for (column, cell) in row.cells.iter().enumerate() {
-                cells = cells.child(div().w(px(widths[column])).truncate().text_sm().child(cell.clone()));
+            for column in &columns {
+                cells = cells.child(
+                    div()
+                        .w(px(widths[*column]))
+                        .truncate()
+                        .text_sm()
+                        .child(row.cells[*column].clone()),
+                );
             }
             list = list.child(
                 div()
