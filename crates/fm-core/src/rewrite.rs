@@ -111,6 +111,7 @@ pub struct Rewrite<'a> {
     pub source: &'a Path,
     pub out: &'a Path,
     pub edits: &'a [SectionEdit],
+    pub existing: Existing,
 }
 
 /// What a rewrite wrote.
@@ -132,14 +133,42 @@ pub struct EditRange {
     pub ranges: Vec<Range<u64>>,
 }
 
+/// What a rewrite may do with a file that already sits at the output path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// Refuse: an output that already exists is a mistake, not a destination.
+    Refuse,
+    /// Replace it. The replacement only happens once the new save has been written, opened
+    /// as a save, and renamed, so a failed write leaves the existing file alone.
+    Replace,
+}
+
 /// Rewrite `source` into `out`, replacing the sections `edits` names.
 ///
 /// Unedited frames are copied verbatim, so a section nobody edited cannot drift. The source is
 /// never opened for writing, and the output is written to `<out>.writing` and renamed into
-/// place, so a failure part-way leaves no half-written save. Nothing here checks the output:
-/// run [`verify`] for that, which is what says the edit changed only what it meant to.
+/// place, so a failure part-way leaves no half-written save. An output that already exists is
+/// refused rather than replaced; [`rewrite_with`] is how a caller says otherwise. Nothing here
+/// checks the output: run [`verify`] for that, which is what says the edit changed only what it
+/// meant to.
 pub fn rewrite(source: &Path, out: &Path, edits: &[SectionEdit]) -> Result<Report> {
-    Rewrite { source, out, edits }.run()
+    rewrite_with(source, out, edits, Existing::Refuse)
+}
+
+/// Write `out` from `source`, replacing a file that is already there only when told to.
+pub fn rewrite_with(
+    source: &Path,
+    out: &Path,
+    edits: &[SectionEdit],
+    existing: Existing,
+) -> Result<Report> {
+    Rewrite {
+        source,
+        out,
+        edits,
+        existing,
+    }
+    .run()
 }
 
 impl Rewrite<'_> {
@@ -152,6 +181,13 @@ impl Rewrite<'_> {
             return Err(Error::Refused(format!(
                 "{} is the save being rewritten, and writing a save over its own source \
                  would destroy it",
+                self.out.display()
+            )));
+        }
+        if self.existing == Existing::Refuse && self.out.exists() {
+            return Err(Error::Refused(format!(
+                "{} already exists, and a patch writes a new save rather than replacing one; \
+                 delete it, choose another --out, or pass --force to replace it",
                 self.out.display()
             )));
         }

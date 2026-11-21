@@ -49,11 +49,13 @@ Usage:
   fm restore <backup.fm> <save.fm> [--force]
                                   put a backup back over a save; a save the game has
                                   played past is only replaced with --force
-  fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]
+  fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
                                   write a player's numbers into a copy: FIELD is
                                   ability.current, ability.potential or
                                   attribute.<name>; the copy is verified against
-                                  the source and read back before fm exits
+                                  the source and read back before fm exits;
+                                  --out must not already exist unless --force
+                                  is passed
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
@@ -331,6 +333,14 @@ fn warn_unregistered_build(info: &SaveInfo) {
     );
 }
 
+/// Open a save and read its metadata, saying so when the build has no registered layout.
+fn open_save(path: impl AsRef<std::path::Path>) -> fm_core::Result<(Container, SaveInfo)> {
+    let container = Container::open(path)?;
+    let info = SaveInfo::read(&container)?;
+    warn_unregistered_build(&info);
+    Ok((container, info))
+}
+
 /// `fm players`: the players table, or the short human listing without `--json`.
 fn players(
     path: &str,
@@ -341,9 +351,7 @@ fn players(
     if json {
         return table(path, "players", json, limit, None, names);
     }
-    let container = Container::open(path)?;
-    let info = SaveInfo::read(&container)?;
-    warn_unregistered_build(&info);
+    let (container, info) = open_save(path)?;
     let table = fm_core::players::read_table(&container, &info)?;
     let count = limit.unwrap_or(usize::MAX).min(table.players.len());
     for player in &table.players[..count] {
@@ -366,9 +374,7 @@ fn table(
     season: Option<u16>,
     names: Option<&fm_core::names::CompetitionNames>,
 ) -> fm_core::Result<()> {
-    let container = Container::open(path)?;
-    let info = SaveInfo::read(&container)?;
-    warn_unregistered_build(&info);
+    let (container, info) = open_save(path)?;
     // A season narrows the one table that carries seasons; asking for it anywhere else is a
     // mistake the command refuses instead of quietly returning every row.
     if season.is_some() && name != "player-season-history" {
@@ -410,9 +416,7 @@ fn table(
 
 /// `fm tables`: which tables are ported and which are still missing, never silently empty.
 fn tables(path: &str) -> fm_core::Result<()> {
-    let container = Container::open(path)?;
-    let info = SaveInfo::read(&container)?;
-    warn_unregistered_build(&info);
+    let (container, info) = open_save(path)?;
     println!(
         "{} build {} in {}",
         info.game,
@@ -438,6 +442,8 @@ fn tables(path: &str) -> fm_core::Result<()> {
 
 /// One player read, with the time each stage took.
 fn read_players(path: &str) -> fm_core::Result<(SaveInfo, fm_core::players::PlayerTable)> {
+    // Its only caller is `perf`, which has already said it borrows a layout; warning here too
+    // would print the same sentence twice for one run.
     let container = Container::open(path)?;
     let info = SaveInfo::read(&container)?;
     let table = fm_core::players::read_table(&container, &info)?;
@@ -452,6 +458,7 @@ fn perf(path: &str) -> fm_core::Result<()> {
     let started = Instant::now();
     let info = SaveInfo::read(&container)?;
     let metadata = started.elapsed();
+    warn_unregistered_build(&info);
 
     let mut names: Vec<String> = container.sections().map(|e| e.name.clone()).collect();
     names.sort();
