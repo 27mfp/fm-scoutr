@@ -9,6 +9,11 @@ description = "Desktop app for browsing Football Manager saves and the SQLite ca
 name = "fm-scout"
 path = "src/main.rs"
 
+[dev-dependencies]
+# The headless test platform: a window with no display, keys delivered through the window's own
+# bindings. Dev-only features are not unified into the binary's own builds (resolver "3").
+gpui = { version = "0.2.2", features = ["test-support"] }
+
 [dependencies]
 fm-core = { path = "../fm-core" }
 fm-store = { path = "../fm-store" }

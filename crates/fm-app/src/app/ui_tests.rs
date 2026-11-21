@@ -1,0 +1,158 @@
+//! Headless tests of the window, through `gpui`'s own test platform.
+//!
+//! `gpui`'s `test-support` feature returns a window with no display behind it: the view mounts,
+//! `alt-4` travels through the same key bindings the real window installs, a click lands on a
+//! real element's bounds, and the pane reports its own layout through a debug selector. Nothing
+//! here opens a window on a desktop, so a test cannot disturb a session and does not need a
+//! display to exist.
+//!
+//! The save a window usually reads from disk is fabricated here instead: what these tests are
+//! about is the tab, its binding and the pane, not save discovery, and a fixture that needs a
+//! real save would only run on a machine that keeps one.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::{FmScout, View};
+use crate::compare_view::NEEDS_TWO;
+use crate::saves::SaveEntry;
+
+/// A catalog path of its own, which nothing writes to: the window opens it as empty, the state
+/// a first launch has.
+fn scratch_catalog(name: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("fm-scout-ui-{name}-{}.sqlite3", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// The window, mounted headlessly, with the same key bindings `main` installs.
+fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScout>, &mut VisualTestContext) {
+    app.update(gpui_component::init);
+    let (view, cx) =
+        app.add_window_view(move |window, cx| FmScout::new(catalog, Instant::now(), window, cx));
+    let weak = view.downgrade();
+    cx.update(|_, app| super::bind_switcher_keys(app, weak));
+    (view, cx)
+}
+
+/// Put one save in the list and select it, which is what the window's own discovery does with
+/// the first save it finds. Without a selection the window shows one line and no tabs.
+fn select_a_save(view: &Entity<FmScout>, cx: &mut VisualTestContext) {
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves.push(SaveEntry {
+                path: PathBuf::from("/nonexistent/synthetic.fm"),
+                name: String::from("Synthetic"),
+                file_name: String::from("synthetic.fm"),
+                size_bytes: 0,
+                info: None,
+                error: Some(String::from("fabricated for the test")),
+                read_ms: 0.0,
+            });
+            this.selected = Some(0);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// The view the window is showing, read through the test app rather than the context.
+fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
+    cx.update(|_, app| view.read(app).view)
+}
+
+#[gpui::test]
+fn alt_4_opens_the_compare_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("alt-4");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert_eq!(showing(&view, cx), View::Players);
+    assert_eq!(
+        cx.debug_bounds("compare-pane"),
+        None,
+        "Compare drew before it was opened"
+    );
+
+    cx.simulate_keystrokes("alt-4");
+    cx.run_until_parked();
+
+    assert_eq!(showing(&view, cx), View::Compare);
+    assert!(
+        cx.debug_bounds("compare-pane").is_some(),
+        "the compare pane did not lay out"
+    );
+    // A catalog with no snapshot in it says what comparing needs rather than showing an empty
+    // table.
+    let needs_two = cx.update(|_, app| {
+        matches!(
+            view.read(app).compare.state(),
+            crate::compare_view::PairState::NeedsTwo
+        )
+    });
+    assert!(
+        needs_two,
+        "a window with no snapshots does not say {NEEDS_TWO:?}"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn clicking_the_compare_tab_is_the_same_as_its_key(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("click");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    let tab = cx
+        .debug_bounds("tab-compare")
+        .expect("the Compare tab has bounds");
+    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(showing(&view, cx), View::Compare);
+    assert!(
+        cx.debug_bounds("compare-pane").is_some(),
+        "the compare pane did not lay out"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn every_tab_answers_its_key(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("tabs");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    for (keys, expected) in [
+        ("alt-2", View::Catalog(fm_store::View::Clubs)),
+        ("alt-3", View::Catalog(fm_store::View::Staff)),
+        ("alt-1", View::Players),
+        ("alt-4", View::Compare),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(
+            showing(&view, cx),
+            expected,
+            "{keys} did not open {expected:?}"
+        );
+    }
+    // The switcher names the fourth tab, so a reader knows it is there.
+    for view in View::ALL {
+        assert!(
+            cx.debug_bounds(match view.slug() {
+                "players" => "tab-players",
+                "clubs" => "tab-clubs",
+                "staff" => "tab-staff",
+                _ => "tab-compare",
+            })
+            .is_some(),
+            "the {} tab is missing",
+            view.label()
+        );
+    }
+    let _ = std::fs::remove_file(&catalog);
+}

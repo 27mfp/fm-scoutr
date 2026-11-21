@@ -27,6 +27,9 @@ use gpui_component::{
     ActiveTheme, Disableable, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
 };
 
+#[cfg(test)]
+mod ui_tests;
+
 use crate::catalog_table::{self, CatalogTableState};
 use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
 use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
@@ -1414,11 +1417,15 @@ impl FmScout {
             } else {
                 Button::new(view.slug()).small().ghost()
             };
-            row = row.child(button.label(view.label()).on_click(cx.listener(
-                move |this, _: &ClickEvent, _window, cx| {
-                    this.set_view(view, cx);
-                },
-            )));
+            row = row.child(
+                div().debug_selector(move || format!("tab-{}", view.slug())).child(
+                    button.label(view.label()).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            this.set_view(view, cx);
+                        },
+                    )),
+                ),
+            );
         }
         row.child(
             div()
@@ -1583,6 +1590,7 @@ impl FmScout {
         };
         if matches!(self.compare.state(), PairState::NeedsTwo) {
             return div()
+                .debug_selector(|| String::from("compare-pane"))
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -1637,6 +1645,7 @@ impl FmScout {
             );
         }
         v_flex()
+            .debug_selector(|| String::from("compare-pane"))
             .flex_1()
             .min_h(px(0.))
             .gap_2()

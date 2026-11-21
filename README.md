@@ -244,7 +244,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **253 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **256 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -252,6 +252,27 @@ The table sweep is complete: **all 32 tables, 252 of 252 comparisons, 0 mismatch
 over the eight saves, `players`, `contracts`, `suspensions` and `player-match-stats` over the
 eight, the two season tables over the eight with `--ordered`, and `officials` and `squad-planner`
 over the two saves of the build that registers their layout.
+
+### The window, without a display
+
+The window's own tests run on `gpui`'s test platform: the `test-support` feature, a
+dev-dependency only (the release build carries none of it), returns a window with no display
+behind it. The view mounts in it, `alt-4` travels through the same key bindings `main` installs,
+a click lands on a real element's bounds, and the pane reports that it laid out through a debug
+selector. Three tests cover the tab, its key, a click on the tab, and all four tabs — in 0.06 s,
+with no display and no session to disturb.
+
+What it cannot do is look at pixels: the test platform paints into an empty frame, so a visual
+regression passes. That is why the comparison pane was also looked at once in the running
+window, and why the pane keeps its pure parts — the pair line, the cells, the caps — in
+functions the unit tests call directly.
+
+A compositor output of its own was the other candidate and is not needed. Hyprland can add a
+virtual monitor with `hyprctl output create headless`, but that monitor joins the running
+session, and the dispatchers are reachable only through the live instance; a nested Hyprland
+opens a window inside the session, and a second bare-metal instance wants the DRM master the
+session already holds. None of the three can assert that an element laid out, and each touches a
+desktop somebody is using.
 
 ### Table registry
 
