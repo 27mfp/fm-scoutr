@@ -122,6 +122,17 @@ then use `ENOATTR_VALUE` in place of `::libc::ENOATTR` inside the `platforms!` m
 - `backup.rs` — byte copies of a save, one folder per save, with the in-game date and a UTC
   stamp in the file name so a listing is a directory read; restoring verifies the copy before
   renaming it into place. Nothing here reads a save's contents beyond its header and clock.
+- `rewrite.rs` — the save's write path: unedited frames are copied verbatim, a replaced section
+  is recompressed, the trailer directory and the header pointer are rebuilt to match, and the
+  output lands by rename. `verify` then compares the written file with its source and allows a
+  difference only inside the byte ranges the caller meant to change. The directory turned out to
+  list **1384 entries, not the 220 the reader models**: after the root list comes a `rgman` block
+  naming 1164 more frames, 22.7 MB the reader reads as one unlisted gap. The writer parses the
+  whole payload and patches three `u64`s per entry in place, so a block this reader does not model
+  is neither dropped nor reinterpreted, and a no-edit rewrite reproduces the directory byte for
+  byte.
+- `patch.rs` — the fields a write may touch, at the offset and width the reader decodes them,
+  with the value checked against the field's own range.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
   dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
   FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen_layouts.py
@@ -190,6 +201,7 @@ fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
 fm restore <backup.fm> <save.fm> [--force]
+fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]
 ```
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
@@ -244,7 +256,7 @@ twice, a table with no key, a table that was never imported, and a snapshot impo
 rows were hashed. The real invariant is the same test at scale: `fm compare <catalog>
 1 2` on one save imported twice reports no change on any of the 32 tables.
 
-All **284 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
+All **298 unit tests** pass. **88 of 88 container differential checks agree with `fmsave` across
 all 8 saves on this machine**, including the SHA-256 hashes of all 80 decompressed sections of the
 live save.
 
@@ -473,6 +485,37 @@ And `keys_changed` counts a key that still exists with different rows, which is 
 smaller than the added and removed rows of the same table: one changed player is one key and
 two rows.
 
+### Editing a save
+
+Every reader here is one-way, so the write path began with deciding what a write may touch at
+all. A field is writable only where the layout gives its byte offset, the reader gives its width
+and encoding, and the value fits that width: a player's current and potential ability (two bytes
+each at the record's first offsets) and the fifty-four attributes (one byte each, written and
+shown in the levels a profile shows — 1 to 20 — through one scale the reader and the writer
+share). Nothing variable-length is writable, because a name or a contract moves every following
+byte of a 232 MB section, and a writer that does that without the game to check against corrupts
+saves quietly.
+
+```sh
+fm patch <save.fm> --out <new.fm> --set 12306.ability.current=150 \
+    --set 12306.attribute.acceleration=20 [--dry-run]
+```
+
+The command writes into a copy — never over its own source — and proves the write four ways
+before it exits: the value read before and after, the byte range in `game_db` it touched,
+`rewrite::verify` showing every other section byte-identical to the source, and the field read
+back through the reader that decoded it. It refuses a value outside the field's range, an unknown
+field or uid, and a run where every value already holds what was asked for.
+
+Measured on `current.fm` (160 MB): a three-field patch takes **3.1 s** — 0.6 s to rewrite the
+section, 1.3 s to verify, 0.6 s to read back — and writes a 162 MB save, because a section
+recompressed at Zstandard level 1 is 2 MB larger than the game's own compression. `fm hashes`
+agrees with the verifier: of the save's 80 sections, exactly one differs.
+
+What is not proven is that the *game* loads a rewritten save. The game's lab was not run for it,
+so the guarantee is structural: the container reopens, every unedited section is byte-identical,
+and the reader sees the new numbers.
+
 ### Retention
 
 Two things grow without a bound: the catalog and the save files themselves. Both have a policy
@@ -495,8 +538,8 @@ kept. `fm restore <backup> <save>` refuses a backup that is not a save, a target
 different career — the containers' `save_name` decides that — and a target the game has played
 *past* the backup, which is the one refusal `--force` overrides. It writes `<save>.restoring`
 beside the target, verifies the copy's size and name, then renames it into place, so a failure
-part-way leaves the old save whole. The CLI's own promise changed with it: `fm only writes a
-save with fm restore`.
+part-way leaves the old save whole. The CLI's own promise changed with it: it writes a save only with
+`fm restore` and `fm patch`, and always to a file the caller names.
 
 ### Where the import time goes
 
@@ -565,8 +608,12 @@ readers already hold before they stringify, and keep the JSON only as the archiv
     committed snapshots differ by, per table and per field, without reading a save;
     `fm backup` and `fm restore` keep byte copies with a retention policy and refuse to lose
     progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
-    saves too, as its fourth and fifth tabs. **Still open:** editing a save — the write path
-    below.
+    saves too, as its fourth and fifth tabs.
+17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
+    into a copy, verifies every unedited section byte-identical, and reads the value back. **Still
+    open:** variable-length edits (names, contracts, transfers between clubs), the other entities
+    a save holds, an edit surface in the window, and the only check that would settle all of it —
+    the game loading a written save, which needs its lab.
 
 Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention

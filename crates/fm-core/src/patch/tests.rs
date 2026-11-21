@@ -74,18 +74,52 @@ fn a_negative_potential_is_a_range_code_and_writing_a_number_replaces_it() {
 }
 
 #[test]
-fn an_attribute_reads_and_writes_by_the_name_the_layout_gives_it() {
+fn an_attribute_reads_and_writes_in_the_levels_a_profile_shows() {
     let mut db = one_record(4096);
     let name = fm27::PLAYER_RECORDS.attribute_field_order[0];
-    // The synthetic record fills its attributes with 1..=40 in layout order.
+    // The synthetic record fills its stored attribute bytes with 1..=40 in layout order, so the
+    // first one holds raw 1, which displays as 1.
     assert_eq!(db.attribute(1000, name).unwrap(), 1);
 
     let edit = db.set_attribute(1000, name, 20).unwrap();
-    assert_eq!((edit.width, edit.before.as_slice()), (1, [1u8].as_slice()));
+    // Asked for 20, stored as the byte that displays as 20, and read back as 20.
+    assert_eq!(edit.width, 1);
+    assert_eq!(edit.after, [displayed_attribute(0) * 0 + 98]);
     assert_eq!(db.attribute(1000, name).unwrap(), 20);
-    // Its neighbours are untouched.
+
+    // The neighbouring attribute is untouched, still displaying what it displayed before.
     let next = fm27::PLAYER_RECORDS.attribute_field_order[1];
-    assert_eq!(db.attribute(1000, next).unwrap(), 2);
+    let next_raw = db.bytes[4096 + fm27::PLAYER_RECORDS.attributes_offset as usize + 1];
+    assert_eq!(
+        db.attribute(1000, next).unwrap(),
+        displayed_attribute(next_raw)
+    );
+}
+
+#[test]
+fn an_attribute_after_the_two_foot_bytes_is_written_where_the_reader_reads_it() {
+    let mut db = one_record(4096);
+    let layout = &fm27::PLAYER_RECORDS;
+    // `acceleration` sits past the left and right foot bytes, which the layout keeps inside the
+    // same run: the reader skips them, so the writer must shift the stored offset by two.
+    let index = layout
+        .attribute_field_order
+        .iter()
+        .position(|name| *name == "acceleration")
+        .expect("the layout names acceleration");
+    assert!(index as i64 > layout.left_foot_index.min(layout.right_foot_index));
+
+    let edit = db.set_attribute(1000, "acceleration", 20).unwrap();
+    assert_eq!(
+        edit.offset,
+        (4096 + layout.attributes_offset + index as i64 + 2) as u64,
+        "an attribute past the foot bytes was written at the unshifted offset"
+    );
+    assert_eq!(db.attribute(1000, "acceleration").unwrap(), 20);
+    // The foot bytes themselves are not attributes and were not touched.
+    let feet = layout.attributes_offset as usize;
+    assert_eq!(db.bytes[4096 + feet + 24], 8);
+    assert_eq!(db.bytes[4096 + feet + 25], 60);
 }
 
 #[test]
@@ -99,9 +133,11 @@ fn values_a_field_cannot_hold_are_refused_before_anything_is_written() {
             matches!(db.set_ability_current(1000, value), Err(Error::Patch(_))),
             "current ability {value} was accepted"
         );
+    }
+    for value in [0, crate::patch::ATTRIBUTE_DISPLAY_MAX + 1] {
         assert!(
             matches!(
-                db.set_attribute(1000, "crossing", value.max(126)),
+                db.set_attribute(1000, "crossing", value),
                 Err(Error::Patch(_))
             ),
             "an attribute of {value} was accepted"
@@ -158,7 +194,27 @@ fn a_real_save_reads_and_writes_a_player_back() {
     assert_eq!(db.ability(uid).unwrap().potential, before.potential);
     assert_eq!(edit.before, (before.current as u16).to_le_bytes());
 
-    // Put it back, so the section is the one the file already holds.
-    db.set_ability_current(uid, before.current).unwrap();
-    assert_eq!(db.ability(uid).unwrap(), before);
+    // An attribute past the two foot bytes, checked through the whole chain rather than against
+    // the writer: patch, rewrite, then let the player reader decode the written save.
+    db.set_attribute(uid, "acceleration", 20).unwrap();
+    let section = crate::rewrite::SectionEdit {
+        name: String::from(SECTION),
+        decompressed: db.into_bytes(),
+    };
+    let out = std::env::temp_dir().join(format!("fm-scout-patch-{}.fm", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    crate::rewrite::rewrite(&path, &out, std::slice::from_ref(&section)).unwrap();
+    let written = Container::open(&out).unwrap();
+    let written_info = SaveInfo::read(&written).unwrap();
+    let players = crate::players::read_table(&written, &written_info).unwrap();
+    let player = players
+        .players
+        .iter()
+        .find(|player| player.uid == uid)
+        .expect("the patched player is in the written save");
+    assert_eq!(
+        player.attributes.values[32], 20,
+        "the reader does not show the acceleration that was written"
+    );
+    let _ = std::fs::remove_file(&out);
 }

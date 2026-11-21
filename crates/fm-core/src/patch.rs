@@ -24,6 +24,23 @@ use crate::read_session::ReadSession;
 /// The section every field here is written in.
 pub const SECTION: &str = "game_db";
 
+/// How many displayed levels an attribute has: what a player's profile shows, 1 to 20.
+pub const ATTRIBUTE_DISPLAY_MAX: u32 = 20;
+
+/// The 1-to-20 display scale the reader shows and a patch accepts: a stored byte 1-125 maps to
+/// 1-25 by `(raw + 2) / 5`, floored at 1. The reader and the writer share this one function,
+/// because a scale that differed between them would make a patch report a number the game does
+/// not show.
+pub fn displayed_attribute(raw: u8) -> u8 {
+    ((raw as u32 + 2) / 5).max(1) as u8
+}
+
+/// The stored byte that displays as `displayed`, the inverse of [`displayed_attribute`] for
+/// every level a profile shows.
+fn raw_attribute(displayed: u32) -> u8 {
+    (displayed * 5 - 2) as u8
+}
+
 /// One field a patch changed: where it sits in the decompressed section, how wide it is, and the
 /// bytes either side of the write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,13 +148,13 @@ impl GameDb {
         })
     }
 
-    /// One attribute as the record holds it, by the name the layout gives it.
+    /// One attribute as a player's profile shows it, by the name the layout gives it.
     pub fn attribute(&self, uid: u32, name: &str) -> Result<u8> {
         let at = self.attribute_at(uid, name)?;
-        self.bytes
-            .get(at as usize)
-            .copied()
-            .ok_or_else(|| Error::Corrupt(format!("{SECTION}: uid {uid} has no attribute {name}")))
+        let raw = self.bytes.get(at as usize).copied().ok_or_else(|| {
+            Error::Corrupt(format!("{SECTION}: uid {uid} has no attribute {name}"))
+        })?;
+        Ok(displayed_attribute(raw))
     }
 
     /// Write a player's current ability, which is a two-byte field at the record's first offset.
@@ -164,22 +181,19 @@ impl GameDb {
         self.write_u16(at, value as u16)
     }
 
-    /// Write one attribute, which is a single byte.
-    pub fn set_attribute(&mut self, uid: u32, name: &str, value: u32) -> Result<Edit> {
-        let limit = self
-            .layout
-            .edited_attribute_maximum
-            .unwrap_or(self.layout.attribute_range.1);
-        let value = self.check(name, uid, value, limit)?;
+    /// Write one attribute, in the levels a profile shows, as a single stored byte.
+    pub fn set_attribute(&mut self, uid: u32, name: &str, displayed: u32) -> Result<Edit> {
+        let displayed = self.check(name, uid, displayed, i64::from(ATTRIBUTE_DISPLAY_MAX))?;
         let at = self.attribute_at(uid, name)? as i64;
         let before = self.bytes[at as usize];
-        self.bytes[at as usize] = value as u8;
+        let after = raw_attribute(displayed);
+        self.bytes[at as usize] = after;
         Ok(Edit {
             section: SECTION,
             offset: at as u64,
             width: 1,
             before: vec![before],
-            after: vec![value as u8],
+            after: vec![after],
         })
     }
 
@@ -213,7 +227,14 @@ impl GameDb {
                     self.layout.attribute_field_order.len()
                 ))
             })?;
-        Ok((record + self.layout.attributes_offset + index as i64) as u64)
+        // The stored byte is the attribute's own index, shifted past the two foot bytes the
+        // layout keeps inside the same run: the reader skips them, so a writer must too.
+        let first_foot = self
+            .layout
+            .left_foot_index
+            .min(self.layout.right_foot_index);
+        let stored = index as i64 + if (index as i64) >= first_foot { 2 } else { 0 };
+        Ok((record + self.layout.attributes_offset + stored) as u64)
     }
 
     fn write_u16(&mut self, at: i64, value: u16) -> Result<Edit> {

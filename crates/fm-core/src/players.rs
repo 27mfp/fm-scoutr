@@ -140,9 +140,10 @@ pub struct Player {
     pub suspensions: Vec<Suspension>,
 }
 
-/// The 1-to-20 display scale: raw 1-100 maps to 1-20 by (raw + 2) / 5, floored at 1.
+/// The 1-to-20 display scale, which the patch layer shares so a written byte and a displayed
+/// level cannot disagree.
 fn scale_attribute(raw: u8) -> u8 {
-    ((raw as u32 + 2) / 5).max(1) as u8
+    crate::patch::displayed_attribute(raw)
 }
 
 /// How a raw transfer value word becomes a value and its state.

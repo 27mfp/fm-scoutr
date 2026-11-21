@@ -7,6 +7,7 @@ use fm_core::{Container, SaveInfo};
 
 mod backups;
 mod catalog;
+mod patch;
 
 const USAGE: &str = "\
 fm inspects Football Manager saves.
@@ -47,11 +48,17 @@ Usage:
   fm restore <backup.fm> <save.fm> [--force]
                                   put a backup back over a save; a save the game has
                                   played past is only replaced with --force
+  fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]
+                                  write a player's numbers into a copy: FIELD is
+                                  ability.current, ability.potential or
+                                  attribute.<name>; the copy is verified against
+                                  the source and read back before fm exits
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
-fm only writes a save with `fm restore`.";
+fm writes a save only with `fm restore` and `fm patch`, and both write to a
+file you name: no command here edits a save in place.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
@@ -92,6 +99,9 @@ fn main() -> ExitCode {
         return result;
     }
     if let Some(result) = backups::run(command, rest) {
+        return result;
+    }
+    if let Some(result) = patch::run(command, rest) {
         return result;
     }
     let json = rest.iter().any(|arg| arg == "--json");
