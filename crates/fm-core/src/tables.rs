@@ -24,6 +24,7 @@ use crate::sponsorships;
 use crate::squad_planner;
 use crate::stadiums;
 use crate::stages;
+use crate::tactics;
 use crate::transfer_windows;
 use crate::ReadSession;
 
@@ -49,6 +50,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "player-season-history",
     "player-season-stats",
     "players",
+    "selections",
+    "set-pieces",
     "staff",
     "staff-lists",
     "stages",
@@ -56,17 +59,14 @@ pub const IMPLEMENTED: &[&str] = &[
     "squad-planner",
     "stadiums",
     "suspensions",
+    "tactics",
     "training",
     "transfer-windows",
 ];
 
 /// The tables `fmsave` exports that this reader has not ported yet: the remainder of its
 /// 32 export tables. A table leaves this list only by gaining a reader in [`read`].
-pub const NOT_PORTED: &[&str] = &[
-    "selections",
-    "set-pieces",
-    "tactics",
-];
+pub const NOT_PORTED: &[&str] = &[];
 /// What one table read produced.
 pub struct TableRead {
     /// One JSON object per line, in the shape `fmsave.export.record_to_dict(record,
@@ -140,6 +140,15 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.summary(),
             }
         }
+        "injuries" => injuries::read_from(session)?,
+        "injury-types" => injuries::read_types(session.container, session.info)?,
+        "job-vacancies" => {
+            let table = job_vacancies::read_from(session)?;
+            TableRead {
+                rows: table.json_lines(),
+                summary: table.summary(),
+            }
+        }
         "league-tables" => league_tables::read_from(session)?,
         "managed-clubs" => {
             let table = session.managed_clubs()?;
@@ -163,15 +172,6 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "officials" => officials::read_from(session)?,
-        "injuries" => injuries::read_from(session)?,
-        "injury-types" => injuries::read_types(session.container, session.info)?,
-        "job-vacancies" => {
-            let table = job_vacancies::read_from(session)?;
-            TableRead {
-                rows: table.json_lines(),
-                summary: table.summary(),
-            }
-        }
         "player-match-stats" => player_matches::read_from(session)?,
         "player-season-history" => season::read_history_from(session)?,
         "player-season-stats" => season::read_current_from(session)?,
@@ -192,6 +192,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary,
             }
         }
+        "selections" => tactics::read_selections(session)?,
+        "set-pieces" => tactics::read_set_pieces(session)?,
         "sponsorships" => {
             let table = sponsorships::read_from(session)?;
             TableRead {
@@ -214,7 +216,6 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
             }
         }
         "squad-planner" => squad_planner::read_from(session)?,
-        "officials" => officials::read_from(session)?,
         "stages" => stages::read_from(session)?,
         "stadiums" => {
             let table = stadiums::read_from(session)?;
@@ -223,6 +224,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>, name: &str) -> Result<Option<
                 summary: table.summary(),
             }
         }
+        "tactics" => tactics::read_tactics(session)?,
         "training" => {
             let table = session.training()?;
             TableRead {

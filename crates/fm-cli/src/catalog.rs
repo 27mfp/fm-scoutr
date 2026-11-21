@@ -43,7 +43,7 @@ pub(super) fn run(
             };
             search(database, id, name, limit)
         }
-        ("import" | "catalog" | "catalog-tables" | "catalog-table" | "search", _) => {
+        ("catalog" | "catalog-tables" | "catalog-table" | "search", _) => {
             return Some(super::usage_error());
         }
         _ => return None,

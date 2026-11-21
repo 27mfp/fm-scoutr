@@ -16,6 +16,7 @@ use crate::staff::{self, StaffTable};
 use crate::stadiums::{self, GroundIndex};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
+use crate::tactics::TacticsTables;
 use crate::training::{self, TrainingTables};
 
 /// The catalog's projection of one row, column by column.
@@ -76,6 +77,7 @@ pub struct ReadSession<'a> {
     calendar: OnceCell<CalendarRead>,
     staff: OnceCell<StaffTable>,
     managed_clubs: OnceCell<ManagedClubTable>,
+    tactics: OnceCell<TacticsTables>,
     training: OnceCell<TrainingTables>,
 }
 
@@ -110,6 +112,7 @@ impl<'a> ReadSession<'a> {
             calendar: OnceCell::new(),
             staff: OnceCell::new(),
             managed_clubs: OnceCell::new(),
+            tactics: OnceCell::new(),
             training: OnceCell::new(),
         }
     }
@@ -264,11 +267,18 @@ impl<'a> ReadSession<'a> {
         get_or_load(&self.staff, || staff::read_from(self))
     }
 
-    /// The managed clubs decode, shared by the `managed-clubs` table and the two training
-    /// tables that need the club the save's manager runs: one import resolves that club once
-    /// rather than once per table that asks for it.
+    /// The managed clubs decode, shared by the `managed-clubs` table and every table that needs
+    /// the club the save's manager runs: one import resolves that club once rather than once per
+    /// table that asks for it.
     pub(crate) fn managed_clubs(&self) -> Result<&ManagedClubTable> {
         get_or_load(&self.managed_clubs, || managed_clubs::read_from(self))
+    }
+
+    /// The `tactics`, `set-pieces` and `selections` tables, which are one walk over
+    /// `tactics_man`: whichever of the three is asked for first pays for the walk, and the three
+    /// share its result.
+    pub(crate) fn tactics_tables(&self) -> Result<&TacticsTables> {
+        get_or_load(&self.tactics, || crate::tactics::read_tables(self))
     }
 
     /// The training walk, shared by the `training` table and the `mentoring` table it also

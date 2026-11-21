@@ -38,6 +38,7 @@ pub mod stadiums;
 pub mod suspensions;
 mod tagged;
 pub mod tables;
+pub mod tactics;
 pub mod training;
 pub mod transfer_windows;
 
