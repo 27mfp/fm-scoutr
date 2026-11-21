@@ -152,6 +152,17 @@ pub(crate) fn array<T>(
 
 pub(crate) fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
+    // A key or a name is almost always plain ASCII with nothing to escape, and the byte scan
+    // is one pass with no char decoding. Every byte of a multi-byte UTF-8 sequence is >= 0x80,
+    // so a scan for `"`, `\` and the control range cannot split a character.
+    if value
+        .bytes()
+        .all(|byte| byte != b'"' && byte != b'\\' && byte >= 0x20)
+    {
+        out.push_str(value);
+        out.push('"');
+        return;
+    }
     for character in value.chars() {
         match character {
             '"' => out.push_str("\\\""),
