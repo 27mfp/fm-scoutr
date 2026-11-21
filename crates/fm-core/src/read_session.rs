@@ -12,8 +12,8 @@ use crate::managed_clubs::{self, ManagedClubTable};
 use crate::names::CompetitionNames;
 use crate::players::{self, Player, PlayerBatch, PlayerIndex, PlayerWindow};
 use crate::scan::{self, NamePools};
-use crate::staff::{self, StaffTable};
 use crate::stadiums::{self, GroundIndex};
+use crate::staff::{self, StaffTable};
 use crate::stages::{self, StageIndex};
 use crate::tables::TableRead;
 use crate::tactics::TacticsTables;
@@ -138,13 +138,27 @@ impl<'a> ReadSession<'a> {
     pub fn read_batches<E: From<Error>>(
         &self,
         name: &str,
+        write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        self.read_batches_season(name, None, write)
+    }
+
+    /// The same, keeping only the rows of `season` for the table that carries a season.
+    ///
+    /// The filter runs on the decoded row and before its JSON is written, because writing the
+    /// line is what a season-wide read spends its time on: the history table holds 351,589 rows
+    /// and one season of it is 15,389.
+    pub fn read_batches_season<E: From<Error>>(
+        &self,
+        name: &str,
+        season: Option<u16>,
         mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
         match name {
             "player-season-history" | "player-season-stats" => {
                 let mut rows = SeasonBatch::new(&mut write);
                 if name == "player-season-history" {
-                    crate::season::visit_history_rows(self, |row| rows.push(row))?;
+                    crate::season::visit_history_rows(self, season, |row| rows.push(row))?;
                 } else {
                     crate::season::visit_current_rows(self, |row| rows.push(row))?;
                 }

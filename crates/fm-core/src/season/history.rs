@@ -31,7 +31,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 
 pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
     let mut rows = Vec::new();
-    let summary = visit_rows(session, |row| -> Result<()> {
+    let summary = visit_rows(session, None, |row| -> Result<()> {
         rows.push(row.json);
         Ok(())
     })?;
@@ -40,6 +40,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
 
 pub(crate) fn visit_rows<E: From<Error>>(
     session: &ReadSession<'_>,
+    season: Option<u16>,
     mut write: impl FnMut(SeasonRow) -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
     let info = session.info;
@@ -69,6 +70,11 @@ pub(crate) fn visit_rows<E: From<Error>>(
             let team_id = u32_at(unit, 1).filter(|&value| value != MISSING_REFERENCE);
             let kind = history_layout.kind_names[unit[31] as usize];
             let season_year = u16_at(unit, 11).expect("validated archive unit");
+            // A season the caller does not want is skipped here, before its line is built:
+            // the line is what a whole-table read spends its time on.
+            if season.is_some_and(|want| season_year != want) {
+                continue;
+            }
             let tag = ArchiveTag {
                 season_year,
                 competition_reference: u16_at(unit, 5).expect("validated archive unit"),

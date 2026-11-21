@@ -672,6 +672,14 @@ kept` — and, for the row clicked, **every field it holds**, in the JSON's orde
 indented a level per depth. That is the answer to "can I see everything": no import, no catalog,
 about two seconds for the largest player table and a second or less for most.
 
+The one table that reads slowly is the season history, 351,589 rows and about a gigabyte of JSON
+if it is written whole. It carries a season per row, so it can be narrowed before a line is
+built: `fm table <save> player-season-history --season 2028` keeps the save's current season's
+15,389 rows and takes **2.5 s instead of 6.3 s**, the walk over the archive still happening but
+the lines nobody asked for never being written. `player-season-stats` has no season to narrow —
+it is the current season by construction — and the other thirty tables hold none at all, which
+the CLI says rather than pretending the flag worked.
+
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
 the date it holds, restore one, or prune the catalog. A copy older than the save asks before it

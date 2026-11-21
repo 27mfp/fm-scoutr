@@ -99,6 +99,23 @@ pub fn read_limited(
     name: &str,
     limit: usize,
 ) -> Result<Option<TableRead>> {
+    read_filtered(container, info, name, None, limit)
+}
+
+/// Read one table narrowed before anything is written out: `season` keeps only that season's
+/// rows, which is what makes the history table usable in a window.
+///
+/// `player-season-history` is the only table that carries a season — the current season's
+/// statistics are that season by construction, and the other thirty tables hold no seasons at
+/// all — so a caller that passes one for another table gets every row and should not have asked.
+/// The CLI refuses the combination rather than letting it look like it worked.
+pub fn read_filtered(
+    container: &Container,
+    info: &SaveInfo,
+    name: &str,
+    season: Option<u16>,
+    limit: usize,
+) -> Result<Option<TableRead>> {
     if limit == 0 {
         return Ok(None);
     }
@@ -106,7 +123,7 @@ pub fn read_limited(
     let mut rows = Vec::new();
     let mut total = 0usize;
     let started = std::time::Instant::now();
-    let found = session.read_batches(name, |batch| {
+    let found = session.read_batches_season(name, season, |batch| {
         total += batch.json.len();
         if rows.len() < limit {
             let room = limit - rows.len();
@@ -121,6 +138,9 @@ pub fn read_limited(
         "{total} rows decoded in {:.2} s",
         started.elapsed().as_secs_f64()
     );
+    if let (Some(season), true) = (season, name == "player-season-history") {
+        summary.push_str(&format!("; season {season} only"));
+    }
     if total > rows.len() {
         summary.push_str(&format!("; the first {} of them kept", rows.len()));
     }
@@ -337,5 +357,73 @@ mod limited_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod season_tests {
+    use super::*;
+
+    fn real_save() -> Option<std::path::PathBuf> {
+        let scout = std::env::var_os("FM27_SCOUT")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::PathBuf::from(home).join("Games/FM27-test/scout"))
+            })?;
+        let path = scout.join("state/current.fm");
+        path.is_file().then_some(path)
+    }
+
+    #[test]
+    fn a_season_narrows_the_history_table_to_that_season() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        let current = read_filtered(
+            &container,
+            &info,
+            "player-season-history",
+            Some(2028),
+            usize::MAX,
+        )
+        .unwrap()
+        .unwrap();
+        // The whole table's count comes from a one-row read's summary, so this test never
+        // holds a gigabyte of history lines to make the point.
+        let whole = read_limited(&container, &info, "player-season-history", 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.rows.len(), 15_389);
+        assert!(
+            whole.summary.starts_with("351589 rows"),
+            "{}",
+            whole.summary
+        );
+        assert!(
+            current.summary.contains("season 2028 only"),
+            "{}",
+            current.summary
+        );
+        // Every kept row is that season's, and the kept rows are the whole season's.
+        for row in current.rows.iter().take(50) {
+            assert!(row.contains("\"season_year\":2028"), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_season_on_a_table_that_has_none_is_every_row_and_says_so() {
+        let Some(path) = real_save() else {
+            return;
+        };
+        let container = Container::open(&path).unwrap();
+        let info = SaveInfo::read(&container).unwrap();
+        let table = read_filtered(&container, &info, "players", Some(2028), 3)
+            .unwrap()
+            .unwrap();
+        assert_eq!(table.rows.len(), 3);
+        assert!(!table.summary.contains("season"), "{}", table.summary);
     }
 }
