@@ -91,16 +91,36 @@ struct Options {
     season: Option<u16>,
 }
 
-/// Parse the shared flags, refusing a value that does not parse.
+/// The flags one command reads. A flag it does not read is a usage error rather than a silent
+/// no-op: `fm hashes --json` asking for machine-readable output must not print prose and exit 0.
+fn accepts(command: &str) -> &'static [&'static str] {
+    const TABLE: &[&str] = &["--json", "--limit", "--season", "--names"];
+    match command {
+        "info" => &["--json"],
+        "sections" => &["--json", "--all"],
+        "hashes" | "tables" | "perf" | "help" | "--help" | "-h" => &[],
+        "players" => &["--json", "--limit", "--names"],
+        "table" => TABLE,
+        // An unknown command is not this function's job: the dispatch table refuses it below.
+        _ => TABLE,
+    }
+}
+
+/// Parse the shared flags, refusing a value that does not parse and a flag the command never reads.
 ///
 /// `--limit abc` reading the whole table because the value was quietly dropped is the opposite of
 /// what the caller asked for, so a bad value is a usage error the way a bad `--season` already is.
-fn options(rest: &[String]) -> Result<Options, String> {
+/// The same goes for a flag that parses but means nothing to this command.
+fn options(command: &str, rest: &[String]) -> Result<Options, String> {
+    let accepted = accepts(command);
     let mut parsed = Options { json: false, all: false, limit: None, season: None };
     let mut index = 0;
     while index < rest.len() {
         let flag = rest[index].as_str();
         index += 1;
+        if flag.starts_with("--") && !accepted.contains(&flag) {
+            return Err(format!("{command} takes no {flag}"));
+        }
         match flag {
             "--json" => parsed.json = true,
             "--all" => parsed.all = true,
@@ -203,7 +223,7 @@ fn main() -> ExitCode {
     }
     // Only a command that reached this point is one of the table readers, so this is also the
     // first moment every remaining flag belongs to it.
-    let parsed = match options(rest) {
+    let parsed = match options(command, rest) {
         Ok(parsed) => parsed,
         Err(wrong) => {
             eprintln!("fm: {wrong}");
@@ -637,17 +657,17 @@ mod tests {
 
     #[test]
     fn a_limit_that_does_not_parse_is_an_error() {
-        assert!(options(&args(&["--limit", "abc"])).is_err());
+        assert!(options("table", &args(&["--limit", "abc"])).is_err());
     }
 
     #[test]
     fn a_season_that_does_not_parse_is_an_error() {
-        assert!(options(&args(&["--season", "not-a-year"])).is_err());
+        assert!(options("table", &args(&["--season", "not-a-year"])).is_err());
     }
 
     #[test]
     fn an_unknown_flag_is_an_error() {
-        assert!(options(&args(&["--nonsense"])).is_err());
+        assert!(options("nonsense", &args(&["--nonsense"])).is_err());
     }
 
     #[test]
@@ -658,5 +678,35 @@ mod tests {
             .map(|value| value.as_str())
             .collect();
         assert_eq!(found, ["save.fm", "players"]);
+    }
+
+    #[test]
+    fn hashes_takes_no_json() {
+        assert!(options("hashes", &args(&["--json"])).is_err());
+    }
+
+    #[test]
+    fn tables_takes_no_limit() {
+        assert!(options("tables", &args(&["--limit", "3"])).is_err());
+    }
+
+    #[test]
+    fn info_takes_json() {
+        assert!(options("info", &args(&["--json"])).is_ok());
+    }
+
+    #[test]
+    fn a_table_command_takes_its_own_flags() {
+        assert!(options("table", &args(&["--json", "--limit", "3", "--season", "2028"])).is_ok());
+    }
+
+    #[test]
+    fn players_takes_no_season() {
+        assert!(options("players", &args(&["--season", "2028"])).is_err());
+    }
+
+    #[test]
+    fn an_unknown_command_is_left_to_the_dispatch_table() {
+        assert!(options("nonsense", &args(&["--limit", "3"])).is_ok());
     }
 }
