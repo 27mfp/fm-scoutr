@@ -140,27 +140,30 @@ impl<'a> ReadSession<'a> {
         name: &str,
         write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
-        self.read_batches_season(name, None, write)
+        self.read_batches_season(name, None, None, write)
     }
 
-    /// The same, keeping only the rows of `season` for the table that carries a season.
+    /// The same, keeping only the rows of `season` for the table that carries a season, and
+    /// building at most `limit` rows of it.
     ///
-    /// The filter runs on the decoded row and before its JSON is written, because writing the
-    /// line is what a season-wide read spends its time on: the history table holds 351,589 rows
-    /// and one season of it is 15,389.
+    /// Both narrowings run on the decoded row and before its JSON is written, because writing the
+    /// line is what a whole-table read spends its time on: the history table holds 351,589 rows
+    /// and one season of it is 15,389. `limit` stops the walk once enough rows are built, so a
+    /// two-hundred-row read costs two hundred rows rather than the whole table's JSON.
     pub fn read_batches_season<E: From<Error>>(
         &self,
         name: &str,
         season: Option<u16>,
+        limit: Option<usize>,
         mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
         match name {
             "player-season-history" | "player-season-stats" => {
                 let mut rows = SeasonBatch::new(&mut write);
                 if name == "player-season-history" {
-                    crate::season::visit_history_rows(self, season, |row| rows.push(row))?;
+                    crate::season::visit_history_rows(self, season, limit, |row| rows.push(row))?;
                 } else {
-                    crate::season::visit_current_rows(self, |row| rows.push(row))?;
+                    crate::season::visit_current_rows(self, limit, |row| rows.push(row))?;
                 }
                 rows.finish()?;
             }
