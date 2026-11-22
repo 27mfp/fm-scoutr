@@ -257,8 +257,8 @@ impl FmScout {
                 .into_any_element(),
         };
         let mut content = v_flex().flex_1().min_h(px(0.)).gap_3().child(identity);
-        if self.import.is_some() {
-            content = content.child(self.render_import(cx));
+        if let Some(import) = self.import.as_ref().filter(|import| import.save == entry.path) {
+            content = content.child(self.render_import(import, cx));
         }
         let body: AnyElement = match self.view {
             View::Players => self.render_players(window, cx),
@@ -340,11 +340,14 @@ impl FmScout {
 
     pub(crate) fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let imported = self.selected_snapshot_id();
-        let importing = self.import.is_some();
-        let label = match (imported, importing) {
-            (_, true) => String::from("Importing…"),
-            (Some(_), false) => String::from("Re-import"),
-            (None, false) => String::from("Import"),
+        let importing = self.import_running();
+        let label = match self.import.as_ref().filter(|_| importing) {
+            Some(import) if self.selected_entry().is_some_and(|entry| entry.path == import.save) => {
+                "Importing…"
+            }
+            Some(_) => "Import in progress",
+            None if imported.is_some() => "Re-import",
+            None => "Import",
         };
         Button::new("import")
             .outline()
@@ -355,10 +358,7 @@ impl FmScout {
             }))
     }
 
-    pub(crate) fn render_import(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(import) = &self.import else {
-            return div().into_any_element();
-        };
+    fn render_import(&self, import: &ImportState, cx: &Context<Self>) -> AnyElement {
         let fraction = if import.total == 0 {
             0.0
         } else {
