@@ -589,3 +589,52 @@ fn changing_a_name_does_not_open_the_catalog_on_the_ui_thread(cx: &mut TestAppCo
     }));
 
 }
+
+#[gpui::test]
+fn import_progress_follows_the_save_being_imported(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("import-progress");
+    cx.update(gpui_component::init);
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+    });
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![
+                fabricated("First", "first.fm", date(2028, 7, 25), None),
+                fabricated("Other", "other.fm", date(2028, 7, 26), None),
+            ];
+            this.selected = Some(0);
+            this.import = Some(super::ImportState {
+                save: this.saves[0].path.clone(),
+                completed: 0,
+                total: 1,
+                table: String::from("players"),
+                rows: 0,
+                lines: Vec::new(),
+                error: None,
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    // GPUI keeps the last bounds an element drew. Compare the tabs' positions to see
+    // whether the progress panel still occupies space above them.
+    let tab_top = |cx: &mut VisualTestContext| cx.debug_bounds("tab-players").unwrap().top();
+    let importing = tab_top(cx);
+
+    cx.update(|_, app| view.update(app, |this, cx| this.select(1, cx)));
+    cx.run_until_parked();
+    let other = tab_top(cx);
+    assert!(other < importing, "the first save's import is shown under another save");
+
+    cx.update(|_, app| view.update(app, |this, cx| this.select(0, cx)));
+    cx.run_until_parked();
+    assert_eq!(tab_top(cx), importing);
+
+    cx.update(|_, app| view.update(app, |this, cx| {
+        this.apply(vec![super::Worker::ImportFailed(String::from("failed to read save"))], cx);
+        assert!(!this.import_running(), "a failed import still prevented another attempt");
+    }));
+    cx.run_until_parked();
+    assert!(tab_top(cx) > other);
+}

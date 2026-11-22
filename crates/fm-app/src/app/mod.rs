@@ -258,6 +258,7 @@ impl View {
 }
 
 struct ImportState {
+    save: PathBuf,
     completed: usize,
     total: usize,
     table: String,
@@ -1509,11 +1510,15 @@ impl FmScout {
         cx.notify();
     }
 
+    fn import_running(&self) -> bool {
+        self.import.as_ref().is_some_and(|import| import.error.is_none())
+    }
+
     fn start_import(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry() else {
             return;
         };
-        if self.import.is_some() {
+        if self.import_running() {
             return;
         }
         if let Some(parent) = self.catalog_path.parent()
@@ -1527,6 +1532,7 @@ impl FmScout {
         let path = self.catalog_path.clone();
         let sender = self.sender.clone();
         self.import = Some(ImportState {
+            save: save.clone(),
             completed: 0,
             total: fm_core::tables::IMPLEMENTED.len(),
             table: String::from("opening the save"),
