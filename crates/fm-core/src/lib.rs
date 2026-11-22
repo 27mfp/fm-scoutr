@@ -19,6 +19,7 @@ pub mod info;
 pub mod injuries;
 pub mod job_vacancies;
 mod json;
+pub use json::json_string;
 pub mod layouts;
 pub mod league_tables;
 pub mod managed_clubs;
