@@ -6,8 +6,8 @@
 //! Retention checks the tag and the container before deleting a copy. Legacy copies remain
 //! visible in listings, which read names and file metadata.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,9 +25,18 @@ const NO_DATE: &str = "no-date";
 const CAREER_SEPARATOR: char = '~';
 const CAREER_TAG_LEN: usize = 32;
 const MAX_FILENAME_BYTES: usize = 255;
-/// Where a restore writes before it puts the copy in place, so a failure part-way through
-/// never leaves a half-written save where the game expects a whole one.
-const RESTORING_SUFFIX: &str = ".restoring";
+/// A staged copy is named `<prefix><random><suffix>`: a short constant whatever the save's name,
+/// and never a backup name, because those end in `.fm` and carry a stamp.
+const STAGING_PREFIX: &str = ".fm-scoutr-";
+const STAGING_SUFFIX: &str = ".staging";
+/// The advisory lock files. Neither ends in `.fm`, so no listing reads one as a backup, and
+/// each stays in its folder between runs so that every process locks the same file.
+const BACKUP_LOCK: &str = ".fm-scoutr-backup.lock";
+/// Held by a restore while it validates, backs up and replaces its target. It is not the backup
+/// lock, because the restore takes a backup while it holds this one.
+const RESTORE_LOCK: &str = ".fm-scoutr-restore.lock";
+/// How many names a backup tries, one millisecond apart, before it gives up on a crowded stamp.
+const MAX_NAME_ATTEMPTS: u32 = 10_000;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -74,47 +83,63 @@ pub fn backup(save: &Path, root: &Path, keep: usize) -> Result<(Backup, Vec<Path
     // Only a save can be backed up: a copy of a file that does not open would look like a
     // backup while restoring nothing.
     let container = Container::open(save)?;
-    let source_bytes = container.file_size();
-    let save_name = container.save_name.clone();
-    // An unreadable clock is not a reason to refuse a backup; the name says so instead.
-    let game_date = SaveInfo::read(&container)
-        .ok()
-        .and_then(|info| info.game_date);
+    let source = Source {
+        path: save,
+        bytes: container.file_size(),
+        save_name: container.save_name.clone(),
+        // An unreadable clock is not a reason to refuse a backup; the name says so instead.
+        game_date: SaveInfo::read(&container)
+            .ok()
+            .and_then(|info| info.game_date),
+    };
     drop(container);
-    let folder = save_folder(save, root);
+    store(&source, root, keep, SystemTime::now())
+}
+
+/// What a backup of one save must find in its copy, read from the save before anything is
+/// written.
+struct Source<'a> {
+    path: &'a Path,
+    bytes: u64,
+    save_name: String,
+    game_date: Option<Date>,
+}
+
+/// Stage a verified copy of `source`, publish it under a free name at or after `at`, then prune.
+fn store(
+    source: &Source,
+    root: &Path,
+    keep: usize,
+    at: SystemTime,
+) -> Result<(Backup, Vec<PathBuf>)> {
+    let folder = save_folder(source.path, root);
     fs::create_dir_all(&folder)?;
-    let stem = safe_stem(save);
-    let tag = career_tag(&save_name);
-    let now = SystemTime::now();
-    let path = folder.join(file_name(&stem, game_date, now, &tag));
-    fs::copy(save, &path)?;
-    let bytes = fs::metadata(&path)?.len();
+    let stem = safe_stem(source.path);
+    let tag = career_tag(&source.save_name);
     // A copy of a save the game was writing is not a backup: it would restore as a file that
-    // does not open. The copy reads back as a container or it is thrown away, and the save's
-    // own size is the second half of the check.
-    if let Err(error) = verify_copy(&path, source_bytes, &save_name) {
-        let _ = fs::remove_file(&path);
-        return Err(error);
-    }
+    // does not open. The copy is staged under a name no listing reads, and is checked there, so
+    // a copy that fails the check was never visible and there is nothing to take back.
+    let staged = staged_copy(source.path, &folder, source.bytes, &source.save_name)?;
+    // Publishing and pruning are one step under the folder's lock, so two backups of a save
+    // never prune from a listing the other is changing. The handle is kept to the end of the
+    // function, and the file stays in the folder so every process locks the same one.
+    let _lock = lock(&folder.join(BACKUP_LOCK))?;
+    let (path, created) = publish(staged, &folder, &stem, source.game_date, &tag, at)?;
     let made = Backup {
         path: path.clone(),
         save_name: stem,
-        game_date,
-        bytes,
-        created: now,
+        game_date: source.game_date,
+        bytes: source.bytes,
+        created,
     };
     // The new copy counts as the newest whatever the clock says, so a clock that stepped
     // backwards can never evict the backup this run just took.
     let mut kept = folder_backups(&folder)?;
     kept.retain(|backup| {
         backup.path != path
-            && backup
-                .path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| split_career_tag(stem).1)
-                == Some(tag.as_str())
-            && Container::open(&backup.path).is_ok_and(|copy| copy.save_name == save_name)
+            && backup.path.file_stem().and_then(|stem| stem.to_str())
+                .and_then(|stem| split_career_tag(stem).1) == Some(tag.as_str())
+            && Container::open(&backup.path).is_ok_and(|copy| copy.save_name == source.save_name)
     });
     kept.insert(0, made.clone());
     let mut evicted = Vec::new();
@@ -170,6 +195,13 @@ pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result
     // holds, and the copy is exact either way.
     let backup_date = SaveInfo::read(&source).ok().and_then(|info| info.game_date);
     let bytes = fs::metadata(backup)?.len();
+    let folder = containing_folder(target)?;
+    // One restore at a time per folder, from validating the target to replacing it. A second
+    // restore waits here, so it validates, and keeps a copy of, the save the first one left,
+    // not the one it replaced. The lock is not the backup folder's, because the backup below
+    // takes that one while this is held. It is advisory, so it holds against other fm-scoutr
+    // commands and not against the game or any other program.
+    let _lock = lock(&folder.join(RESTORE_LOCK))?;
     let mut replaces_a_save = false;
     match Container::open(target) {
         Ok(existing) => {
@@ -202,13 +234,10 @@ pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result
         }
         Err(_) => {}
     }
-    let partial = partial_path(target)?;
-    fs::copy(backup, &partial)?;
-    if let Err(error) = verify_copy(&partial, bytes, &save_name) {
-        // The half-made copy is never worth keeping, and the target is still untouched.
-        let _ = fs::remove_file(&partial);
-        return Err(error);
-    }
+    // The copy is staged beside the target, so publishing it is one rename. It is owned by this
+    // call and removed when dropped, so a failure below leaves nothing behind and the target
+    // untouched.
+    let staged = staged_copy(backup, folder, bytes, &save_name)?;
     // The incoming save is now whole on disk and verified, so a failure below still leaves both
     // the target and the copy it came from intact.
     let mut replaced = Replaced {
@@ -217,20 +246,13 @@ pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result
     };
     if replaces_a_save {
         // The path parameter shares the function's name, so the module's own `backup` is named.
-        match self::backup(target, root, DEFAULT_KEEP) {
-            Ok((copy, evicted)) => {
-                replaced = Replaced {
-                    copy: Some(copy),
-                    evicted,
-                }
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&partial);
-                return Err(error);
-            }
-        }
+        let (copy, evicted) = self::backup(target, root, DEFAULT_KEEP)?;
+        replaced = Replaced {
+            copy: Some(copy),
+            evicted,
+        };
     }
-    fs::rename(&partial, target)?;
+    staged.persist(target).map_err(|error| error.error)?;
     Ok(replaced)
 }
 
@@ -404,17 +426,89 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// The copy a restore writes before it swaps in, beside the target so the swap is a rename.
-fn partial_path(target: &Path) -> Result<PathBuf> {
-    let name = target.file_name().ok_or_else(|| {
+/// The folder a restore stages its copy and takes its lock in: the target's own, so that
+/// publishing the copy is a rename within one filesystem.
+fn containing_folder(target: &Path) -> Result<&Path> {
+    target.file_name().ok_or_else(|| {
         Error::Backup(format!(
             "{} names no file to restore into",
             target.display()
         ))
     })?;
-    let mut partial = name.to_owned();
-    partial.push(RESTORING_SUFFIX);
-    Ok(target.with_file_name(partial))
+    Ok(match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    })
+}
+
+/// Take the advisory lock on `path`, waiting for its holder, creating the file if it is new.
+/// The lock lasts as long as the returned handle. The file is never removed: deleting it would
+/// let one process lock the old file while another locks a new one of the same name.
+fn lock(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// A new file in `folder` holding a copy of `source`, which is checked before it is returned.
+///
+/// The copy goes through the staging file's own handle, takes the source's permissions and is
+/// synced to disk, so what is published is whole and what was checked is what is published. It
+/// is owned by the caller and removed when dropped, and its name is never a backup name.
+fn staged_copy(
+    source: &Path,
+    folder: &Path,
+    bytes: u64,
+    save_name: &str,
+) -> Result<tempfile::NamedTempFile> {
+    let mut input = File::open(source)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .suffix(STAGING_SUFFIX)
+        .tempfile_in(folder)?;
+    io::copy(&mut input, staged.as_file_mut())?;
+    staged
+        .as_file()
+        .set_permissions(input.metadata()?.permissions())?;
+    staged.as_file().sync_all()?;
+    verify_copy(staged.path(), bytes, save_name)?;
+    Ok(staged)
+}
+
+/// Give a staged copy its backup name without replacing anything: a name already taken, by a
+/// backup made in the same millisecond or one put there by hand, moves the stamp on by one
+/// millisecond. Returns the path and the stamp that path carries.
+fn publish(
+    mut staged: tempfile::NamedTempFile,
+    folder: &Path,
+    stem: &str,
+    game_date: Option<Date>,
+    tag: &str,
+    at: SystemTime,
+) -> Result<(PathBuf, SystemTime)> {
+    // A name holds whole milliseconds, so the stamp is cut to them to match what it reads back as.
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
+    let mut at = UNIX_EPOCH + Duration::from_millis(since.as_millis() as u64);
+    for _ in 0..MAX_NAME_ATTEMPTS {
+        let path = folder.join(file_name(stem, game_date, at, tag));
+        match staged.persist_noclobber(&path) {
+            Ok(_) => return Ok((path, at)),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                staged = error.file;
+                at += Duration::from_millis(1);
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
+    Err(Error::Backup(format!(
+        "{MAX_NAME_ATTEMPTS} backup names after {} in {} are taken",
+        timestamp(at),
+        folder.display()
+    )))
 }
 
 /// A copy is only a restore if it is the whole file and names the same career.

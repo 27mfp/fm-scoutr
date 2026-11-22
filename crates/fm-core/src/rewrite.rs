@@ -32,7 +32,7 @@ const LEVEL: i32 = 1;
 /// a failure part-way never leaves a half-written save under the target name. It is a constant
 /// rather than the output's own name so that a long but valid output name cannot make the
 /// staging name too long for the filesystem.
-const STAGING_PREFIX: &str = ".fm-scout-";
+const STAGING_PREFIX: &str = ".fm-scoutr-";
 
 /// What ends the name of the staging file.
 const WRITING_SUFFIX: &str = ".writing";
