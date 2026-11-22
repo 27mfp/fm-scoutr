@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fm_core::patch::{Ability, Edit, GameDb, SECTION, displayed_attribute};
 use fm_core::rewrite::{self, EditRange, SectionEdit};
@@ -217,16 +217,30 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
     } else {
         rewrite::Existing::Refuse
     };
-    let report = rewrite::rewrite_with(save, out, std::slice::from_ref(&section), existing)
-        .map_err(|error| error.to_string())?;
-    let rewritten = rewriting.elapsed();
+    // Both checks run on the staged candidate, before it is published: a save that fails either
+    // is deleted, and the output path keeps whatever it held. Each phase times itself where it
+    // runs, so the time to write is what is left of the call once the checks are taken out.
+    let mut verified = Duration::ZERO;
+    let mut reread_in = Duration::ZERO;
+    let report = rewrite::rewrite_checked(
+        save,
+        out,
+        std::slice::from_ref(&section),
+        existing,
+        |candidate| {
+            let verifying = Instant::now();
+            verify_edited(save, candidate, &ranges).map_err(rewrite::Error::Mismatch)?;
+            verified = verifying.elapsed();
 
-    let verifying = Instant::now();
-    verify_edited(save, out, &ranges)?;
-    let verified = verifying.elapsed();
+            let rereading = Instant::now();
+            reread(candidate, sets).map_err(rewrite::Error::Mismatch)?;
+            reread_in = rereading.elapsed();
+            Ok(())
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let rewritten = rewriting.elapsed().saturating_sub(verified + reread_in);
 
-    let rereading = Instant::now();
-    reread(out, sets)?;
     println!(
         "wrote {} ({} bytes, {} entries) in {:.2} s; verified in {:.2} s; read back in {:.2} s",
         out.display(),
@@ -234,7 +248,7 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
         report.entries,
         rewritten.as_secs_f64(),
         verified.as_secs_f64(),
-        rereading.elapsed().as_secs_f64(),
+        reread_in.as_secs_f64(),
     );
     Ok(())
 }

@@ -28,8 +28,13 @@ use crate::info;
 /// the source's own size: the game writes its frames the same way.
 const LEVEL: i32 = 1;
 
-/// Where a write goes before it is renamed into place, so a failure part-way never leaves a
-/// half-written save under the target name.
+/// What starts the name of the staging file a write goes to before it is renamed into place, so
+/// a failure part-way never leaves a half-written save under the target name. It is a constant
+/// rather than the output's own name so that a long but valid output name cannot make the
+/// staging name too long for the filesystem.
+const STAGING_PREFIX: &str = ".fm-scout-";
+
+/// What ends the name of the staging file.
 const WRITING_SUFFIX: &str = ".writing";
 
 /// The reader's own bounds, repeated because this module decompresses the directory on its own
@@ -146,11 +151,12 @@ pub enum Existing {
 /// Rewrite `source` into `out`, replacing the sections `edits` names.
 ///
 /// Unedited frames are copied verbatim, so a section nobody edited cannot drift. The source is
-/// never opened for writing, and the output is written to `<out>.writing` and renamed into
-/// place, so a failure part-way leaves no half-written save. An output that already exists is
-/// refused rather than replaced; [`rewrite_with`] is how a caller says otherwise. Nothing here
-/// checks the output: run [`verify`] for that, which is what says the edit changed only what it
-/// meant to.
+/// never opened for writing, and the output is written to a uniquely named staging file beside
+/// it and renamed into place, so a failure part-way leaves no half-written save. An output that
+/// already exists is refused rather than replaced; [`rewrite_with`] is how a caller says
+/// otherwise. Nothing here checks the output beyond its opening as a save: run [`verify`] for
+/// that, which is what says the edit changed only what it meant to, or use [`rewrite_checked`]
+/// to run it before the output is published.
 pub fn rewrite(source: &Path, out: &Path, edits: &[SectionEdit]) -> Result<Report> {
     rewrite_with(source, out, edits, Existing::Refuse)
 }
@@ -171,9 +177,38 @@ pub fn rewrite_with(
     .run()
 }
 
+/// Write `out` from `source` like [`rewrite_with`], but hand the staged candidate to `check`
+/// before it is published.
+///
+/// `check` is called once, with the path of a file that has been written, synced, and opened as
+/// a save, and that nothing else names yet. If it returns an error the candidate is deleted and
+/// `out` is left exactly as it was, whether or not it existed; only a candidate `check` accepts
+/// is put at `out`. This is where a caller's own verification of the output belongs, because a
+/// check made after [`rewrite_with`] returns finds the output already published.
+pub fn rewrite_checked(
+    source: &Path,
+    out: &Path,
+    edits: &[SectionEdit],
+    existing: Existing,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Report> {
+    Rewrite {
+        source,
+        out,
+        edits,
+        existing,
+    }
+    .run_checked(check)
+}
+
 impl Rewrite<'_> {
     /// Write the output file.
     pub fn run(&self) -> Result<Report> {
+        self.run_checked(|_| Ok(()))
+    }
+
+    /// Write the output file, running `check` on the staged candidate before it is published.
+    pub fn run_checked(&self, check: impl FnOnce(&Path) -> Result<()>) -> Result<Report> {
         // The reader's open is what vouches for the source: a directory this writer would
         // patch has to be one the reader can read, or the offsets it holds mean nothing.
         let source = Container::open(self.source)?;
@@ -185,40 +220,47 @@ impl Rewrite<'_> {
             )));
         }
         if self.existing == Existing::Refuse && self.out.exists() {
-            return Err(Error::Refused(format!(
-                "{} already exists, and a patch writes a new save rather than replacing one; \
-                 delete it, choose another --out, or pass --force to replace it",
-                self.out.display()
-            )));
+            return Err(self.refuse_existing());
         }
         let mut file = File::open(source.path())?;
         let plan = self.plan(&source, &mut file)?;
-        let writing = writing_path(self.out)?;
-        let bytes = match self.write(&writing, &source, &mut file, &plan) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                // A partial file is thrown away rather than left beside the output: it opens
-                // as nothing and its name says "writing" to nobody but us.
-                let _ = fs::remove_file(&writing);
-                return Err(error);
-            }
-        };
+        // The staging file is owned by this call and removed when it is dropped, so every early
+        // return below leaves nothing beside the output; only a successful publication keeps it.
+        let staging = staging_file(self.out)?;
+        let bytes = self.write(staging.as_file(), &source, &mut file, &plan)?;
         // A trailer we assembled wrongly is caught here, before it replaces anything.
-        if let Err(error) = Container::open(&writing) {
-            let _ = fs::remove_file(&writing);
+        if let Err(error) = Container::open(staging.path()) {
             return Err(Error::Refused(format!(
                 "the rewritten save does not open as a save, so nothing was replaced: {error}"
             )));
         }
-        if let Err(error) = fs::rename(&writing, self.out) {
-            let _ = fs::remove_file(&writing);
-            return Err(error.into());
-        }
+        check(staging.path())?;
+        match self.existing {
+            // Publishing without replacing is what makes the refusal hold when the output
+            // appeared after the early check above, which only exists to explain itself.
+            Existing::Refuse => staging.persist_noclobber(self.out).map_err(|error| {
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    self.refuse_existing()
+                } else {
+                    error.error.into()
+                }
+            })?,
+            Existing::Replace => staging.persist(self.out).map_err(|error| error.error)?,
+        };
         Ok(Report {
             entries: source.entries.len(),
             bytes,
             replaced: self.edits.iter().map(|edit| edit.name.clone()).collect(),
         })
+    }
+
+    /// The refusal for an output that is already there and may not be replaced.
+    fn refuse_existing(&self) -> Error {
+        Error::Refused(format!(
+            "{} already exists, and a patch writes a new save rather than replacing one; \
+             delete it, choose another --out, or pass --force to replace it",
+            self.out.display()
+        ))
     }
 
     /// Read the source's directory and work out every byte the write pass needs that is not
@@ -285,15 +327,15 @@ impl Rewrite<'_> {
         Ok(replacements)
     }
 
-    /// Write the whole output file, and return its size.
+    /// Write the whole staging file, and return its size.
     fn write(
         &self,
-        writing: &Path,
+        staging: &File,
         source: &Container,
         file: &mut File,
         plan: &Plan,
     ) -> Result<u64> {
-        let mut out = BufWriter::with_capacity(COPY_CHUNK_BYTES, File::create(writing)?);
+        let mut out = BufWriter::with_capacity(COPY_CHUNK_BYTES, staging);
         let mut buffer = vec![0u8; COPY_CHUNK_BYTES];
         out.write_all(&plan.header)?;
         let mut cursor = HEADER_SIZE;
@@ -333,14 +375,15 @@ impl Rewrite<'_> {
         out.write_all(&plan.trailer_header)?;
         out.write_all(&plan.trailer)?;
         out.flush()?;
+        // A save the game writes is the player's alone, so the output takes the source's
+        // permissions, read from the file already open, rather than whatever the umask would
+        // hand a new file.
+        staging.set_permissions(file.metadata()?.permissions())?;
         // The rename is what puts this file where the game looks, so the bytes have to be on
         // disk before the name says they are; otherwise a crash leaves a save that is named
         // and empty.
-        out.get_ref().sync_all()?;
-        // A save the game writes is the player's alone, so the output takes the source's
-        // permissions rather than whatever the umask would hand a new file.
-        fs::set_permissions(writing, fs::metadata(source.path())?.permissions())?;
-        Ok(fs::metadata(writing)?.len())
+        staging.sync_all()?;
+        Ok(staging.metadata()?.len())
     }
 }
 
@@ -754,14 +797,22 @@ fn first_outside(before: &[u8], after: &[u8], allowed: &[Range<u64>]) -> Option<
     }
 }
 
-/// The path a write goes to before it is put in place.
-fn writing_path(out: &Path) -> Result<PathBuf> {
-    let name = out
-        .file_name()
+/// A new, uniquely named file beside `out`, which the write goes to before it is put in place.
+///
+/// It sits in the output's own folder so publishing it is a rename within one filesystem, and
+/// its name is a short constant plus a random part, so two writes to one folder never share a
+/// staging file and the name stays valid however long the output's own name is.
+fn staging_file(out: &Path) -> Result<tempfile::NamedTempFile> {
+    out.file_name()
         .ok_or_else(|| Error::Refused(format!("{} names no file to write", out.display())))?;
-    let mut written = name.to_owned();
-    written.push(WRITING_SUFFIX);
-    Ok(out.with_file_name(written))
+    let folder = match out.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Ok(tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .suffix(WRITING_SUFFIX)
+        .tempfile_in(folder)?)
 }
 
 /// Whether two paths name one file, resolving an output that does not exist yet against the

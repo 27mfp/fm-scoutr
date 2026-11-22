@@ -228,7 +228,11 @@ fn a_rewrite_with_no_edits_copies_the_frame_area_and_the_directory_byte_for_byte
         assert_eq!(mine.trailing_values, theirs.trailing_values);
     }
     verify(&save, &out, &[]).expect("nothing moved");
-    assert!(!scratch.path().join("out.fm.writing").exists());
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["out.fm".to_owned(), "source.fm".to_owned()],
+        "a published rewrite leaves no staging file beside it"
+    );
 }
 
 #[test]
@@ -494,21 +498,208 @@ fn a_rewritten_save_is_as_private_as_the_save_it_came_from() {
 }
 
 #[test]
-fn a_failed_write_leaves_neither_the_output_nor_a_writing_file() {
+fn a_failed_write_leaves_neither_the_output_nor_a_staging_file() {
     let scratch = Scratch::new("failed");
     let save = fixture(scratch.path(), "source.fm");
-    let out = scratch.path().join("out.fm");
-    // A folder where the write file goes: the write cannot start, and nothing of the source
-    // may be left behind under either name.
-    fs::create_dir(scratch.path().join("out.fm.writing")).expect("the folder is made");
+    // The folder the output would go in does not exist, so the staging file cannot be made.
+    let out = scratch.path().join("missing").join("out.fm");
 
-    rewrite(&save, &out, &[]).expect_err("a write into a folder is refused");
+    rewrite(&save, &out, &[]).expect_err("a write into a missing folder fails");
 
     assert!(!out.exists(), "no output appears");
-    assert!(
-        scratch.path().join("out.fm.writing").is_dir(),
-        "the failed write leaves no file behind the folder"
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["source.fm".to_owned()],
+        "the failed write leaves nothing beside the source, whatever the staging file was called"
     );
+}
+
+/// The names of what sits directly in `folder`, sorted, so a test can say what is left without
+/// knowing what a staging file was called.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .expect("the folder reads")
+        .map(|entry| {
+            entry
+                .expect("the entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// One edit of `game_info`, which is a structurally valid save as far as the writer can tell.
+fn one_edit() -> Vec<SectionEdit> {
+    let mut edited = section(4000, &[1u8; 300]);
+    edited[100] = 0x5a;
+    vec![SectionEdit {
+        name: "game_info".to_owned(),
+        decompressed: edited,
+    }]
+}
+
+#[test]
+fn a_rejected_candidate_publishes_nothing_and_leaves_no_staging_file() {
+    let scratch = Scratch::new("rejected");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let source_bytes = fs::read(&save).expect("the source reads");
+
+    let error = rewrite_checked(&save, &out, &one_edit(), Existing::Refuse, |_| {
+        Err(Error::Mismatch("the validator says no".to_owned()))
+    })
+    .expect_err("a candidate the check rejects is not published");
+
+    assert!(error.to_string().contains("validator says no"), "{error}");
+    assert!(!out.exists(), "nothing is published under the output name");
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["source.fm".to_owned()],
+        "the staging file is gone too"
+    );
+    assert_eq!(fs::read(&save).expect("the source reads"), source_bytes);
+}
+
+#[test]
+fn a_rejected_candidate_leaves_the_output_it_would_have_replaced() {
+    let scratch = Scratch::new("rejected-replace");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let original = b"the previous output\n".to_vec();
+    fs::write(&out, &original).expect("the output file is made");
+
+    let error = rewrite_checked(&save, &out, &one_edit(), Existing::Replace, |_| {
+        Err(Error::Mismatch("the validator says no".to_owned()))
+    })
+    .expect_err("a candidate the check rejects does not replace anything");
+
+    assert!(error.to_string().contains("validator says no"), "{error}");
+    assert_eq!(
+        fs::read(&out).expect("the output reads"),
+        original,
+        "the previous output keeps its bytes"
+    );
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["out.fm".to_owned(), "source.fm".to_owned()],
+        "the staging file is gone"
+    );
+}
+
+#[test]
+fn the_check_sees_a_readable_candidate_while_the_output_is_still_unpublished() {
+    let scratch = Scratch::new("check-sees-candidate");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let original = b"the previous output\n".to_vec();
+    fs::write(&out, &original).expect("the output file is made");
+    let edits = one_edit();
+    let mut calls = 0;
+
+    let report = rewrite_checked(&save, &out, &edits, Existing::Replace, |candidate| {
+        calls += 1;
+        assert_ne!(candidate, out, "the candidate is not at the output path");
+        assert_eq!(candidate.parent(), out.parent(), "it is staged beside it");
+        let written = Container::open(candidate).expect("the candidate opens as a save");
+        assert_eq!(
+            written.section("game_info").expect("it reads"),
+            edits[0].decompressed,
+            "the candidate already holds the edit"
+        );
+        assert_eq!(
+            fs::read(&out).expect("the output reads"),
+            original,
+            "the output is still what it was while the check runs"
+        );
+        Ok(())
+    })
+    .expect("an accepted candidate is published");
+
+    assert_eq!(calls, 1, "the check runs once");
+    assert!(report.bytes > 0);
+    let published = Container::open(&out).expect("the published output opens");
+    assert_eq!(
+        published.section("game_info").expect("it reads"),
+        edits[0].decompressed
+    );
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["out.fm".to_owned(), "source.fm".to_owned()],
+        "publication leaves no staging file"
+    );
+}
+
+#[test]
+fn an_output_that_appears_during_the_check_is_refused_and_keeps_its_bytes() {
+    let scratch = Scratch::new("appears-during-check");
+    let save = fixture(scratch.path(), "source.fm");
+    let out = scratch.path().join("out.fm");
+    let arrived = b"made by someone else\n".to_vec();
+    assert!(
+        !out.exists(),
+        "the output is absent when the rewrite starts"
+    );
+
+    let error = rewrite_checked(&save, &out, &one_edit(), Existing::Refuse, |_| {
+        fs::write(&out, &arrived).expect("the output appears");
+        Ok(())
+    })
+    .expect_err("publication must not replace a file that appeared after the early check");
+
+    assert!(error.to_string().contains("already exists"), "{error}");
+    assert!(matches!(error, Error::Refused(_)), "{error:?}");
+    assert_eq!(
+        fs::read(&out).expect("the output reads"),
+        arrived,
+        "the file that appeared keeps its bytes"
+    );
+    assert_eq!(
+        names_in(scratch.path()),
+        vec!["out.fm".to_owned(), "source.fm".to_owned()],
+        "the staging file is gone"
+    );
+}
+
+#[test]
+fn an_output_name_near_the_filesystem_limit_still_publishes() {
+    let scratch = Scratch::new("long-name");
+    let save = fixture(scratch.path(), "source.fm");
+    // A valid name, well past what a staging name built from it plus a suffix would allow.
+    let out = scratch.path().join(format!("{}.fm", "a".repeat(240)));
+
+    rewrite(&save, &out, &[]).expect("a long but valid output name is written");
+
+    verify(&save, &out, &[]).expect("nothing moved");
+    assert_eq!(names_in(scratch.path()).len(), 2, "no staging file is left");
+}
+
+#[test]
+fn two_rewrites_to_one_folder_do_not_share_a_staging_file() {
+    let scratch = Scratch::new("two-writers");
+    let save = fixture(scratch.path(), "source.fm");
+    let first = scratch.path().join("first.fm");
+    let second = scratch.path().join("second.fm");
+
+    // The first write is still staged when the second one runs and finishes.
+    rewrite_checked(&save, &first, &one_edit(), Existing::Refuse, |_| {
+        rewrite(&save, &second, &[]).expect("the second rewrite publishes meanwhile");
+        Ok(())
+    })
+    .expect("the first rewrite publishes");
+
+    verify(
+        &save,
+        &first,
+        &[EditRange {
+            name: "game_info".to_owned(),
+            ranges: vec![100..101],
+        }],
+    )
+    .expect("the first output holds its own edit");
+    verify(&save, &second, &[]).expect("the second output holds none");
 }
 
 #[test]
