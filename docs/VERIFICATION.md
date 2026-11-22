@@ -312,14 +312,27 @@ vacuum included.
 
 **Save files.** `fm backup <save> [--keep N]` copies the save into `fm-scoutr/backups/<save>/`
 under a name carrying its own in-game date and a UTC stamp, keeps the newest 5 by default, and
-prints every path it evicts. `$FM_SCOUTR_BACKUPS` selects a different folder. The copy is read back as a
-save before it counts, so a torn copy of a save the game was writing is deleted rather than
-kept. `fm restore <backup> <save>` refuses a backup that is not a save, a target holding a
-different career — the containers' `save_name` decides that — and a target the game has played
-*past* the backup, which is the one refusal `--force` overrides. It writes `<save>.restoring`
-beside the target, verifies the copy's size and name, then renames it into place, so a failure
+prints every path it evicts; `$FM_SCOUTR_BACKUPS` moves the folder. The copy is staged in the
+backup folder under a `.fm-scoutr-*.staging` name that no listing reads, synced, and read back as a
+save of the same size and career, and only then given its backup name, without replacing a file
+already there: a taken name moves the stamp on by a millisecond. A torn copy of a save the game was
+writing is therefore never listed, and a failed run removes its staging file. `fm restore <backup>
+<save>` refuses a backup that is not a save, a target holding a different career — the containers'
+`save_name` decides that — and a target the game has played *past* the backup, which is the one
+refusal `--force` overrides. It stages the copy beside the target the same way, verifies its size and
+name, keeps a backup of the save it replaces, then renames the copy into place, so a failure
 part-way leaves the old save whole. The CLI's own promise changed with it: it writes a save only with
 `fm restore` and `fm patch`, and always to a file the caller names.
+
+Two advisory locks keep concurrent fm-scoutr commands from interleaving. A backup holds
+`.fm-scoutr-backup.lock` in the save's backup folder while it publishes its copy and prunes, so two
+backups never prune from a listing the other is changing. A restore holds
+`.fm-scoutr-restore.lock` in the target's folder from validating the target to replacing it, so
+overlapping restores run one after the other and each keeps the save it actually replaced. The
+restore lock is a different file because a restore takes a backup while it holds it. Both are
+`flock`-style locks that the commands take on themselves: they do not stop the game or any other
+program from writing, and the lock files stay in their folders between runs. A filesystem that
+cannot lock makes the command fail instead of going ahead without one.
 
 ### Where the import time goes
 

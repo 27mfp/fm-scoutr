@@ -202,6 +202,36 @@ fn earlier_backups(folder: &Path, source: &Path, count: usize) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Every file name in a folder, sorted.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .expect("the folder reads")
+        .map(|entry| entry.expect("an entry reads").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// No staged copy is left in the folder, whether the run succeeded or failed.
+fn assert_no_staging(folder: &Path) {
+    let staged: Vec<String> = names(folder)
+        .into_iter()
+        .filter(|name| name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX))
+        .collect();
+    assert!(staged.is_empty(), "staged copies left in {folder:?}: {staged:?}");
+}
+
+/// What a backup of `save` finds in it, as `backup` would read it.
+fn source_of(save: &Path) -> Source<'_> {
+    let container = Container::open(save).expect("the fixture opens");
+    Source {
+        path: save,
+        bytes: container.file_size(),
+        save_name: container.save_name.clone(),
+        game_date: SaveInfo::read(&container).ok().and_then(|info| info.game_date),
+    }
+}
+
 #[test]
 fn retention_keeps_the_newest_backups_and_evicts_the_oldest_first() {
     let scratch = Scratch::new("retention");
@@ -365,7 +395,7 @@ fn a_restore_refuses_a_target_the_game_has_played_past() {
 
     assert!(error.to_string().contains("2026-12-01"), "{error}");
     assert_eq!(fs::read(&target).expect("the target reads"), before);
-    assert!(!target.with_extension("fm.restoring").exists());
+    assert_no_staging(target.parent().expect("the target has a folder"));
 
     restore(&made.path, &target, &root, true).expect("--force restores anyway");
     assert_eq!(
@@ -547,4 +577,255 @@ fn a_stamp_reads_back_as_the_moment_it_was_written_for() {
         .or_else(|_| read.duration_since(now))
         .expect("both are times");
     assert!(drift < Duration::from_millis(1), "{drift:?}");
+}
+
+#[test]
+fn a_copy_that_fails_its_check_is_never_listed_and_leaves_no_staging() {
+    let scratch = Scratch::new("failed-copy");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+    let folder = root.join("Benfica");
+    let earlier = earlier_backups(&folder, &save, 1);
+    let good = fs::read(&earlier[0]).expect("the earlier backup reads");
+    let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
+
+    for (case, mut source) in [
+        ("a size the save never had", source_of(&save)),
+        ("another career's name", source_of(&save)),
+    ] {
+        if case.starts_with("a size") {
+            source.bytes += 1;
+        } else {
+            source.save_name = String::from("Ana Silva - Sporting");
+        }
+
+        let error = store(&source, &root, DEFAULT_KEEP, at).expect_err(case);
+
+        assert!(error.to_string().contains("the copy at"), "{case}: {error}");
+        let listed = list_save(&save, &root).expect("the folder lists");
+        assert_eq!(
+            listed.into_iter().map(|copy| copy.path).collect::<Vec<_>>(),
+            earlier,
+            "{case}: a failed copy was listed"
+        );
+        assert_no_staging(&folder);
+        assert_eq!(fs::read(&earlier[0]).expect("the earlier backup reads"), good, "{case}");
+        let files: Vec<String> = names(&folder)
+            .into_iter()
+            .filter(|name| name != BACKUP_LOCK)
+            .collect();
+        assert_eq!(files.len(), 1, "{case}: {files:?}");
+    }
+}
+
+#[test]
+fn a_taken_name_moves_the_stamp_on_instead_of_replacing_the_file() {
+    let scratch = Scratch::new("name-taken");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+    let folder = root.join("Benfica");
+    fs::create_dir_all(&folder).expect("the backup folder is made");
+    let source = source_of(&save);
+    let tag = career_tag(SAVE_NAME);
+    let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
+    let first = folder.join(file_name("Benfica", None, at, &tag));
+    let second = folder.join(file_name("Benfica", None, at + Duration::from_millis(1), &tag));
+    fs::write(&first, b"a backup that was already here").expect("the first name is taken");
+    fs::write(&second, b"another one").expect("the second name is taken");
+
+    let (made, evicted) = store(&source, &root, DEFAULT_KEEP, at).expect("the save backs up");
+
+    let expected = at + Duration::from_millis(2);
+    assert_eq!(made.created, expected);
+    assert_eq!(made.path, folder.join(file_name("Benfica", None, expected, &tag)));
+    assert_eq!(fs::read(&first).expect("the first reads"), b"a backup that was already here");
+    assert_eq!(fs::read(&second).expect("the second reads"), b"another one");
+    assert_eq!(
+        fs::read(&made.path).expect("the new copy reads"),
+        fs::read(&save).expect("the save reads")
+    );
+    assert!(evicted.is_empty(), "the files that were not backups were evicted: {evicted:?}");
+    let name = made.path.file_name().and_then(|name| name.to_str()).expect("a name reads");
+    assert_eq!(parse_name(name).expect("the name parses").2, made.created);
+    assert_eq!(timestamp(made.created), "20231114T221320125Z");
+    let listed = list_save(&save, &root).expect("the folder lists");
+    assert!(listed.iter().any(|copy| copy.path == made.path && copy.created == made.created));
+    assert_no_staging(&folder);
+}
+
+#[test]
+fn a_staged_copy_is_never_read_as_a_backup() {
+    let scratch = Scratch::new("staged-name");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let folder = scratch.path().join("staging");
+    fs::create_dir_all(&folder).expect("the folder is made");
+    let source = source_of(&save);
+
+    let staged = staged_copy(&save, &folder, source.bytes, SAVE_NAME).expect("the copy stages");
+
+    let name = staged.path().file_name().and_then(|name| name.to_str()).expect("a name reads");
+    assert!(name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX), "{name}");
+    assert!(name.len() < 40, "the staging name grew with the save's: {name}");
+    assert_eq!(parse_name(name), None);
+    assert_eq!(parse_name(BACKUP_LOCK), None);
+    assert_eq!(parse_name(RESTORE_LOCK), None);
+    assert!(folder_backups(&folder).expect("the folder lists").is_empty());
+    assert_eq!(
+        fs::read(staged.path()).expect("the staged copy reads"),
+        fs::read(&save).expect("the save reads")
+    );
+    drop(staged);
+    assert_no_staging(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_keeps_the_permissions_of_the_file_it_came_from() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("permissions");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    fs::set_permissions(&save, fs::Permissions::from_mode(0o640)).expect("the mode is set");
+    let root = scratch.root();
+
+    let (made, _) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
+
+    let mode = fs::metadata(&made.path).expect("the copy has metadata").permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+}
+
+#[test]
+fn a_restore_that_fails_leaves_the_target_and_no_staging_behind() {
+    let scratch = Scratch::new("restore-failure");
+    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let (made, _) = backup(&earlier, &scratch.root(), DEFAULT_KEEP).expect("the save backs up");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+    let before = fs::read(&target).expect("the target reads");
+    let kept = fs::read(&made.path).expect("the backup reads");
+    // A backup root that is a file cannot hold the safety copy, so the restore fails after the
+    // copy is staged and before it is published.
+    let blocked = scratch.path().join("not-a-folder");
+    fs::write(&blocked, b"a file where the backups should go").expect("the blocker writes");
+
+    let error = restore(&made.path, &target, &blocked, true).expect_err("no safety copy, no restore");
+
+    assert!(!error.to_string().is_empty());
+    assert_eq!(fs::read(&target).expect("the target reads"), before);
+    assert_eq!(fs::read(&made.path).expect("the backup reads"), kept);
+    assert_no_staging(target.parent().expect("the target has a folder"));
+    assert_eq!(fs::read(&blocked).expect("the blocker reads"), b"a file where the backups should go");
+}
+
+#[test]
+fn the_restore_lock_is_not_the_backup_lock() {
+    use std::fs::TryLockError;
+
+    let scratch = Scratch::new("locks");
+    let folder = scratch.path();
+    assert_ne!(BACKUP_LOCK, RESTORE_LOCK);
+    let probe = |name: &str| {
+        OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(folder.join(name))
+            .expect("the lock file opens")
+    };
+
+    let held = lock(&folder.join(RESTORE_LOCK)).expect("the restore lock is taken");
+
+    assert!(matches!(probe(RESTORE_LOCK).try_lock(), Err(TryLockError::WouldBlock)));
+    let backup_lock = probe(BACKUP_LOCK);
+    assert!(backup_lock.try_lock().is_ok(), "a restore holding its lock blocks its own backup");
+    drop(backup_lock);
+    drop(held);
+    assert!(probe(RESTORE_LOCK).try_lock().is_ok(), "the lock outlived its holder");
+    assert!(folder.join(RESTORE_LOCK).exists(), "the lock file stays for the next run");
+}
+
+#[test]
+fn a_restore_waits_for_the_one_ahead_and_keeps_the_save_it_actually_replaces() {
+    let scratch = Scratch::new("restore-waits");
+    let earlier = scratch.save("earlier/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let root = scratch.root();
+    let (made, _) = backup(&earlier, &root, DEFAULT_KEEP).expect("the save backs up");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+    let held = lock(&target.parent().expect("the target has a folder").join(RESTORE_LOCK))
+        .expect("the restore lock is taken");
+    let (finished, outcome) = std::sync::mpsc::channel();
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            finished.send(restore(&made.path, &target, &root, true)).expect("the test is listening");
+        });
+        // The restore has a long head start on this check, so one that does not wait for the
+        // lock would be done by now; a waiting one is still blocked, whatever the scheduler does.
+        // A correct restore never fails here, it only spends the interval.
+        assert!(
+            matches!(
+                outcome.recv_timeout(Duration::from_millis(300)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ),
+            "the restore went ahead without the lock"
+        );
+        // Another restore finishes while this one waits: the target now holds what it left.
+        write_save(&target, SAVE_NAME, Some(date(2026, 12, 15)));
+        let left = fs::read(&target).expect("the target reads");
+        drop(held);
+
+        let report = outcome.recv().expect("the restore reports").expect("it restores");
+
+        let copy = report.copy.expect("the save it replaced is kept");
+        assert_eq!(
+            fs::read(&copy.path).expect("the kept copy reads"),
+            left,
+            "the kept copy is the save as it stood when the restore got its turn"
+        );
+        assert_eq!(
+            fs::read(&target).expect("the target reads"),
+            fs::read(&earlier).expect("the earlier save reads")
+        );
+    });
+}
+
+#[test]
+fn overlapping_restores_each_keep_the_state_they_replace() {
+    let scratch = Scratch::new("restore-overlap");
+    let root = scratch.root();
+    let first = scratch.save("a/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
+    let second = scratch.save("b/Benfica.fm", SAVE_NAME, Some(date(2026, 11, 2)));
+    let (from_first, _) = backup(&first, &root, DEFAULT_KEEP).expect("the first backs up");
+    let (from_second, _) = backup(&second, &root, DEFAULT_KEEP).expect("the second backs up");
+    let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
+    let original = fs::read(&target).expect("the target reads");
+    let (first_bytes, second_bytes) = (
+        fs::read(&first).expect("the first reads"),
+        fs::read(&second).expect("the second reads"),
+    );
+    assert_ne!(first_bytes, second_bytes);
+
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| restore(&from_first.path, &target, &root, true));
+        let two = scope.spawn(|| restore(&from_second.path, &target, &root, true));
+        (one.join().expect("no panic"), two.join().expect("no panic"))
+    });
+
+    let copies: Vec<Vec<u8>> = [one, two]
+        .into_iter()
+        .map(|report| {
+            let copy = report.expect("both restores complete").copy.expect("both replace a save");
+            fs::read(copy.path).expect("a kept copy reads")
+        })
+        .collect();
+    let finished = fs::read(&target).expect("the target reads");
+    let loser = if finished == first_bytes {
+        &second_bytes
+    } else {
+        assert_eq!(finished, second_bytes, "the target holds neither restored save");
+        &first_bytes
+    };
+    // Whichever went first replaced the original; the other replaced what the first put there.
+    assert_eq!(copies.iter().filter(|copy| **copy == original).count(), 1);
+    assert_eq!(copies.iter().filter(|copy| *copy == loser).count(), 1);
+    assert_no_staging(target.parent().expect("the target has a folder"));
 }
