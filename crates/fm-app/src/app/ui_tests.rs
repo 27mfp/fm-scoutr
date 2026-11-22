@@ -638,3 +638,18 @@ fn import_progress_follows_the_save_being_imported(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(tab_top(cx) > other);
 }
+
+#[test]
+fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
+    let (sender, events) = std::sync::mpsc::channel();
+    let watch = FmScout::start_save_watch(sender, Vec::new);
+    let thread = watch.thread.clone();
+    drop(watch);
+    thread.unpark();
+
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(1)).err(),
+        Some(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "the watcher still holds its event sender after the window closed"
+    );
+}
