@@ -14,9 +14,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Build against Ubuntu 22.04's glibc 2.35 so the binaries can run there and on Debian 12.
   linux:
     name: package (linux-x86_64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -39,12 +40,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-release-
+          key: ubuntu-22.04-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ubuntu-22.04-cargo-release-
 
       # Both binaries come from one build of one set of readers. `--locked` is what makes the
       # build reproducible from the tag.
       - name: Build
+        env:
+          CARGO_BUILD_JOBS: 3
         run: cargo build --release --locked --bins -p fm-cli -p fm-app
 
       - name: Package
