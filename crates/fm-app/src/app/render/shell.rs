@@ -171,22 +171,8 @@ impl FmScout {
     }
 
     pub(crate) fn render_catalog_state(&self, cx: &Context<Self>) -> AnyElement {
-        let status: AnyElement = if let Some(error) = &self.catalog_error {
-            div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element()
-        } else {
-            // The identity above already says whether this save is imported and how old that
-            // snapshot is; the footer is where the catalog itself is named, and nowhere else.
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.catalog_path.display().to_string())
-                .into_any_element()
-        };
         v_flex()
+            .debug_selector(|| String::from("catalog-footer"))
             .gap_1()
             .pt_3()
             .border_t_1()
@@ -203,7 +189,9 @@ impl FmScout {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.catalog_path.display().to_string()),
             )
-            .child(status)
+            .when_some(self.catalog_error.clone(), |footer, error| {
+                footer.child(div().text_xs().text_color(cx.theme().danger).child(error))
+            })
             .into_any_element()
     }
 
