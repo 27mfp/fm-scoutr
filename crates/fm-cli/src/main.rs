@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use fm_core::{Container, SaveInfo};
+use fm_core::{Container, SaveInfo, json_string};
 
 mod args;
 mod backups;
@@ -210,18 +210,18 @@ fn info(path: &str, json: bool) -> fm_core::Result<()> {
             "{{\"game\":{},\"build\":{},\"build_number\":{},\"known_build\":{},\
              \"db_version\":{},\"game_date\":{},\"time_slot\":{},\"save_name\":{},\
              \"sections\":{},\"file_size\":{},\"open_ms\":{:.3},\"info_ms\":{:.3}}}",
-            quote(&info.game),
-            quote(&info.build),
+            json_string(&info.game),
+            json_string(&info.build),
             info.build_number,
             info.known_build,
-            quote(&info.db_version),
+            json_string(&info.db_version),
             if info.game_date.is_some() {
-                quote(&date)
+                json_string(&date)
             } else {
                 "null".into()
             },
             info.time_slot,
-            quote(&container.save_name),
+            json_string(&container.save_name),
             info.section_schemas.len(),
             container.file_size(),
             opened.as_secs_f64() * 1000.0,
@@ -268,8 +268,8 @@ fn sections(path: &str, json: bool, all: bool) -> fm_core::Result<()> {
             println!(
                 "  {{\"name\":{},\"extension\":{},\"section\":{},\"offset\":{},\"compressed\":{},\
                  \"decompressed\":{},\"schema\":{}}}{}",
-                quote(&entry.name),
-                quote(&entry.extension),
+                json_string(&entry.name),
+                json_string(&entry.extension),
                 entry.is_section(),
                 entry.frame_offset,
                 entry.compressed_size,
@@ -517,28 +517,17 @@ fn perf(path: &str) -> fm_core::Result<()> {
     Ok(())
 }
 
-fn quote(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for byte in value.chars() {
-        match byte {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn command_json_strings_use_short_escapes_for_carriage_return_and_tab() {
+        assert_eq!(json_string("career\r\tname"), r#""career\r\tname""#);
     }
 
     #[test]

@@ -150,6 +150,13 @@ pub(crate) fn array<T>(
     out.push(']');
 }
 
+/// Encode one string as a complete JSON value using the table writer's escapes.
+pub fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    push_json_string(&mut out, value);
+    out
+}
+
 pub(crate) fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
     // A key or a name is almost always plain ASCII with nothing to escape, and the byte scan
