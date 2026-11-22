@@ -3,8 +3,8 @@
 //! Everything that can take longer than a frame — reading saves, importing one, decoding the
 //! player rows — runs on its own thread and reports back through one channel that a single
 //! gpui task drains. That keeps the import's minute off the UI thread without moving any reader
-//! or store logic into the app. Filtering runs on the UI thread because it is one FTS5 query
-//! and one pass over the rows already in memory.
+//! or store logic into the app. The name query runs on a worker; the window filters the rows
+//! already in memory when the matching uids arrive.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -53,6 +53,8 @@ const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
 
+const NAME_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
 const MAX_SEARCH_MATCHES: u32 = 200_000;
 
@@ -65,6 +67,10 @@ enum Worker {
     Import(Progress),
     Imported(Snapshot),
     ImportFailed(String),
+    NameMatches {
+        request: u64,
+        result: Result<HashSet<i64>, String>,
+    },
     Players {
         save_id: i64,
         rows: Vec<PlayerRow>,
@@ -267,6 +273,15 @@ enum LoadState {
     Failed(String),
 }
 
+struct NameSearch {
+    request: u64,
+    save_id: i64,
+    kind: &'static str,
+    text: String,
+    matches: Option<HashSet<i64>>,
+    _debounce: gpui::Task<()>,
+}
+
 /// The filter inputs, created once with the window so their focus and edit history survive
 /// redraws.
 struct Inputs {
@@ -340,7 +355,6 @@ pub struct FmScout {
     catalog_state: LoadState,
     catalog_headers: &'static [&'static str],
     catalog_loaded: Option<(i64, CatalogView)>,
-    catalog_search_error: Option<String>,
     compare: compare_view::CompareView,
     squad: squad_view::SquadView,
     saves_pane: SavesView,
@@ -349,6 +363,8 @@ pub struct FmScout {
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
+    name_search: Option<NameSearch>,
+    name_request: u64,
     export: Option<Result<String, String>>,
     events: Receiver<Worker>,
     sender: Sender<Worker>,
@@ -410,7 +426,6 @@ impl FmScout {
             catalog_state: LoadState::Empty,
             catalog_headers: &[],
             catalog_loaded: None,
-            catalog_search_error: None,
             compare: compare_view::CompareView::new(),
             squad: squad_view::SquadView::new(),
             saves_pane: SavesView::new(),
@@ -419,6 +434,8 @@ impl FmScout {
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,
+            name_search: None,
+            name_request: 0,
             export: None,
             events,
             sender,
@@ -618,6 +635,7 @@ impl FmScout {
                     }
                     self.refresh_save_time();
                     self.load_selected_snapshot();
+                    self.refilter(cx);
                     self.start_tables(cx);
                     self.start_squad(cx);
                     cx.notify();
@@ -682,6 +700,18 @@ impl FmScout {
                     println!("fm-scout: import failed: {error}");
                     if let Some(import) = self.import.as_mut() {
                         import.error = Some(error);
+                    }
+                }
+                Worker::NameMatches { request, result } => {
+                    if let Some(search) = self.name_search.as_mut().filter(|search| search.request == request) {
+                        search.matches = Some(match result {
+                            Ok(uids) => uids,
+                            Err(error) => {
+                                self.search_error = Some(format!("the name search failed: {error}"));
+                                HashSet::new()
+                            }
+                        });
+                        self.refilter(cx);
                     }
                 }
                 Worker::Players { save_id, rows, ms } => {
@@ -924,6 +954,7 @@ impl FmScout {
         self.start_tables(cx);
         self.start_compare(cx);
         self.start_squad(cx);
+        self.refilter(cx);
         cx.notify();
     }
 
@@ -979,7 +1010,6 @@ impl FmScout {
         self.catalog_state = LoadState::Empty;
         self.catalog_headers = &[];
         self.catalog_loaded = None;
-        self.catalog_search_error = None;
     }
 
     /// Switch the table under the identity. A catalog view reads its rows on first sight, and
@@ -989,6 +1019,8 @@ impl FmScout {
             return;
         }
         self.view = view;
+        self.name_search = None;
+        self.search_error = None;
         self.export = None;
         self.load_catalog_rows();
         self.start_compare(cx);
@@ -1555,16 +1587,68 @@ impl FmScout {
         }
     }
 
-    /// The browsable views filter on the one search box: a name, answered by the catalog's FTS5
-    /// index for that table's own kind.
+    /// Schedule the FTS5 read only when the name, row kind or snapshot changes. Dropping the
+    /// previous timer cancels an unstarted read; request ids discard stale reads already running.
+    fn queue_name_query(&mut self, kind: &'static str, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            self.name_search = None;
+            self.search_error = None;
+            return;
+        }
+        let Some(save_id) = self.selected_snapshot_id() else {
+            self.name_search = None;
+            self.search_error = Some(String::from("the name search needs an imported snapshot"));
+            return;
+        };
+        if self.name_search.as_ref().is_some_and(|search| {
+            search.save_id == save_id && search.kind == kind && search.text == text
+        }) {
+            return;
+        }
+
+        self.search_error = None;
+        self.name_request += 1;
+        let request = self.name_request;
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        let query = text.to_owned();
+        let timer = cx.background_executor().timer(NAME_DEBOUNCE);
+        let debounce = cx.spawn(async move |_, _| {
+            timer.await;
+            thread::spawn(move || {
+                let result = fm_store::Catalog::open_read_only(&path)
+                    .and_then(|catalog| catalog.search_kind(save_id, kind, &query, MAX_SEARCH_MATCHES))
+                    .map(|uids| uids.into_iter().collect())
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(Worker::NameMatches { request, result });
+            });
+        });
+        self.name_search = Some(NameSearch {
+            request,
+            save_id,
+            kind,
+            text: text.to_owned(),
+            matches: None,
+            _debounce: debounce,
+        });
+    }
+
+    fn name_matches(&self) -> Option<&HashSet<i64>> {
+        self.name_search.as_ref()?.matches.as_ref()
+    }
+
+    fn name_query_pending(&self) -> bool {
+        self.name_search.as_ref().is_some_and(|search| search.matches.is_none())
+    }
+
     fn refilter_catalog(&mut self, view: CatalogView, cx: &mut Context<Self>) {
-        let search = &self.inputs.texts(cx)[0];
+        let search = self.inputs.search.read(cx).value().to_string();
         let search = search.trim();
+        self.queue_name_query(view.table(), search, cx);
         let visible: Vec<u32> = if search.is_empty() {
-            self.catalog_search_error = None;
             (0..self.catalog_rows.len() as u32).collect()
         } else {
-            match self.catalog_matches(view, search) {
+            match self.name_matches() {
                 Some(uids) => self
                     .catalog_rows
                     .iter()
@@ -1585,28 +1669,6 @@ impl FmScout {
             });
         }
         cx.notify();
-    }
-
-    /// The uids one browsable view's name search keeps. A failed query keeps no rows rather
-    /// than every row, so a broken catalog cannot pass for an unfiltered table.
-    fn catalog_matches(&mut self, view: CatalogView, search: &str) -> Option<HashSet<i64>> {
-        let Some(save_id) = self.selected_snapshot_id() else {
-            self.catalog_search_error =
-                Some(String::from("the name search needs an imported snapshot"));
-            return Some(HashSet::new());
-        };
-        match fm_store::Catalog::open_read_only(&self.catalog_path).and_then(|catalog| {
-            catalog.search_kind(save_id, view.table(), search, MAX_SEARCH_MATCHES)
-        }) {
-            Ok(uids) => {
-                self.catalog_search_error = None;
-                Some(uids.into_iter().collect())
-            }
-            Err(error) => {
-                self.catalog_search_error = Some(format!("the name search failed: {error}"));
-                Some(HashSet::new())
-            }
-        }
     }
 
     fn refilter_players(&mut self, cx: &mut Context<Self>) {
@@ -1630,13 +1692,14 @@ impl FmScout {
         self.filter = filter;
         self.filter_error = None;
         let search = self.filter.search.clone();
-        let matched = if search.is_empty() {
-            self.search_error = None;
-            None
+        self.queue_name_query("players", &search, cx);
+        self.visible = Rc::new(if search.is_empty() {
+            self.filter.apply(&self.players, None)
         } else {
-            self.name_matches(&search)
-        };
-        self.visible = Rc::new(self.filter.apply(&self.players, matched.as_ref()));
+            self.name_matches()
+                .map(|uids| self.filter.apply(&self.players, Some(uids)))
+                .unwrap_or_default()
+        });
         if let Some(table) = self.table.clone() {
             let visible = self.visible.clone();
             table.update(cx, |state, cx| {
@@ -1646,27 +1709,6 @@ impl FmScout {
             });
         }
         cx.notify();
-    }
-
-    /// The uids the FTS5 name search keeps. A failed query keeps no rows rather than every row,
-    /// so a broken catalog cannot pass for an unfiltered table.
-    fn name_matches(&mut self, search: &str) -> Option<HashSet<i64>> {
-        let Some(save_id) = self.selected_snapshot_id() else {
-            self.search_error = Some(String::from("the name search needs an imported snapshot"));
-            return Some(HashSet::new());
-        };
-        match fm_store::Catalog::open_read_only(&self.catalog_path)
-            .and_then(|catalog| catalog.search_players(save_id, search, MAX_SEARCH_MATCHES))
-        {
-            Ok(uids) => {
-                self.search_error = None;
-                Some(uids.into_iter().collect())
-            }
-            Err(error) => {
-                self.search_error = Some(format!("the name search failed: {error}"));
-                Some(HashSet::new())
-            }
-        }
     }
 
     /// Write the visible rows to a CSV beside the catalog, with the same columns as the table.

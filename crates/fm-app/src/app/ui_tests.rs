@@ -518,3 +518,74 @@ fn alt_7_opens_the_squad_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn changing_a_name_does_not_open_the_catalog_on_the_ui_thread(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("missing-search-catalog");
+    let clock = cx.background_executor.clone();
+    cx.update(gpui_component::init);
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+    });
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let mut snapshots_loaded = false;
+        while this.scanning || !snapshots_loaded {
+            let event = this.events.recv_timeout(Duration::from_secs(2))
+                .expect("startup workers replied");
+            snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
+            this.apply(vec![event], cx);
+        }
+    }));
+    select_a_save(&view, cx);
+    let input = cx.update(|_, app| view.update(app, |this, _| {
+        this.snapshots.push(fm_store::Snapshot {
+            id: 1,
+            source: this.saves[0].path.display().to_string(),
+            save_name: String::from("Synthetic"),
+            game: String::from("FM27"),
+            build: String::new(),
+            game_date: None,
+            size_bytes: 0,
+            imported_at: String::new(),
+        });
+        this.inputs.search.clone()
+    }));
+    cx.update(|window, app| input.update(app, |state, cx| state.set_value("s", window, cx)));
+
+    assert!(
+        cx.update(|_, app| view.read(app).search_error.is_none()),
+        "the keystroke opened the missing catalog before returning"
+    );
+
+    clock.advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    let earlier = cx.update(|_, app| view.read(app).name_request);
+    cx.update(|window, app| input.update(app, |state, cx| state.set_value("sil", window, cx)));
+    clock.advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.update(|_, app| view.update(app, |this, cx| {
+        assert!(this.name_query_pending());
+        this.apply(vec![super::Worker::NameMatches {
+            request: earlier,
+            result: Err(String::from("stale result")),
+        }], cx);
+        assert!(this.search_error.is_none());
+    }));
+
+    clock.advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    cx.update(|_, app| view.update(app, |this, cx| {
+        loop {
+            let event = this.events.recv_timeout(Duration::from_secs(2))
+                .expect("the debounced worker replied");
+            if let super::Worker::NameMatches { request, .. } = &event {
+                assert_eq!(*request, this.name_request);
+                this.apply(vec![event], cx);
+                break;
+            }
+        }
+        assert!(!this.name_query_pending());
+        assert!(this.search_error.as_deref().unwrap().starts_with("the name search failed"));
+    }));
+
+}
