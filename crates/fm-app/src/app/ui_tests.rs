@@ -1184,6 +1184,88 @@ fn import_progress_follows_the_save_being_imported(cx: &mut TestAppContext) {
     assert!(tab_top(cx) > other);
 }
 
+#[gpui::test]
+fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
+    use fm_store::View as Browsed;
+
+    let catalog = scratch_catalog("import-refresh");
+    cx.update(gpui_component::init);
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+    });
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let mut snapshots_loaded = false;
+        while this.scanning || !snapshots_loaded {
+            let event = this.events.recv_timeout(Duration::from_secs(2))
+                .expect("startup workers replied");
+            snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
+            this.apply(vec![event], cx);
+        }
+    }));
+    select_a_save(&view, cx);
+
+    let snapshot = |id: i64, source: String| fm_store::Snapshot {
+        id,
+        source,
+        save_name: String::from("Synthetic"),
+        game: String::from("FM27"),
+        build: String::new(),
+        game_date: None,
+        size_bytes: 0,
+        imported_at: String::new(),
+    };
+    let loading = |this: &FmScoutr| matches!(this.catalog_state, super::LoadState::Loading);
+
+    // A first import, with Clubs open: nothing asked for rows before there was a snapshot.
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let source = this.saves[0].path.display().to_string();
+        this.set_view(View::Catalog(Browsed::Clubs), cx);
+        assert_eq!(this.catalog_loaded, None);
+        this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
+        assert_eq!(this.selected_snapshot_id(), Some(5));
+        assert_eq!(this.loaded_for, Some(5));
+        assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
+        assert!(loading(this), "the first import did not schedule the open Clubs tab");
+    }));
+
+    // A re-import, with Staff open: the newer snapshot is appended after the older one, which
+    // the lookup must not prefer.
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let source = this.saves[0].path.display().to_string();
+        this.set_view(View::Catalog(Browsed::Staff), cx);
+        assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
+        this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
+        assert_eq!(this.selected_snapshot_id(), Some(9));
+        assert_eq!(this.loaded_for, Some(9));
+        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+        assert!(loading(this), "the re-import did not schedule the open Staff tab");
+        assert_eq!(this.snapshots.iter().filter(|known| known.id == 9).count(), 1);
+    }));
+
+    // An import of another save leaves the selection, and the read in flight, alone.
+    cx.update(|_, app| view.update(app, |this, cx| {
+        this.apply(vec![super::Worker::Imported(snapshot(12, String::from("/nonexistent/other.fm")))], cx);
+        assert_eq!(this.selected_snapshot_id(), Some(9));
+        assert_eq!(this.loaded_for, Some(9));
+        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+        assert!(loading(this));
+    }));
+
+    // A reply for the snapshot a re-import replaced cannot take over the new read.
+    cx.update(|_, app| view.update(app, |this, cx| {
+        let source = this.saves[0].path.display().to_string();
+        this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
+        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+        this.apply(vec![super::Worker::CatalogRowsFailed {
+            view: Browsed::Staff,
+            save_id: 9,
+            error: String::from("stale result"),
+        }], cx);
+        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+        assert!(loading(this), "a reply for the replaced snapshot changed the new read");
+    }));
+}
+
 #[test]
 fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
     let (sender, events) = std::sync::mpsc::channel();
