@@ -185,14 +185,16 @@ fn write_save(path: &Path, save_name: &str, game_date: Option<Date>) {
     fs::write(path, &file).expect("the fixture writes");
 }
 
-/// Backups written before a run, named the way the module names them. Only the names matter
-/// to retention, which evicts by the stamp a name carries.
-fn earlier_backups(folder: &Path, count: usize) -> Vec<PathBuf> {
+/// Valid tagged backups of one career, with deterministic timestamps for retention.
+fn earlier_backups(folder: &Path, source: &Path, count: usize) -> Vec<PathBuf> {
     fs::create_dir_all(folder).expect("the backup folder is made");
     (1..=count)
         .map(|day| {
-            let path = folder.join(format!("Benfica-no-date-2020010{day}T120000000Z.fm"));
-            fs::write(&path, b"an earlier backup").expect("the earlier backup writes");
+            let path = folder.join(file_name(
+                "Benfica", None, UNIX_EPOCH + Duration::from_secs(day as u64 * SECONDS_PER_DAY),
+                &career_tag(SAVE_NAME),
+            ));
+            fs::copy(source, &path).expect("the earlier backup writes");
             path
         })
         .collect()
@@ -203,7 +205,7 @@ fn retention_keeps_the_newest_backups_and_evicts_the_oldest_first() {
     let scratch = Scratch::new("retention");
     let save = scratch.save("Benfica.fm", SAVE_NAME, Some(date(2026, 11, 1)));
     let root = scratch.root();
-    let earlier = earlier_backups(&root.join("Benfica"), DEFAULT_KEEP);
+    let earlier = earlier_backups(&root.join("Benfica"), &save, DEFAULT_KEEP);
 
     let (made, evicted) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
 
@@ -220,7 +222,7 @@ fn keeping_one_copy_evicts_every_earlier_backup() {
     let scratch = Scratch::new("keep-one");
     let save = scratch.save("Benfica.fm", SAVE_NAME, None);
     let root = scratch.root();
-    let earlier = earlier_backups(&root.join("Benfica"), 3);
+    let earlier = earlier_backups(&root.join("Benfica"), &save, 3);
 
     let (made, evicted) = backup(&save, &root, 1).expect("the save backs up");
 
@@ -228,6 +230,45 @@ fn keeping_one_copy_evicts_every_earlier_backup() {
     let listed = list_save(&save, &root).expect("the folder lists");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].path, made.path);
+}
+
+#[test]
+fn retention_keeps_each_careers_copies_in_a_shared_folder() {
+    let scratch = Scratch::new("shared-stem");
+    let first = scratch.save("live-a/Benfica!.fm", "Career A", Some(date(2026, 11, 1)));
+    let second = scratch.save("live-b/Benfica?.fm", "Career B", Some(date(2026, 11, 2)));
+    let root = scratch.root();
+    let (old_first, _) = backup(&first, &root, 2).unwrap();
+    let (old_second, _) = backup(&second, &root, 2).unwrap();
+    assert_eq!(old_first.path.parent(), old_second.path.parent());
+    std::thread::sleep(Duration::from_millis(2));
+
+    let (new_first, evicted) = backup(&first, &root, 1).unwrap();
+    assert!(old_second.path.exists(), "first career evicted the second career's copy");
+    assert_eq!(evicted, [old_first.path]);
+
+    let (new_second, evicted) = backup(&second, &root, 1).unwrap();
+    assert!(new_first.path.exists(), "second career evicted the first career's copy");
+    assert_eq!(evicted, [old_second.path]);
+    assert!(new_second.path.exists());
+}
+
+#[test]
+fn an_untagged_legacy_backup_is_listed_and_never_evicted() {
+    let scratch = Scratch::new("legacy");
+    let save = scratch.save("Benfica.fm", SAVE_NAME, None);
+    let root = scratch.root();
+    let folder = root.join("Benfica");
+    fs::create_dir_all(&folder).unwrap();
+    let legacy = folder.join("Benfica-no-date-20200101T120000000Z.fm");
+    fs::copy(&save, &legacy).unwrap();
+
+    let (made, evicted) = backup(&save, &root, 1).unwrap();
+
+    assert!(legacy.exists(), "retention evicted a legacy backup");
+    assert!(evicted.is_empty());
+    let listed = list_save(&save, &root).unwrap();
+    assert_eq!(listed.into_iter().map(|copy| copy.path).collect::<Vec<_>>(), [made.path, legacy]);
 }
 
 #[test]
@@ -269,6 +310,7 @@ fn a_backup_is_named_for_its_save_its_game_date_and_its_time() {
         name.starts_with("Miguel_Paulo_-_Benfica-2026-11-01-"),
         "{name}"
     );
+    assert!(name.ends_with(&format!("~{}.fm", career_tag(SAVE_NAME))));
     let listed = list(&root).expect("the root lists");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].save_name, "Miguel_Paulo_-_Benfica");
