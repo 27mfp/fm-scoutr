@@ -173,8 +173,15 @@ pub fn csv_line(player: &PlayerRow) -> String {
     fields.join(",")
 }
 
-/// Quote a field only when it would otherwise split the record.
+/// Neutralise spreadsheet formulas, then quote fields that would split the record.
 pub fn csv_field(text: &str) -> String {
+    let escaped;
+    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        escaped = format!("'{text}");
+        escaped.as_str()
+    } else {
+        text
+    };
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -319,6 +326,15 @@ mod tests {
         assert_eq!(filter.apply(&players, Some(&matched)), [1]);
         // An FTS answer with no players must not fall back to every row.
         assert!(filter.apply(&players, Some(&HashSet::new())).is_empty());
+    }
+
+    #[test]
+    fn csv_fields_neutralise_spreadsheet_formula_leads() {
+        for first in ['=', '+', '-', '@', '\t'] {
+            assert_eq!(csv_field(&format!("{first}42")), format!("'{first}42"));
+        }
+        assert_eq!(csv_field("\r42"), "\"'\r42\"");
+        assert_eq!(csv_field("=SUM(1,2)"), "\"'=SUM(1,2)\"");
     }
 
     #[test]
