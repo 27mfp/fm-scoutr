@@ -14,3 +14,6 @@ unicode-general-category = "1.1.0"
 # The shortest round-trip spelling of a float, which `{:?}` also prints but at three times
 # the cost; one decade (`1e-5 .. 1e-4`) differs and keeps the debug formatter below.
 ryu = "1.0"
+# The staging file a rewrite is written to: uniquely named, owned until it is published, and
+# removed on any failure, which a fixed `<out>.writing` path could not promise.
+tempfile = "3.27"

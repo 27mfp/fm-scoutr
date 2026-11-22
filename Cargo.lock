@@ -1823,6 +1823,7 @@ dependencies = [
  "memmap2",
  "ryu",
  "sha2 0.10.9",
+ "tempfile",
  "unicode-general-category",
  "zstd",
 ]
