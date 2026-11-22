@@ -21,15 +21,11 @@ impl FmScout {
                 }
             }
         }
-        let list: AnyElement = if blocks.is_empty() {
+        let list: AnyElement = if blocks.is_empty() && self.scanning {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(if self.scanning {
-                    "Reading saves…"
-                } else {
-                    "No .fm saves in the searched folders."
-                })
+                .child("Reading saves…")
                 .into_any_element()
         } else {
             v_flex().gap_1().children(blocks).into_any_element()
@@ -217,6 +213,7 @@ impl FmScout {
                 let entry = entry.clone();
                 self.render_selected(entry, window, cx)
             }
+            None if !self.scanning && self.saves.is_empty() => self.render_empty_saves(cx),
             None => div()
                 .size_full()
                 .flex()

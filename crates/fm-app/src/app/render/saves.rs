@@ -1,6 +1,46 @@
 use super::super::*;
 
 impl FmScout {
+    pub(crate) fn render_empty_saves(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("No saves found"),
+            )
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "fm-scout looks for .fm files in Football Manager’s usual save folders, \
+                         including Steam/Proton and Documents. Choose a folder to search for this session.",
+                    ),
+            )
+            .child(
+                div().debug_selector(|| String::from("choose-save-folder")).child(
+                    Button::new("choose-save-folder")
+                        .outline()
+                        .label("Choose save folder")
+                        .disabled(self.save_folder_pending)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.choose_save_folder(cx);
+                        })),
+                ),
+            )
+            .when_some(self.save_folder_error.clone(), |pane, error| {
+                pane.child(div().text_sm().text_color(cx.theme().danger).child(error))
+            })
+            .into_any_element()
+    }
+
     /// The Saves pane: this save's backup folder, the copy a click takes, the copies it already
     /// holds, and the catalog's prune. Every action here runs on a worker thread, so the pane
     /// starts one, disables its own buttons while it runs, and reports what came back.
