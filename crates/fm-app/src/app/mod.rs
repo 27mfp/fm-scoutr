@@ -956,10 +956,15 @@ impl FmScoutr {
                     self.catalog_error = None;
                     self.snapshots.retain(|known| known.id != snapshot.id);
                     self.snapshots.push(snapshot);
+                    // Newest first, as the catalog lists them: the selected save resolves to the
+                    // first snapshot imported from its file, which must be the re-import.
+                    self.snapshots.sort_by(|a, b| b.id.cmp(&a.id));
                     // The file can have been written while the import ran, which is a re-import
                     // the identity area should say is due again.
                     self.refresh_save_time();
                     self.load_selected_snapshot();
+                    // An open Clubs or Staff tab has no rows for the committed snapshot yet.
+                    self.load_catalog_rows();
                     self.start_compare(cx);
                     self.start_squad(cx);
                 }
