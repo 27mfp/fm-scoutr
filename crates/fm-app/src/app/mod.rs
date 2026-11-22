@@ -636,6 +636,7 @@ impl FmScout {
                     self.refresh_save_time();
                     self.load_selected_snapshot();
                     self.refilter(cx);
+                    self.start_saves(cx);
                     self.start_tables(cx);
                     self.start_squad(cx);
                     cx.notify();

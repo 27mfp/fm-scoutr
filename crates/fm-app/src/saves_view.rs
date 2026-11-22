@@ -195,11 +195,14 @@ impl SavesView {
     /// per save, so its outcome stays.
     pub fn begin(&mut self, save: &Path, save_date: Option<Date>, root: &Path) -> bool {
         self.root = root.to_path_buf();
+        if self.save_date != save_date {
+            self.confirm = None;
+        }
+        self.save_date = save_date;
         if self.save.as_deref() == Some(save) {
             return false;
         }
         self.save = Some(save.to_path_buf());
-        self.save_date = save_date;
         self.backups.clear();
         self.folder_error = None;
         self.backup = Action::Idle;
@@ -604,6 +607,20 @@ mod tests {
         let mut pane = SavesView::new();
         pane.begin(save(), Some(date(2034, 6, 30)), Path::new("/backups"));
         pane
+    }
+
+    #[test]
+    fn the_same_save_uses_its_latest_date_for_restore() {
+        let mut pane = pane();
+        let candidate = copy("candidate", Some(date(2035, 6, 30)), 1);
+        assert_eq!(restore_step(pane.save_date(), &candidate), Step::Apply);
+
+        assert!(!pane.begin(save(), Some(date(2036, 6, 30)), Path::new("/backups")));
+
+        assert!(
+            matches!(restore_step(pane.save_date(), &candidate), Step::Confirm(_)),
+            "a newer date at the same path did not change the restore decision"
+        );
     }
 
     #[test]
