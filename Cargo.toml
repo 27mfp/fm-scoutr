@@ -21,3 +21,29 @@ xattr = { path = "vendor/xattr" }
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# What continuous integration builds. `lto = false` and `codegen-units = 16` are the two settings
+# that decide whether a 2-core runner spends eight minutes or twenty: the optimised code is kept so
+# tests run at a realistic speed, and the cross-crate inlining is dropped because nobody ships it.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+# Less debug information to write and link, and one codegen unit per core. The build-override copy
+# matters: without it cargo compiles the build scripts and proc macros a second time for the host.
+[profile.dev]
+debug = "limited"
+split-debuginfo = "unpacked"
+
+[profile.dev.build-override]
+debug = "limited"
+split-debuginfo = "unpacked"
+codegen-units = 16
+
+# Proc macros run during the build, so an optimised copy pays for itself on every rebuild.
+[profile.dev.package]
+gpui_macros = { opt-level = 3 }
+syn = { opt-level = 3 }
+quote = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }

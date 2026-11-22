@@ -1,8 +1,14 @@
 name: CI
 
+# Docs do not compile, so they do not need a runner. A push that only touches prose finishes with no
+# job at all instead of warming a cache nobody needed.
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
   workflow_dispatch:
 
@@ -10,12 +16,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Incremental compilation is for a machine you build on repeatedly. On a fresh VM it only writes
+# artifacts that are thrown away, and `rust-cache` strips them before saving anyway.
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
 jobs:
   # The three crates that need no display and no game: the parser, the catalog and the CLI.
   # This is the job that decides whether a push is good.
   tests:
     name: tests (fm-core, fm-store, fm-cli)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -25,23 +38,28 @@ jobs:
       - name: Rust toolchain
         run: rustup show
 
-      - name: Cache cargo and target
-        uses: actions/cache@v4
+      # Caches the dependencies, not this workspace's crates — a fresh checkout gives every source
+      # file a new mtime, so those rebuild regardless. What it saves is the two hundred crates
+      # underneath, which is the expensive half of a cold run.
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-tests-
+          # Every branch reads; only master writes. A cache saved from a branch is invisible to
+          # master's runs, so letting every branch save only fills the 10 GB allowance.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # `--locked` makes a Cargo.lock that disagrees with a manifest a failure, not a silent
       # resolution: this workspace has a vendored `xattr` patch and a fixed dependency line.
+      #
+      # No `--release`: the shipping profile carries `lto = "thin"` and `codegen-units = 1`, which
+      # is most of a cold job's time and none of what a test run needs. The dev profile compiles
+      # this suite in about half the time and runs it in about 30 s instead of 6 s.
       - name: Test
-        run: cargo test --release --locked -p fm-core -p fm-store -p fm-cli
+        run: cargo test --locked -p fm-core -p fm-store -p fm-cli
 
+      # The binary a user runs, as opposed to the test harness `cargo test` links. Cheap, and the
+      # only step that proves `fm` itself still links.
       - name: Build the CLI
-        run: cargo build --release --locked --bins -p fm-cli
+        run: cargo build --locked --bins -p fm-cli
 
       # Clippy's deny-level lints only. The 90-odd warnings are not errors, deliberately:
       # a style gate nobody has cleaned up is a gate that is red from its first run.
@@ -53,6 +71,7 @@ jobs:
   app:
     name: build (fm-app)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -68,19 +87,17 @@ jobs:
       - name: Rust toolchain
         run: rustup show
 
-      - name: Cache cargo and target
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-app-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-app-
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      # The dev profile, for the reason the tests job gives, and it matters twice as much here:
+      # `gpui` in release with LTO took over twenty minutes on a two-core runner, and about two
+      # locally in dev. The suite itself runs in 0.2 s either way.
+      #
       # gpui's `test-support` platform needs no display: the app's own tests mount a window with
       # nothing behind it, which is exactly what a headless runner can do.
       - name: Test and build the window
         run: |
-          cargo test --release --locked -p fm-app
-          cargo build --release --locked -p fm-app
+          cargo test --locked -p fm-app
+          cargo build --locked -p fm-app
