@@ -653,3 +653,24 @@ fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
         "the watcher still holds its event sender after the window closed"
     );
 }
+
+#[gpui::test]
+fn the_catalog_footer_has_room_for_a_path_and_an_error(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("catalog-footer");
+    let same_length_error = catalog.display().to_string();
+    let (view, cx) = open(cx, catalog);
+    cx.run_until_parked();
+    let footer = cx.debug_bounds("catalog-footer").expect("the catalog footer");
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.catalog_error = Some(same_length_error);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let with_error = cx.debug_bounds("catalog-footer").expect("the footer with an error");
+    assert!(
+        footer.size.height < with_error.size.height,
+        "the catalog footer already used the error line before there was an error"
+    );
+}
