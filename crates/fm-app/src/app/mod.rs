@@ -507,11 +507,13 @@ impl FmScout {
             loop {
                 // Choosing a folder wakes the watcher and gets a reply even if nothing is found.
                 thread::park_timeout(WATCH_INTERVAL);
-                let chosen_folder = if let Ok(folder) = requests.try_recv() {
-                    session_folder = Some(folder);
-                    true
-                } else {
-                    false
+                let chosen_folder = match requests.try_recv() {
+                    Ok(folder) => {
+                        session_folder = Some(folder);
+                        true
+                    }
+                    Err(mpsc::TryRecvError::Empty) => false,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
                 };
                 let mut roots = roots();
                 roots.extend(session_folder.iter().cloned());
