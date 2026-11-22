@@ -61,13 +61,6 @@ pub struct TableDiff {
     pub keys_changed: i64,
 }
 
-impl TableDiff {
-    /// Whether the table changed at all, in rows or in keys.
-    pub fn is_empty(&self) -> bool {
-        self.added == 0 && self.removed == 0
-    }
-}
-
 /// Two snapshots and what every table differs by between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotDiff {
