@@ -20,8 +20,8 @@ use fm_store::{
     CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, PathPromptOptions,
+    Render, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use gpui_component::input::InputState;
 use gpui_component::table::Table;
@@ -100,7 +100,10 @@ enum Worker {
     },
     /// The save list as a watcher found it: the whole list, because a file may have appeared,
     /// gone, or been written again since the list the window holds was read.
-    SaveList(Vec<SaveEntry>),
+    SaveList {
+        entries: Vec<SaveEntry>,
+        chosen_folder: bool,
+    },
     /// The squad of the club the save's human manager runs, read out of the save file.
     Squad {
         save: PathBuf,
@@ -306,12 +309,20 @@ impl Inputs {
     }
 }
 
+struct SaveWatch {
+    folders: Sender<PathBuf>,
+    thread: thread::Thread,
+}
+
 pub struct FmScout {
     started: Instant,
     catalog_path: PathBuf,
     catalog_error: Option<String>,
     saves: Vec<SaveEntry>,
     scanning: bool,
+    save_watch: SaveWatch,
+    save_folder_pending: bool,
+    save_folder_error: Option<String>,
     /// The careers whose saves are folded away, by the name their containers carry.
     collapsed: HashSet<String>,
     snapshots: Vec<Snapshot>,
@@ -351,6 +362,16 @@ impl FmScout {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_save_roots(catalog_path, started, window, cx, saves::roots)
+    }
+
+    fn with_save_roots(
+        catalog_path: PathBuf,
+        started: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        roots: fn() -> Vec<PathBuf>,
+    ) -> Self {
         let (sender, events) = mpsc::channel();
         let inputs = Inputs::new(window, cx);
         let subscriptions = inputs
@@ -370,6 +391,9 @@ impl FmScout {
             catalog_error: None,
             saves: Vec::new(),
             scanning: true,
+            save_watch: Self::start_save_watch(sender.clone(), roots),
+            save_folder_pending: false,
+            save_folder_error: None,
             collapsed: HashSet::new(),
             snapshots: Vec::new(),
             selected: None,
@@ -401,8 +425,7 @@ impl FmScout {
             _subscriptions: subscriptions,
         };
         this.start_snapshots_scan();
-        this.start_save_scan();
-        this.start_save_watch();
+        this.start_save_scan(roots);
         this.start_polling(cx);
         this
     }
@@ -434,12 +457,13 @@ impl FmScout {
         });
     }
 
-    fn start_save_scan(&mut self) {
+    fn start_save_scan(&mut self, roots: fn() -> Vec<PathBuf>) {
         let sender = self.sender.clone();
         let started = self.started;
         thread::spawn(move || {
-            saves::log_roots();
-            let count = saves::discover(|entry| {
+            let roots = roots();
+            saves::log_roots(&roots);
+            let count = saves::discover(&roots, |entry| {
                 let _ = sender.send(Worker::Save(entry));
             })
             .len();
@@ -457,24 +481,85 @@ impl FmScout {
     /// thread compares a cheap stamp of the folder — path, size and write time, no container
     /// read — and only when it differs does it pay for the identity read that fills the list.
     /// The thread ends when the window's receiver is gone, which is what closing the window does.
-    fn start_save_watch(&self) {
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let mut known = saves::stamps();
+    fn start_save_watch(sender: Sender<Worker>, roots: fn() -> Vec<PathBuf>) -> SaveWatch {
+        let (folders, requests) = mpsc::channel::<PathBuf>();
+        let watch = thread::spawn(move || {
+            let mut known = saves::stamps(&roots());
+            let mut session_folder = None;
             loop {
-                thread::sleep(WATCH_INTERVAL);
-                let found = saves::stamps();
-                if !saves::stamps_differ(&known, &found) {
+                // Choosing a folder wakes the watcher and gets a reply even if nothing is found.
+                thread::park_timeout(WATCH_INTERVAL);
+                let chosen_folder = if let Ok(folder) = requests.try_recv() {
+                    session_folder = Some(folder);
+                    true
+                } else {
+                    false
+                };
+                let mut roots = roots();
+                roots.extend(session_folder.iter().cloned());
+                if chosen_folder {
+                    saves::log_roots(&roots);
+                }
+                let found = saves::stamps(&roots);
+                if !chosen_folder && !saves::stamps_differ(&known, &found) {
                     continue;
                 }
                 known = found;
                 let mut entries = Vec::new();
-                saves::discover(|entry| entries.push(entry));
-                if sender.send(Worker::SaveList(entries)).is_err() {
+                saves::discover(&roots, |entry| entries.push(entry));
+                if sender.send(Worker::SaveList { entries, chosen_folder }).is_err() {
                     break;
                 }
             }
         });
+        SaveWatch {
+            folders,
+            thread: watch.thread().clone(),
+        }
+    }
+
+    fn choose_save_folder(&mut self, cx: &mut Context<Self>) {
+        if self.save_folder_pending {
+            return;
+        }
+        self.save_folder_pending = true;
+        self.save_folder_error = None;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = prompt
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+                .map(|paths| paths.and_then(|paths| paths.into_iter().next()));
+            let _ = this.update(cx, |this, cx| {
+                this.save_folder_pending = false;
+                match result {
+                    Ok(Some(folder)) => this.scan_save_folder(folder),
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.save_folder_error =
+                            Some(format!("Could not open the folder picker: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn scan_save_folder(&mut self, folder: PathBuf) {
+        if self.save_watch.folders.send(folder).is_ok() {
+            self.save_folder_pending = true;
+            self.save_watch.thread.unpark();
+        } else {
+            self.save_folder_error = Some(String::from("Could not scan the selected folder."));
+        }
     }
 
     /// Drain worker events every poll interval for as long as the window exists.
@@ -509,7 +594,10 @@ impl FmScout {
                     }
                     self.saves.push(entry);
                 }
-                Worker::SaveList(entries) => {
+                Worker::SaveList { entries, chosen_folder } => {
+                    if chosen_folder {
+                        self.save_folder_pending = false;
+                    }
                     // The selection follows its file: a save that is still there stays selected
                     // even if the list around it was reordered or grew.
                     let selected = self.selected_entry().map(|entry| entry.path.clone());
@@ -523,8 +611,11 @@ impl FmScout {
                     );
                     self.saves = entries;
                     self.selected = selected
-                        .and_then(|path| self.saves.iter().position(|entry| entry.path == path))
-                        .or_else(|| (!self.saves.is_empty()).then_some(0));
+                        .and_then(|path| self.saves.iter().position(|entry| entry.path == path));
+                    if self.selected.is_none() && !self.saves.is_empty() {
+                        self.select(0, cx);
+                        continue;
+                    }
                     self.refresh_save_time();
                     self.load_selected_snapshot();
                     self.start_tables(cx);

@@ -99,6 +99,51 @@ fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
 }
 
 #[gpui::test]
+fn an_empty_root_list_offers_a_save_folder(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("empty-saves");
+    let folder = catalog.with_extension("saves");
+    cx.update(gpui_component::init);
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+    });
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            while this.scanning {
+                let event = this.events.recv_timeout(Duration::from_secs(2))
+                    .expect("the empty scan completed");
+                this.apply(vec![event], cx);
+            }
+            assert!(this.saves.is_empty());
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("choose-save-folder").is_some(),
+        "an empty save list offered no folder picker"
+    );
+
+    // The headless platform has no directory dialog, so hand over the result of choosing a folder.
+    std::fs::create_dir(&folder).expect("create the chosen folder");
+    let path = folder.join("found.fm");
+    std::fs::write(&path, b"not a container").expect("write the save fixture");
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.scan_save_folder(folder.clone());
+            while this.save_folder_pending {
+                let event = this.events.recv_timeout(Duration::from_secs(2))
+                    .expect("the chosen folder scan completed");
+                this.apply(vec![event], cx);
+            }
+            assert_eq!(this.selected_entry().map(|entry| &entry.path), Some(&path));
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-save-folder").is_none());
+    std::fs::remove_dir_all(&folder).expect("remove the chosen folder");
+}
+
+#[gpui::test]
 fn only_the_history_table_offers_a_season_and_it_offers_the_save_s_own(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("seasons");
     let (view, cx) = open(cx, catalog.clone());

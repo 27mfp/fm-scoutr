@@ -249,8 +249,7 @@ fn proton_games(library: &Path) -> Vec<PathBuf> {
 ///
 /// Called where the first scan starts rather than at window start, so a reader reporting "it finds
 /// nothing" gets the list the scan actually used without waiting for it to be instrumented.
-pub fn log_roots() {
-    let roots = roots();
+pub fn log_roots(roots: &[PathBuf]) {
     if roots.is_empty() {
         println!("fm-scout: no save folders found; set FM_SCOUT_SAVES to the folder holding them");
         return;
@@ -265,8 +264,8 @@ pub fn log_roots() {
 /// Order is the roots' order and then the file system's, so the live snapshot is the first row
 /// and does not move when a slower disk answer arrives late. Duplicates, which the Proton folder
 /// and the test folder can share, are listed once.
-pub fn discover(mut found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
-    let paths = walk();
+pub fn discover(roots: &[PathBuf], mut found: impl FnMut(SaveEntry)) -> Vec<PathBuf> {
+    let paths = walk_roots(roots);
     for path in &paths {
         found(read(path));
     }
@@ -287,8 +286,8 @@ pub struct Stamp {
 }
 
 /// Every save below the roots, stamped: the walk [`discover`] makes, with no container read.
-pub fn stamps() -> Vec<Stamp> {
-    walk()
+pub fn stamps(roots: &[PathBuf]) -> Vec<Stamp> {
+    walk_roots(roots)
         .into_iter()
         .map(|path| {
             let metadata = std::fs::metadata(&path).ok();
@@ -307,14 +306,7 @@ pub fn stamps_differ(before: &[Stamp], after: &[Stamp]) -> bool {
     before.len() != after.len() || before.iter().zip(after).any(|(old, new)| old != new)
 }
 
-/// The saves below the roots, in the roots' order and then the file system's, each once: the
-/// order the window lists them in and the order a watcher compares them in.
-fn walk() -> Vec<PathBuf> {
-    walk_roots(&roots())
-}
-
-/// The saves below `roots`, in the same order [`walk`] gives them: the walk over a root list
-/// handed in, which is how a test sees what a discovered folder holds.
+/// The saves below the roots, in the roots' order and then by path, each once.
 fn walk_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut paths = Vec::new();
