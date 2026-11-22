@@ -8,6 +8,7 @@ description = "Read Football Manager save containers and records natively."
 [dependencies]
 zstd.workspace = true
 memmap2.workspace = true
+sha2 = "0.10"
 unicode-general-category = "1.1.0"
 # The shortest round-trip spelling of a float, which `{:?}` also prints but at three times
 # the cost; one decade (`1e-5 .. 1e-4`) differs and keeps the debug formatter below.

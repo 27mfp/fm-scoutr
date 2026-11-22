@@ -1,19 +1,17 @@
 //! Backup copies of a save file, and putting one back.
 //!
-//! A backup is a byte copy of the whole save, so restoring it is exact and needs no reader at
-//! all. One folder per save holds its copies, and each file name carries everything a listing
-//! shows: the save's stem, the in-game date, and when the copy was taken. A listing is
-//! therefore a directory read, and a folder can be sorted and pruned from the names alone.
-//!
-//! The save's *file name* is its identity here, not the container's `save_name`: two careers
-//! can carry the same save name, and one career can be copied to a different file. Restore
-//! still compares the container names, because that is the check that tells a restore from
-//! dropping another career over this one.
+//! A backup is a byte copy of the whole save, so restoring it is exact. A folder named for
+//! the file's safe stem holds the copies, and each name carries the stem, in-game date and
+//! UTC timestamp. New names also carry a hash of the career name stored in the container.
+//! Retention checks the tag and the container before deleting a copy. Legacy copies remain
+//! visible in listings, which read names and file metadata.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
 
 use crate::container::{Container, Error, Result};
 use crate::info::{Date, SaveInfo};
@@ -23,6 +21,9 @@ pub const DEFAULT_KEEP: usize = 5;
 
 const EXTENSION: &str = "fm";
 const NO_DATE: &str = "no-date";
+const CAREER_SEPARATOR: char = '~';
+const CAREER_TAG_LEN: usize = 32;
+const MAX_FILENAME_BYTES: usize = 255;
 /// Where a restore writes before it puts the copy in place, so a failure part-way through
 /// never leaves a half-written save where the game expects a whole one.
 const RESTORING_SUFFIX: &str = ".restoring";
@@ -59,7 +60,7 @@ pub fn root() -> PathBuf {
     PathBuf::from(".local/share/fm-scout/backups")
 }
 
-/// Copy `save` into its backup folder and prune to `keep` copies.
+/// Copy `save` into its backup folder and prune its verified, tagged copies to `keep`.
 ///
 /// Returns the backup just written and the paths it evicted, oldest first.
 pub fn backup(save: &Path, root: &Path, keep: usize) -> Result<(Backup, Vec<PathBuf>)> {
@@ -81,8 +82,9 @@ pub fn backup(save: &Path, root: &Path, keep: usize) -> Result<(Backup, Vec<Path
     let folder = save_folder(save, root);
     fs::create_dir_all(&folder)?;
     let stem = safe_stem(save);
+    let tag = career_tag(&save_name);
     let now = SystemTime::now();
-    let path = folder.join(file_name(&stem, game_date, now));
+    let path = folder.join(file_name(&stem, game_date, now, &tag));
     fs::copy(save, &path)?;
     let bytes = fs::metadata(&path)?.len();
     // A copy of a save the game was writing is not a backup: it would restore as a file that
@@ -102,7 +104,12 @@ pub fn backup(save: &Path, root: &Path, keep: usize) -> Result<(Backup, Vec<Path
     // The new copy counts as the newest whatever the clock says, so a clock that stepped
     // backwards can never evict the backup this run just took.
     let mut kept = folder_backups(&folder)?;
-    kept.retain(|backup| backup.path != path);
+    kept.retain(|backup| {
+        backup.path != path
+            && backup.path.file_stem().and_then(|stem| stem.to_str())
+                .and_then(|stem| split_career_tag(stem).1) == Some(tag.as_str())
+            && Container::open(&backup.path).is_ok_and(|copy| copy.save_name == save_name)
+    });
     kept.insert(0, made.clone());
     let mut evicted = Vec::new();
     while kept.len() > keep {
@@ -263,13 +270,31 @@ fn safe_stem(save: &Path) -> String {
     safe
 }
 
-/// `<stem>-<game date or "no-date">-<stamp>.fm`, which is everything a listing shows.
-fn file_name(stem: &str, game_date: Option<Date>, at: SystemTime) -> String {
+/// Two different file names for the same career carry the same tag.
+fn career_tag(save_name: &str) -> String {
+    let hash = Sha256::digest(save_name.as_bytes());
+    let prefix = u128::from_be_bytes(hash[..16].try_into().expect("a SHA-256 digest has 32 bytes"));
+    format!("{prefix:032x}")
+}
+
+/// `<stem>-<game date or "no-date">-<stamp>~<career tag>.fm`.
+fn file_name(stem: &str, game_date: Option<Date>, at: SystemTime, tag: &str) -> String {
     let date = match game_date {
         Some(date) => date.to_string(),
         None => String::from(NO_DATE),
     };
-    format!("{stem}-{date}-{}.{EXTENSION}", timestamp(at))
+    let suffix = format!("-{date}-{}{CAREER_SEPARATOR}{tag}.{EXTENSION}", timestamp(at));
+    let end = stem.floor_char_boundary(MAX_FILENAME_BYTES - suffix.len());
+    format!("{}{suffix}", &stem[..end])
+}
+
+fn split_career_tag(stem: &str) -> (&str, Option<&str>) {
+    match stem.rsplit_once(CAREER_SEPARATOR) {
+        Some((base, tag)) if tag.len() == CAREER_TAG_LEN && tag.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            (base, Some(tag))
+        }
+        _ => (stem, None),
+    }
 }
 
 /// The save stem, date and time a backup file name carries.
@@ -278,6 +303,7 @@ fn file_name(stem: &str, game_date: Option<Date>, at: SystemTime) -> String {
 /// the right; the stem may hold as many `-` as its file name does.
 fn parse_name(name: &str) -> Option<(String, Option<Date>, SystemTime)> {
     let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
+    let (stem, _) = split_career_tag(stem);
     let (rest, stamp) = stem.rsplit_once('-')?;
     let created = parse_timestamp(stamp)?;
     if let Some(save_name) = rest.strip_suffix(&format!("-{NO_DATE}")) {
