@@ -13,11 +13,17 @@ impl FmScout {
             ),
             _ => self.catalog_headers.join(" · "),
         };
-        let status: AnyElement = if let Some(error) = &self.catalog_search_error {
+        let status: AnyElement = if let Some(error) = &self.search_error {
             div()
                 .text_xs()
                 .text_color(cx.theme().danger)
                 .child(error.clone())
+                .into_any_element()
+        } else if self.name_query_pending() {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Searching names…")
                 .into_any_element()
         } else if let Some(export) = &self.export {
             div()
