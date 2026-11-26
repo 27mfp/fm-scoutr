@@ -13,6 +13,8 @@ use rusqlite::{OptionalExtension, params};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerRow {
     pub uid: i64,
+    /// The game's person UID, which portrait packs use; `uid` is the player row's own id.
+    pub unique_id: Option<i64>,
     pub name: String,
     pub club_uid: Option<i64>,
     pub club: Option<String>,
@@ -91,21 +93,22 @@ impl Catalog {
         // every player, which measured 81 s over this snapshot instead of 0.6 s.
         let clubs = self.club_names(save_id)?;
         let mut statement = self.connection.prepare(
-            "SELECT uid, name, age, current_ability, potential_ability, club_uid, payload,
-                    payload_bytes
+            "SELECT uid, unique_id, name, age, current_ability, potential_ability, club_uid,
+                    payload, payload_bytes
              FROM players WHERE save_id = ?1 ORDER BY ordinal",
         )?;
         let mut rows = statement.query([save_id])?;
         let mut players = Vec::new();
         while let Some(row) = rows.next()? {
             let uid: i64 = row.get(0)?;
-            let name: Option<String> = row.get(1)?;
-            let age: Option<i64> = row.get(2)?;
-            let current_ability: i64 = row.get(3)?;
-            let potential_ability: Option<i64> = row.get(4)?;
-            let club_uid: Option<i64> = row.get(5)?;
-            let compressed: &[u8] = row.get_ref(6)?.as_blob().map_err(rusqlite::Error::from)?;
-            let size: i64 = row.get(7)?;
+            let unique_id: Option<i64> = row.get(1)?;
+            let name: Option<String> = row.get(2)?;
+            let age: Option<i64> = row.get(3)?;
+            let current_ability: i64 = row.get(4)?;
+            let potential_ability: Option<i64> = row.get(5)?;
+            let club_uid: Option<i64> = row.get(6)?;
+            let compressed: &[u8] = row.get_ref(7)?.as_blob().map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(8)?;
             if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
                 return Err(Error::WrongCatalog(format!(
                     "players: invalid row length ({size} bytes)"
@@ -117,6 +120,7 @@ impl Catalog {
             })?;
             players.push(PlayerRow {
                 uid,
+                unique_id,
                 name: name.unwrap_or_default(),
                 club_uid,
                 club: club_uid.and_then(|uid| clubs.get(&uid).cloned()),
