@@ -158,6 +158,13 @@ fn supported(path: &Path) -> bool {
         })
 }
 
+/// The user's data directory, resolved the same way the catalog is.
+fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+}
+
 fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
     let mut result = Vec::new();
     // Optional override: accepts one or more roots using the OS's path-list separator.
@@ -166,6 +173,11 @@ fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
     }
     if let Some(path) = configured {
         result.push(path.to_path_buf());
+    }
+    // Artwork taken from the game's own bundles, so a reader needs no downloaded pack. It is
+    // indexed before the packs, which keeps the official crest and portrait when both exist.
+    if let Some(data) = data_home() {
+        result.push(fm_core::paths::data_path(&data, "base-graphics"));
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if let Some(home) = home {
