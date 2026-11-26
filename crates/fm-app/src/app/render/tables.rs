@@ -1,7 +1,11 @@
 use super::super::*;
 
 impl FmScout {
-    pub(crate) fn render_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_tables(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let table = self.tables.table();
         let reading = self.tables.is_reading();
         let summary = match self.tables.state() {
@@ -9,32 +13,82 @@ impl FmScout {
             TableState::Reading { table } => format!("reading {table} out of the save file…"),
             TableState::Idle | TableState::Failed { .. } => String::new(),
         };
-        let mut picker = h_flex()
+        let open = self.tables.picker_open();
+        let mut picker = v_flex()
+            .w_full()
+            .min_w(px(0.))
             .debug_selector(|| String::from("tables-picker"))
-            .gap_1()
-            .flex_wrap();
-        for (index, name) in fm_core::tables::IMPLEMENTED.iter().enumerate() {
-            let name: &'static str = name;
-            let picked = name == table;
-            // Picking a table decodes it, which takes the worker a second: while one read runs
-            // every picker button is disabled rather than queueing reads behind each other.
-            let button = if picked {
-                Button::new(("pick-table", index)).small().primary()
-            } else {
-                Button::new(("pick-table", index)).small().ghost()
-            };
-            // The buttons are what a reader picks a table by, so they carry the table's name in
-            // the window's words; the line above the list keeps the name the save file and the
-            // CLI use, because that is the name a reader would type.
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(labels::label(table)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} tables available",
+                                fm_core::tables::IMPLEMENTED.len()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("tables-picker-toggle"))
+                            .child(
+                                Button::new("toggle-table-picker")
+                                    .outline()
+                                    .small()
+                                    .label(if open {
+                                        "Hide tables ▴"
+                                    } else {
+                                        "Choose table ▾"
+                                    })
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.tables.toggle_picker();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        if open {
+            let mut grid = h_flex().w_full().min_w(px(0.)).gap_1().flex_wrap();
+            for (index, &name) in fm_core::tables::IMPLEMENTED.iter().enumerate() {
+                let button = if name == table {
+                    Button::new(("pick-table", index)).small().primary()
+                } else {
+                    Button::new(("pick-table", index)).small().ghost()
+                };
+                grid = grid.child(
+                    div().debug_selector(move || format!("table-{name}")).child(
+                        button
+                            .label(labels::label(name))
+                            .disabled(reading)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.pick_table(name, cx);
+                            })),
+                    ),
+                );
+            }
             picker = picker.child(
-                div().debug_selector(move || format!("table-{name}")).child(
-                    button
-                        .label(labels::label(name))
-                        .disabled(reading)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.pick_table(name, cx);
-                        })),
-                ),
+                div()
+                    .id("table-picker-grid")
+                    .w_full()
+                    .min_w(px(0.))
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .p_2()
+                    .child(grid),
             );
         }
         // Only the one table whose rows carry a season gets a season row: for the other thirty
@@ -84,9 +138,7 @@ impl FmScout {
                             .flex_1()
                             .min_w(px(0.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{table}  ·  read straight out of the save file, not the catalog"
-                            )),
+                            .child("Read directly from the save file"),
                     ),
             )
             .child(picker)

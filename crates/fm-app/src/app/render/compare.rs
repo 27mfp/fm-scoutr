@@ -23,7 +23,7 @@ impl FmScout {
                 .into_any_element();
         }
         let summary = match ready {
-            Some(ref diff) => compare_view::pair_line(diff),
+            Some(ref diff) => compare_view::pair_line(diff, &self.display_preferences),
             None if failed.is_some() => String::new(),
             None => String::from("reading the pair from the catalog…"),
         };
@@ -83,8 +83,12 @@ impl FmScout {
     /// The two pickers. Each steps through the catalog's snapshots, newest first, and never onto
     /// the snapshot the other picker holds, so the pair is always two different snapshots.
     pub(crate) fn render_compare_pickers(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let old = self.compare.picker_label(&self.snapshots, Picker::Old);
-        let new = self.compare.picker_label(&self.snapshots, Picker::New);
+        let old =
+            self.compare
+                .picker_label(&self.snapshots, Picker::Old, &self.display_preferences);
+        let new =
+            self.compare
+                .picker_label(&self.snapshots, Picker::New, &self.display_preferences);
         h_flex()
             .gap_6()
             .items_start()

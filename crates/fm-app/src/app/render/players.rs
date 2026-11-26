@@ -1,15 +1,16 @@
 use super::super::*;
 
 impl FmScout {
-    pub(crate) fn render_players(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_players(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let total = self.players.len();
         let visible = self.visible.len();
         let summary = match &self.players_state {
-            LoadState::Ready { save_id, ms } => format!(
-                "{} from snapshot {save_id}, read in {ms:.0} ms",
-                players_table::count_label(visible, total)
-            ),
-            _ => String::from("name · club · position · age · CA · PA"),
+            LoadState::Ready => players_table::count_label(visible, total),
+            _ => String::new(),
         };
         let status: AnyElement = if let Some(error) = &self.filter_error {
             div()
@@ -40,7 +41,7 @@ impl FmScout {
                 let message = if self.selected_snapshot_id().is_some() {
                     "Reading the imported players…"
                 } else {
-                    "No imported snapshot for this save. Import it to list its players."
+                    "Import this save to browse its players."
                 };
                 div()
                     .p_3()
@@ -53,7 +54,7 @@ impl FmScout {
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Decoding the player rows from the catalog…")
+                .child("Loading players…")
                 .into_any_element(),
             LoadState::Failed(error) => div()
                 .p_3()
@@ -61,9 +62,28 @@ impl FmScout {
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read the players: {error}"))
                 .into_any_element(),
-            LoadState::Ready { .. } => self.render_table(window, cx),
+            LoadState::Ready => self.render_table(window, cx),
         };
+        let scroll_hint = self.table.as_ref().is_some_and(|table| {
+            table
+                .read(cx)
+                .delegate()
+                .overflows(table_available_width(window, self.sidebar_collapsed))
+        });
+        let summary = if scroll_hint {
+            format!("{summary} · Scroll for columns · Click a row for profile")
+        } else if matches!(self.players_state, LoadState::Ready) {
+            format!("{summary} · Click a row for profile")
+        } else {
+            summary
+        };
+        let profile_popup = self
+            .player_profile
+            .as_ref()
+            .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id))
+            .then(|| self.render_player_profile(window, cx));
         v_flex()
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .gap_2()
@@ -71,81 +91,222 @@ impl FmScout {
                 h_flex()
                     .gap_3()
                     .items_center()
+                    .flex_wrap()
+                    .justify_between()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Players"),
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Players"),
+                            )
+                            .when(!summary.is_empty(), |heading| {
+                                heading.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(summary),
+                                )
+                            }),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(summary),
-                    )
-                    .child(
-                        Button::new("export")
-                            .outline()
-                            .small()
-                            .label("Export CSV")
-                            .disabled(self.visible.is_empty())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.export_csv(cx);
-                            })),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .when_some(self.managed_club.as_ref(), |actions, (_, club)| {
+                                let club = club.clone();
+                                actions.child(
+                                    div()
+                                        .debug_selector(|| String::from("my-club-highlight"))
+                                        .child(
+                                            Button::new("toggle-my-club-highlight")
+                                                .small()
+                                                .outline()
+                                                .icon(Glyph::Shield)
+                                                .label(if self.highlight_my_club {
+                                                    "My club · On"
+                                                } else {
+                                                    "My club · Off"
+                                                })
+                                                .tooltip(format!(
+                                                    "Highlight players belonging to {club}"
+                                                ))
+                                                .on_click(cx.listener(
+                                                    |this, _: &ClickEvent, _window, cx| {
+                                                        this.highlight_my_club =
+                                                            !this.highlight_my_club;
+                                                        this.update_my_club_highlight(cx);
+                                                    },
+                                                )),
+                                        ),
+                                )
+                            })
+                            .child(
+                                Button::new("export")
+                                    .outline()
+                                    .small()
+                                    .label("Export CSV")
+                                    .disabled(
+                                        !matches!(self.players_state, LoadState::Ready)
+                                            || self.visible.is_empty(),
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.export_csv(cx);
+                                    })),
+                            ),
                     ),
             )
             .child(self.render_filter_bar(cx))
             .child(status)
             .child(body)
+            .when_some(profile_popup, |pane, popup| pane.child(popup))
             .into_any_element()
     }
 
     pub(crate) fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let inputs = &self.inputs;
-        h_flex()
-            .flex_wrap()
-            .gap_2()
-            .items_end()
-            .child(labeled_input("Search names (FTS5)", &inputs.search, 210., cx))
-            .child(labeled_input("Club", &inputs.club, 190., cx))
-            .child(labeled_input("Position", &inputs.position, 100., cx))
-            .child(labeled_input("CA min", &inputs.ca_min, 64., cx))
-            .child(labeled_input("CA max", &inputs.ca_max, 64., cx))
-            .child(labeled_input("PA min", &inputs.pa_min, 64., cx))
-            .child(labeled_input("PA max", &inputs.pa_max, 64., cx))
-            .into_any_element()
+        let texts = inputs.texts(cx);
+        let abilities_active = texts[3..].iter().any(|text| !text.is_empty());
+        let show_abilities = self.show_ability_filters;
+        let mut bar = v_flex().gap_2().child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .items_end()
+                .child(labeled_input("Search by name", &inputs.search, 210., cx))
+                .child(labeled_input("Club", &inputs.club, 190., cx))
+                .child(labeled_input("Position", &inputs.position, 100., cx))
+                .child(
+                    div()
+                        .debug_selector(|| String::from("ability-filter-toggle"))
+                        .child(
+                            Button::new("toggle-ability-filters")
+                                .small()
+                                .outline()
+                                .icon(Glyph::Filter)
+                                .label(if show_abilities {
+                                    "Hide abilities"
+                                } else if abilities_active {
+                                    "Abilities active"
+                                } else {
+                                    "Ability filters"
+                                })
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.show_ability_filters = !this.show_ability_filters;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    Button::new("clear-player-filters")
+                        .small()
+                        .ghost()
+                        .label("Clear filters")
+                        .disabled(texts.iter().all(|text| text.is_empty()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            for input in this.inputs.states() {
+                                input.update(cx, |state, cx| state.set_value("", window, cx));
+                            }
+                        })),
+                ),
+        );
+        if show_abilities {
+            bar = bar.child(
+                h_flex()
+                    .gap_3()
+                    .items_end()
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_end()
+                            .child(labeled_input("CA min", &inputs.ca_min, 64., cx))
+                            .child(labeled_input("CA max", &inputs.ca_max, 64., cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_end()
+                            .child(labeled_input("PA min", &inputs.pa_min, 64., cx))
+                            .child(labeled_input("PA max", &inputs.pa_max, 64., cx)),
+                    ),
+            );
+        }
+        bar.into_any_element()
     }
 
-    pub(crate) fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_table(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut body: AnyElement = div()
             .p_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No player rows.")
+            .child(if self.players.is_empty() {
+                "This snapshot contains no players."
+            } else if self.search_error.is_some() || self.filter_error.is_some() {
+                "Check the search or filter error above."
+            } else {
+                "No players match these filters. Try changing or clearing the filters."
+            })
             .into_any_element();
-        if !self.players.is_empty() {
+        if !self.visible.is_empty() {
             if self.table.is_none() {
                 let players = self.players.clone();
                 let visible = self.visible.clone();
-                self.table = Some(cx.new(|cx| players_table::state(players, visible, window, cx)));
+                let graphics = self.graphics.clone();
+                let sidebar_collapsed = self.sidebar_collapsed;
+                let highlight_club_uid = self
+                    .managed_club
+                    .as_ref()
+                    .filter(|_| self.highlight_my_club)
+                    .map(|(uid, _)| *uid);
+                let table = cx.new(|cx| {
+                    players_table::state(
+                        players,
+                        visible,
+                        graphics,
+                        sidebar_collapsed,
+                        highlight_club_uid,
+                        window,
+                        cx,
+                    )
+                });
+                self.player_table_subscription =
+                    Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        if let TableEvent::SelectRow(index) = event {
+                            let player = table
+                                .read(cx)
+                                .delegate()
+                                .row_at(*index)
+                                .map(|(ordinal, row)| (ordinal, row.clone()));
+                            if let Some((ordinal, player)) = player {
+                                this.open_player_profile(ordinal, player, cx);
+                            }
+                        }
+                    }));
+                self.table = Some(table);
             }
             let table = self
                 .table
                 .clone()
                 .expect("the player table state was just created");
-            // The virtual list sizes itself from a measured, pixel-tall parent: a percentage
-            // height leaves it with no viewport until the next layout, so the table gets the
-            // window's height less the header, filter and identity above it.
-            let height = (window.viewport_size().height - px(400.)).max(px(200.));
+            let height = self.data_table_height(window, true);
             body = v_flex()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
                 .child(
-                    div()
-                        .h(height)
-                        .w_full()
-                        .child(Table::new(&table).stripe(true).bordered(false)),
+                    div().h(height).w_full().child(
+                        Table::new(&table)
+                            .stripe(true)
+                            .bordered(false)
+                            .scrollbar_visible(true, true),
+                    ),
                 )
                 .into_any_element();
         }

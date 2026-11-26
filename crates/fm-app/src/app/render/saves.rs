@@ -33,7 +33,7 @@ impl FmScout {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .child(saves_view::backup_row(backup)),
+                            .child(saves_view::backup_row(backup, &self.display_preferences)),
                     )
                     .child(
                         Button::new(("restore", index))
@@ -61,7 +61,7 @@ impl FmScout {
                         div()
                             .text_xs()
                             .text_color(cx.theme().warning)
-                            .child(asked.question()),
+                            .child(asked.question(&self.display_preferences)),
                     )
                     .child(
                         Button::new(("restore-anyway", index))
@@ -157,7 +157,7 @@ impl FmScout {
             ));
 
         let mut doomed = v_flex().gap_0p5();
-        for line in saves_view::snapshot_lines(&prunable) {
+        for line in saves_view::snapshot_lines_formatted(&prunable, &self.display_preferences) {
             doomed = doomed.child(
                 div()
                     .text_xs()

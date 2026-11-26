@@ -1,0 +1,344 @@
+//! Optional Football Manager artwork. Packs are mapped by their own `config.xml` files, the
+//! same way the game resolves a person's portrait or a club's normal logo. No network requests,
+//! downloads or guesses based on display names are involved.
+//!
+//! Scanning is done on a worker thread; tables receive a ready-to-use map and only look up
+//! images for rows the virtualized table asks to draw.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use gpui::StyledImage;
+use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, div, img, prelude::*, px};
+
+#[derive(Debug, Clone, Default)]
+pub struct Graphics {
+    faces: HashMap<i64, PathBuf>,
+    clubs: HashMap<i64, PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl Graphics {
+    pub fn face(&self, uid: i64) -> Option<&Path> {
+        self.faces.get(&uid).map(PathBuf::as_path)
+    }
+
+    pub fn club(&self, uid: i64) -> Option<&Path> {
+        self.clubs.get(&uid).map(PathBuf::as_path)
+    }
+
+    pub fn summary(&self) -> String {
+        if self.roots.is_empty() {
+            return "No local graphics packs found".into();
+        }
+        if self.faces.is_empty() && self.clubs.is_empty() {
+            return "No faces or club logos mapped in these folders".into();
+        }
+        format!(
+            "{} faces · {} club logos",
+            self.faces.len(),
+            self.clubs.len()
+        )
+    }
+
+    pub fn scan(configured: Option<&Path>) -> Self {
+        Self::from_roots(&roots(configured))
+    }
+
+    fn from_roots(roots: &[PathBuf]) -> Self {
+        let mut graphics = Self::default();
+        for root in roots {
+            if !root.is_dir() {
+                continue;
+            }
+            graphics.roots.push(root.to_path_buf());
+            // A pack may contain hundreds of thousands of portraits. Visiting entries is done
+            // once, off the UI thread, and only config.xml needs opening and parsing.
+            for entry in walkdir::WalkDir::new(root)
+                .follow_links(false)
+                .max_depth(16)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if !entry.file_type().is_file()
+                    || !entry.file_name().eq_ignore_ascii_case("config.xml")
+                {
+                    continue;
+                }
+                let Ok(xml) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                graphics.read_config(entry.path().parent().unwrap_or(root), &xml);
+            }
+        }
+        graphics
+    }
+
+    fn read_config(&mut self, dir: &Path, xml: &str) {
+        let Ok(doc) = roxmltree::Document::parse(xml) else {
+            return;
+        };
+        for record in doc.descendants().filter(|node| node.has_tag_name("record")) {
+            let (Some(source), Some(destination)) =
+                (record.attribute("from"), record.attribute("to"))
+            else {
+                continue;
+            };
+            let segments: Vec<&str> = destination.split('/').collect();
+            let (kind, uid) = if let Some(at) = segments.iter().position(|x| *x == "person") {
+                if segments.get(at + 2) != Some(&"portrait") {
+                    continue;
+                }
+                ("person", segments.get(at + 1).copied())
+            } else if let Some(at) = segments.iter().position(|x| *x == "club") {
+                // Prefer full-size logos; icon and background mappings are intentionally ignored.
+                if segments.get(at + 2) != Some(&"logo") {
+                    continue;
+                }
+                ("club", segments.get(at + 1).copied())
+            } else {
+                continue;
+            };
+            let Some(uid) = uid.and_then(parse_uid) else {
+                continue;
+            };
+            let Some(image) = image_path(dir, source) else {
+                continue;
+            };
+            match kind {
+                "person" => {
+                    self.faces.entry(uid).or_insert(image);
+                }
+                "club" => {
+                    self.clubs.entry(uid).or_insert(image);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+fn parse_uid(raw: &str) -> Option<i64> {
+    raw.strip_prefix("r-")
+        .unwrap_or(raw)
+        .parse::<i64>()
+        .ok()
+        .filter(|uid| *uid > 0)
+}
+
+fn image_path(dir: &Path, source: &str) -> Option<PathBuf> {
+    let relative = Path::new(source);
+    // A user-supplied pack must never point the index outside its own config directory.
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let stem = dir.join(relative);
+    if stem.is_file() && supported(&stem) {
+        return Some(stem);
+    }
+    for ext in ["png", "jpg", "jpeg", "webp", "svg"] {
+        let candidate = stem.with_extension(ext);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|extension| {
+            ["png", "jpg", "jpeg", "webp", "svg"]
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
+}
+
+fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
+    let mut result = Vec::new();
+    // Optional override: accepts one or more roots using the OS's path-list separator.
+    if let Some(paths) = std::env::var_os("FM_SCOUT_GRAPHICS") {
+        result.extend(std::env::split_paths(&paths));
+    }
+    if let Some(path) = configured {
+        result.push(path.to_path_buf());
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(home) = home {
+        for game in [
+            "Football Manager 27",
+            "Football Manager 2027",
+            "Football Manager 26",
+        ] {
+            result.push(
+                home.join("Documents/Sports Interactive")
+                    .join(game)
+                    .join("graphics"),
+            );
+            result.push(
+                home.join(".local/share/Sports Interactive")
+                    .join(game)
+                    .join("graphics"),
+            );
+            result.push(
+                home.join("Library/Application Support/Sports Interactive")
+                    .join(game)
+                    .join("graphics"),
+            );
+        }
+        // Proton keeps Windows' Documents inside each prefix, and app ids differ by version.
+        for steam in [home.join(".local/share/Steam"), home.join(".steam/steam")] {
+            let compatdata = steam.join("steamapps/compatdata");
+            if let Ok(entries) = std::fs::read_dir(compatdata) {
+                for entry in entries.flatten() {
+                    let documents = entry
+                        .path()
+                        .join("pfx/drive_c/users/steamuser/Documents/Sports Interactive");
+                    for game in [
+                        "Football Manager 27",
+                        "Football Manager 2027",
+                        "Football Manager 26",
+                    ] {
+                        result.push(documents.join(game).join("graphics"));
+                    }
+                }
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    result.retain(|path| seen.insert(path.clone()));
+    result
+}
+
+fn config_path() -> PathBuf {
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(config).join("fm-scout/graphics-folder");
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".config/fm-scout/graphics-folder")
+}
+
+/// Saved selection from the native folder picker. Override is optional; automatic paths still
+/// work if the folder is removed, or on another machine with the same catalog.
+pub fn configured_folder() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+pub fn save_folder(path: &Path) -> std::io::Result<()> {
+    let config = config_path();
+    if let Some(parent) = config.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(config, path.to_string_lossy().as_bytes())
+}
+
+/// A fixed-size visual token. Missing or invalid files fall back to initials, and the element
+/// always occupies the same space so rows do not jump when portraits finish decoding.
+pub fn picture(
+    path: Option<&Path>,
+    name: &str,
+    size: f32,
+    background: Hsla,
+    foreground: Hsla,
+) -> AnyElement {
+    let label = initials(name);
+    match path {
+        Some(path) => {
+            let loading = label.clone();
+            let fallback = label.clone();
+            img(path.to_path_buf())
+                .w(px(size))
+                .h(px(size))
+                .flex_shrink_0()
+                .rounded_md()
+                .object_fit(ObjectFit::Cover)
+                .with_loading(move || placeholder(&loading, size, background, foreground))
+                .with_fallback(move || placeholder(&fallback, size, background, foreground))
+                .into_any_element()
+        }
+        None => placeholder(&label, size, background, foreground),
+    }
+}
+
+fn placeholder(label: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(background)
+        .text_color(foreground)
+        .text_xs()
+        .child(label.to_owned())
+        .into_any_element()
+}
+
+fn initials(name: &str) -> String {
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    let mut result = String::new();
+    if parts.len() == 1 {
+        for ch in parts[0].chars().filter(|ch| ch.is_alphabetic()).take(2) {
+            result.extend(ch.to_uppercase());
+        }
+    } else {
+        for word in [parts.first().copied(), parts.last().copied()] {
+            if let Some(ch) = word.and_then(|part| part.chars().find(|ch| ch.is_alphabetic())) {
+                result.extend(ch.to_uppercase());
+            }
+        }
+    }
+    if result.is_empty() {
+        "?".into()
+    } else {
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_id_based_faces_and_club_logos_without_guessing_file_names() {
+        let dir = std::env::temp_dir().join(format!("fm-scout-art-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("my pack"));
+        std::fs::write(dir.join("my pack/face_a.png"), b"fixture").unwrap();
+        std::fs::write(dir.join("my pack/crest.webp"), b"fixture").unwrap();
+        std::fs::write(
+            dir.join("my pack/config.xml"),
+            r#"<record><list id="maps">
+                <record from="face_a" to="graphics/pictures/person/r-71101331/portrait"/>
+                <record from="crest" to="graphics/pictures/club/1487/logo"/>
+                <record from="missing" to="graphics/pictures/person/99/portrait"/>
+                <record from="../unsafe" to="graphics/pictures/club/5/logo"/>
+                <record from="crest" to="graphics/pictures/club/7/icon"/>
+                </list></record>"#,
+        )
+        .unwrap();
+        let index = Graphics::from_roots(&[dir.clone()]);
+        assert!(index.face(71101331).unwrap().ends_with("face_a.png"));
+        assert!(index.club(1487).unwrap().ends_with("crest.webp"));
+        assert!(index.face(99).is_none());
+        assert!(index.club(5).is_none());
+        assert!(index.club(7).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn initials_are_stable_for_one_or_two_names() {
+        assert_eq!(initials("João Silva"), "JS");
+        assert_eq!(initials("Benfica"), "BE");
+        assert_eq!(initials(""), "?");
+    }
+}

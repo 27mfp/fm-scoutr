@@ -22,7 +22,8 @@ Three tables read that snapshot and two further tabs work on the saves themselve
 the tabs above them or by `Alt+1` to `Alt+7`:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
-  and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
+  subtle highlighting for the human manager's club and a CSV export of the filtered rows to
+  `~/.local/share/fm-scout/exports/`. The rows are
   decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
 - **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
@@ -44,7 +45,35 @@ differs does it pay for the identity read that refills the list. A save written 
 appears while the window is open, its row says it is newer than the snapshot it was imported as,
 and the selection follows its own file rather than shifting to whatever moved into its place.
 
-The identity area says one line about the catalog (`snapshot 2 imported 33 minutes ago`) and, when
+The sidebar narrows from 340 px to 280 px below 1050 px and 220 px below 780 px. The selected
+save stays visibly marked, and the first-run screen explains that saves appear automatically.
+An upper-right toggle collapses it to a 60 px icon rail with an expand control, saves shortcut
+and Settings. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
+without jumping, and retargets if the responsive breakpoint changes. The selected save, active
+tab and filters persist while it is collapsed; the
+table's available width now accounts for the rail instead of an always-open sidebar.
+The selected save's **Import**, **Refresh data** or **Update data** action sits beside its identity.
+Beside that action, **Remove** opens an inline confirmation naming the exact save path. Confirming
+**Move to Trash** invokes the system Trash/Recycle Bin on a worker thread. It checks the `.fm`
+extension, regular-file identity and recorded size/write time immediately before moving. A failed
+operation leaves the save in place and displays the error; success removes the row and selects the
+next available save. Snapshot imports, backups, filters and other careers are never deleted by
+this operation. A save already moved out of the scanned directories is not reintroduced by a
+stale watcher result.
+The sidebar footer now contains only **Settings**; snapshot counts, the catalog path and graphics
+configuration live in that screen, with technical paths hidden behind **Show technical details**.
+The UI ships a small embedded Lucide SVG icon set, so tabs and actions have consistent iconography
+without extra installation or network requests.
+
+**Settings → Dates & time** is a dedicated card with date pattern (European/ISO/US/written),
+12/24-hour time, seconds, local/UTC display time zone and relative/exact import timestamps. All
+choices update a live preview and are saved atomically to the XDG config directory, separate from
+the catalog and graphics folder preference. Display formatters are applied to careers, saves,
+selected save metadata, backups/restore prompts, prune snapshots and Compare labels. The source
+game's calendar dates are never shifted for time zones. Raw save rows, internal comparisons,
+backup file names, CSV exports and the catalog's UTC timestamps remain unchanged.
+
+The identity area says one line about the imported data (`Data imported 33 minutes ago`) and, when
 it applies, that the file was written after that snapshot was imported — with the import button
 that fixes it — which is what a save made in the game between two imports looks like.
 
@@ -54,13 +83,51 @@ those rows projected fewer columns; the view readers then read the cell back out
 archived JSON, so an upgraded catalog shows real short names, ages and abilities instead of
 dashes. A re-import writes the columns and the fallback stops being read.
 
-The two data tables size their text columns from the window's own width and pin the name to the
-left, so a narrow window scrolls a table sideways with the row's name still in view, rather than
-squeezing a CA column into a sliver. The layout bends rather than truncates where it can: the seven tabs wrap onto a second line in a
+The Players, Clubs and Staff tables calculate their starting text-column widths from loaded names,
+clubs, positions and staff jobs, allowing wider cells when content would otherwise be clipped.
+The name is pinned on the left, and its width is bounded by the remaining viewport so a narrow
+window still has a horizontally scrollable region. The built-in horizontal scrollbar remains
+visible, and the column dividers can be dragged to override starting widths. Search/filter and
+graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
+where it can: the seven tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
 (`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) and their two dates wrap instead
-of being cut, the filter bar wraps, and the squad list keeps the five columns a squad is read for
-and drops the value and team columns below 760 px.
+of being cut, the filter bar wraps, and the squad list adapts from seven to five, three, or two
+columns based on the width left after the sidebar, always keeping the player's name and age.
+
+The **Players** tab reads the `managed-clubs` identity of the selected save on a worker thread,
+independently of imported player data. The resulting club UID matches the catalog's player
+`club_uid`, so senior and youth team players are highlighted without relying on names. A
+subtle tinted row, narrow leading rule and small marker make the membership visible even in a
+long virtualized table. The **My club · On/Off** action enables or disables only the styling;
+the table delegate is updated in place, leaving filters, sort, scroll and manual column widths
+intact. Results from a previous save or an older revision are discarded. If no human-managed
+club exists or the read fails, no highlight or toggle is shown.
+
+Clicking any Players row opens a profile drawer above the still-mounted table. GPUI's
+`TableEvent::SelectRow` resolves the clicked visible row through its current filtered/sorted
+ordinal; the catalog reads only the corresponding archived JSON profile with an indexed
+`(save_id, ordinal)` lookup and verifies the player's UID. A background worker decompresses
+just that row using the imported table's zstd dictionary. The panel shows a facepack portrait
+when available, club and key stats. Its own navigation switches between **Attributes**
+(Technical, Mental, Physical, Goalkeeping, Set Pieces in the FM taxonomy),
+**Info** (player, club, eligibility, foot ratings, hidden attributes and personality),
+**Traits**, and **Contract** (readable terms, loan, clauses and registration history).
+Each category has compact, readable rows; lower-priority hidden ratings stay outside visible
+attribute categories. Monetary amounts retain raw save units rather than assuming a currency
+or wage period, and contract calendar dates use the app's date preference. **All fields**
+still exposes every original archived key, including unresolved values. Closing via Back or the backdrop returns
+to the same table position, filters, sort and column widths. Missing profiles and read errors
+are shown without blocking the window. A stale worker response for another selected player,
+closed panel or snapshot cannot replace the active profile; no save file is modified.
+
+Images are optional and local. A graphics worker scans the user's configured FM `graphics`
+folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
+person portraits and normal club crests by FM UID. The table delegates resolve images only for
+visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
+initials badge so cell geometry remains stable. A native *Choose folder* dialog lets readers pick
+another pack folder and stores it in their XDG config directory. *Rescan* refreshes graphics
+without re-reading the saved game or discarding table sorting.
 
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always
@@ -69,7 +136,8 @@ last in either direction. Machine names are written as words where the window sh
 a value a reader checks against the file keeps the file's own spelling.
 
 **Tables** is the sixth tab (`Alt+6`) and it is the one that reads the save file rather than the
-catalog: pick any of the 32 tables and it decodes that table straight out of the save, showing the
+catalog: the compact **Choose table** control expands to show all 32 tables and folds away after
+a selection. The selected table decodes straight out of the save, showing the
 first 200 rows, the read's own summary — `77205 rows decoded in 2.20 s; the first 200 of them
 kept` — and, for the row clicked, **every field it holds**, in the JSON's order, nested objects
 indented a level per depth. That is the answer to "can I see everything": no import, no catalog,

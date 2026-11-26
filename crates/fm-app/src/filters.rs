@@ -22,7 +22,11 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn new(row: PlayerRow) -> Self {
         let club_key = fold(row.club.as_deref().unwrap_or(""));
-        let position_keys = row.positions.iter().map(|position| fold(position)).collect();
+        let position_keys = row
+            .positions
+            .iter()
+            .map(|position| fold(position))
+            .collect();
         Self {
             row,
             club_key,
@@ -153,8 +157,7 @@ fn check_range(min: Option<i64>, max: Option<i64>, label: &str) -> Result<(), St
     }
 }
 
-pub const CSV_HEADER: &str =
-    "uid,name,club,positions,age,current_ability,potential_ability";
+pub const CSV_HEADER: &str = "uid,name,club,positions,age,current_ability,potential_ability";
 
 /// One CSV record, without its line ending.
 pub fn csv_line(player: &PlayerRow) -> String {
@@ -204,10 +207,18 @@ pub fn slug(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn player(uid: i64, name: &str, club: &str, ca: i64, pa: Option<i64>, positions: &[&str]) -> PlayerView {
+    fn player(
+        uid: i64,
+        name: &str,
+        club: &str,
+        ca: i64,
+        pa: Option<i64>,
+        positions: &[&str],
+    ) -> PlayerView {
         PlayerView::new(PlayerRow {
             uid,
             name: name.into(),
+            club_uid: None,
             club: if club.is_empty() {
                 None
             } else {
@@ -216,7 +227,10 @@ mod tests {
             age: Some(24),
             current_ability: ca,
             potential_ability: pa,
-            positions: positions.iter().map(|position| (*position).to_owned()).collect(),
+            positions: positions
+                .iter()
+                .map(|position| (*position).to_owned())
+                .collect(),
         })
     }
 
@@ -246,24 +260,30 @@ mod tests {
         .unwrap();
         assert_eq!(filter.ca_min, Some(120));
         assert_eq!(filter.ca_max, Some(180));
-        assert!(PlayerFilter::parse(FilterFields {
-            ca_min: "strong",
-            ..fields("", "", "")
-        })
-        .unwrap_err()
-        .contains("whole number"));
-        assert!(PlayerFilter::parse(FilterFields {
-            ca_max: "100",
-            ca_min: "150",
-            ..fields("", "", "")
-        })
-        .unwrap_err()
-        .contains("above its maximum"));
-        assert!(PlayerFilter::parse(FilterFields {
-            pa_min: "-1",
-            ..fields("", "", "")
-        })
-        .is_err());
+        assert!(
+            PlayerFilter::parse(FilterFields {
+                ca_min: "strong",
+                ..fields("", "", "")
+            })
+            .unwrap_err()
+            .contains("whole number")
+        );
+        assert!(
+            PlayerFilter::parse(FilterFields {
+                ca_max: "100",
+                ca_min: "150",
+                ..fields("", "", "")
+            })
+            .unwrap_err()
+            .contains("above its maximum")
+        );
+        assert!(
+            PlayerFilter::parse(FilterFields {
+                pa_min: "-1",
+                ..fields("", "", "")
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -328,6 +348,7 @@ mod tests {
         assert_eq!(csv_field("He said \"hi\""), "\"He said \"\"hi\"\"\"");
         assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
         let line = csv_line(&PlayerRow {
+            club_uid: None,
             uid: 7,
             name: String::from("Silva, João"),
             club: Some(String::from("Be Quick '28")),
@@ -336,10 +357,7 @@ mod tests {
             potential_ability: Some(160),
             positions: vec![String::from("DC"), String::from("DM")],
         });
-        assert_eq!(
-            line,
-            "7,\"Silva, João\",Be Quick '28,DC|DM,,120,160"
-        );
+        assert_eq!(line, "7,\"Silva, João\",Be Quick '28,DC|DM,,120,160");
     }
 
     #[test]

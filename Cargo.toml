@@ -6,6 +6,7 @@ members = ["crates/fm-core", "crates/fm-cli", "crates/fm-store", "crates/fm-app"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/27mfp/fm-scoutr"
 
 [workspace.dependencies]
 zstd = "0.13"
