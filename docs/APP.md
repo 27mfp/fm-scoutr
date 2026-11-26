@@ -126,7 +126,10 @@ Images are optional and local. A graphics worker scans the user's configured FM 
 folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
 person portraits and normal club crests by FM UID. The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
-initials badge so cell geometry remains stable. A native *Choose folder* dialog lets readers pick
+initials badge so cell geometry remains stable. When several sources map the same club, the
+largest crest wins (read from the file header, never decoded at scan time), so installing a
+higher-resolution pack improves a badge even if a smaller pack is scanned first. Crests draw at
+26 px and portraits at 26 px, and a non-square crest is letterboxed rather than cropped. A native *Choose folder* dialog lets readers pick
 another pack folder and stores it in their XDG config directory. *Rescan* refreshes graphics
 without re-reading the saved game or discarding table sorting.
 

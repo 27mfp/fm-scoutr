@@ -50,7 +50,7 @@ impl FmScoutr {
                     .child(crate::graphics::crest(
                         player.club_uid.and_then(|uid| self.graphics.club(uid)),
                         club,
-                        20.,
+                        22.,
                         cx.theme().muted,
                         cx.theme().muted_foreground,
                     ))
