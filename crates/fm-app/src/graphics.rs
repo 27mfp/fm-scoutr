@@ -44,20 +44,10 @@ impl Graphics {
     }
 
     pub fn scan(configured: Option<&Path>) -> Self {
-        let base = data_home().map(|data| fm_core::paths::data_path(&data, "base-graphics"));
-        Self::from_roots_with(&roots(configured), base.as_deref())
+        Self::from_roots(&roots(configured))
     }
 
-    #[cfg(test)]
     fn from_roots(roots: &[PathBuf]) -> Self {
-        Self::from_roots_with(roots, None)
-    }
-
-    /// `base` is the index built from the game's own bundles. Only it may supply portraits:
-    /// those files are resolved by player name, while a downloaded pack is keyed by FM's person
-    /// UID, which a save's player row does not carry. A pack's portrait would land on the wrong
-    /// person, so it is ignored rather than shown.
-    fn from_roots_with(roots: &[PathBuf], base: Option<&Path>) -> Self {
         let mut graphics = Self::default();
         for root in roots {
             if !root.is_dir() {
@@ -80,15 +70,13 @@ impl Graphics {
                 let Ok(xml) = std::fs::read_to_string(entry.path()) else {
                     continue;
                 };
-                let dir = entry.path().parent().unwrap_or(root);
-                let portraits = base.is_none_or(|base| dir.starts_with(base));
-                graphics.read_config(dir, &xml, portraits);
+                graphics.read_config(entry.path().parent().unwrap_or(root), &xml);
             }
         }
         graphics
     }
 
-    fn read_config(&mut self, dir: &Path, xml: &str, portraits: bool) {
+    fn read_config(&mut self, dir: &Path, xml: &str) {
         let Ok(doc) = roxmltree::Document::parse(xml) else {
             return;
         };
@@ -121,9 +109,6 @@ impl Graphics {
             };
             match kind {
                 "person" => {
-                    if !portraits {
-                        continue;
-                    }
                     self.faces.entry(uid).or_insert(image);
                 }
                 "club" => {
@@ -432,42 +417,6 @@ mod tests {
             index.club(1487).unwrap().ends_with("large/crest.png"),
             "the 32 px crest must beat the 8 px one, not the first folder read"
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn portraits_outside_the_base_index_are_ignored_but_crests_are_not() {
-        let dir = std::env::temp_dir().join(format!("fm-scout-art-base-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let base = dir.join("base");
-        let pack = dir.join("pack");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::create_dir_all(&pack).unwrap();
-        std::fs::write(base.join("face.png"), b"fixture").unwrap();
-        std::fs::write(pack.join("face.png"), b"fixture").unwrap();
-        std::fs::write(pack.join("crest.png"), b"fixture").unwrap();
-        std::fs::write(
-            base.join("config.xml"),
-            r#"<record><list id="maps">
-                <record from="face" to="graphics/pictures/person/1/portrait"/>
-                </list></record>"#,
-        )
-        .unwrap();
-        std::fs::write(
-            pack.join("config.xml"),
-            r#"<record><list id="maps">
-                <record from="face" to="graphics/pictures/person/2/portrait"/>
-                <record from="crest" to="graphics/pictures/club/1487/logo"/>
-                </list></record>"#,
-        )
-        .unwrap();
-        let index = Graphics::from_roots_with(&[base.clone(), pack.clone()], Some(&base));
-        assert!(index.face(1).is_some(), "the base index supplies portraits");
-        assert!(
-            index.face(2).is_none(),
-            "a pack keyed by person UID must not land on a player row"
-        );
-        assert!(index.club(1487).is_some(), "crests still come from packs");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

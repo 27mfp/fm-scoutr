@@ -195,6 +195,7 @@ fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
             this.players =
                 std::rc::Rc::new(vec![crate::filters::PlayerView::new(fm_store::PlayerRow {
                     uid: 501,
+                    unique_id: None,
                     name: "Synthetic Player".into(),
                     club_uid: Some(1487),
                     club: Some("SL Benfica".into()),

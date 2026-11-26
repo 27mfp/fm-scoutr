@@ -124,10 +124,10 @@ closed panel or snapshot cannot replace the active profile; no save file is modi
 
 Images are optional and local. A graphics worker scans the user's configured FM `graphics`
 folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
-person portraits and normal club crests by FM UID. Portraits are taken only from the
-`base-graphics` index: a downloaded facepack is keyed by FM's person UID, which a save's player
-row does not carry (the row's own id is a different entity), so a pack portrait would land on the
-wrong person. Crests are safe because a club's UID is the one the packs use. The table delegates resolve images only for
+person portraits and normal club crests by FM UID. A portrait is resolved by the player's
+FM **person UID** (`unique_id`, read from the person object that closes the player record), not by
+the player row's own id: the two are different entities and a facepack is keyed by the person one.
+A row imported without a person UID draws initials instead of a stranger's face. The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
 initials badge so cell geometry remains stable. When several sources map the same club, the
 largest crest wins (read from the file header, never decoded at scan time), so installing a

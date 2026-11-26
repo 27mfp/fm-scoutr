@@ -252,6 +252,9 @@ pub(super) const TABLES: &[Table] = &[
         search: Some(("uid", "name")),
         columns: &[
             integer("uid", "$.uid"),
+            // The game's person UID, which every portrait pack is keyed by. The player row's
+            // own `uid` is a different entity, so `uid` cannot stand in for it.
+            integer("unique_id", "$.unique_id"),
             text("name", "$.name"),
             integer("club_uid", "$.club_uid"),
             integer("nation_id", "$.nation_id"),
@@ -290,6 +293,9 @@ pub(super) const TABLES: &[Table] = &[
         search: Some(("uid", "name")),
         columns: &[
             integer("uid", "$.uid"),
+            // The game's person UID, which every portrait pack is keyed by. The player row's
+            // own `uid` is a different entity, so `uid` cannot stand in for it.
+            integer("unique_id", "$.unique_id"),
             text("name", "$.name"),
             integer("club_uid", "$.club_uid"),
             text("job", "$.job"),
@@ -450,6 +456,8 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         }
         add_column(&transaction, "competitions", "name", "TEXT")?;
         // The columns the window's club and staff views read.
+        add_column(&transaction, "players", "unique_id", "INTEGER")?;
+        backfill_player_unique_ids(&transaction)?;
         add_column(&transaction, "clubs", "short_name", "TEXT")?;
         add_column(&transaction, "staff", "age", "INTEGER")?;
         add_column(&transaction, "staff", "current_ability", "INTEGER")?;
@@ -624,4 +632,65 @@ impl Table {
         sql.push(')');
         sql
     }
+}
+
+/// Fill `players.unique_id` for snapshots imported before the column existed.
+///
+/// The value is in the archived payload, and the per-table zstd dictionary plus the row's own
+/// length make it readable without the source save. A row whose payload has no `unique_id`
+/// stays NULL and simply draws no portrait; nothing is guessed.
+fn backfill_player_unique_ids(transaction: &rusqlite::Transaction<'_>) -> Result<()> {
+    let snapshots: Vec<i64> = {
+        let mut statement = transaction.prepare(
+            "SELECT DISTINCT save_id FROM players
+             WHERE unique_id IS NULL AND payload_bytes > 0",
+        )?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for save_id in snapshots {
+        let dictionary: Vec<u8> = match transaction.query_row(
+            "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = 'players'",
+            [save_id],
+            |row| row.get(0),
+        ) {
+            Ok(dictionary) => dictionary,
+            Err(_) => continue,
+        };
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        let rows: Vec<(i64, Vec<u8>, i64)> = {
+            let mut statement = transaction.prepare(
+                "SELECT ordinal, payload, payload_bytes FROM players
+                 WHERE save_id = ?1 AND unique_id IS NULL",
+            )?;
+            statement
+                .query_map([save_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (ordinal, payload, size) in rows {
+            if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                continue;
+            }
+            let Ok(json) = decoder.decompress(&payload, size as usize) else {
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&json) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+                continue;
+            };
+            let Some(unique_id) = value.get("unique_id").and_then(|value| value.as_i64()) else {
+                continue;
+            };
+            transaction.execute(
+                "UPDATE players SET unique_id = ?1 WHERE save_id = ?2 AND ordinal = ?3",
+                rusqlite::params![unique_id, save_id, ordinal],
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -20,7 +20,9 @@ impl FmScoutr {
         let profile_width = main_width.max(210.).min(470.);
 
         let portrait = crate::graphics::picture(
-            self.graphics.face(player.uid),
+            player
+                .unique_id
+                .and_then(|uid| self.graphics.face(i64::from(uid))),
             &player.name,
             66.,
             cx.theme().muted,

@@ -256,7 +256,10 @@ impl TableDelegate for PlayerTable {
         };
         let portrait = match column {
             0 => Some(graphics::picture(
-                self.graphics.face(player.row.uid),
+                player
+                    .row
+                    .unique_id
+                    .and_then(|uid| self.graphics.face(uid)),
                 &player.row.name,
                 26.,
                 cx.theme().muted,
@@ -367,6 +370,7 @@ mod tests {
     fn player(name: &str, age: Option<i64>, club: Option<&str>) -> PlayerView {
         PlayerView::new(PlayerRow {
             uid: 1,
+            unique_id: None,
             name: String::from(name),
             club_uid: None,
             club: club.map(String::from),

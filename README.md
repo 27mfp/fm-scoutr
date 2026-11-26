@@ -175,9 +175,9 @@ The interface uses [Lucide icons](https://lucide.dev/) bundled into the applicat
 Scoutr can display **player portraits and club crests** beside their names in Players, Clubs,
 Staff and Squad. The app doesn't download or ship any portraits or club logos. Crests come from
 graphics packs installed on your computer (each pack's `config.xml` maps the club ID) and from the
-game's own bundles; portraits come only from the game's bundles, because a downloaded facepack is
-keyed by FM's person ID, which a save's player row does not carry. If a picture isn't available, a
-small badge with the name's initials appears instead.
+game's own bundles; portraits come from the same sources, looked up by the player's FM person ID,
+which the catalog reads from the save. If a picture isn't available, a small badge with the name's
+initials appears instead.
 
 The game's own licensed crests and portraits can be indexed too, so no downloaded pack is
 required: `tools/import-base-graphics.py` reads them from the installation's AssetBundles with

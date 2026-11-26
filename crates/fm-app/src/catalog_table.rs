@@ -257,14 +257,11 @@ impl TableDelegate for CatalogTableDelegate {
                     .and_then(|s| s.as_deref())
                     .unwrap_or("?");
                 let is_club = self.noun == "club";
-                let graphic = if is_club {
-                    self.graphics.club(record.uid)
-                } else {
-                    self.graphics.face(record.uid)
-                };
+                // Staff rows are keyed by a record id that portrait packs do not use, so only
+                // clubs draw artwork here; a person row shows initials instead of a stranger.
                 let token = if is_club {
                     graphics::crest(
-                        graphic,
+                        self.graphics.club(record.uid),
                         label,
                         26.,
                         cx.theme().muted,
@@ -272,7 +269,7 @@ impl TableDelegate for CatalogTableDelegate {
                     )
                 } else {
                     graphics::picture(
-                        graphic,
+                        None,
                         label,
                         26.,
                         cx.theme().muted,

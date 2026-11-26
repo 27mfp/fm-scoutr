@@ -135,7 +135,9 @@ impl FmScoutr {
                             .gap_2()
                             .items_center()
                             .child(crate::graphics::picture(
-                                self.graphics.face(row.uid as i64),
+                                self.person_uids
+                                    .get(&(row.uid as i64))
+                                    .and_then(|uid| self.graphics.face(*uid)),
                                 &row.name,
                                 26.,
                                 cx.theme().muted,

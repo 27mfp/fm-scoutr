@@ -7,7 +7,7 @@
 //! already in memory when the matching uids arrive.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -428,6 +428,8 @@ pub struct FmScoutr {
     graphics_folder: Option<PathBuf>,
     graphics_error: Option<String>,
     players: Rc<Vec<PlayerView>>,
+    /// Player row uid to the game's person uid, for portraits outside the players table.
+    person_uids: HashMap<i64, i64>,
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
     player_table_subscription: Option<Subscription>,
@@ -533,6 +535,7 @@ impl FmScoutr {
             graphics_folder: crate::graphics::configured_folder(),
             graphics_error: None,
             players: Rc::new(Vec::new()),
+            person_uids: HashMap::new(),
             visible: Rc::new(Vec::new()),
             table: None,
             player_table_subscription: None,
@@ -998,6 +1001,13 @@ impl FmScoutr {
                             rows.len()
                         );
                         self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
+                        self.person_uids = self
+                            .players
+                            .iter()
+                            .filter_map(|player| {
+                                player.row.unique_id.map(|unique| (player.row.uid, unique))
+                            })
+                            .collect();
                         self.table = None;
                         self.player_table_subscription = None;
                         self.players_state = LoadState::Ready;
@@ -1402,6 +1412,7 @@ impl FmScoutr {
 
     fn clear_players(&mut self) {
         self.players = Rc::new(Vec::new());
+        self.person_uids.clear();
         self.visible = Rc::new(Vec::new());
         self.table = None;
         self.player_table_subscription = None;

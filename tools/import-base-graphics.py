@@ -87,8 +87,10 @@ def load_lines(catalog: Path):
         if short:
             shorts[norm(short)].add(norm(name))
     players = collections.defaultdict(set)
-    for uid, name in connection.execute("select distinct uid, name from players"):
-        players[norm(name)].add(uid)
+    for unique_id, name in connection.execute(
+        "select distinct unique_id, name from players where unique_id is not null"
+    ):
+        players[norm(name)].add(unique_id)
     squad = collections.Counter()
     for club_uid, count in connection.execute(
         "select club_uid, count(*) from players where club_uid is not null group by club_uid"

@@ -223,6 +223,7 @@ mod tests {
         positions: &[&str],
     ) -> PlayerView {
         PlayerView::new(PlayerRow {
+            unique_id: None,
             uid,
             name: name.into(),
             club_uid: None,
@@ -365,6 +366,7 @@ mod tests {
         assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
         let line = csv_line(&PlayerRow {
             club_uid: None,
+            unique_id: None,
             uid: 7,
             name: String::from("Silva, João"),
             club: Some(String::from("Be Quick '28")),
