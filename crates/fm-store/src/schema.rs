@@ -694,3 +694,18 @@ fn backfill_player_unique_ids(transaction: &rusqlite::Transaction<'_>) -> Result
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod width_tests {
+    use super::TABLES;
+
+    #[test]
+    fn the_player_projection_matches_the_reader() {
+        let players = TABLES.iter().find(|table| table.name == "players").unwrap();
+        assert_eq!(
+            players.width(),
+            fm_core::players::PLAYER_COLUMNS,
+            "the players schema and the reader's projected columns must move together"
+        );
+    }
+}

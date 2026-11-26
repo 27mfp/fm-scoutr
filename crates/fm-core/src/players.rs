@@ -729,7 +729,10 @@ impl PlayerTable {
 
 /// The `players` columns the catalog projects: uid, name, club_uid, nation_id, age,
 /// ability.current, ability.potential, transfer_value.
-pub(crate) const PLAYER_COLUMNS: usize = 8;
+/// How many catalog columns a player row projects. The order must match
+/// `fm_store::schema`'s players table (uid, unique_id, name, club, nation, age, CA, PA, value).
+#[doc(hidden)]
+pub const PLAYER_COLUMNS: usize = 9;
 
 impl Player {
     /// The catalog's projected columns for this row, in schema order, taken from the same
@@ -737,6 +740,7 @@ impl Player {
     pub(crate) fn columns(&self) -> [ColumnValue<'_>; PLAYER_COLUMNS] {
         [
             ColumnValue::Integer(i64::from(self.uid)),
+            ColumnValue::integer(self.unique_id),
             match &self.name {
                 Some(name) => ColumnValue::Text(name),
                 None => ColumnValue::Null,
