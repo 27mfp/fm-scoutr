@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use crate::preferences::Preferences;
 use fm_store::{Change, FieldChange, RowDiff, Snapshot, SnapshotDiff, TableDiff};
 
 /// What the pane shows in place of a comparison when the catalog holds fewer than two snapshots.
@@ -229,13 +230,18 @@ impl CompareView {
     }
 
     /// The label under one picker: the snapshot the pair holds on that side.
-    pub fn picker_label(&self, snapshots: &[Snapshot], picker: Picker) -> String {
+    pub fn picker_label(
+        &self,
+        snapshots: &[Snapshot],
+        picker: Picker,
+        display: &Preferences,
+    ) -> String {
         let id = match picker {
             Picker::Old => self.old,
             Picker::New => self.new,
         };
         id.and_then(|id| snapshots.iter().find(|snapshot| snapshot.id == id))
-            .map(snapshot_label)
+            .map(|snapshot| snapshot_label(snapshot, display))
             .unwrap_or_else(|| String::from("—"))
     }
 
@@ -324,21 +330,25 @@ pub fn step_index(current: usize, other: usize, count: usize, delta: i32) -> usi
 }
 
 /// A snapshot as the pickers and the pair line name it: save, game date and id.
-pub fn snapshot_label(snapshot: &Snapshot) -> String {
+pub fn snapshot_label(snapshot: &Snapshot, display: &Preferences) -> String {
     format!(
         "{}  ·  {}  ·  snapshot {}",
         snapshot.save_name,
-        snapshot.game_date.as_deref().unwrap_or("date unreadable"),
+        snapshot
+            .game_date
+            .as_deref()
+            .map(|date| display.game_date_text(date))
+            .unwrap_or_else(|| "date unreadable".into()),
         snapshot.id,
     )
 }
 
 /// The pair a ready diff was read for.
-pub fn pair_line(diff: &SnapshotDiff) -> String {
+pub fn pair_line(diff: &SnapshotDiff, display: &Preferences) -> String {
     format!(
         "{}  →  {}",
-        snapshot_label(&diff.old),
-        snapshot_label(&diff.new)
+        snapshot_label(&diff.old, display),
+        snapshot_label(&diff.new, display)
     )
 }
 
@@ -501,6 +511,15 @@ pub fn field_lines(fields: &[FieldChange]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::{DateStyle, Zone};
+
+    fn iso_utc() -> Preferences {
+        Preferences {
+            date_style: DateStyle::Iso,
+            zone: Zone::Utc,
+            ..Preferences::default()
+        }
+    }
 
     fn snapshot(id: i64, source: &str) -> Snapshot {
         Snapshot {
@@ -605,11 +624,11 @@ mod tests {
         view.reading(8, 9);
         assert!(view.step(&snapshots, Picker::Old, 1));
         assert_eq!(
-            view.picker_label(&snapshots, Picker::Old),
+            view.picker_label(&snapshots, Picker::Old, &iso_utc()),
             "save 7  ·  2034-06-30  ·  snapshot 7"
         );
         assert_eq!(
-            view.picker_label(&snapshots, Picker::New),
+            view.picker_label(&snapshots, Picker::New, &iso_utc()),
             "save 9  ·  2034-06-30  ·  snapshot 9"
         );
     }

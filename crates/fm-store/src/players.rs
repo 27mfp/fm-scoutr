@@ -7,12 +7,14 @@
 //! version shares, so they are read back out of the payload the import already archived.
 
 use crate::{Catalog, Error, Result, schema};
+use rusqlite::{OptionalExtension, params};
 
 /// One player as the app lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerRow {
     pub uid: i64,
     pub name: String,
+    pub club_uid: Option<i64>,
     pub club: Option<String>,
     pub age: Option<i64>,
     pub current_ability: i64,
@@ -29,6 +31,47 @@ impl PlayerRow {
 }
 
 impl Catalog {
+    /// Retrieve one player's complete archived JSON profile by immutable snapshot and ordinal.
+    ///
+    /// The primary key (save_id, ordinal) makes this a single-row lookup. The expected UID
+    /// guards against a stale/mismatched visual index. The payload is decoded with the same
+    /// per-table zstd dictionary used by `players`, without reading the source .fm file or
+    /// decompressing all the other players.
+    pub fn player_profile(&self, save_id: i64, ordinal: i64, uid: i64) -> Result<Option<String>> {
+        self.require_snapshot(save_id)?;
+        let record: Option<(Vec<u8>, i64)> = self
+            .connection
+            .query_row(
+                "SELECT payload, payload_bytes FROM players WHERE save_id = ?1 AND ordinal = ?2 AND uid = ?3",
+                params![save_id, ordinal, uid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((payload, size)) = record else {
+            return Ok(None);
+        };
+        if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+            return Err(Error::WrongCatalog(format!(
+                "players: invalid profile length ({size} bytes)"
+            )));
+        }
+        let dictionary: Vec<u8> = self.connection.query_row(
+            "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = 'players'",
+            [save_id],
+            |row| row.get(0),
+        )?;
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        let bytes = decoder.decompress(&payload, size as usize)?;
+        if bytes.len() != size as usize {
+            return Err(Error::WrongCatalog(
+                "players: decoded profile length differs from its catalog entry".into(),
+            ));
+        }
+        Ok(Some(String::from_utf8(bytes).map_err(|error| {
+            Error::WrongCatalog(format!("players: profile is not UTF-8: {error}"))
+        })?))
+    }
+
     /// Every player of one snapshot, in the order its reader emitted them.
     ///
     /// The tabled columns come from the projection the import bound; the club name comes from
@@ -75,6 +118,7 @@ impl Catalog {
             players.push(PlayerRow {
                 uid,
                 name: name.unwrap_or_default(),
+                club_uid,
                 club: club_uid.and_then(|uid| clubs.get(&uid).cloned()),
                 age,
                 current_ability,
@@ -86,7 +130,10 @@ impl Catalog {
     }
 
     /// The snapshot's club names by uid, the join the player table needs.
-    pub(crate) fn club_names(&self, save_id: i64) -> Result<std::collections::HashMap<i64, String>> {
+    pub(crate) fn club_names(
+        &self,
+        save_id: i64,
+    ) -> Result<std::collections::HashMap<i64, String>> {
         let mut statement = self
             .connection
             .prepare("SELECT uid, name FROM clubs WHERE save_id = ?1")?;
@@ -199,7 +246,20 @@ mod tests {
 
         // The staff row carries the same name but is not a player.
         assert_eq!(catalog.search_players(save, "silva", 10).unwrap(), [1]);
-        assert_eq!(catalog.search_players(save, "  ", 10).unwrap(), Vec::<i64>::new());
+        assert_eq!(
+            catalog.search_players(save, "  ", 10).unwrap(),
+            Vec::<i64>::new()
+        );
+
+        let profile = catalog.player_profile(save, 0, 1).unwrap().unwrap();
+        assert!(profile.contains("\"natural_positions\":[\"DC\",\"DM\"]"));
+        assert!(profile.contains("\"name\":\"João Silva\""));
+        assert!(catalog.player_profile(save, 0, 3).unwrap().is_none());
+        assert!(catalog.player_profile(save, 1, 1).unwrap().is_none());
+        assert!(matches!(
+            catalog.player_profile(save + 999, 0, 1),
+            Err(crate::Error::MissingSnapshot(_))
+        ));
     }
 
     #[test]

@@ -1,0 +1,207 @@
+//! The selected player's lightweight, dismissible profile drawer. The table stays mounted
+//! underneath, so closing the drawer preserves horizontal/vertical scroll and manual widths.
+use super::super::*;
+
+impl FmScout {
+    pub(crate) fn render_player_profile(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(profile) = &self.player_profile else {
+            return div().into_any_element();
+        };
+        let player = &profile.row;
+        // Use the actual main-pane width, not the table's 320 px minimum, so a drawer still
+        // fits very narrow windows without pushing content behind the sidebar.
+        let main_width = f32::from(window.viewport_size().width)
+            - sidebar_width(window, self.sidebar_collapsed)
+            - 36.;
+        let profile_width = main_width.max(210.).min(470.);
+
+        let portrait = crate::graphics::picture(
+            self.graphics.face(player.uid),
+            &player.name,
+            66.,
+            cx.theme().muted,
+            cx.theme().muted_foreground,
+        );
+        let mut info = v_flex()
+            .gap_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(player.name.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Player ID · {}", player.uid)),
+            );
+        if let Some(club) = &player.club {
+            info = info.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(crate::graphics::picture(
+                        player.club_uid.and_then(|uid| self.graphics.club(uid)),
+                        club,
+                        20.,
+                        cx.theme().muted,
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(div().text_sm().truncate().child(club.clone())),
+            );
+        }
+        let mut stats = h_flex().gap_2().flex_wrap();
+        for (label, value) in [
+            (
+                "Age",
+                player
+                    .age
+                    .map_or_else(|| "—".to_string(), |age| age.to_string()),
+            ),
+            ("CA", player.current_ability.to_string()),
+            (
+                "PA",
+                player
+                    .potential_ability
+                    .map_or_else(|| "—".to_string(), |pa| pa.to_string()),
+            ),
+            (
+                "Position",
+                player
+                    .positions
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "—".into()),
+            ),
+        ] {
+            stats = stats.child(
+                v_flex()
+                    .min_w(px(68.))
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(value),
+                    ),
+            );
+        }
+
+        let details: AnyElement = match &profile.detail {
+            PlayerProfileLoad::Loading => v_flex()
+                .flex_1()
+                .p_3()
+                .gap_2()
+                .child(div().text_sm().child("Loading this player's full profile…"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Reading one archived record; the save file is not reopened."),
+                )
+                .into_any_element(),
+            PlayerProfileLoad::Failed(error) => v_flex()
+                .flex_1()
+                .p_3()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child("Profile unavailable"),
+                )
+                .child(div().text_xs().child(error.clone()))
+                .into_any_element(),
+            PlayerProfileLoad::Ready(json) => self.render_profile_sections(json, profile_width, cx),
+        };
+
+        let panel = v_flex()
+            .debug_selector(|| String::from("player-profile-popup"))
+            .occlude()
+            .w(px(profile_width))
+            .h_full()
+            .gap_3()
+            .p_4()
+            .bg(cx.theme().background)
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("PLAYER PROFILE"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("player-profile-close"))
+                            .child(
+                                Button::new("close-player-profile")
+                                    .ghost()
+                                    .small()
+                                    .icon(Glyph::ArrowLeft)
+                                    .label("Back")
+                                    .tooltip("Return to the players table")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.player_profile = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(h_flex().gap_3().items_center().child(portrait).child(info))
+            .child(stats)
+            .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+            .child(details)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("From the selected imported snapshot"),
+            );
+
+        div()
+            .debug_selector(|| String::from("player-profile-backdrop"))
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_end()
+            // A backdrop sibling must not be an ancestor of the panel's buttons; otherwise
+            // mouse-down propagation is blocked and real clicks fail (unlike headless clicks).
+            .child(
+                div()
+                    .occlude()
+                    .flex_1()
+                    .h_full()
+                    .bg(cx.theme().overlay)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.player_profile = None;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(panel)
+            .into_any_element()
+    }
+}

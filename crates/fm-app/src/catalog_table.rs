@@ -16,28 +16,41 @@ use std::rc::Rc;
 
 use fm_store::CatalogRow;
 use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px};
-use gpui_component::table::{Column, TableDelegate, TableState};
 use gpui_component::ActiveTheme as _;
+use gpui_component::table::{Column, TableDelegate, TableState};
 
 use crate::app::Sort;
+use crate::graphics::{self, Graphics};
 use crate::labels;
+use crate::table_width;
 
 /// How wide one column is, and whether its values line up on the right. The match is on the
 /// store's own header rather than the one the table writes, so a header that gains its capital
 /// from [`labels::label`] keeps its width.
 /// A column's width and whether its values are numbers.
 ///
-/// The two text columns a reader reads by — the name and the club or job beside it — take a
-/// share of the window's width instead of a fixed one, so a narrow window makes them narrow and
-/// a wide one makes them wide. The numbers keep their width: a CA squeezed to 40 px is a column
-/// nobody can read.
-fn column_width(header: &str, flexible: f32) -> (f32, bool) {
+/// Initial widths come from the text already loaded for the visible rows. The pinned Name is
+/// bounded by the viewport so it cannot crowd out every scrollable column; other text columns
+/// can expand and scroll, and number columns keep a stable compact width.
+fn column_width(header: &str, observed: f32, available: f32) -> (f32, bool) {
     match header {
-        "Name" => ((flexible * 0.55).clamp(150., 340.), false),
-        "Club" => ((flexible * 0.45).clamp(110., 300.), false),
-        "Job" | "Short name" => ((flexible * 0.45).clamp(110., 260.), false),
-        "Nation" | "Reputation" | "Age" | "CA" | "PA" => (92., true),
-        _ => (140., false),
+        "Name" => (
+            table_width::fit(
+                observed,
+                "Name",
+                34.,
+                180.,
+                (available - 150.).clamp(180., 620.),
+            ),
+            false,
+        ),
+        "Club" | "Job" | "Short name" => {
+            (table_width::fit(observed, header, 0., 130., 620.), false)
+        }
+        "Nation" | "Reputation" | "Age" | "CA" | "PA" => {
+            (table_width::fit(observed, header, 0., 72., 165.), true)
+        }
+        _ => (table_width::fit(observed, header, 0., 120., 480.), false),
     }
 }
 
@@ -57,6 +70,7 @@ pub struct CatalogTableDelegate {
     filtered: Rc<Vec<u32>>,
     /// The same rows in the order the table shows them.
     visible: Rc<Vec<u32>>,
+    graphics: Rc<Graphics>,
     columns: Vec<Column>,
     /// What one row is called in the empty message: "club", "staff member".
     noun: &'static str,
@@ -68,23 +82,38 @@ impl CatalogTableDelegate {
         headers: &'static [&'static str],
         rows: Rc<Vec<CatalogRow>>,
         visible: Rc<Vec<u32>>,
+        graphics: Rc<Graphics>,
         noun: &'static str,
         available: f32,
     ) -> Self {
-        let numbers = headers
-            .iter()
-            .filter(|header| column_width(header, 0.).1)
-            .count() as f32;
-        let flexible = (available - 40. - 92. * numbers).max(260.);
+        // Scanning the already-decoded visible strings once is cheaper than measuring thousands
+        // of GPUI elements and avoids clipping clubs with long names or staff job titles.
+        let mut observed = vec![0_f32; headers.len()];
+        for &row_ix in visible.iter() {
+            let Some(row) = rows.get(row_ix as usize) else {
+                continue;
+            };
+            for (ix, &header) in headers.iter().enumerate() {
+                let Some(Some(value)) = row.cells.get(ix) else {
+                    continue;
+                };
+                let width = match coded_field(header) {
+                    Some(field) => table_width::text_width(&labels::value(field, value)),
+                    None => table_width::text_width(value),
+                };
+                observed[ix] = observed[ix].max(width);
+            }
+        }
         let columns = headers
             .iter()
-            .map(|&header| {
-                let (width, right) = column_width(header, flexible);
+            .enumerate()
+            .map(|(ix, &header)| {
+                let (width, right) = column_width(header, observed[ix], available);
                 // The name is pinned: in a window too narrow for every column, the table
                 // scrolls sideways and the name stays where a reader reads from.
                 let pinned = header == "Name";
-                let column = Column::new(SharedString::from(header), labels::label(header))
-                    .width(px(width));
+                let column =
+                    Column::new(SharedString::from(header), labels::label(header)).width(px(width));
                 let column = if pinned { column.fixed_left() } else { column };
                 if right { column.text_right() } else { column }
             })
@@ -96,6 +125,7 @@ impl CatalogTableDelegate {
             rows,
             filtered: visible.clone(),
             visible,
+            graphics,
             columns,
             noun,
             sort: Sort::default(),
@@ -107,6 +137,18 @@ impl CatalogTableDelegate {
     pub fn show(&mut self, visible: Rc<Vec<u32>>) {
         self.filtered = visible;
         self.visible = self.sorted();
+    }
+
+    pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
+        self.graphics = graphics;
+    }
+
+    pub fn overflows(&self, available: f32) -> bool {
+        self.columns
+            .iter()
+            .map(|column| f32::from(column.width))
+            .sum::<f32>()
+            > available
     }
 
     /// Order the rows by one column, as a click on its header asks: the same column again
@@ -203,6 +245,39 @@ impl TableDelegate for CatalogTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let (text, muted) = self.cell(row, column);
+        if column == 0 {
+            if let Some(record) = self
+                .visible
+                .get(row)
+                .and_then(|&index| self.rows.get(index as usize))
+            {
+                let label = record
+                    .cells
+                    .first()
+                    .and_then(|s| s.as_deref())
+                    .unwrap_or("?");
+                let graphic = if self.noun == "club" {
+                    self.graphics.club(record.uid)
+                } else {
+                    self.graphics.face(record.uid)
+                };
+                return div()
+                    .w_full()
+                    .min_w(px(0.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(graphics::picture(
+                        graphic,
+                        label,
+                        26.,
+                        cx.theme().muted,
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                    .into_any_element();
+            }
+        }
         div()
             .truncate()
             .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
@@ -241,13 +316,15 @@ pub fn state(
     headers: &'static [&'static str],
     rows: Rc<Vec<CatalogRow>>,
     visible: Rc<Vec<u32>>,
+    graphics: Rc<Graphics>,
     noun: &'static str,
+    sidebar_collapsed: bool,
     window: &mut Window,
     cx: &mut Context<TableState<CatalogTableDelegate>>,
 ) -> TableState<CatalogTableDelegate> {
-    let available = f32::from(window.bounds().size.width);
+    let available = crate::app::table_available_width(window, sidebar_collapsed);
     TableState::new(
-        CatalogTableDelegate::new(headers, rows, visible, noun, available),
+        CatalogTableDelegate::new(headers, rows, visible, graphics, noun, available),
         window,
         cx,
     )
@@ -269,7 +346,11 @@ pub fn csv_line(headers: &[&str], row: &CatalogRow) -> String {
 pub fn csv_header(headers: &[&str]) -> String {
     let mut fields = Vec::with_capacity(headers.len() + 1);
     fields.push(String::from("uid"));
-    fields.extend(headers.iter().map(|header| crate::filters::csv_field(header)));
+    fields.extend(
+        headers
+            .iter()
+            .map(|header| crate::filters::csv_field(header)),
+    );
     fields.join(",")
 }
 
@@ -330,6 +411,7 @@ mod tests {
             STAFF_HEADERS,
             Rc::new(rows),
             Rc::new(vec![0, 1]),
+            Rc::new(Graphics::default()),
             "staff member",
             1200.,
         )
@@ -364,6 +446,40 @@ mod tests {
         let table = staff_table();
         assert_eq!(table.cell(0, 2).0.to_string(), "Head Physio");
         assert_eq!(table.cell(1, 2).0.to_string(), "Assistant Manager");
+    }
+
+    #[test]
+    fn catalog_columns_size_to_long_club_and_job_values() {
+        let row = staff(
+            11,
+            [
+                Some("Alexandre Maximiliano Constantinou"),
+                Some("Atlético Football Club International de Portugal"),
+                Some("assistant_manager"),
+                Some("45"),
+                Some("105"),
+                Some("160"),
+            ],
+        );
+        let table = CatalogTableDelegate::new(
+            STAFF_HEADERS,
+            Rc::new(vec![row]),
+            Rc::new(vec![0]),
+            Rc::new(Graphics::default()),
+            "staff member",
+            620.,
+        );
+        assert!(f32::from(table.columns[0].width) > 270.);
+        assert!(f32::from(table.columns[1].width) > 350.);
+        assert!(f32::from(table.columns[2].width) > 140.);
+        assert!(
+            table
+                .columns
+                .iter()
+                .map(|col| f32::from(col.width))
+                .sum::<f32>()
+                > 620.
+        );
     }
 
     #[test]

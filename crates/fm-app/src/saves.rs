@@ -41,6 +41,43 @@ pub struct SaveEntry {
     pub read_ms: f64,
 }
 
+/// Move precisely the discovered save file to the operating system's Trash/Recycle Bin.
+/// The path, type, size and recorded modification time are checked immediately before the
+/// operation: a save replaced or rewritten since discovery must be scanned again instead.
+/// Imported catalog snapshots and backups are intentionally not touched.
+pub fn move_to_trash(entry: &SaveEntry) -> Result<(), String> {
+    move_to_trash_with(entry, |path| {
+        trash::delete(path).map_err(|error| error.to_string())
+    })
+}
+
+fn move_to_trash_with(
+    entry: &SaveEntry,
+    move_file: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let path = &entry.path;
+    if path.extension() != Some(OsStr::new("fm")) {
+        return Err("Only Football Manager .fm save files can be moved to Trash.".into());
+    }
+    // Do not follow a symlink or let a directory be passed to a Trash API that also accepts
+    // folders. A symlink target may be outside the save roots.
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Cannot access {}: {error}", path.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(
+            "The selected save is no longer a regular file. Rescan before removing it.".into(),
+        );
+    }
+    if metadata.len() != entry.size_bytes
+        || entry
+            .modified
+            .is_some_and(|recorded| metadata.modified().ok() != Some(recorded))
+    {
+        return Err("This save has changed since it was listed. Rescan before removing it.".into());
+    }
+    move_file(path).map_err(|error| format!("Could not move {} to Trash: {error}", path.display()))
+}
+
 /// When the file system says a save was last written, or `None` when its metadata carries no
 /// usable time.
 pub fn file_time(path: &Path) -> Option<SystemTime> {
@@ -361,7 +398,11 @@ fn read(path: &Path) -> SaveEntry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        size_bytes: 0,
+        // Even a save whose container cannot be parsed has a filesystem size. Retain that
+        // stamp so removal can detect replacements rather than treating zero as unknown.
+        size_bytes: std::fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .unwrap_or_default(),
         modified: file_time(path),
         info: None,
         error: None,
@@ -604,5 +645,103 @@ mod watch_tests {
         // written again: the game saving over the file it had open
         assert!(stamps_differ(&one, &[stamp("/saves/a.fm", 12, 1)]));
         assert!(stamps_differ(&one, &[stamp("/saves/a.fm", 10, 3)]));
+    }
+}
+
+#[cfg(test)]
+mod trash_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempSave {
+        dir: PathBuf,
+        entry: SaveEntry,
+    }
+
+    impl TempSave {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "scoutr-trash-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("scratch.fm");
+            fs::write(&path, b"temporary test save").unwrap();
+            Self {
+                entry: SaveEntry {
+                    path: path.clone(),
+                    name: "scratch".into(),
+                    file_name: "scratch.fm".into(),
+                    size_bytes: fs::metadata(&path).unwrap().len(),
+                    modified: file_time(&path),
+                    info: None,
+                    error: None,
+                    read_ms: 0.,
+                },
+                dir,
+            }
+        }
+    }
+
+    impl Drop for TempSave {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn moves_only_the_chosen_test_save_and_preserves_other_files() {
+        let save = TempSave::new();
+        let another = save.dir.join("another.fm");
+        fs::write(&another, b"another save").unwrap();
+        let local_trash = save.dir.join("local-trash.fm");
+        move_to_trash_with(&save.entry, |path| {
+            fs::rename(path, &local_trash).map_err(|error| error.to_string())
+        })
+        .unwrap();
+        assert!(!save.entry.path.exists());
+        assert_eq!(fs::read(&local_trash).unwrap(), b"temporary test save");
+        assert_eq!(fs::read(another).unwrap(), b"another save");
+    }
+
+    #[test]
+    fn rejects_changed_missing_and_non_save_files_without_moving_anything() {
+        let save = TempSave::new();
+        fs::write(&save.entry.path, b"different content and size").unwrap();
+        let result = move_to_trash_with(&save.entry, |_| panic!("stale file moved"));
+        assert!(result.unwrap_err().contains("changed"));
+
+        let mut wrong_extension = save.entry.clone();
+        wrong_extension.path = save.dir.join("text.txt");
+        let result = move_to_trash_with(&wrong_extension, |_| panic!("wrong extension moved"));
+        assert!(result.unwrap_err().contains(".fm"));
+
+        fs::remove_file(&save.entry.path).unwrap();
+        let result = move_to_trash_with(&save.entry, |_| panic!("missing file moved"));
+        assert!(result.unwrap_err().contains("Cannot access"));
+    }
+
+    #[test]
+    fn reports_trash_errors_and_leaves_the_test_save_in_place() {
+        let save = TempSave::new();
+        let error = move_to_trash_with(&save.entry, |_| Err("no Trash access".into())).unwrap_err();
+        assert!(error.contains("no Trash access"));
+        assert!(save.entry.path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_even_when_they_point_to_a_valid_save() {
+        let save = TempSave::new();
+        let link = save.dir.join("shortcut.fm");
+        std::os::unix::fs::symlink(&save.entry.path, &link).unwrap();
+        let mut linked = save.entry.clone();
+        linked.path = link;
+        let error = move_to_trash_with(&linked, |_| panic!("symlink moved")).unwrap_err();
+        assert!(error.contains("regular file"));
+        assert!(save.entry.path.exists());
     }
 }

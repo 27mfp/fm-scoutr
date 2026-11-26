@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use fm_core::{Date, SaveInfo};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{FmScout, View};
+use super::{FmScout, LoadState, View, Worker};
 use crate::compare_view::NEEDS_TWO;
 use crate::saves::SaveEntry;
 
@@ -99,6 +99,492 @@ fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
 }
 
 #[gpui::test]
+fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
+    cx: &mut TestAppContext,
+) {
+    let catalog = scratch_catalog("player-profile");
+    let (view, cx) = open(cx, catalog.clone());
+    // The real discovery/snapshot workers start on window creation. Let them settle before
+    // injecting the deterministic synthetic snapshot; otherwise a late empty snapshot list
+    // can legitimately replace the fixture while GPUI prepares the virtualized table.
+    let mut discovery_done = false;
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !cx.update(|_, app| view.read(app).scanning) {
+            discovery_done = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(discovery_done, "background discovery did not finish");
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![fabricated(
+                "Synthetic",
+                "synthetic.fm",
+                date(2027, 1, 1),
+                None,
+            )];
+            this.selected = Some(0);
+            this.snapshots.clear();
+            this.snapshots.push(fm_store::Snapshot {
+                id: 17,
+                source: "/nonexistent/synthetic.fm".into(),
+                save_name: "Synthetic".into(),
+                game: "FM27".into(),
+                build: "test".into(),
+                game_date: None,
+                size_bytes: 42,
+                imported_at: "2026-11-26 00:00:00".into(),
+            });
+            this.loaded_for = Some(17);
+            this.players_state = LoadState::Ready;
+            this.players =
+                std::rc::Rc::new(vec![crate::filters::PlayerView::new(fm_store::PlayerRow {
+                    uid: 501,
+                    name: "Synthetic Player".into(),
+                    club_uid: Some(1487),
+                    club: Some("SL Benfica".into()),
+                    age: Some(23),
+                    current_ability: 130,
+                    potential_ability: Some(152),
+                    positions: vec!["ST".into()],
+                })]);
+            this.visible = std::rc::Rc::new(vec![0]);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    // A virtualized row does not receive headless debug bounds until the list's measurement
+    // pass, so emit the exact SelectRow event that a real row click sends through GPUI.
+    let table = cx.update(|_, app| {
+        let this = view.read(app);
+        this.table.as_ref().unwrap_or_else(|| {
+            panic!(
+                "table missing: view={:?} settings={} selected={:?} snapshot={:?} visible={} state_ready={}",
+                this.view,
+                this.show_settings,
+                this.selected,
+                this.selected_snapshot_id(),
+                this.visible.len(),
+                matches!(this.players_state, LoadState::Ready)
+            )
+        }).clone()
+    });
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(0, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view
+            .read(app)
+            .player_profile
+            .as_ref()
+            .map(|profile| profile.row.uid)),
+        Some(501),
+    );
+    assert!(cx.debug_bounds("player-profile-popup").is_some());
+    let previous_table = cx.update(|_, app| view.read(app).table.as_ref().unwrap().entity_id());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            // The synthetic catalog does not exist, so its real worker can already have
+            // returned an expected error. Put the fixture back in Loading before injecting
+            // the deterministic successful result.
+            this.player_profile.as_mut().unwrap().detail = super::PlayerProfileLoad::Loading;
+            this.apply(
+                vec![Worker::PlayerProfile {
+                    save_id: 17,
+                    ordinal: 0,
+                    uid: 501,
+                    result: Ok(Some(
+                        r#"{"uid":501,"attributes":{"passing":16,"finishing":14},"traits":["Runs With Ball"],"contract":{"wage":1000}}"#.into(),
+                    )),
+                }],
+                cx,
+            );
+            assert!(matches!(
+                this.player_profile.as_ref().map(|p| &p.detail),
+                Some(super::PlayerProfileLoad::Ready(_))
+            ));
+        });
+    });
+    cx.run_until_parked();
+    for (target_id, expected) in [
+        ("profile-tab-1", super::ProfileSection::Info),
+        ("profile-tab-2", super::ProfileSection::Traits),
+        ("profile-tab-3", super::ProfileSection::Contract),
+        ("profile-tab-0", super::ProfileSection::Attributes),
+    ] {
+        let target = cx
+            .debug_bounds(target_id)
+            .expect("player profile section tab");
+        cx.simulate_click(target.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).player_profile_section),
+            expected,
+            "the profile did not navigate to {}",
+            expected.label()
+        );
+    }
+    let details = cx
+        .debug_bounds("player-profile-fields-toggle")
+        .expect("full record toggle");
+    cx.simulate_click(details.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_profile_all_fields));
+    let close = cx
+        .debug_bounds("player-profile-close")
+        .expect("profile close button");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_profile.is_none()));
+    let next_table = cx.update(|_, app| view.read(app).table.as_ref().unwrap().entity_id());
+    assert_eq!(
+        previous_table, next_table,
+        "closing the popup rebuilt the table"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn settings_owns_diagnostics_without_cluttering_the_save_sidebar(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("settings");
+    let (view, cx) = open(cx, catalog.clone());
+
+    assert!(!cx.update(|_, app| view.read(app).show_settings));
+    assert!(cx.debug_bounds("settings-navigation").is_some());
+    let settings = cx.debug_bounds("settings-navigation").unwrap();
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_settings));
+    assert!(cx.debug_bounds("settings-panel").is_some());
+    assert!(!cx.update(|_, app| view.read(app).show_advanced_settings));
+
+    // Technical details now live below the date/time and graphics sections and require scroll.
+    // Verify that expanding them changes the view, not a click outside the viewport.
+    assert!(cx.debug_bounds("settings-details-toggle").is_some());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.show_advanced_settings = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_advanced_settings));
+
+    let settings = cx.debug_bounds("settings-navigation").unwrap();
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).show_settings));
+
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn date_time_settings_update_the_preview_and_are_saved_locally(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("display-preferences");
+    let pref_path = catalog.with_extension("display.json");
+    let _ = std::fs::remove_file(&pref_path);
+    let (view, cx) = open(cx, catalog.clone());
+    let settings = cx.debug_bounds("settings-navigation").unwrap();
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("date-time-preview").is_some());
+
+    let iso = cx
+        .debug_bounds("date-format-1")
+        .expect("ISO date format option");
+    cx.simulate_click(iso.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.date_style),
+        crate::preferences::DateStyle::Iso
+    );
+    assert_eq!(
+        crate::preferences::load_from(&pref_path).date_style,
+        crate::preferences::DateStyle::Iso
+    );
+
+    // All other options use the same choice control. The formatter tests also verify 12h/24h,
+    // seconds, UTC and the date formats without clicking controls outside the test viewport.
+    assert!(cx.debug_bounds("date-time-preview").is_some());
+    let _ = std::fs::remove_file(&pref_path);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn advanced_ability_filters_open_only_when_requested(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("ability-filters");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
+    let toggle = cx
+        .debug_bounds("ability-filter-toggle")
+        .expect("ability filters toggle not rendered");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_ability_filters));
+
+    let toggle = cx.debug_bounds("ability-filter-toggle").unwrap();
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn sidebar_gives_more_room_to_the_main_pane_on_narrow_windows(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("sidebar-width");
+    let (_, cx) = open(cx, catalog.clone());
+    assert_eq!(
+        cx.debug_bounds("saves-sidebar").unwrap().size.width,
+        gpui::px(340.),
+    );
+
+    for (window_width, sidebar_width) in [(1000., 280.), (740., 220.), (1320., 340.)] {
+        cx.simulate_resize(gpui::size(gpui::px(window_width), gpui::px(800.)));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("saves-sidebar").unwrap().size.width,
+            gpui::px(sidebar_width),
+            "sidebar width should adapt at {window_width}px",
+        );
+        assert_eq!(
+            cx.update(|window, _| super::table_available_width(window, false)),
+            window_width - sidebar_width - 40.,
+            "table columns must use the space left after the sidebar",
+        );
+    }
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn sidebar_collapses_to_a_rail_without_losing_the_selected_save(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("sidebar-collapse");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    let selected = cx.update(|_, app| view.read(app).selected);
+
+    let collapse = cx
+        .debug_bounds("sidebar-toggle")
+        .expect("sidebar toggle must be visible");
+    cx.simulate_click(collapse.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).sidebar_collapsed));
+    assert_eq!(
+        cx.debug_bounds("saves-sidebar").unwrap().size.width,
+        gpui::px(60.)
+    );
+    assert_eq!(cx.update(|_, app| view.read(app).selected), selected);
+    assert_eq!(
+        cx.update(|window, _| super::table_available_width(window, true)),
+        cx.update(|window, _| f32::from(window.viewport_size().width) - 60. - 40.),
+    );
+    assert!(cx.debug_bounds("settings-navigation").is_some());
+
+    let expand = cx.debug_bounds("sidebar-toggle").unwrap();
+    cx.simulate_click(expand.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).sidebar_collapsed));
+    assert_eq!(
+        cx.debug_bounds("saves-sidebar").unwrap().size.width,
+        gpui::px(340.)
+    );
+    assert_eq!(cx.update(|_, app| view.read(app).selected), selected);
+
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).sidebar_collapsed));
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).sidebar_collapsed));
+
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn my_club_highlight_is_scoped_to_the_selected_save_and_can_be_toggled(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("highlight-my-club");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let entry = this.selected_entry().unwrap();
+            let (save, modified) = (entry.path.clone(), entry.modified);
+            this.managed_club_source = Some((save.clone(), modified));
+            this.apply(
+                vec![Worker::ManagedClub {
+                    save: PathBuf::from("/nonexistent/other.fm"),
+                    modified: None,
+                    result: Ok(Some((9000, "Another Club".into()))),
+                }],
+                cx,
+            );
+            assert!(
+                this.managed_club.is_none(),
+                "a stale worker changed the club"
+            );
+            this.apply(
+                vec![Worker::ManagedClub {
+                    save,
+                    modified,
+                    result: Ok(Some((1487, "SL Benfica".into()))),
+                }],
+                cx,
+            );
+            assert_eq!(this.managed_club, Some((1487, "SL Benfica".into())));
+        });
+    });
+    cx.run_until_parked();
+    let toggle = cx
+        .debug_bounds("my-club-highlight")
+        .expect("the club highlight control was not rendered");
+    assert!(cx.update(|_, app| view.read(app).highlight_my_club));
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).highlight_my_club));
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).highlight_my_club));
+
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves
+                .push(fabricated("Other", "other.fm", date(2029, 1, 1), None));
+            let index = this.saves.len() - 1;
+            this.select(index, cx);
+            assert!(this.managed_club.is_none(), "club leaked across careers");
+            assert_eq!(
+                this.managed_club_source
+                    .as_ref()
+                    .map(|(path, _)| path.as_path()),
+                Some(std::path::Path::new("/nonexistent/other.fm"))
+            );
+        });
+    });
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn removing_a_save_requires_explicit_confirmation_and_can_be_cancelled(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("remove-confirm");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert!(cx.update(|_, app| view.read(app).remove_pending.is_none()));
+    assert!(cx.debug_bounds("remove-save-confirmation").is_none());
+    let remove = cx.debug_bounds("remove-save-action").unwrap();
+    cx.simulate_click(remove.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view
+            .read(app)
+            .remove_pending
+            .as_ref()
+            .unwrap()
+            .file_name
+            .clone()),
+        "synthetic.fm"
+    );
+    assert!(cx.debug_bounds("remove-save-confirmation").is_some());
+    assert!(cx.debug_bounds("remove-save-confirm").is_some());
+    let cancel = cx.debug_bounds("remove-save-cancel").unwrap();
+    cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).remove_pending.is_none()));
+    // GPUI 0.2.2 retains stale debug selector bounds between frames; the state, not that
+    // cache, proves that the conditional confirmation is no longer rendered.
+    assert!(cx.update(|_, app| view.read(app).remove_running.is_none()));
+    // The background discovery thread may also find real saves; cancel must not touch the
+    // synthetic row, irrespective of how many other rows finished scanning meanwhile.
+    assert!(cx.update(|_, app| {
+        view.read(app)
+            .saves
+            .iter()
+            .any(|entry| entry.path == PathBuf::from("/nonexistent/synthetic.fm"))
+    }));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn successful_removal_reconciles_selection_without_deleting_other_saves(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("remove-selection");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![
+                fabricated("First", "first.fm", date(2027, 6, 1), None),
+                fabricated("Second", "second.fm", date(2027, 7, 1), None),
+            ];
+            this.selected = Some(0);
+            let path = this.saves[0].path.clone();
+            this.remove_running = Some(path.clone());
+            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            assert_eq!(this.saves.len(), 1);
+            assert_eq!(this.selected, Some(0));
+            assert_eq!(this.selected_entry().unwrap().file_name, "second.fm");
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("remove-save-feedback").is_some());
+
+    // The last save can also be removed, leaving no stale selected index or table.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            // Discovery is concurrent; use a deterministic synthetic-only list to exercise
+            // the final-row branch without accidentally selecting a real discovered save.
+            this.saves.retain(|entry| entry.file_name == "second.fm");
+            this.selected = Some(0);
+            let path = this.saves[0].path.clone();
+            this.remove_running = Some(path.clone());
+            this.apply(vec![Worker::SaveRemoved { path }], cx);
+            assert!(this.saves.is_empty());
+            assert_eq!(this.selected, None);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("remove-save-feedback").is_some());
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn removing_an_unselected_save_preserves_the_selected_path_and_errors_do_not_remove_it(
+    cx: &mut TestAppContext,
+) {
+    let catalog = scratch_catalog("remove-not-selected");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![
+                fabricated("First", "first.fm", date(2027, 6, 1), None),
+                fabricated("Second", "second.fm", date(2027, 7, 1), None),
+            ];
+            this.selected = Some(1);
+            let path = this.saves[0].path.clone();
+            this.remove_running = Some(path.clone());
+            this.apply(
+                vec![Worker::SaveRemoveFailed {
+                    path: path.clone(),
+                    error: "Permission denied".into(),
+                }],
+                cx,
+            );
+            assert_eq!(this.saves.len(), 2);
+            assert!(this.remove_message.as_ref().unwrap().is_err());
+            this.remove_running = Some(path.clone());
+            this.apply(vec![Worker::SaveRemoved { path }], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).selected), Some(0));
+    assert_eq!(
+        cx.update(|_, app| view.read(app).selected_entry().unwrap().file_name.clone()),
+        "second.fm"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn only_the_history_table_offers_a_season_and_it_offers_the_save_s_own(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("seasons");
     let (view, cx) = open(cx, catalog.clone());
@@ -149,12 +635,21 @@ fn only_the_history_table_offers_a_season_and_it_offers_the_save_s_own(cx: &mut 
         "the players table, which holds no season, offered one"
     );
 
+    let toggle = cx
+        .debug_bounds("tables-picker-toggle")
+        .expect("table picker toggle");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     let history = cx
         .debug_bounds("table-player-season-history")
         .expect("the history table's picker button has bounds");
     cx.simulate_click(history.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-
+    // The test renderer retains a stale debug bound after unmount, so check the actual state.
+    assert!(
+        !cx.update(|_, app| view.read(app).tables.picker_open()),
+        "picker closes after selection"
+    );
     assert!(
         cx.debug_bounds("season-picker").is_some(),
         "the history table drew no season picker"
@@ -201,6 +696,16 @@ fn alt_6_opens_the_tables_tab_and_the_pane_lays_out(cx: &mut TestAppContext) {
         cx.debug_bounds("tables-picker").is_some(),
         "the table picker is missing after a failed read"
     );
+    assert_eq!(
+        cx.debug_bounds("table-players"),
+        None,
+        "picker should start collapsed"
+    );
+    let toggle = cx
+        .debug_bounds("tables-picker-toggle")
+        .expect("table picker toggle");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     assert!(
         cx.debug_bounds("table-players").is_some(),
         "the players table's picker button is missing"
