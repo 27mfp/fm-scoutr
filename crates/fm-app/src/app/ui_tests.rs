@@ -639,6 +639,18 @@ fn removing_an_unselected_save_preserves_the_selected_path_and_errors_do_not_rem
 }
 
 #[gpui::test]
+fn the_sidebar_offers_a_save_refresh(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("refresh-saves");
+    let (_, cx) = open(cx, catalog.clone());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("refresh-saves").is_some(),
+        "the sidebar has no way to look through the save folders again"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn only_the_history_table_offers_a_season_and_it_offers_the_save_s_own(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("seasons");
     let (view, cx) = open(cx, catalog.clone());

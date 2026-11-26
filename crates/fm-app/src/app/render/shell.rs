@@ -154,25 +154,48 @@ impl FmScoutr {
                             ),
                     )
                     .child(
-                        div()
-                            .debug_selector(|| String::from("sidebar-toggle"))
+                        h_flex()
+                            .gap_1()
+                            .items_center()
                             .child(
-                                Button::new("collapse-sidebar")
-                                    .outline()
-                                    .icon(if self.sidebar_collapsed {
-                                        Glyph::PanelLeftOpen
-                                    } else {
-                                        Glyph::PanelLeftClose
-                                    })
-                                    .tooltip(if self.sidebar_collapsed {
-                                        "Expand sidebar (Ctrl+B)"
-                                    } else {
-                                        "Collapse sidebar (Ctrl+B)"
-                                    })
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.sidebar_collapsed = !this.sidebar_collapsed;
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .debug_selector(|| String::from("refresh-saves"))
+                                    .child(
+                                        Button::new("refresh-saves")
+                                            .ghost()
+                                            .icon(Glyph::Refresh)
+                                            .tooltip("Refresh saves")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.refresh_saves(cx);
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("sidebar-toggle"))
+                                    .child(
+                                        Button::new("collapse-sidebar")
+                                            .outline()
+                                            .icon(if self.sidebar_collapsed {
+                                                Glyph::PanelLeftOpen
+                                            } else {
+                                                Glyph::PanelLeftClose
+                                            })
+                                            .tooltip(if self.sidebar_collapsed {
+                                                "Expand sidebar (Ctrl+B)"
+                                            } else {
+                                                "Collapse sidebar (Ctrl+B)"
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.sidebar_collapsed =
+                                                        !this.sidebar_collapsed;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
                             ),
                     ),
             )

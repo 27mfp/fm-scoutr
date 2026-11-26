@@ -652,6 +652,34 @@ impl FmScoutr {
         });
     }
 
+    /// Look through the save folders again without restarting the window. The fresh list
+    /// arrives as one `SaveList` event, so the selected save keeps its selection when it is
+    /// still there, and the views reload only if it changed.
+    pub(crate) fn refresh_saves(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let sender = self.sender.clone();
+        let started = self.started;
+        thread::spawn(move || {
+            let roots = saves::roots();
+            saves::log_roots(&roots);
+            let mut entries = Vec::new();
+            saves::discover(&roots, |entry| entries.push(entry));
+            let count = entries.len();
+            let _ = sender.send(Worker::SaveList {
+                entries,
+                chosen_folder: false,
+            });
+            let _ = sender.send(Worker::SavesDone {
+                count,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            });
+        });
+        cx.notify();
+    }
+
     fn start_save_scan(&mut self, roots: fn() -> Vec<PathBuf>) {
         let sender = self.sender.clone();
         let started = self.started;
