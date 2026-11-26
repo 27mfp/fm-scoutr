@@ -266,7 +266,7 @@ impl TableDelegate for PlayerTable {
                 Some(graphics::crest(
                     player.row.club_uid.and_then(|uid| self.graphics.club(uid)),
                     player.row.club.as_deref().unwrap_or_default(),
-                    22.,
+                    26.,
                     cx.theme().muted,
                     cx.theme().muted_foreground,
                 ))

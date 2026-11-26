@@ -14,7 +14,9 @@ use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, div, img, prelude::*, px};
 #[derive(Debug, Clone, Default)]
 pub struct Graphics {
     faces: HashMap<i64, PathBuf>,
-    clubs: HashMap<i64, PathBuf>,
+    /// The path and the pixel area of the largest crest seen for a club. A pack with a
+    /// 512 px crest beats a 139 px one whatever order the folders are scanned in.
+    clubs: HashMap<i64, (u64, PathBuf)>,
     roots: Vec<PathBuf>,
 }
 
@@ -24,7 +26,7 @@ impl Graphics {
     }
 
     pub fn club(&self, uid: i64) -> Option<&Path> {
-        self.clubs.get(&uid).map(PathBuf::as_path)
+        self.clubs.get(&uid).map(|(_, path)| path.as_path())
     }
 
     pub fn summary(&self) -> String {
@@ -110,12 +112,33 @@ impl Graphics {
                     self.faces.entry(uid).or_insert(image);
                 }
                 "club" => {
-                    self.clubs.entry(uid).or_insert(image);
+                    let area = pixel_area(&image);
+                    match self.clubs.get(&uid) {
+                        Some((known, _)) if *known >= area => {}
+                        _ => {
+                            self.clubs.insert(uid, (area, image));
+                        }
+                    }
                 }
                 _ => unreachable!(),
             }
         }
     }
+}
+
+/// The pixel area of an image, read from its header only. An unreadable or vector file
+/// counts as zero, so it never displaces a raster crest already indexed.
+fn pixel_area(path: &Path) -> u64 {
+    let Ok(reader) = image::ImageReader::open(path) else {
+        return 0;
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return 0;
+    };
+    let Ok((width, height)) = reader.into_dimensions() else {
+        return 0;
+    };
+    u64::from(width) * u64::from(height)
 }
 
 fn parse_uid(raw: &str) -> Option<i64> {
@@ -365,6 +388,35 @@ mod tests {
         assert!(index.face(99).is_none());
         assert!(index.club(5).is_none());
         assert!(index.club(7).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_larger_crest_wins_whatever_order_the_folders_are_scanned_in() {
+        let dir = std::env::temp_dir().join(format!("fm-scout-art-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("small")).unwrap();
+        std::fs::create_dir_all(dir.join("large")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(dir.join("small/crest.png"))
+            .unwrap();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 255, 255]))
+            .save(dir.join("large/crest.png"))
+            .unwrap();
+        for pack in ["small", "large"] {
+            std::fs::write(
+                dir.join(pack).join("config.xml"),
+                r#"<record><list id="maps">
+                    <record from="crest" to="graphics/pictures/club/1487/logo"/>
+                    </list></record>"#,
+            )
+            .unwrap();
+        }
+        let index = Graphics::from_roots(&[dir.clone()]);
+        assert!(
+            index.club(1487).unwrap().ends_with("large/crest.png"),
+            "the 32 px crest must beat the 8 px one, not the first folder read"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
