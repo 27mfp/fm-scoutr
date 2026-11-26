@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # `rust-toolchain.toml` names the version; `rustup show` installs it if the image's copy
       # differs. Do not call `rustup update stable` here: it would fight the pin, and the pin is
@@ -41,7 +41,7 @@ jobs:
       # Caches the dependencies, not this workspace's crates — a fresh checkout gives every source
       # file a new mtime, so those rebuild regardless. What it saves is the two hundred crates
       # underneath, which is the expensive half of a cold run.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Every branch reads; only master writes. A cache saved from a branch is invisible to
           # master's runs, so letting every branch save only fills the 10 GB allowance.
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: X11 and input headers
         run: |
@@ -87,7 +87,7 @@ jobs:
       - name: Rust toolchain
         run: rustup show
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
