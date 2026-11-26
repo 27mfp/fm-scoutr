@@ -1,4 +1,4 @@
-//! `fm-scout`: the desktop window over the native save reader and its SQLite catalog.
+//! Scoutr, the desktop window over the native save reader and its SQLite catalog.
 //!
 //! The window is deliberately thin: it discovers saves, starts imports, and reads committed
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
@@ -19,10 +19,13 @@ mod tables_view;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use fm_core::paths;
 use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
+
+const APP_NAME: &str = "Scoutr";
 
 fn main() {
     let started = Instant::now();
@@ -36,35 +39,35 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("fm-scout".into()),
+                    title: Some(APP_NAME.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| app::FmScout::new(catalog.clone(), started, window, cx));
+                let view = cx.new(|cx| app::FmScoutr::new(catalog.clone(), started, window, cx));
                 app::bind_switcher_keys(cx, view.downgrade());
                 // gpui-component's theme, inputs and tables render inside a Root.
                 cx.new(|cx| Root::new(view, window, cx))
             },
         )
-        .expect("open the fm-scout window");
+        .expect("open the Scoutr window");
         println!(
-            "fm-scout: window opened {:.1} ms after launch",
+            "fm-scoutr: window opened {:.1} ms after launch",
             started.elapsed().as_secs_f64() * 1000.0
         );
     });
 }
 
 /// The catalog the app imports into and reads from: the user's data directory, the same place
-/// the README names. `FM_SCOUT_CATALOG` points a verification run at a scratch catalog.
+/// the README names. `FM_SCOUTR_CATALOG` points a verification run at a scratch catalog.
 fn catalog_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("FM_SCOUT_CATALOG") {
+    if let Some(path) = paths::env_override("FM_SCOUTR_CATALOG", "FM_SCOUT_CATALOG") {
         return PathBuf::from(path);
     }
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from(".local/share"));
-    data.join("fm-scout/catalog.sqlite3")
+    paths::data_path(&data, "catalog.sqlite3")
 }

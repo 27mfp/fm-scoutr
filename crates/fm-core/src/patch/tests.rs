@@ -202,7 +202,7 @@ fn a_real_save_reads_and_writes_a_player_back() {
         name: String::from(SECTION),
         decompressed: db.into_bytes(),
     };
-    let out = std::env::temp_dir().join(format!("fm-scout-patch-{}.fm", std::process::id()));
+    let out = std::env::temp_dir().join(format!("fm-scoutr-patch-{}.fm", std::process::id()));
     let _ = std::fs::remove_file(&out);
     crate::rewrite::rewrite(&path, &out, std::slice::from_ref(&section)).unwrap();
     let written = Container::open(&out).unwrap();

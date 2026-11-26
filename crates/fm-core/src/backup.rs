@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::container::{Container, Error, Result};
 use crate::info::{Date, SaveInfo};
+use crate::paths;
 
 /// How many backups of one save are kept unless the caller asks for another count.
 pub const DEFAULT_KEEP: usize = 5;
@@ -42,22 +43,23 @@ pub struct Backup {
     pub created: SystemTime,
 }
 
-/// The folder every backup lives below: `$FM_SCOUT_BACKUPS`, else the user's data folder.
+/// The folder every backup lives below: `$FM_SCOUTR_BACKUPS`, else the user's data folder.
 pub fn root() -> PathBuf {
-    if let Some(root) = std::env::var_os("FM_SCOUT_BACKUPS").filter(|value| !value.is_empty()) {
+    if let Some(root) = paths::env_override("FM_SCOUTR_BACKUPS", "FM_SCOUT_BACKUPS")
+        .filter(|value| !value.is_empty())
+    {
         return PathBuf::from(root);
     }
-    if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-        return PathBuf::from(data).join("fm-scout").join("backups");
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("fm-scout")
-            .join("backups");
-    }
-    PathBuf::from(".local/share/fm-scout/backups")
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".local/share"));
+    paths::data_path(&data_home, "backups")
 }
 
 /// Copy `save` into its backup folder and prune its verified, tagged copies to `keep`.

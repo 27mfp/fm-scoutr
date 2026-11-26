@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     /// The Tables pane: the picked table's name, the read's own summary line, one line per row
     /// and, under it, the detail of the row that was clicked. The rows come out of the save file
     /// rather than the catalog, so nothing has to be imported first.

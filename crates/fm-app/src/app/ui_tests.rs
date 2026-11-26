@@ -16,24 +16,26 @@ use std::time::{Duration, Instant, SystemTime};
 use fm_core::{Date, SaveInfo};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{FmScout, View};
+use super::{FmScoutr, View};
 use crate::compare_view::NEEDS_TWO;
 use crate::saves::SaveEntry;
 
 /// A catalog path of its own, which nothing writes to: the window opens it as empty, the state
 /// a first launch has.
 fn scratch_catalog(name: &str) -> PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("fm-scout-ui-{name}-{}.sqlite3", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "fm-scoutr-ui-{name}-{}.sqlite3",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&path);
     path
 }
 
 /// The window, mounted headlessly, with the same key bindings `main` installs.
-fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScout>, &mut VisualTestContext) {
+fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScoutr>, &mut VisualTestContext) {
     app.update(gpui_component::init);
     let (view, cx) =
-        app.add_window_view(move |window, cx| FmScout::new(catalog, Instant::now(), window, cx));
+        app.add_window_view(move |window, cx| FmScoutr::new(catalog, Instant::now(), window, cx));
     let weak = view.downgrade();
     cx.update(|_, app| super::bind_switcher_keys(app, weak));
     (view, cx)
@@ -41,7 +43,7 @@ fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScout>, &mut Vi
 
 /// Put one save in the list and select it, which is what the window's own discovery does with
 /// the first save it finds. Without a selection the window shows one line and no tabs.
-fn select_a_save(view: &Entity<FmScout>, cx: &mut VisualTestContext) {
+fn select_a_save(view: &Entity<FmScoutr>, cx: &mut VisualTestContext) {
     cx.update(|_, app| {
         view.update(app, |this, cx| {
             this.saves.push(SaveEntry {
@@ -94,7 +96,7 @@ fn date(year: u16, month: u8, day: u8) -> Date {
 }
 
 /// The view the window is showing, read through the test app rather than the context.
-fn showing(view: &Entity<FmScout>, cx: &mut VisualTestContext) -> View {
+fn showing(view: &Entity<FmScoutr>, cx: &mut VisualTestContext) -> View {
     cx.update(|_, app| view.read(app).view)
 }
 
@@ -104,7 +106,7 @@ fn an_empty_root_list_offers_a_save_folder(cx: &mut TestAppContext) {
     let folder = catalog.with_extension("saves");
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+        FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
     });
     cx.update(|_, app| {
         view.update(app, |this, cx| {
@@ -525,7 +527,7 @@ fn changing_a_name_does_not_open_the_catalog_on_the_ui_thread(cx: &mut TestAppCo
     let clock = cx.background_executor.clone();
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+        FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
     });
     cx.update(|_, app| view.update(app, |this, cx| {
         let mut snapshots_loaded = false;
@@ -595,7 +597,7 @@ fn import_progress_follows_the_save_being_imported(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("import-progress");
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        FmScout::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+        FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
     });
     cx.update(|_, app| {
         view.update(app, |this, cx| {
@@ -642,7 +644,7 @@ fn import_progress_follows_the_save_being_imported(cx: &mut TestAppContext) {
 #[test]
 fn the_save_watcher_exits_when_its_window_closes_with_no_disk_changes() {
     let (sender, events) = std::sync::mpsc::channel();
-    let watch = FmScout::start_save_watch(sender, Vec::new);
+    let watch = FmScoutr::start_save_watch(sender, Vec::new);
     let thread = watch.thread.clone();
     drop(watch);
     thread.unpark();

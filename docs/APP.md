@@ -1,13 +1,13 @@
 # The window, in detail
 
-`crates/fm-app` is `fm-scout`, the desktop window:
+Scoutr is the desktop app. Its executable is `fm-scoutr` and its source is in `crates/fm-app`.
 
 ```sh
-cargo run --release -p fm-app      # the binary is target/release/fm-scout
+cargo run --release -p fm-app      # the binary is target/release/fm-scoutr
 ./tools/install-app.sh             # build it and put it in the desktop's launcher
 ```
 
-`tools/install-app.sh` writes the binary to `~/.local/bin/fm-scout`, a `.desktop` entry and the
+`tools/install-app.sh` writes the binary to `~/.local/bin/fm-scoutr`, a `.desktop` entry and the
 icon under `~/.local/share`, and validates the entry, so an update after a build is one command
 rather than a sequence to remember. It writes nothing inside the repository.
 
@@ -15,14 +15,14 @@ It lists the saves it finds, recursively, **grouped by the career their containe
 for a file rather than a club still joins its career's group. Each row carries two different
 facts: the in-game date the save holds, and when the game last wrote the file. Groups and the
 saves inside them run newest-written first. Selecting one shows its identity and import state; **Import** appends a
-snapshot to `~/.local/share/fm-scout/catalog.sqlite3` and reports each of the 32 ported tables
-as it lands. `FM_SCOUT_CATALOG` points the app at a scratch catalog.
+snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports each of the 32 ported tables
+as it lands. `FM_SCOUTR_CATALOG` points the app at a custom catalog.
 
 Three tables read that snapshot and two further tabs work on the saves themselves, switched by
 the tabs above them or by `Alt+1` to `Alt+7`:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
-  and a CSV export of the filtered rows to `~/.local/share/fm-scout/exports/`. The rows are
+  and a CSV export of the filtered rows to `~/.local/share/fm-scoutr/exports/`. The rows are
   decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
 - **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
@@ -90,7 +90,7 @@ it is the current season by construction — and the other thirty tables hold no
 the CLI says rather than pretending the flag worked.
 
 The folders it searches are the ones the game writes to, resolved on the machine it runs on:
-`FM27_SCOUT` and `FM_SCOUT_SAVES` first when they are set, then **every** Wine/Proton prefix
+`FM27_SCOUT` and `FM_SCOUTR_SAVES` first when they are set, then **every** Wine/Proton prefix
 under the Steam libraries (`.local/share/Steam`, `.steam/steam`, the Flatpak library, `~/.wine`),
 then a native Linux or macOS install, then Windows' `Documents` and its OneDrive redirection — the
 probing costs about 1 ms, and each root it finds is logged so "it finds nothing" is answerable.
@@ -129,7 +129,7 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 14052`.
 
 The window also names competitions, from the same two-column map `fm import --names` takes:
-`$FM_SCOUT_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
+`$FM_SCOUTR_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
 looked for when an import starts, not when the window opened, so a file dropped in place is used
 by the next import; a map that is there but does not read stops the import with its path in the
 error, because an import that quietly leaves every competition unnamed is the worse trap. What

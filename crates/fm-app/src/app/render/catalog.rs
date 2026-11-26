@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     /// One browsable view: its heading and count, the name search, and the virtualized table.
     pub(crate) fn render_catalog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let noun = self.view.noun();

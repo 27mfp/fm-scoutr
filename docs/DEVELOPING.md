@@ -10,7 +10,10 @@ The repository carries everything that is not machine-specific: the vendored `xa
 |---|---|---|
 | the scout folder: test saves and the `fmsave` venv | `~/Games/FM27-test/scout` | `FM27_SCOUT` |
 | that venv's Python | `$FM27_SCOUT/.venv/bin/python` | `FM27_SCOUT_VENV` |
-| the app's catalog | `$XDG_DATA_HOME/fm-scout/catalog.sqlite3` | `FM_SCOUT_CATALOG` |
+| the app's catalog | `$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3` | `FM_SCOUTR_CATALOG` |
+
+Scoutr accepts the old `FM_SCOUT_*` settings as fallbacks for the corresponding `FM_SCOUTR_*`
+settings.
 
 The save roots are the ones the app and both harnesses share (`tools/save_search.py`): the live
 snapshot folder, `<scout>/../saves`, and the Proton prefix's `games` folder, four folders deep.
@@ -20,7 +23,7 @@ snapshot folder, `<scout>/../saves`, and the Proton prefix's `games` folder, fou
 need saves of their own. Without them the crate is complete, just unverified on that machine.
 
 What a machine needs beyond the toolchain is the GUI's own libraries. `target/release/fm` links
-only libc, libm and libgcc; `target/release/fm-scout` additionally links `libxcb`,
+only libc, libm and libgcc; `target/release/fm-scoutr` additionally links `libxcb`,
 `libxcb-xkb`, `libxkbcommon`, `libxkbcommon-x11`, `libXau` and `libXdmcp`, and needs a display
 to open its window. This build's Linux backend is X11, so it runs under XWayland where a
 Wayland session is all that is installed.

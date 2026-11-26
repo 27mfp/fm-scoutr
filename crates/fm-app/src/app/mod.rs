@@ -296,7 +296,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn new(window: &mut Window, cx: &mut Context<FmScout>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<FmScoutr>) -> Self {
         Self {
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Name, FTS5")),
             club: cx.new(|cx| InputState::new(window, cx).placeholder("Any club")),
@@ -330,7 +330,7 @@ struct SaveWatch {
     thread: thread::Thread,
 }
 
-pub struct FmScout {
+pub struct FmScoutr {
     started: Instant,
     catalog_path: PathBuf,
     catalog_error: Option<String>,
@@ -372,7 +372,7 @@ pub struct FmScout {
     _subscriptions: Vec<Subscription>,
 }
 
-impl FmScout {
+impl FmScoutr {
     pub fn new(
         catalog_path: PathBuf,
         started: Instant,
@@ -463,7 +463,7 @@ impl FmScout {
             // read as it stands: the views then show the cells it holds and leave the rest
             // empty, rather than failing.
             if let Err(error) = fm_store::Catalog::open(&path) {
-                println!("fm-scout: catalog left as written: {error}");
+                println!("fm-scoutr: catalog left as written: {error}");
             }
             let event = match fm_store::Catalog::open_read_only(&path)
                 .and_then(|catalog| catalog.snapshots())
@@ -607,7 +607,7 @@ impl FmScout {
                 Worker::Save(entry) => {
                     if self.saves.is_empty() {
                         println!(
-                            "fm-scout: first save listed {:.1} ms after launch: {}",
+                            "fm-scoutr: first save listed {:.1} ms after launch: {}",
                             self.started.elapsed().as_secs_f64() * 1000.0,
                             saves::describe(&entry)
                         );
@@ -622,7 +622,7 @@ impl FmScout {
                     // even if the list around it was reordered or grew.
                     let selected = self.selected_entry().map(|entry| entry.path.clone());
                     println!(
-                        "fm-scout: save folders changed: {} saves{}",
+                        "fm-scoutr: save folders changed: {} saves{}",
                         entries.len(),
                         selected
                             .as_ref()
@@ -647,7 +647,7 @@ impl FmScout {
                 Worker::SavesDone { count, ms } => {
                     self.scanning = false;
                     println!(
-                        "fm-scout: save list ready {:.1} ms after launch ({count} saves; discovery took {ms:.1} ms)",
+                        "fm-scoutr: save list ready {:.1} ms after launch ({count} saves; discovery took {ms:.1} ms)",
                         self.started.elapsed().as_secs_f64() * 1000.0
                     );
                     if self.selected.is_none() {
@@ -684,7 +684,7 @@ impl FmScout {
                 }
                 Worker::Imported(snapshot) => {
                     println!(
-                        "fm-scout: imported {} as snapshot {} {:.1} ms after launch",
+                        "fm-scoutr: imported {} as snapshot {} {:.1} ms after launch",
                         snapshot.save_name,
                         snapshot.id,
                         self.started.elapsed().as_secs_f64() * 1000.0
@@ -701,7 +701,7 @@ impl FmScout {
                     self.start_squad(cx);
                 }
                 Worker::ImportFailed(error) => {
-                    println!("fm-scout: import failed: {error}");
+                    println!("fm-scoutr: import failed: {error}");
                     if let Some(import) = self.import.as_mut() {
                         import.error = Some(error);
                     }
@@ -721,7 +721,7 @@ impl FmScout {
                 Worker::Players { save_id, rows, ms } => {
                     if Some(save_id) == self.selected_snapshot_id() {
                         println!(
-                            "fm-scout: {} player rows read from snapshot {save_id} in {ms:.0} ms",
+                            "fm-scoutr: {} player rows read from snapshot {save_id} in {ms:.0} ms",
                             rows.len()
                         );
                         self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
@@ -731,7 +731,7 @@ impl FmScout {
                     }
                 }
                 Worker::PlayersFailed { save_id, error } => {
-                    println!("fm-scout: reading snapshot {save_id} failed: {error}");
+                    println!("fm-scoutr: reading snapshot {save_id} failed: {error}");
                     if Some(save_id) == self.selected_snapshot_id() {
                         self.players_state = LoadState::Failed(error);
                     }
@@ -746,7 +746,7 @@ impl FmScout {
                         && self.catalog_loaded == Some((save_id, view))
                     {
                         println!(
-                            "fm-scout: {} rows of {} read from snapshot {save_id} in {ms:.0} ms",
+                            "fm-scoutr: {} rows of {} read from snapshot {save_id} in {ms:.0} ms",
                             table.rows.len(),
                             view
                         );
@@ -762,7 +762,7 @@ impl FmScout {
                     save_id,
                     error,
                 } => {
-                    println!("fm-scout: reading {view} of snapshot {save_id} failed: {error}");
+                    println!("fm-scoutr: reading {view} of snapshot {save_id} failed: {error}");
                     if Some(save_id) == self.selected_snapshot_id()
                         && self.catalog_loaded == Some((save_id, view))
                     {
@@ -772,11 +772,11 @@ impl FmScout {
                 Worker::Compared { old, new, read, ms } => {
                     match &read {
                         CompareRead::Tables(diff) => println!(
-                            "fm-scout: compared snapshots {old} and {new} in {ms:.0} ms: {} tables differ",
+                            "fm-scoutr: compared snapshots {old} and {new} in {ms:.0} ms: {} tables differ",
                             compare_view::changed_tables(diff)
                         ),
                         CompareRead::Keys { table, rows } => println!(
-                            "fm-scout: {} differing {table} keys of snapshots {old} and {new} read in {ms:.0} ms",
+                            "fm-scoutr: {} differing {table} keys of snapshots {old} and {new} read in {ms:.0} ms",
                             rows.len()
                         ),
                     }
@@ -790,10 +790,10 @@ impl FmScout {
                 } => {
                     match table {
                         Some(table) => println!(
-                            "fm-scout: reading the differing {table} keys of snapshots {old} and {new} failed: {error}"
+                            "fm-scoutr: reading the differing {table} keys of snapshots {old} and {new} failed: {error}"
                         ),
                         None => println!(
-                            "fm-scout: comparing snapshots {old} and {new} failed: {error}"
+                            "fm-scoutr: comparing snapshots {old} and {new} failed: {error}"
                         ),
                     }
                     self.compare.failed(old, new, table, error);
@@ -806,7 +806,7 @@ impl FmScout {
                     ms,
                 } => {
                     println!(
-                        "fm-scout: read {} players of {} from {} in {ms:.0} ms: {summary}",
+                        "fm-scoutr: read {} players of {} from {} in {ms:.0} ms: {summary}",
                         rows.len(),
                         club.as_deref().unwrap_or("no named club"),
                         save.display()
@@ -815,7 +815,7 @@ impl FmScout {
                 }
                 Worker::SquadFailed { save, error } => {
                     println!(
-                        "fm-scout: reading the squad from {} failed: {error}",
+                        "fm-scoutr: reading the squad from {} failed: {error}",
                         save.display()
                     );
                     self.squad.failed(&save, error);
@@ -829,14 +829,14 @@ impl FmScout {
                     ms,
                 } => {
                     println!(
-                        "fm-scout: read {table} from {} in {ms:.0} ms: {summary}",
+                        "fm-scoutr: read {table} from {} in {ms:.0} ms: {summary}",
                         save.display()
                     );
                     self.tables.finish(&save, table, season, rows, summary);
                 }
                 Worker::Seasons { save, years, ms } => {
                     println!(
-                        "fm-scout: {} seasons of {} from {} in {ms:.0} ms: {years:?}",
+                        "fm-scoutr: {} seasons of {} from {} in {ms:.0} ms: {years:?}",
                         years.len(),
                         tables_view::SEASON_TABLE,
                         save.display()
@@ -845,7 +845,7 @@ impl FmScout {
                 }
                 Worker::TableFailed { save, table, error } => {
                     println!(
-                        "fm-scout: reading {table} from {} failed: {error}",
+                        "fm-scoutr: reading {table} from {} failed: {error}",
                         save.display()
                     );
                     self.tables.failed(&save, table, error);
@@ -857,18 +857,18 @@ impl FmScout {
                     ms,
                 } => {
                     let line = self.saves_pane.backed_up(&save, made, evicted, ms);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                     // The folder gained a copy and may have lost its oldest, so it is read
                     // again rather than guessed at from the run's own report.
                     self.read_backup_folder(cx);
                 }
                 Worker::BackupFailed { save, error } => {
                     let line = self.saves_pane.backup_failed(&save, error);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                 }
                 Worker::Restored { save, backup, ms } => {
                     let line = self.saves_pane.restored(&save, &backup, ms);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                 }
                 Worker::RestoreFailed {
                     save,
@@ -876,7 +876,7 @@ impl FmScout {
                     error,
                 } => {
                     let line = self.saves_pane.restore_failed(&save, &backup, error);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                 }
                 Worker::Pruned {
                     snapshots,
@@ -885,14 +885,14 @@ impl FmScout {
                     ms,
                 } => {
                     let line = self.saves_pane.pruned(snapshots, before, after, ms);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                     // A pruned snapshot changes which save the views can load, so the catalog's
                     // list is read again; that arm re-picks Compare's pair as well.
                     self.start_snapshots_scan();
                 }
                 Worker::PruneFailed(error) => {
                     let line = self.saves_pane.prune_failed(error);
-                    println!("fm-scout: {line}");
+                    println!("fm-scoutr: {line}");
                 }
             }
         }
@@ -945,7 +945,7 @@ impl FmScout {
         if let Some(entry) = self.saves.get(index) {
             // The identity read's cost, which the identity area no longer shows.
             println!(
-                "fm-scout: showing {} · identity read in {:.1} ms",
+                "fm-scoutr: showing {} · identity read in {:.1} ms",
                 saves::describe(entry),
                 entry.read_ms
             );
@@ -1298,7 +1298,7 @@ impl FmScout {
                         Ok(years) => years,
                         Err(error) => {
                             println!(
-                                "fm-scout: walking the seasons of {} failed: {error}",
+                                "fm-scoutr: walking the seasons of {} failed: {error}",
                                 save.display()
                             );
                             // An archive that cannot be walked is not walked again for every
@@ -1392,7 +1392,7 @@ impl FmScout {
         let save = entry.path.clone();
         let sender = self.sender.clone();
         self.saves_pane.backing_up();
-        println!("fm-scout: backing up {}", save.display());
+        println!("fm-scoutr: backing up {}", save.display());
         thread::spawn(move || {
             let started = Instant::now();
             let root = backup::root();
@@ -1445,7 +1445,7 @@ impl FmScout {
         let sender = self.sender.clone();
         self.saves_pane.restoring();
         println!(
-            "fm-scout: restoring {} over {}{}",
+            "fm-scoutr: restoring {} over {}{}",
             backup.display(),
             save.display(),
             if force { " (forced)" } else { "" }
@@ -1479,7 +1479,7 @@ impl FmScout {
         let path = self.catalog_path.clone();
         let sender = self.sender.clone();
         self.saves_pane.pruning();
-        println!("fm-scout: pruning the catalog at {}", path.display());
+        println!("fm-scoutr: pruning the catalog at {}", path.display());
         thread::spawn(move || {
             let started = Instant::now();
             let bytes = |path: &Path| {
@@ -1508,7 +1508,7 @@ impl FmScout {
     fn start_prune_dry_run(&mut self, cx: &mut Context<Self>) {
         let listing = self.prunable();
         let line = self.saves_pane.dry_run(listing);
-        println!("fm-scout: {line}");
+        println!("fm-scoutr: {line}");
         cx.notify();
     }
 
@@ -1542,7 +1542,7 @@ impl FmScout {
             lines: Vec::new(),
             error: None,
         });
-        println!("fm-scout: importing {}", save.display());
+        println!("fm-scoutr: importing {}", save.display());
         thread::spawn(move || {
             // The map is looked for here rather than when the window opened, so a file dropped
             // in place is read by the next import without a restart. A map that is there but
@@ -1724,8 +1724,8 @@ impl FmScout {
     fn export_csv(&mut self, cx: &mut Context<Self>) {
         let result = self.write_csv();
         match &result {
-            Ok(message) => println!("fm-scout: {message}"),
-            Err(error) => println!("fm-scout: CSV export failed: {error}"),
+            Ok(message) => println!("fm-scoutr: {message}"),
+            Err(error) => println!("fm-scoutr: CSV export failed: {error}"),
         }
         self.export = Some(result);
         cx.notify();
@@ -1800,7 +1800,7 @@ fn action_line(
     action: &saves_view::Action,
     running: &'static str,
     prefix: &str,
-    cx: &Context<FmScout>,
+    cx: &Context<FmScoutr>,
 ) -> AnyElement {
     if action.running() {
         return div()
@@ -1840,7 +1840,7 @@ fn labeled_input(
     label: &'static str,
     state: &Entity<InputState>,
     width: f32,
-    cx: &Context<FmScout>,
+    cx: &Context<FmScoutr>,
 ) -> AnyElement {
     v_flex()
         .gap_1()
@@ -1855,7 +1855,7 @@ fn labeled_input(
 }
 
 gpui::actions!(
-    fm_scout,
+    fm_scoutr,
     [
         ShowPlayers,
         ShowClubs,
@@ -1870,7 +1870,7 @@ gpui::actions!(
 /// Bind the table shortcuts. They are actions rather than a key handler on the window so they
 /// fire wherever the focus sits: a key handler only sees keys once a node on the focus path
 /// listens for them, and a search box takes the focus the moment it is clicked.
-pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
+pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
     cx.bind_keys([
         KeyBinding::new("alt-1", ShowPlayers, None),
         KeyBinding::new("alt-2", ShowClubs, None),
@@ -1913,7 +1913,7 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScout>) {
     });
 }
 
-impl Render for FmScout {
+impl Render for FmScoutr {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .size_full()

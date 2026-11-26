@@ -32,7 +32,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let unique = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = std::env::temp_dir().join(format!(
-            "fm-scout-rewrite-{}-{unique}-{name}",
+            "fm-scoutr-rewrite-{}-{unique}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&folder);

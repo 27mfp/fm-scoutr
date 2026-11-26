@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use fm_core::backup;
+use fm_core::paths;
 use fm_core::{Container, SaveInfo};
 
 /// How deep below a save root to look. Saves are copied one or two folders deep by the game
@@ -79,7 +80,7 @@ pub fn roots() -> Vec<PathBuf> {
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let userprofile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let scout = std::env::var_os("FM27_SCOUT").map(PathBuf::from);
-    let extra = std::env::var_os("FM_SCOUT_SAVES");
+    let extra = paths::env_override("FM_SCOUTR_SAVES", "FM_SCOUT_SAVES");
     roots_from(
         home.as_deref(),
         xdg.as_deref(),
@@ -141,7 +142,7 @@ fn roots_from(
         }
     }
     if let Some(extra) = extra {
-        // `FM_SCOUT_SAVES` is a path list, split at the platform's separator.
+        // `FM_SCOUTR_SAVES` is a path list, split at the platform's separator.
         roots.extend(std::env::split_paths(extra).filter(|path| !path.as_os_str().is_empty()));
     }
 
@@ -251,11 +252,13 @@ fn proton_games(library: &Path) -> Vec<PathBuf> {
 /// nothing" gets the list the scan actually used without waiting for it to be instrumented.
 pub fn log_roots(roots: &[PathBuf]) {
     if roots.is_empty() {
-        println!("fm-scout: no save folders found; set FM_SCOUT_SAVES to the folder holding them");
+        println!(
+            "fm-scoutr: no save folders found; set FM_SCOUTR_SAVES to the folder holding them"
+        );
         return;
     }
     for root in roots {
-        println!("fm-scout: searching for saves in {}", root.display());
+        println!("fm-scoutr: searching for saves in {}", root.display());
     }
 }
 
@@ -407,7 +410,7 @@ mod root_tests {
 
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
-                "fm-scout-saves-{}-{}",
+                "fm-scoutr-saves-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

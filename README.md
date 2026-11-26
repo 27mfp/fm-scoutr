@@ -1,4 +1,4 @@
-# fm-scout
+# Scoutr for Football Manager
 
 A desktop app and command-line tool for reading Football Manager saves — and for making a small,
 verified set of changes to them.
@@ -10,7 +10,7 @@ by field.
 
 ## What it does
 
-**The window** (`fm-scout`) lists the saves it finds, grouped by career, and browses them through
+**Scoutr** (`fm-scoutr`) lists the saves it finds, grouped by career, and browses them through
 seven tabs:
 
 | Tab | Key | What it is |
@@ -55,7 +55,6 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
 - `fm restore` refuses a backup from another career, refuses a save the game has played past
   unless you pass `--force`, and keeps a copy of the save it replaces.
 - Nothing is uploaded. There is no telemetry and no network code in the binary.
-- The app's only writes are its own SQLite catalog under `~/.local/share/fm-scout/`.
 
 ## Requirements
 
@@ -70,24 +69,26 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
 ### From a release
 
 Download the tarball for your architecture from the
-[releases page](https://github.com/27mfp/fm-scout/releases), then:
+[releases page](https://github.com/27mfp/fm-scoutr/releases), then:
 
 ```sh
-tar xzf fm-scout-*.tar.gz
-sudo install -m0755 fm-scout fm /usr/local/bin/
-install -m0644 fm-scout.desktop ~/.local/share/applications/
-install -m0644 fm-scout.svg ~/.local/share/icons/hicolor/scalable/apps/
+tar xzf fm-scoutr-*.tar.gz
+cd fm-scoutr-*/
+sudo install -m0755 fm-scoutr fm /usr/local/bin/
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+install -m0644 fm-scoutr.desktop ~/.local/share/applications/
+install -m0644 fm-scoutr.svg ~/.local/share/icons/hicolor/scalable/apps/
 ```
 
-`fm-scout` opens the window; `fm` is the CLI. Both are the same build of the same readers.
+`fm-scoutr` opens Scoutr. `fm` is the CLI. Both use the same readers.
 
 ### From source
 
 Rust 1.99 (pinned in `rust-toolchain.toml`), plus the X11 development headers:
 
 ```sh
-git clone https://github.com/27mfp/fm-scout
-cd fm-scout
+git clone https://github.com/27mfp/fm-scoutr
+cd fm-scoutr
 cargo build --release -p fm-app -p fm-cli
 ./tools/install-app.sh          # binary, .desktop entry and icon, in one command
 ```
@@ -95,9 +96,16 @@ cargo build --release -p fm-app -p fm-cli
 Building the window needs a few GB of RAM: `gpui` in release with LTO is the heaviest part. On a
 small machine, `CARGO_BUILD_JOBS=3 cargo build --release -p fm-app` trades time for headroom.
 
+### Upgrading
+
+Scoutr uses `~/.local/share/fm-scoutr/` by default for its catalog, CSV exports and backups.
+It can open existing data in `~/.local/share/fm-scout/` in place. To adopt the new path,
+close the app and rename the old data directory if the new one does not already exist.
+If you use `XDG_DATA_HOME`, look there for both directories.
+
 ## Quick start
 
-1. Launch **fm-scout**. It scans the usual save folders — the live snapshot folder, the
+1. Launch **Scoutr**. It scans the usual save folders — the live snapshot folder, the
    `Sports Interactive` folder in a Proton prefix, and `<scout>/../saves` — and lists what it
    finds, grouped by the career named inside the save.
 2. Select a save and press **Import**. This appends a snapshot to the catalog and reports each of
@@ -112,8 +120,8 @@ Command-line equivalents:
 ```sh
 fm info  "~/Games/FM27-test/saves/Miguel Paulo - Benfica.fm"
 fm table "…/Benfica.fm" players --json --limit 5
-fm import "…/Benfica.fm" ~/.local/share/fm-scout/catalog.sqlite3
-fm compare ~/.local/share/fm-scout/catalog.sqlite3 1 2
+fm import "…/Benfica.fm" ~/.local/share/fm-scoutr/catalog.sqlite3
+fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
 ```
 
 ## Limits worth knowing before you rely on it

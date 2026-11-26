@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     pub(crate) fn render_empty_saves(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
@@ -20,7 +20,7 @@ impl FmScout {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(
-                        "fm-scout looks for .fm files in Football Manager’s usual save folders, \
+                        "Scoutr looks for .fm files in Football Manager’s usual save folders, \
                          including Steam/Proton and Documents. Choose a folder to search for this session.",
                     ),
             )

@@ -1058,7 +1058,7 @@ fn pruning_a_source_the_catalog_does_not_hold_is_an_error() {
 
 #[test]
 fn a_source_is_matched_by_its_path_rather_than_its_spelling() {
-    let folder = std::env::temp_dir().join(format!("fm-scout-prune-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("fm-scoutr-prune-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let save = folder.join("one.fm");
