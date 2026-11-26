@@ -178,6 +178,12 @@ computer; the app doesn't download or ship any portraits or club logos. It reads
 `config.xml` to associate the picture with the unique person or club ID in the save. If a picture
 isn't available, a small badge with the name's initials appears instead.
 
+The game's own licensed crests and portraits can be indexed too, so no downloaded pack is
+required: `tools/import-base-graphics.py` reads them from the installation's AssetBundles with
+UnityPy, resolves their names to the save's IDs through the catalog, and writes
+`~/.local/share/fm-scoutr/base-graphics/`. Scoutr reads that folder before any pack, so the
+official artwork wins where both exist.
+
 Scoutr checks `~/Documents/Sports Interactive/Football Manager 27/graphics` (and FM26), common
 Linux/Proton user-data locations and the corresponding macOS directory. If your pack is elsewhere,
 point the app at the folder containing your graphics packs:
