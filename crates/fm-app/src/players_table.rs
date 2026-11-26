@@ -263,7 +263,7 @@ impl TableDelegate for PlayerTable {
                 cx.theme().muted_foreground,
             )),
             1 if player.row.club_uid.is_some() && player.row.club.is_some() => {
-                Some(graphics::picture(
+                Some(graphics::crest(
                     player.row.club_uid.and_then(|uid| self.graphics.club(uid)),
                     player.row.club.as_deref().unwrap_or_default(),
                     22.,
