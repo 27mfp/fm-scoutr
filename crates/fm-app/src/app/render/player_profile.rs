@@ -47,7 +47,7 @@ impl FmScoutr {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(crate::graphics::picture(
+                    .child(crate::graphics::crest(
                         player.club_uid.and_then(|uid| self.graphics.club(uid)),
                         club,
                         20.,

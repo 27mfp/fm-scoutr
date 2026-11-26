@@ -256,10 +256,28 @@ impl TableDelegate for CatalogTableDelegate {
                     .first()
                     .and_then(|s| s.as_deref())
                     .unwrap_or("?");
-                let graphic = if self.noun == "club" {
+                let is_club = self.noun == "club";
+                let graphic = if is_club {
                     self.graphics.club(record.uid)
                 } else {
                     self.graphics.face(record.uid)
+                };
+                let token = if is_club {
+                    graphics::crest(
+                        graphic,
+                        label,
+                        26.,
+                        cx.theme().muted,
+                        cx.theme().muted_foreground,
+                    )
+                } else {
+                    graphics::picture(
+                        graphic,
+                        label,
+                        26.,
+                        cx.theme().muted,
+                        cx.theme().muted_foreground,
+                    )
                 };
                 return div()
                     .w_full()
@@ -267,13 +285,7 @@ impl TableDelegate for CatalogTableDelegate {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(graphics::picture(
-                        graphic,
-                        label,
-                        26.,
-                        cx.theme().muted,
-                        cx.theme().muted_foreground,
-                    ))
+                    .child(token)
                     .child(div().flex_1().min_w(px(0.)).truncate().child(text))
                     .into_any_element();
             }

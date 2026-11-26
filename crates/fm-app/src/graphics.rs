@@ -247,6 +247,29 @@ pub fn picture(
     background: Hsla,
     foreground: Hsla,
 ) -> AnyElement {
+    artwork(path, name, size, background, foreground, ObjectFit::Cover)
+}
+
+/// A club crest in the same fixed token, but never cropped: packs are rarely square, and a shield
+/// loses its top or bottom under `Cover`. It is letterboxed inside the token instead.
+pub fn crest(
+    path: Option<&Path>,
+    name: &str,
+    size: f32,
+    background: Hsla,
+    foreground: Hsla,
+) -> AnyElement {
+    artwork(path, name, size, background, foreground, ObjectFit::Contain)
+}
+
+fn artwork(
+    path: Option<&Path>,
+    name: &str,
+    size: f32,
+    background: Hsla,
+    foreground: Hsla,
+    fit: ObjectFit,
+) -> AnyElement {
     let label = initials(name);
     match path {
         Some(path) => {
@@ -257,7 +280,7 @@ pub fn picture(
                 .h(px(size))
                 .flex_shrink_0()
                 .rounded_md()
-                .object_fit(ObjectFit::Cover)
+                .object_fit(fit)
                 .with_loading(move || placeholder(&loading, size, background, foreground))
                 .with_fallback(move || placeholder(&fallback, size, background, foreground))
                 .into_any_element()
