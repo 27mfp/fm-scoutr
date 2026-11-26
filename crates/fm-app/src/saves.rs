@@ -312,6 +312,38 @@ pub fn discover(roots: &[PathBuf], mut found: impl FnMut(SaveEntry)) -> Vec<Path
     paths
 }
 
+/// Read every save below the roots, reusing the entry already held for a file whose size and
+/// write time have not changed.
+///
+/// A watcher that saw one file change then pays one identity read, not one per save: this is
+/// what keeps a refresh immediate on a folder of large careers instead of re-reading every one.
+pub fn discover_cached(
+    roots: &[PathBuf],
+    previous: &[SaveEntry],
+    mut found: impl FnMut(SaveEntry),
+) -> Vec<PathBuf> {
+    let held: std::collections::HashMap<&Path, &SaveEntry> =
+        previous.iter().map(|entry| (entry.path.as_path(), entry)).collect();
+    let paths = walk_roots(roots);
+    for path in &paths {
+        let entry = held
+            .get(path.as_path())
+            .filter(|entry| unchanged(entry, path))
+            .map(|entry| (*entry).clone())
+            .unwrap_or_else(|| read(path));
+        found(entry);
+    }
+    paths
+}
+
+/// Whether the file still has the size and write time the entry was read from.
+fn unchanged(entry: &SaveEntry, path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    metadata.len() == entry.size_bytes && metadata.modified().ok() == entry.modified
+}
+
 /// A save file as the file system describes it, without opening it.
 ///
 /// A watcher compares these to answer "is the list I hold still the list on disk?", and opening

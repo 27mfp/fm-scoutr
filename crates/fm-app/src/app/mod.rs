@@ -132,6 +132,9 @@ enum Worker {
         entries: Vec<SaveEntry>,
         chosen_folder: bool,
     },
+    /// The stamps changed: the window runs the cached discovery itself, with the entries it
+    /// already holds, so a save it did not touch is not read again.
+    SaveFoldersChanged,
     /// Moving a source .fm file to Trash never deletes catalog snapshots or backups.
     SaveRemoved {
         path: PathBuf,
@@ -430,6 +433,8 @@ pub struct FmScoutr {
     players: Rc<Vec<PlayerView>>,
     /// Player row uid to the game's person uid, for portraits outside the players table.
     person_uids: HashMap<i64, i64>,
+    /// A folder change arrived while a scan was running; run it again when that one ends.
+    rescan_pending: bool,
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
     player_table_subscription: Option<Subscription>,
@@ -536,6 +541,7 @@ impl FmScoutr {
             graphics_error: None,
             players: Rc::new(Vec::new()),
             person_uids: HashMap::new(),
+            rescan_pending: false,
             visible: Rc::new(Vec::new()),
             table: None,
             player_table_subscription: None,
@@ -657,16 +663,18 @@ impl FmScoutr {
     /// still there, and the views reload only if it changed.
     pub(crate) fn refresh_saves(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
+            self.rescan_pending = true;
             return;
         }
         self.scanning = true;
         let sender = self.sender.clone();
         let started = self.started;
+        let previous = self.saves.clone();
         thread::spawn(move || {
             let roots = saves::roots();
             saves::log_roots(&roots);
             let mut entries = Vec::new();
-            saves::discover(&roots, |entry| entries.push(entry));
+            saves::discover_cached(&roots, &previous, |entry| entries.push(entry));
             let count = entries.len();
             let _ = sender.send(Worker::SaveList {
                 entries,
@@ -730,15 +738,20 @@ impl FmScoutr {
                     continue;
                 }
                 known = found;
-                let mut entries = Vec::new();
-                saves::discover(&roots, |entry| entries.push(entry));
-                if sender
-                    .send(Worker::SaveList {
+                // A folder the reader picked is scanned here and reported once, because the
+                // pending marker and the chosen folder belong to that answer. An ordinary
+                // change only signals, and the window reuses the entries it already holds.
+                let sent = if chosen_folder {
+                    let mut entries = Vec::new();
+                    saves::discover(&roots, |entry| entries.push(entry));
+                    sender.send(Worker::SaveList {
                         entries,
                         chosen_folder,
                     })
-                    .is_err()
-                {
+                } else {
+                    sender.send(Worker::SaveFoldersChanged)
+                };
+                if sent.is_err() {
                     break;
                 }
             }
@@ -850,6 +863,9 @@ impl FmScoutr {
                     }
                     self.saves.push(entry);
                 }
+                Worker::SaveFoldersChanged => {
+                    self.refresh_saves(cx);
+                }
                 Worker::SaveList {
                     entries,
                     chosen_folder,
@@ -932,6 +948,10 @@ impl FmScoutr {
                 }
                 Worker::SavesDone { count, ms } => {
                     self.scanning = false;
+                    if self.rescan_pending {
+                        self.rescan_pending = false;
+                        self.refresh_saves(cx);
+                    }
                     println!(
                         "fm-scoutr: save list ready {:.1} ms after launch ({count} saves; discovery took {ms:.1} ms)",
                         self.started.elapsed().as_secs_f64() * 1000.0
