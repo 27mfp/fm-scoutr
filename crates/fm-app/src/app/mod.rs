@@ -16,15 +16,14 @@ use std::time::{Instant, SystemTime};
 
 use fm_core::SaveInfo;
 use fm_core::backup::{self, Backup};
-use fm_store::{
-    CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView,
-};
+use fm_store::{CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, PathPromptOptions,
     Render, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
+use gpui_component::Icon;
 use gpui_component::input::InputState;
-use gpui_component::table::Table;
+use gpui_component::table::{Table, TableEvent};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
 };
@@ -32,13 +31,20 @@ use gpui_component::{
 #[cfg(test)]
 mod ui_tests;
 
+mod player_profile_data;
 mod render;
+mod sidebar_animation;
+
+use player_profile_data::ProfileSection;
 
 use crate::catalog_table::{self, CatalogTableState};
 use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
-use crate::filters::{FilterFields, PlayerFilter, PlayerView, csv_line, CSV_HEADER, slug};
+use crate::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_line, slug};
+use crate::graphics::Graphics;
+use crate::icons::Glyph;
 use crate::labels;
 use crate::players_table::{self, PlayerTableState};
+use crate::preferences::{self, Preferences};
 use crate::saves::{self, SaveEntry};
 use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
@@ -60,8 +66,12 @@ const MAX_SEARCH_MATCHES: u32 = 200_000;
 
 /// What a worker thread reports to the window.
 enum Worker {
+    Graphics(Graphics),
     Save(SaveEntry),
-    SavesDone { count: usize, ms: f64 },
+    SavesDone {
+        count: usize,
+        ms: f64,
+    },
     Snapshots(Vec<Snapshot>),
     SnapshotsFailed(String),
     Import(Progress),
@@ -79,6 +89,18 @@ enum Worker {
     PlayersFailed {
         save_id: i64,
         error: String,
+    },
+    PlayerProfile {
+        save_id: i64,
+        ordinal: i64,
+        uid: i64,
+        result: Result<Option<String>, String>,
+    },
+    /// The human manager's club in the selected save; read independently of catalog imports.
+    ManagedClub {
+        save: PathBuf,
+        modified: Option<SystemTime>,
+        result: Result<Option<(u32, String)>, String>,
     },
     CatalogRows {
         view: CatalogView,
@@ -109,6 +131,14 @@ enum Worker {
     SaveList {
         entries: Vec<SaveEntry>,
         chosen_folder: bool,
+    },
+    /// Moving a source .fm file to Trash never deletes catalog snapshots or backups.
+    SaveRemoved {
+        path: PathBuf,
+    },
+    SaveRemoveFailed {
+        path: PathBuf,
+        error: String,
     },
     /// The squad of the club the save's human manager runs, read out of the save file.
     Squad {
@@ -270,10 +300,11 @@ struct ImportState {
 enum LoadState {
     Empty,
     Loading,
-    Ready { save_id: i64, ms: f64 },
+    Ready,
     Failed(String),
 }
 
+/// The debounced name query: one in flight per table, keyed by the snapshot it searches.
 struct NameSearch {
     request: u64,
     save_id: i64,
@@ -281,6 +312,41 @@ struct NameSearch {
     text: String,
     matches: Option<HashSet<i64>>,
     _debounce: gpui::Task<()>,
+}
+
+/// A player profile belongs to an imported snapshot, not the current live save file.
+/// The lightweight table row is available instantly; the full archived JSON arrives later.
+struct OpenPlayerProfile {
+    save_id: i64,
+    ordinal: i64,
+    row: PlayerRow,
+    detail: PlayerProfileLoad,
+}
+
+enum PlayerProfileLoad {
+    Loading,
+    Ready(String),
+    Failed(String),
+}
+
+/// The tables share a viewport with the save sidebar. Using the full window width makes the
+/// name/club columns too wide and hides useful CA/PA values in a half-screen window.
+pub(crate) fn sidebar_width(window: &Window, collapsed: bool) -> f32 {
+    let width = f32::from(window.viewport_size().width);
+    if collapsed {
+        return 60.;
+    }
+    if width < 780. {
+        220.
+    } else if width < 1050. {
+        280.
+    } else {
+        340.
+    }
+}
+
+pub(crate) fn table_available_width(window: &Window, collapsed: bool) -> f32 {
+    (f32::from(window.viewport_size().width) - sidebar_width(window, collapsed) - 40.).max(320.)
 }
 
 /// The filter inputs, created once with the window so their focus and edit history survive
@@ -298,7 +364,7 @@ struct Inputs {
 impl Inputs {
     fn new(window: &mut Window, cx: &mut Context<FmScoutr>) -> Self {
         Self {
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Name, FTS5")),
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search by name")),
             club: cx.new(|cx| InputState::new(window, cx).placeholder("Any club")),
             position: cx.new(|cx| InputState::new(window, cx).placeholder("ST, DC…")),
             ca_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
@@ -321,7 +387,8 @@ impl Inputs {
     }
 
     fn texts(&self, cx: &App) -> [String; 7] {
-        self.states().map(|state| state.read(cx).value().to_string())
+        self.states()
+            .map(|state| state.read(cx).value().to_string())
     }
 }
 
@@ -343,13 +410,37 @@ pub struct FmScoutr {
     collapsed: HashSet<String>,
     snapshots: Vec<Snapshot>,
     selected: Option<usize>,
+    /// The metadata captured when the reader requested removal (never a mutable index).
+    remove_pending: Option<SaveEntry>,
+    remove_running: Option<PathBuf>,
+    remove_message: Option<Result<String, String>>,
+    sidebar_collapsed: bool,
+    sidebar_animation: sidebar_animation::SidebarAnimation,
+    show_settings: bool,
+    show_advanced_settings: bool,
+    display_preferences: Preferences,
+    display_preferences_path: PathBuf,
+    display_preferences_error: Option<String>,
     import: Option<ImportState>,
     view: View,
+    graphics: Rc<Graphics>,
+    graphics_ready: bool,
+    graphics_folder: Option<PathBuf>,
+    graphics_error: Option<String>,
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
+    player_table_subscription: Option<Subscription>,
+    player_profile: Option<OpenPlayerProfile>,
+    player_profile_all_fields: bool,
+    player_profile_section: ProfileSection,
     players_state: LoadState,
     loaded_for: Option<i64>,
+    /// The source file and stamp for the last managed-club read. Late results for another
+    /// career or an older file revision must never highlight the current career's players.
+    managed_club_source: Option<(PathBuf, Option<SystemTime>)>,
+    managed_club: Option<(u32, String)>,
+    highlight_my_club: bool,
     catalog_rows: Rc<Vec<CatalogRow>>,
     catalog_visible: Rc<Vec<u32>>,
     catalog_table: Option<Entity<CatalogTableState>>,
@@ -361,6 +452,7 @@ pub struct FmScoutr {
     saves_pane: SavesView,
     tables: TablesView,
     inputs: Inputs,
+    show_ability_filters: bool,
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
@@ -395,13 +487,23 @@ impl FmScoutr {
             .states()
             .into_iter()
             .map(|state| {
-                cx.subscribe(state, |this, _, event: &gpui_component::input::InputEvent, cx| {
-                    if matches!(event, gpui_component::input::InputEvent::Change) {
-                        this.refilter(cx);
-                    }
-                })
+                cx.subscribe(
+                    state,
+                    |this, _, event: &gpui_component::input::InputEvent, cx| {
+                        if matches!(event, gpui_component::input::InputEvent::Change) {
+                            this.refilter(cx);
+                        }
+                    },
+                )
             })
             .collect();
+        // Headless UI tests use a sibling of their scratch catalog, never the user's real
+        // preferences. Tests run in parallel and must not overwrite the desktop's settings.
+        #[cfg(test)]
+        let display_preferences_path = catalog_path.with_extension("display.json");
+        #[cfg(not(test))]
+        let display_preferences_path = preferences::config_path();
+        let display_preferences = preferences::load_from(&display_preferences_path);
         let mut this = Self {
             started,
             catalog_path,
@@ -414,13 +516,34 @@ impl FmScoutr {
             collapsed: HashSet::new(),
             snapshots: Vec::new(),
             selected: None,
+            remove_pending: None,
+            remove_running: None,
+            remove_message: None,
+            sidebar_collapsed: false,
+            sidebar_animation: sidebar_animation::SidebarAnimation::default(),
+            show_settings: false,
+            show_advanced_settings: false,
+            display_preferences,
+            display_preferences_path,
+            display_preferences_error: None,
             import: None,
             view: View::Players,
+            graphics: Rc::new(Graphics::default()),
+            graphics_ready: false,
+            graphics_folder: crate::graphics::configured_folder(),
+            graphics_error: None,
             players: Rc::new(Vec::new()),
             visible: Rc::new(Vec::new()),
             table: None,
+            player_table_subscription: None,
+            player_profile: None,
+            player_profile_all_fields: false,
+            player_profile_section: ProfileSection::default(),
             players_state: LoadState::Empty,
             loaded_for: None,
+            managed_club_source: None,
+            managed_club: None,
+            highlight_my_club: true,
             catalog_rows: Rc::new(Vec::new()),
             catalog_visible: Rc::new(Vec::new()),
             catalog_table: None,
@@ -432,6 +555,7 @@ impl FmScoutr {
             saves_pane: SavesView::new(),
             tables: TablesView::new(),
             inputs,
+            show_ability_filters: false,
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,
@@ -443,9 +567,59 @@ impl FmScoutr {
             _subscriptions: subscriptions,
         };
         this.start_snapshots_scan();
+        this.start_graphics_scan();
         this.start_save_scan(roots);
         this.start_polling(cx);
         this
+    }
+
+    fn start_graphics_scan(&self) {
+        let sender = self.sender.clone();
+        let folder = self.graphics_folder.clone();
+        thread::spawn(move || {
+            let graphics = Graphics::scan(folder.as_deref());
+            let _ = sender.send(Worker::Graphics(graphics));
+        });
+    }
+
+    fn choose_graphics_folder(&mut self, cx: &mut Context<Self>) {
+        let selected = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            match selected.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        let _ = this.update(cx, |this, cx| {
+                            match crate::graphics::save_folder(&path) {
+                                Ok(()) => {
+                                    this.graphics_folder = Some(path);
+                                    this.graphics_ready = false;
+                                    this.graphics_error = None;
+                                    this.start_graphics_scan();
+                                }
+                                Err(error) => {
+                                    this.graphics_error =
+                                        Some(format!("Can't save graphics folder: {error}"));
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.graphics_error = Some(format!("Couldn't open folder picker: {error}"));
+                        cx.notify();
+                    });
+                }
+                _ => {} // Cancelled: leave the current selection in place.
+            }
+        })
+        .detach();
     }
 
     /// Read the catalog's committed snapshots off the UI thread. A missing catalog file is not
@@ -527,7 +701,13 @@ impl FmScoutr {
                 known = found;
                 let mut entries = Vec::new();
                 saves::discover(&roots, |entry| entries.push(entry));
-                if sender.send(Worker::SaveList { entries, chosen_folder }).is_err() {
+                if sender
+                    .send(Worker::SaveList {
+                        entries,
+                        chosen_folder,
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -604,7 +784,32 @@ impl FmScoutr {
     fn apply(&mut self, events: Vec<Worker>, cx: &mut Context<Self>) {
         for event in events {
             match event {
+                Worker::Graphics(graphics) => {
+                    println!("fm-scoutr: graphics ready: {}", graphics.summary());
+                    self.graphics = Rc::new(graphics);
+                    self.graphics_ready = true;
+                    if let Some(table) = self.table.clone() {
+                        let graphics = self.graphics.clone();
+                        table.update(cx, |state, cx| {
+                            state.delegate_mut().set_graphics(graphics);
+                            // Redraw artwork without resetting user-resized column widths.
+                            cx.notify();
+                        });
+                    }
+                    if let Some(table) = self.catalog_table.clone() {
+                        let graphics = self.graphics.clone();
+                        table.update(cx, |state, cx| {
+                            state.delegate_mut().set_graphics(graphics);
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                }
                 Worker::Save(entry) => {
+                    // An initial scanner may finish reading just as the file is moved to Trash.
+                    if !entry.path.is_file() {
+                        continue;
+                    }
                     if self.saves.is_empty() {
                         println!(
                             "fm-scoutr: first save listed {:.1} ms after launch: {}",
@@ -614,7 +819,10 @@ impl FmScoutr {
                     }
                     self.saves.push(entry);
                 }
-                Worker::SaveList { entries, chosen_folder } => {
+                Worker::SaveList {
+                    entries,
+                    chosen_folder,
+                } => {
                     if chosen_folder {
                         self.save_folder_pending = false;
                     }
@@ -629,7 +837,12 @@ impl FmScoutr {
                             .map(|path| format!(", holding the selection {}", path.display()))
                             .unwrap_or_default()
                     );
-                    self.saves = entries;
+                    // A watcher can report an already-in-flight scan after removal. Checking
+                    // existence here prevents a file already in Trash from reappearing.
+                    self.saves = entries
+                        .into_iter()
+                        .filter(|entry| entry.path.is_file())
+                        .collect();
                     self.selected = selected
                         .and_then(|path| self.saves.iter().position(|entry| entry.path == path));
                     if self.selected.is_none() && !self.saves.is_empty() {
@@ -637,11 +850,53 @@ impl FmScoutr {
                         continue;
                     }
                     self.refresh_save_time();
+                    self.start_managed_club(cx);
                     self.load_selected_snapshot();
+                    self.load_catalog_rows();
                     self.refilter(cx);
                     self.start_saves(cx);
                     self.start_tables(cx);
+                    self.start_compare(cx);
                     self.start_squad(cx);
+                    cx.notify();
+                }
+                Worker::SaveRemoved { path } => {
+                    if self.remove_running.as_ref() != Some(&path) {
+                        continue;
+                    }
+                    self.remove_running = None;
+                    self.remove_pending = None;
+                    let selected_path = self.selected_entry().map(|entry| entry.path.clone());
+                    let old_index = self.saves.iter().position(|entry| entry.path == path);
+                    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.remove_message = Some(Ok(format!(
+                        "{file_name} moved to Trash. Imported snapshots and backups were kept."
+                    )));
+                    self.saves.retain(|entry| entry.path != path);
+                    if selected_path.as_ref() == Some(&path) || selected_path.is_none() {
+                        self.selected = None;
+                        if !self.saves.is_empty() {
+                            self.select(old_index.unwrap_or(0).min(self.saves.len() - 1), cx);
+                        } else {
+                            self.clear_players();
+                            self.clear_catalog();
+                            self.start_managed_club(cx);
+                            self.saves_pane = SavesView::new();
+                            self.tables = TablesView::new();
+                        }
+                    } else {
+                        self.selected = selected_path
+                            .and_then(|old| self.saves.iter().position(|entry| entry.path == old));
+                    }
+                    cx.notify();
+                }
+                Worker::SaveRemoveFailed { path, error } => {
+                    if self.remove_running.as_ref() != Some(&path) {
+                        continue;
+                    }
+                    self.remove_running = None;
+                    self.remove_pending = None;
+                    self.remove_message = Some(Err(error));
                     cx.notify();
                 }
                 Worker::SavesDone { count, ms } => {
@@ -651,7 +906,12 @@ impl FmScoutr {
                         self.started.elapsed().as_secs_f64() * 1000.0
                     );
                     if self.selected.is_none() {
+                        // Discovery may finish while the reader is already in Settings.
+                        // An automatic first selection is not navigation and must not
+                        // close the settings screen under the user's pointer.
+                        let showing_settings = self.show_settings;
                         self.select(0, cx);
+                        self.show_settings = showing_settings;
                     }
                 }
                 Worker::Snapshots(snapshots) => {
@@ -674,7 +934,10 @@ impl FmScoutr {
                         import.rows = progress.rows;
                         import.lines.push(format!(
                             "{}/{}  {}  {} rows  {:.2} s",
-                            progress.completed, progress.total, progress.table, progress.rows,
+                            progress.completed,
+                            progress.total,
+                            progress.table,
+                            progress.rows,
                             progress.seconds
                         ));
                         if import.lines.len() > 8 {
@@ -707,11 +970,16 @@ impl FmScoutr {
                     }
                 }
                 Worker::NameMatches { request, result } => {
-                    if let Some(search) = self.name_search.as_mut().filter(|search| search.request == request) {
+                    if let Some(search) = self
+                        .name_search
+                        .as_mut()
+                        .filter(|search| search.request == request)
+                    {
                         search.matches = Some(match result {
                             Ok(uids) => uids,
                             Err(error) => {
-                                self.search_error = Some(format!("the name search failed: {error}"));
+                                self.search_error =
+                                    Some(format!("the name search failed: {error}"));
                                 HashSet::new()
                             }
                         });
@@ -726,7 +994,8 @@ impl FmScoutr {
                         );
                         self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
                         self.table = None;
-                        self.players_state = LoadState::Ready { save_id, ms };
+                        self.player_table_subscription = None;
+                        self.players_state = LoadState::Ready;
                         self.refilter(cx);
                     }
                 }
@@ -735,6 +1004,54 @@ impl FmScoutr {
                     if Some(save_id) == self.selected_snapshot_id() {
                         self.players_state = LoadState::Failed(error);
                     }
+                }
+                Worker::PlayerProfile {
+                    save_id,
+                    ordinal,
+                    uid,
+                    result,
+                } => {
+                    if self.selected_snapshot_id() != Some(save_id) {
+                        continue;
+                    }
+                    if let Some(profile) = self.player_profile.as_mut()
+                        && (profile.save_id, profile.ordinal, profile.row.uid)
+                            == (save_id, ordinal, uid)
+                        && matches!(profile.detail, PlayerProfileLoad::Loading)
+                    {
+                        profile.detail = match result {
+                            Ok(Some(json)) => PlayerProfileLoad::Ready(json),
+                            Ok(None) => PlayerProfileLoad::Failed(
+                                "This player no longer exists in the imported snapshot.".into(),
+                            ),
+                            Err(error) => PlayerProfileLoad::Failed(error),
+                        };
+                        cx.notify();
+                    }
+                }
+                Worker::ManagedClub {
+                    save,
+                    modified,
+                    result,
+                } => {
+                    // The reader can finish after a save switch or after the game rewrote
+                    // this same path; only the latest requested file revision is relevant.
+                    if self.managed_club_source.as_ref() != Some(&(save.clone(), modified))
+                        || self.selected_entry().is_none_or(|entry| entry.path != save)
+                    {
+                        continue;
+                    }
+                    self.managed_club = match result {
+                        Ok(club) => club,
+                        Err(error) => {
+                            println!(
+                                "fm-scoutr: managed club unavailable for {}: {error}",
+                                save.display()
+                            );
+                            None
+                        }
+                    };
+                    self.update_my_club_highlight(cx);
                 }
                 Worker::CatalogRows {
                     view,
@@ -753,7 +1070,7 @@ impl FmScoutr {
                         self.catalog_headers = table.headers;
                         self.catalog_rows = Rc::new(table.rows);
                         self.catalog_table = None;
-                        self.catalog_state = LoadState::Ready { save_id, ms };
+                        self.catalog_state = LoadState::Ready;
                         self.refilter(cx);
                     }
                 }
@@ -867,8 +1184,17 @@ impl FmScoutr {
                     println!("fm-scoutr: {line}");
                 }
                 Worker::Restored { save, backup, ms } => {
-                    let line = self.saves_pane.restored(&save, &backup, ms);
+                    let line =
+                        self.saves_pane
+                            .restored(&save, &backup, ms, &self.display_preferences);
                     println!("fm-scoutr: {line}");
+                    if self
+                        .selected_entry()
+                        .is_some_and(|entry| entry.path == save)
+                    {
+                        self.refresh_save_time();
+                        self.start_managed_club(cx);
+                    }
                 }
                 Worker::RestoreFailed {
                     save,
@@ -940,8 +1266,11 @@ impl FmScoutr {
         if self.saves.get(index).is_none() {
             return;
         }
+        self.show_settings = false;
+        self.remove_pending = None;
         self.selected = Some(index);
         self.refresh_save_time();
+        self.start_managed_club(cx);
         if let Some(entry) = self.saves.get(index) {
             // The identity read's cost, which the identity area no longer shows.
             println!(
@@ -962,13 +1291,151 @@ impl FmScoutr {
         cx.notify();
     }
 
+    /// Read only the human manager's club identity from the selected save. Never infer
+    /// membership from display names: two clubs can have similar names, and a single club
+    /// contains its senior and youth teams under the same stable club UID.
+    fn start_managed_club(&mut self, cx: &mut Context<Self>) {
+        let source = self
+            .selected_entry()
+            .map(|entry| (entry.path.clone(), entry.modified));
+        if self.managed_club_source == source {
+            return;
+        }
+        self.managed_club_source = source.clone();
+        self.managed_club = None;
+        self.update_my_club_highlight(cx);
+        let Some((save, modified)) = source else {
+            return;
+        };
+        // Headless GPUI tests fabricate saves and inject worker results. Do not open the
+        // reader's real FM files from a headless test that happens to scan this machine.
+        #[cfg(test)]
+        {
+            let _ = (save, modified);
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            let sender = self.sender.clone();
+            thread::spawn(move || {
+                let result = (|| {
+                    let container = fm_core::Container::open(&save)?;
+                    let info = SaveInfo::read(&container)?;
+                    let table =
+                        fm_core::tables::read_limited(&container, &info, "managed-clubs", 1)?;
+                    Ok(table
+                        .as_ref()
+                        .and_then(|read| read.rows.first())
+                        .and_then(|row| squad_view::club(row)))
+                })()
+                .map_err(|error: fm_core::Error| error.to_string());
+                let _ = sender.send(Worker::ManagedClub {
+                    save,
+                    modified,
+                    result,
+                });
+            });
+        }
+    }
+
+    /// Change only the delegate's highlight, not the table state: column widths, sort order,
+    /// viewport and filtering must stay exactly as the reader left them.
+    fn update_my_club_highlight(&mut self, cx: &mut Context<Self>) {
+        let uid = self
+            .managed_club
+            .as_ref()
+            .filter(|_| self.highlight_my_club)
+            .map(|(uid, _)| *uid);
+        if let Some(table) = self.table.clone() {
+            table.update(cx, |state, cx| {
+                state.delegate_mut().set_highlight_club(uid);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// Confirmation captures the exact discovered file; never derive a deletion target from a
+    /// row index after the watcher may have reordered it. The UI thread never does filesystem IO.
+    fn ask_remove_save(&mut self, cx: &mut Context<Self>) {
+        if self.remove_running.is_some() || self.import.is_some() {
+            return;
+        }
+        self.remove_pending = self.selected_entry().cloned();
+        self.remove_message = None;
+        cx.notify();
+    }
+
+    fn start_remove_save(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.remove_pending.take() else {
+            return;
+        };
+        if self.remove_running.is_some()
+            || self.import.is_some()
+            || self.saves_pane.backup_action().running()
+            || self.saves_pane.restore_action().running()
+            || self
+                .selected_entry()
+                .is_none_or(|selected| selected.path != entry.path)
+        {
+            cx.notify();
+            return;
+        }
+        let path = entry.path.clone();
+        self.remove_running = Some(path.clone());
+        self.remove_message = None;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let event = match saves::move_to_trash(&entry) {
+                Ok(()) => Worker::SaveRemoved { path },
+                Err(error) => Worker::SaveRemoveFailed { path, error },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
     fn clear_players(&mut self) {
         self.players = Rc::new(Vec::new());
         self.visible = Rc::new(Vec::new());
         self.table = None;
+        self.player_table_subscription = None;
+        self.player_profile = None;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
+    }
+
+    /// A single table click opens a non-destructive, dismissible overlay. Only the selected
+    /// player's archived JSON is decoded, so 77k-row tables remain responsive.
+    fn open_player_profile(&mut self, ordinal: usize, row: PlayerRow, cx: &mut Context<Self>) {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            return;
+        };
+        let uid = row.uid;
+        self.player_profile = Some(OpenPlayerProfile {
+            save_id,
+            ordinal: ordinal as i64,
+            row,
+            detail: PlayerProfileLoad::Loading,
+        });
+        self.player_profile_all_fields = false;
+        self.player_profile_section = ProfileSection::default();
+        let ordinal = ordinal as i64;
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.player_profile(save_id, ordinal, uid))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerProfile {
+                save_id,
+                ordinal,
+                uid,
+                result,
+            });
+        });
+        cx.notify();
     }
 
     /// Follow the selection into the catalog: load the snapshot the selected save was imported
@@ -1019,7 +1486,11 @@ impl FmScoutr {
     /// Switch the table under the identity. A catalog view reads its rows on first sight, and
     /// keeps them when the reader switches back and forth.
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.show_settings {
+            self.show_settings = false;
+        }
         if self.view == view {
+            cx.notify();
             return;
         }
         self.view = view;
@@ -1513,7 +1984,9 @@ impl FmScoutr {
     }
 
     fn import_running(&self) -> bool {
-        self.import.as_ref().is_some_and(|import| import.error.is_none())
+        self.import
+            .as_ref()
+            .is_some_and(|import| import.error.is_none())
     }
 
     fn start_import(&mut self, cx: &mut Context<Self>) {
@@ -1626,7 +2099,9 @@ impl FmScoutr {
             timer.await;
             thread::spawn(move || {
                 let result = fm_store::Catalog::open_read_only(&path)
-                    .and_then(|catalog| catalog.search_kind(save_id, kind, &query, MAX_SEARCH_MATCHES))
+                    .and_then(|catalog| {
+                        catalog.search_kind(save_id, kind, &query, MAX_SEARCH_MATCHES)
+                    })
                     .map(|uids| uids.into_iter().collect())
                     .map_err(|error| error.to_string());
                 let _ = sender.send(Worker::NameMatches { request, result });
@@ -1647,7 +2122,9 @@ impl FmScoutr {
     }
 
     fn name_query_pending(&self) -> bool {
-        self.name_search.as_ref().is_some_and(|search| search.matches.is_none())
+        self.name_search
+            .as_ref()
+            .is_some_and(|search| search.matches.is_none())
     }
 
     fn refilter_catalog(&mut self, view: CatalogView, cx: &mut Context<Self>) {
@@ -1674,7 +2151,7 @@ impl FmScoutr {
             table.update(cx, |state, cx| {
                 // The delegate keeps the sort it holds: a search reorders what it keeps.
                 state.delegate_mut().show(visible);
-                state.refresh(cx);
+                cx.notify();
             });
         }
         cx.notify();
@@ -1714,7 +2191,7 @@ impl FmScoutr {
             table.update(cx, |state, cx| {
                 // The delegate keeps the sort it holds: a filter reorders what it keeps.
                 state.delegate_mut().show(visible);
-                state.refresh(cx);
+                cx.notify();
             });
         }
         cx.notify();
@@ -1863,7 +2340,8 @@ gpui::actions!(
         ShowCompare,
         ShowSaves,
         ShowTables,
-        ShowSquad
+        ShowSquad,
+        ToggleSidebar
     ]
 );
 
@@ -1879,7 +2357,15 @@ pub fn bind_switcher_keys(cx: &mut App, view: WeakEntity<FmScoutr>) {
         KeyBinding::new("alt-5", ShowSaves, None),
         KeyBinding::new("alt-6", ShowTables, None),
         KeyBinding::new("alt-7", ShowSquad, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
     ]);
+    let sidebar = view.clone();
+    cx.on_action(move |_: &ToggleSidebar, cx| {
+        let _ = sidebar.update(cx, |this, cx| {
+            this.sidebar_collapsed = !this.sidebar_collapsed;
+            cx.notify();
+        });
+    });
     let players = view.clone();
     cx.on_action(move |_: &ShowPlayers, cx| {
         let _ = players.update(cx, |this, cx| this.set_view(View::Players, cx));
@@ -1920,7 +2406,7 @@ impl Render for FmScoutr {
             .items_start()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(window, cx))
             .child(self.render_main(window, cx))
     }
 }

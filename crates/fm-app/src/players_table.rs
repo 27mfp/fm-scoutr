@@ -11,11 +11,13 @@
 use std::rc::Rc;
 
 use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px};
-use gpui_component::table::{Column, TableDelegate, TableState};
 use gpui_component::ActiveTheme as _;
+use gpui_component::table::{Column, TableDelegate, TableState};
 
 use crate::app::Sort;
 use crate::filters::PlayerView;
+use crate::graphics::{self, Graphics};
+use crate::table_width;
 
 pub struct PlayerTable {
     players: Rc<Vec<PlayerView>>,
@@ -23,23 +25,56 @@ pub struct PlayerTable {
     filtered: Rc<Vec<u32>>,
     /// The same rows in the order the table shows them.
     visible: Rc<Vec<u32>>,
+    graphics: Rc<Graphics>,
+    /// Only the selected save's human-managed club, matched by its numeric FM UID.
+    highlight_club_uid: Option<u32>,
     columns: Vec<Column>,
     sort: Sort,
 }
 
 impl PlayerTable {
-    pub fn new(players: Rc<Vec<PlayerView>>, visible: Rc<Vec<u32>>, available: f32) -> Self {
-        // Two columns take the room a narrow window does not have and the numbers keep their
-        // width, so a small window scrolls the table rather than squeezing CA into a sliver.
-        // The name is pinned at the left, which is what makes that scroll usable: the row a
-        // reader is looking at never scrolls out of sight.
-        let flexible = (available - 40. - 130. - 64. * 3.).max(300.);
-        let name = (flexible * 0.55).clamp(160., 340.);
-        let club = (flexible - name).clamp(120., 300.);
+    pub fn new(
+        players: Rc<Vec<PlayerView>>,
+        visible: Rc<Vec<u32>>,
+        graphics: Rc<Graphics>,
+        available: f32,
+        highlight_club_uid: Option<u32>,
+    ) -> Self {
+        // Measure actual values rather than splitting the viewport by percentage. The name is
+        // pinned, so cap it according to the viewport to leave room to scroll other columns.
+        // Club and position can be wider: they scroll sideways when the window is narrow.
+        let mut observed = [0_f32; 3];
+        for index in visible.iter().copied() {
+            let Some(player) = players.get(index as usize) else {
+                continue;
+            };
+            let row = &player.row;
+            observed[0] = observed[0].max(table_width::text_width(&row.name));
+            observed[1] = observed[1].max(table_width::text_width(
+                row.club.as_deref().unwrap_or("no club"),
+            ));
+            // Avoid allocating joined position strings for every player in a large save.
+            let positions = row
+                .positions
+                .iter()
+                .map(|position| table_width::text_width(position))
+                .sum::<f32>()
+                + row.positions.len().saturating_sub(1) as f32 * 12.;
+            observed[2] = observed[2].max(positions);
+        }
+        let name = table_width::fit(
+            observed[0],
+            "Name",
+            34.,
+            180.,
+            (available - 150.).clamp(180., 640.),
+        );
+        let club = table_width::fit(observed[1], "Club", 34., 170., 620.);
+        let positions = table_width::fit(observed[2], "Position", 0., 120., 330.);
         let columns = vec![
             Column::new("name", "Name").width(px(name)).fixed_left(),
             Column::new("club", "Club").width(px(club)),
-            Column::new("positions", "Position").width(px(130.)),
+            Column::new("positions", "Position").width(px(positions)),
             Column::new("age", "Age").width(px(64.)).text_right(),
             Column::new("ca", "CA").width(px(64.)).text_right(),
             Column::new("pa", "PA").width(px(64.)).text_right(),
@@ -48,6 +83,8 @@ impl PlayerTable {
         // table shows: a fresh table opens in its own order.
         Self {
             players,
+            graphics,
+            highlight_club_uid,
             filtered: visible.clone(),
             visible,
             columns,
@@ -60,6 +97,38 @@ impl PlayerTable {
     pub fn show(&mut self, visible: Rc<Vec<u32>>) {
         self.filtered = visible;
         self.visible = self.sorted();
+    }
+
+    pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
+        self.graphics = graphics;
+    }
+
+    pub fn set_highlight_club(&mut self, uid: Option<u32>) {
+        self.highlight_club_uid = uid;
+    }
+
+    /// Resolve an event's visible row through the current filter and sort before launching
+    /// a profile read. The on-disk key is UID, never the row's changing visual index.
+    pub fn row_at(&self, row: usize) -> Option<(usize, &fm_store::PlayerRow)> {
+        let index = *self.visible.get(row)? as usize;
+        self.players.get(index).map(|player| (index, &player.row))
+    }
+
+    fn is_my_club(&self, row: usize) -> bool {
+        self.highlight_club_uid.is_some_and(|club_uid| {
+            self.visible
+                .get(row)
+                .and_then(|&index| self.players.get(index as usize))
+                .is_some_and(|player| player.row.club_uid == Some(i64::from(club_uid)))
+        })
+    }
+
+    pub fn overflows(&self, available: f32) -> bool {
+        self.columns
+            .iter()
+            .map(|column| f32::from(column.width))
+            .sum::<f32>()
+            > available
     }
 
     /// Order the rows by one column, as a click on its header asks: the same column again
@@ -128,6 +197,23 @@ impl TableDelegate for PlayerTable {
         &self.columns[column]
     }
 
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("row", row))
+            .debug_selector(move || format!("player-row-{row}"))
+            .cursor_pointer()
+            .when(self.is_my_club(row), |row| {
+                row.bg(cx.theme().list_active)
+                    .border_l_2()
+                    .border_color(cx.theme().primary)
+            })
+    }
+
     /// The column's name and the arrow saying where it stands, as one click target: the header
     /// is the only place the sort can be asked for, so the whole cell takes the click.
     fn render_th(
@@ -161,11 +247,57 @@ impl TableDelegate for PlayerTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let (text, muted) = self.cell(row, column);
-        div()
-            .truncate()
-            .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
-            .child(text)
-            .into_any_element()
+        let Some(player) = self
+            .visible
+            .get(row)
+            .and_then(|&index| self.players.get(index as usize))
+        else {
+            return div().child(text).into_any_element();
+        };
+        let portrait = match column {
+            0 => Some(graphics::picture(
+                self.graphics.face(player.row.uid),
+                &player.row.name,
+                26.,
+                cx.theme().muted,
+                cx.theme().muted_foreground,
+            )),
+            1 if player.row.club_uid.is_some() && player.row.club.is_some() => {
+                Some(graphics::picture(
+                    player.row.club_uid.and_then(|uid| self.graphics.club(uid)),
+                    player.row.club.as_deref().unwrap_or_default(),
+                    22.,
+                    cx.theme().muted,
+                    cx.theme().muted_foreground,
+                ))
+            }
+            _ => None,
+        };
+        match portrait {
+            Some(portrait) => div()
+                .w_full()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(portrait)
+                .when(column == 0 && self.is_my_club(row), |cell| {
+                    cell.child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(cx.theme().primary),
+                    )
+                })
+                .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                .into_any_element(),
+            None => div()
+                .truncate()
+                .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
+                .child(text)
+                .into_any_element(),
+        }
     }
 
     fn render_empty(
@@ -198,15 +330,20 @@ impl TableDelegate for PlayerTable {
 pub fn state(
     players: Rc<Vec<PlayerView>>,
     visible: Rc<Vec<u32>>,
+    graphics: Rc<Graphics>,
+    sidebar_collapsed: bool,
+    highlight_club_uid: Option<u32>,
     window: &mut Window,
     cx: &mut Context<TableState<PlayerTable>>,
 ) -> TableState<PlayerTable> {
-    // The table's own width is the window's: a reader who made the window narrow gets narrow
-    // text columns and a pinned name, not a CA column squeezed to nothing.
-    let available = f32::from(window.bounds().size.width);
-    TableState::new(PlayerTable::new(players, visible, available), window, cx)
-        .sortable(false)
-        .col_movable(false)
+    let available = crate::app::table_available_width(window, sidebar_collapsed);
+    TableState::new(
+        PlayerTable::new(players, visible, graphics, available, highlight_club_uid),
+        window,
+        cx,
+    )
+    .sortable(false)
+    .col_movable(false)
 }
 
 /// A row count for the section header.
@@ -231,6 +368,7 @@ mod tests {
         PlayerView::new(PlayerRow {
             uid: 1,
             name: String::from(name),
+            club_uid: None,
             club: club.map(String::from),
             age,
             current_ability: 100,
@@ -246,7 +384,13 @@ mod tests {
             player("Bo", None, None),
             player("Cy", Some(9), Some("alpha United")),
         ];
-        PlayerTable::new(Rc::new(players), Rc::new(vec![0, 1, 2]), 1200.)
+        PlayerTable::new(
+            Rc::new(players),
+            Rc::new(vec![0, 1, 2]),
+            Rc::new(Graphics::default()),
+            1200.,
+            None,
+        )
     }
 
     fn names(table: &PlayerTable) -> Vec<String> {
@@ -278,6 +422,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn my_club_highlight_matches_uid_and_follows_filtered_sorted_rows() {
+        let mut home = player("Ada", Some(28), Some("SL Benfica"));
+        home.row.club_uid = Some(1487);
+        let mut other = player("Bo", Some(23), Some("SL Benfica"));
+        // Deliberately the same display name: membership must not come from strings.
+        other.row.club_uid = Some(9000);
+        let mut youth = player("Cy", Some(18), Some("Benfica B"));
+        youth.row.club_uid = Some(1487);
+        let mut table = PlayerTable::new(
+            Rc::new(vec![home, other, youth]),
+            Rc::new(vec![0, 1, 2]),
+            Rc::new(Graphics::default()),
+            1000.,
+            None,
+        );
+        assert!(!(0..3).any(|row| table.is_my_club(row)));
+        table.set_highlight_club(Some(1487));
+        assert!(table.is_my_club(0));
+        assert!(!table.is_my_club(1));
+        assert!(
+            table.is_my_club(2),
+            "the youth team belongs to the same club"
+        );
+
+        // A filter retains rows 2 and 1 in a new order; the highlight follows the
+        // underlying player, not the row index or its text.
+        table.show(Rc::new(vec![2, 1]));
+        assert!(table.is_my_club(0));
+        assert!(!table.is_my_club(1));
+        table.sort_by(0);
+        assert!(!table.is_my_club(0));
+        assert!(table.is_my_club(1));
+        table.set_highlight_club(None);
+        assert!(!(0..2).any(|row| table.is_my_club(row)));
+    }
+
+    #[test]
+    fn text_columns_auto_fit_names_clubs_and_positions_but_leave_numbers_readable() {
+        let mut long = player(
+            "Alexandre Maximiliano Constantinou",
+            Some(25),
+            Some("Atlético Football Club International de Portugal"),
+        );
+        long.row.positions = vec!["AM (L)".into(), "AM (R)".into(), "ST (C)".into()];
+        let table = PlayerTable::new(
+            Rc::new(vec![long]),
+            Rc::new(vec![0]),
+            Rc::new(Graphics::default()),
+            620.,
+            None,
+        );
+        assert!(f32::from(table.columns[0].width) > 270.);
+        assert!(f32::from(table.columns[1].width) > 350.);
+        assert!(f32::from(table.columns[2].width) > 170.);
+        assert!(
+            table
+                .columns
+                .iter()
+                .map(|column| f32::from(column.width))
+                .sum::<f32>()
+                > 620.,
+            "columns should overflow horizontally instead of truncating to fit",
+        );
+        assert_eq!(f32::from(table.columns[3].width), 64.);
+        assert!(table.columns.iter().all(|column| column.resizable));
+    }
+
     /// One click on a header, in a headless window: the mounting, the layout and the click are
     /// the ones the real window gives the table, so this covers the path from the arrow a reader
     /// sees back to the order the delegate holds.
@@ -290,7 +502,15 @@ mod tests {
                 player("Bo", None, None),
                 player("Cy", Some(9), Some("alpha United")),
             ];
-            state(Rc::new(players), Rc::new(vec![0, 1, 2]), window, cx)
+            state(
+                Rc::new(players),
+                Rc::new(vec![0, 1, 2]),
+                Rc::new(Graphics::default()),
+                false,
+                None,
+                window,
+                cx,
+            )
         });
         cx.run_until_parked();
         let age = cx
@@ -324,6 +544,10 @@ mod tests {
             ["Cy", "Ada"],
             "the sort was lost with the filter"
         );
+        assert_eq!(table.row_at(0).unwrap().0, 2);
+        assert_eq!(table.row_at(0).unwrap().1.name, "Cy");
+        assert_eq!(table.row_at(1).unwrap().1.name, "Ada");
+        assert!(table.row_at(2).is_none());
 
         // A new row set rebuilds the delegate, and a rebuilt table is in its own order.
         let fresh = roster();

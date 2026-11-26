@@ -22,8 +22,7 @@ pub const HEADERS: &[&str] = &["Name", "Age", "Position", "CA", "PA", "Value", "
 pub const CAP: usize = 200;
 
 /// What the pane says when the save names no club to show.
-pub const NO_CLUB: &str =
-    "This save does not name the club its human manager runs, so there is no squad to show. \
+pub const NO_CLUB: &str = "This save does not name the club its human manager runs, so there is no squad to show. \
      The managed-clubs table in the Tables tab is where that row would be.";
 
 /// One player as the list shows him, with the row he came from kept for his profile.
@@ -302,7 +301,10 @@ mod tests {
         let rows = rows(&[player(1, "Prestianni", 0, Value::from(180))]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].uid, 1);
-        assert_eq!(rows[0].cells, ["Prestianni", "22", "AM (L)", "162", "180", "174000000", "0"]);
+        assert_eq!(
+            rows[0].cells,
+            ["Prestianni", "22", "AM (L)", "162", "180", "174000000", "0"]
+        );
     }
 
     #[test]
@@ -392,7 +394,10 @@ mod tests {
         view.finish(
             save,
             Some(String::from("SL Benfica")),
-            rows(&[player(1, "A", 0, Value::from(1)), player(2, "B", 0, Value::from(2))]),
+            rows(&[
+                player(1, "A", 0, Value::from(1)),
+                player(2, "B", 0, Value::from(2)),
+            ]),
             String::new(),
         );
         assert!(view.opened().is_none());
@@ -412,7 +417,10 @@ mod tests {
             rows(&[player(1, "A", 0, Value::from(1))]),
             String::new(),
         );
-        assert!(view.is_reading(), "another save's read must not settle this one");
+        assert!(
+            view.is_reading(),
+            "another save's read must not settle this one"
+        );
         assert_eq!(view.rows().len(), 0);
     }
 

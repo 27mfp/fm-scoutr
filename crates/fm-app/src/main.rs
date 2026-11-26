@@ -7,13 +7,17 @@ mod app;
 mod catalog_table;
 mod compare_view;
 mod filters;
+mod graphics;
+mod icons;
 mod labels;
 mod names;
 mod players_table;
-mod squad_view;
+mod preferences;
 mod saves;
 mod saves_list;
 mod saves_view;
+mod squad_view;
+mod table_width;
 mod tables_view;
 
 use std::path::PathBuf;
@@ -30,33 +34,36 @@ const APP_NAME: &str = "Scoutr";
 fn main() {
     let started = Instant::now();
     let catalog = catalog_path();
-    Application::new().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        // The app is read for hours, so it opens dark rather than following the session.
-        Theme::change(ThemeMode::Dark, None, cx);
-        let bounds = Bounds::centered(None, size(px(1320.0), px(900.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_NAME.into()),
+    Application::new()
+        .with_assets(icons::ScoutrAssets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            // The app is read for hours, so it opens dark rather than following the session.
+            Theme::change(ThemeMode::Dark, None, cx);
+            let bounds = Bounds::centered(None, size(px(1320.0), px(900.0)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(APP_NAME.into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| app::FmScoutr::new(catalog.clone(), started, window, cx));
-                app::bind_switcher_keys(cx, view.downgrade());
-                // gpui-component's theme, inputs and tables render inside a Root.
-                cx.new(|cx| Root::new(view, window, cx))
-            },
-        )
-        .expect("open the Scoutr window");
-        println!(
-            "fm-scoutr: window opened {:.1} ms after launch",
-            started.elapsed().as_secs_f64() * 1000.0
-        );
-    });
+                },
+                |window, cx| {
+                    let view =
+                        cx.new(|cx| app::FmScoutr::new(catalog.clone(), started, window, cx));
+                    app::bind_switcher_keys(cx, view.downgrade());
+                    // gpui-component's theme, inputs and tables render inside a Root.
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .expect("open the Scoutr window");
+            println!(
+                "fm-scoutr: window opened {:.1} ms after launch",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        });
 }
 
 /// The catalog the app imports into and reads from: the user's data directory, the same place

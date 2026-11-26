@@ -192,7 +192,18 @@ mod tests {
 
     #[test]
     fn a_decimal_is_spelled_the_way_the_debug_formatter_spells_it() {
-        let mut values = vec![0.0, -0.0, 1.0, -1.0, 12.5, 100.0, 1.0 / 3.0, 0.1 + 0.2, 1e16, 1e300];
+        let mut values = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            12.5,
+            100.0,
+            1.0 / 3.0,
+            0.1 + 0.2,
+            1e16,
+            1e300,
+        ];
         for exponent in -12..=3 {
             for mantissa in [1.0, 1.5, 9.0, 9.99] {
                 values.push(mantissa * 10f64.powi(exponent));

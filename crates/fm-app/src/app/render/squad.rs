@@ -7,7 +7,11 @@ impl FmScoutr {
     /// The Squad tab: the club the manager runs, its players, and the whole profile of the one
     /// clicked. The list is the club's, not the first team's — the club field holds every team
     /// it runs — so each row carries its team slot.
-    pub(crate) fn render_squad(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_squad(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let club = self.squad.club().map(str::to_owned);
         let summary = String::from(self.squad.summary());
         let reading = self.squad.is_reading();
@@ -33,17 +37,17 @@ impl FmScoutr {
                 .text_color(cx.theme().danger)
                 .child(format!("Squad read stopped: {error}"))
                 .into_any_element(),
-            (None, _, None) => div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(squad_view::NO_CLUB)
-                .into_any_element(),
             (None, true, _) => div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Reading the club and its players out of the save…")
+                .into_any_element(),
+            (None, false, None) => div()
+                .p_3()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(squad_view::NO_CLUB)
                 .into_any_element(),
             (None, false, Some(_)) => self.render_squad_rows(window, cx),
         };
@@ -58,7 +62,11 @@ impl FmScoutr {
     }
 
     /// The squad's rows above, the open player's profile below.
-    pub(crate) fn render_squad_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_squad_rows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let rows: Vec<squad_view::SquadRow> = self.squad.rows().to_vec();
         if rows.is_empty() {
             return div()
@@ -69,16 +77,33 @@ impl FmScoutr {
                 .into_any_element();
         }
         let opened = self.squad.opened().map(|row| row.uid);
-        // A narrow window keeps the columns a squad list is read for and drops the two that are
-        // a glance rather than a question, so nothing has to be cut to fit.
-        let width = window.bounds().size.width;
-        let columns: Vec<usize> = if width < px(760.) {
+        // Only the main pane can hold the list: the sidebar and main padding are not available
+        // to squad columns. Keep the identifying fields first as the window gets narrower.
+        let window_width = window.viewport_size().width;
+        let sidebar_width = if window_width < px(780.) {
+            220.
+        } else if window_width < px(1050.) {
+            280.
+        } else {
+            340.
+        };
+        let width = window_width - px(sidebar_width + 32.);
+        let columns: Vec<usize> = if width < px(420.) {
+            vec![0, 1]
+        } else if width < px(540.) {
+            vec![0, 1, 2]
+        } else if width < px(720.) {
             vec![0, 1, 2, 3, 4]
         } else {
             (0..squad_view::HEADERS.len()).collect()
         };
         let widths: [f32; 7] = [230., 52., 90., 52., 52., 96., 56.];
-        let mut header = h_flex().gap_2().px_2().py_1();
+        let mut header = h_flex()
+            .gap_2()
+            .px_2()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
         for column in &columns {
             header = header.child(
                 div()
@@ -86,6 +111,7 @@ impl FmScoutr {
                     .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .when(*column == 0, |label| label.pl(px(34.)))
                     .child(squad_view::HEADERS[*column]),
             );
         }
@@ -102,20 +128,48 @@ impl FmScoutr {
             let selected = opened == Some(row.uid);
             let mut cells = h_flex().gap_2().items_center();
             for column in &columns {
-                cells = cells.child(
-                    div()
-                        .w(px(widths[*column]))
-                        .truncate()
-                        .text_sm()
-                        .child(row.cells[*column].clone()),
-                );
+                if *column == 0 {
+                    cells = cells.child(
+                        h_flex()
+                            .w(px(widths[0]))
+                            .gap_2()
+                            .items_center()
+                            .child(crate::graphics::picture(
+                                self.graphics.face(row.uid as i64),
+                                &row.name,
+                                26.,
+                                cx.theme().muted,
+                                cx.theme().muted_foreground,
+                            ))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(row.name.clone()),
+                            ),
+                    );
+                } else {
+                    cells = cells.child(
+                        div()
+                            .w(px(widths[*column]))
+                            .truncate()
+                            .text_sm()
+                            .child(row.cells[*column].clone()),
+                    );
+                }
             }
             list = list.child(
                 div()
                     .id(("squad-row", index))
                     .debug_selector(move || format!("squad-row-{index}"))
                     .cursor_pointer()
-                    .when(selected, |this| this.bg(cx.theme().secondary))
+                    .rounded_sm()
+                    .px_2()
+                    .py_1p5()
+                    .hover(|style| style.bg(cx.theme().list_hover))
+                    .when(selected, |this| this.bg(cx.theme().list_active))
                     .child(cells)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.squad.open(index);
@@ -153,7 +207,7 @@ impl FmScoutr {
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Click a player to open every field of his row.")
+                .child("Select a player above to inspect their full profile.")
                 .into_any_element(),
         };
         if rows.len() > shown {

@@ -1,9 +1,66 @@
 use super::super::*;
 
 impl FmScoutr {
-    pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Reserve room for the save identity, navigation and filters before sizing a virtual table.
+    /// The table itself needs a pixel height in GPUI; narrow windows wrap the filter controls,
+    /// and an active import adds a progress panel above the tabs.
+    pub(crate) fn data_table_height(&self, window: &Window, player_filters: bool) -> gpui::Pixels {
+        let width = window.viewport_size().width;
+        let filter_wrap = if player_filters {
+            let narrow = if width < px(780.) {
+                95.
+            } else if width < px(1120.) {
+                48.
+            } else {
+                0.
+            };
+            narrow + if self.show_ability_filters { 62. } else { 0. }
+        } else {
+            0.
+        };
+        // Leave an extra footer margin so the table's horizontal scrollbar remains visible
+        // instead of landing beneath the bottom of the OS window in a narrow layout.
+        let base = if player_filters { 402. } else { 362. };
+        let import_panel = if self.import.is_some() { 145. } else { 0. };
+        (window.viewport_size().height - px(base + filter_wrap + import_panel)).max(px(140.))
+    }
+
+    pub(crate) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let target = sidebar_width(window, self.sidebar_collapsed);
+        // The GPUI headless test platform does not drive animation frames. Its layout
+        // tests use the final width; the interpolation itself has deterministic tests.
+        let (width, active) = self
+            .sidebar_animation
+            .width(target, Instant::now(), !cfg!(test));
+        if active {
+            window.request_animation_frame();
+        }
+        // The expanded content keeps its full layout width while the outer sidebar clips it.
+        // Otherwise each frame rewraps career rows and makes the collapse feel like a snap.
+        // Switch to the rail when the animated width becomes too narrow for those controls.
+        let content = if width < 200. {
+            self.render_collapsed_sidebar(cx)
+        } else {
+            self.render_expanded_sidebar(window, cx)
+        };
+        v_flex()
+            .debug_selector(|| String::from("saves-sidebar"))
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_expanded_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected;
         let groups = saves_list::group_saves(&self.saves);
+        let career_count = groups.len();
+        let sidebar_width = sidebar_width(window, false);
         let mut blocks: Vec<AnyElement> = Vec::new();
         for (position, group) in groups.iter().enumerate() {
             let open = !self.collapsed.contains(&group.name);
@@ -21,48 +78,186 @@ impl FmScoutr {
                 }
             }
         }
-        let list: AnyElement = if blocks.is_empty() && self.scanning {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Reading saves…")
+        let list: AnyElement = if blocks.is_empty() {
+            v_flex()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(cx.theme().group_box)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(if self.scanning { "Finding saves…" } else { "No saves yet" }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if self.scanning {
+                            "Checking your Football Manager save folders."
+                        } else {
+                            "Save your game in Football Manager. New saves appear here automatically."
+                        }),
+                )
                 .into_any_element()
         } else {
             v_flex().gap_1().children(blocks).into_any_element()
         };
         v_flex()
-            .w(px(340.))
+            .w(px(sidebar_width))
             .h_full()
             .flex_shrink_0()
             .gap_3()
             .p_3()
             .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
             .child(
-                v_flex()
-                    .gap_1()
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .min_w(px(0.))
+                            .child(
+                                div().p_2().rounded_md().bg(cx.theme().group_box).child(
+                                    Icon::new(Glyph::FolderSearch)
+                                        .with_size(gpui_component::Size::Large)
+                                        .text_color(cx.theme().primary),
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child("Scoutr"),
+                                    )
+                                    .when(sidebar_width > 220., |header| {
+                                        header.child(
+                                            div()
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Football Manager saves"),
+                                        )
+                                    }),
+                            ),
+                    )
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(crate::APP_NAME),
+                            .debug_selector(|| String::from("sidebar-toggle"))
+                            .child(
+                                Button::new("collapse-sidebar")
+                                    .outline()
+                                    .icon(if self.sidebar_collapsed {
+                                        Glyph::PanelLeftOpen
+                                    } else {
+                                        Glyph::PanelLeftClose
+                                    })
+                                    .tooltip(if self.sidebar_collapsed {
+                                        "Expand sidebar (Ctrl+B)"
+                                    } else {
+                                        "Collapse sidebar (Ctrl+B)"
+                                    })
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.sidebar_collapsed = !this.sidebar_collapsed;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Careers"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Football Manager saves and their catalog"),
+                            .child(format!("{career_count} · {} saves", self.saves.len())),
+                    ),
+            )
+            .child(div().id("saves").flex_1().overflow_y_scroll().child(list))
+            .child(self.render_settings_access(cx))
+            .into_any_element()
+    }
+
+    /// Reduced sidebar frees space for the table without discarding the selected career,
+    /// expanded groups, current tab or filters. Its two destinations remain discoverable.
+    fn render_collapsed_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .w(px(60.))
+            .h_full()
+            .flex_shrink_0()
+            .gap_2()
+            .p_2()
+            .items_center()
+            .bg(cx.theme().sidebar)
+            .child(
+                div()
+                    .debug_selector(|| String::from("sidebar-toggle"))
+                    .child(
+                        Button::new("expand-sidebar")
+                            .outline()
+                            .icon(if self.sidebar_collapsed {
+                                Glyph::PanelLeftOpen
+                            } else {
+                                Glyph::PanelLeftClose
+                            })
+                            .tooltip(if self.sidebar_collapsed {
+                                "Expand sidebar (Ctrl+B)"
+                            } else {
+                                "Collapse sidebar (Ctrl+B)"
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.sidebar_collapsed = !this.sidebar_collapsed;
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
-                div()
-                    .id("saves")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(list),
+                Button::new("show-save-list")
+                    .ghost()
+                    .icon(Glyph::FolderOpen)
+                    .tooltip("Show careers and saves")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.sidebar_collapsed = false;
+                        cx.notify();
+                    })),
             )
-            .child(self.render_catalog_state(cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| String::from("settings-navigation"))
+                    .child(
+                        Button::new("sidebar-rail-settings")
+                            .ghost()
+                            .icon(Glyph::Settings)
+                            .tooltip("Settings")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_settings = !this.show_settings;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// A career's heading: its name, what its saves are, and a click that folds them away.
@@ -74,8 +269,12 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = group.name.clone();
-        let heading = saves_list::group_heading(group, &self.saves);
-        let marker = if open { "▾" } else { "▸" };
+        let heading = saves_list::group_heading(group, &self.saves, &self.display_preferences);
+        let marker = if open {
+            Glyph::ChevronDown
+        } else {
+            Glyph::ChevronRight
+        };
         let toggled = name.clone();
         let shown = name.clone();
         v_flex()
@@ -98,10 +297,9 @@ impl FmScoutr {
                 h_flex()
                     .gap_2()
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(marker),
+                        Icon::new(marker)
+                            .with_size(gpui_component::Size::Small)
+                            .text_color(cx.theme().muted_foreground),
                     )
                     .child(
                         div()
@@ -134,7 +332,7 @@ impl FmScoutr {
             .debug_selector(move || format!("save-{index}"))
             .gap_0p5()
             .px_2()
-            .py_1p5()
+            .py_2()
             .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().list_hover))
@@ -142,11 +340,22 @@ impl FmScoutr {
                 this.select(index, cx);
             }))
             .child(
-                div()
-                    .text_sm()
-                    .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(saves_list::row_name(entry, career)),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Icon::new(Glyph::FileText)
+                            .with_size(gpui_component::Size::Small)
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .text_sm()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(saves_list::row_name(entry, career)),
+                    ),
             )
             .child(
                 // Wrapped rather than cut: in a narrow sidebar the two facts are worth two
@@ -154,7 +363,7 @@ impl FmScoutr {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(saves_list::save_line(entry)),
+                    .child(saves_list::save_line(entry, &self.display_preferences)),
             );
         if let Some(error) = &entry.error {
             row = row.child(
@@ -165,51 +374,75 @@ impl FmScoutr {
             );
         }
         if selected {
-            row = row.bg(cx.theme().list_active);
+            row = row
+                .bg(cx.theme().list_active)
+                .border_l_1()
+                .border_color(cx.theme().primary);
         }
         row.into_any_element()
     }
 
-    pub(crate) fn render_catalog_state(&self, cx: &Context<Self>) -> AnyElement {
-        v_flex()
-            .debug_selector(|| String::from("catalog-footer"))
-            .gap_1()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Catalog"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.catalog_path.display().to_string()),
-            )
-            .when_some(self.catalog_error.clone(), |footer, error| {
-                footer.child(div().text_xs().text_color(cx.theme().danger).child(error))
-            })
-            .into_any_element()
-    }
-
-    pub(crate) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement = match self.selected_entry() {
+    pub(crate) fn render_main(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let content: AnyElement = if self.show_settings {
+            self.render_settings(cx)
+        } else {
+            match self.selected_entry() {
             Some(entry) => {
                 let entry = entry.clone();
                 self.render_selected(entry, window, cx)
             }
+            // The local feature: with no saves at all, offer a folder to search this session.
             None if !self.scanning && self.saves.is_empty() => self.render_empty_saves(cx),
-            None => div()
+            None => v_flex()
                 .size_full()
-                .flex()
                 .items_center()
                 .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child("Select a save on the left.")
+                .gap_3()
+                .when_some(self.remove_message.as_ref(), |pane, message| {
+                    pane.child(
+                        div()
+                            .debug_selector(|| String::from("remove-save-feedback"))
+                            .text_sm()
+                            .text_color(if message.is_err() {
+                                cx.theme().danger
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(match message {
+                                Ok(text) | Err(text) => text.clone(),
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(if self.scanning {
+                            "Finding your saves"
+                        } else if self.saves.is_empty() {
+                            "No saves found yet"
+                        } else {
+                            "Choose a save"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if self.scanning {
+                            "Scoutr is checking the folders where Football Manager stores your saves."
+                        } else if self.saves.is_empty() {
+                            "Save a career in Football Manager to start exploring players, clubs and squads."
+                        } else {
+                            "Choose a save in the sidebar to explore its players, clubs and squad."
+                        }),
+                )
                 .into_any_element(),
+            }
         };
         v_flex()
             .flex_1()
@@ -237,16 +470,136 @@ impl FmScoutr {
                         .child(entry.name.clone()),
                 )
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(entry.error.clone().unwrap_or_else(|| String::from("unreadable"))),
+                    div().text_sm().text_color(cx.theme().danger).child(
+                        entry
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| String::from("Unable to read this save")),
+                    ),
                 )
                 .into_any_element(),
         };
-        let mut content = v_flex().flex_1().min_h(px(0.)).gap_3().child(identity);
-        if let Some(import) = self.import.as_ref().filter(|import| import.save == entry.path) {
-            content = content.child(self.render_import(import, cx));
+        let header = h_flex()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .child(div().flex_1().min_w(px(0.)).child(identity))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(self.render_import_action(cx))
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("remove-save-action"))
+                            .child(
+                                Button::new("remove-save")
+                                    .ghost()
+                                    .icon(Glyph::Trash)
+                                    .label(if self.remove_running.is_some() {
+                                        "Moving…"
+                                    } else {
+                                        "Remove"
+                                    })
+                                    .tooltip("Move this save to the system Trash")
+                                    .disabled(
+                                        self.remove_running.is_some()
+                                            || self.import.is_some()
+                                            || self.saves_pane.backup_action().running()
+                                            || self.saves_pane.restore_action().running(),
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.ask_remove_save(cx);
+                                    })),
+                            ),
+                    ),
+            );
+        let mut content = v_flex().flex_1().min_h(px(0.)).gap_3().child(header);
+        if let Some(message) = &self.remove_message {
+            content = content.child(
+                div()
+                    .debug_selector(|| String::from("remove-save-feedback"))
+                    .text_xs()
+                    .text_color(if message.is_err() {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(match message {
+                        Ok(text) | Err(text) => text.clone(),
+                    }),
+            );
+        }
+        if let Some(pending) = self
+            .remove_pending
+            .as_ref()
+            .filter(|pending| pending.path == entry.path)
+        {
+            content = content.child(
+                v_flex()
+                    .debug_selector(|| String::from("remove-save-confirmation"))
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(cx.theme().warning)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("Move {} to Trash?", pending.file_name)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} · Only this .fm file will be moved. Imported snapshots and backups stay intact.",
+                                pending.path.display()
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("remove-save-cancel"))
+                                    .child(
+                                        Button::new("cancel-remove-save")
+                                            .small()
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.remove_pending = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("remove-save-confirm"))
+                                    .child(
+                                        Button::new("confirm-remove-save")
+                                            .small()
+                                            .danger()
+                                            .icon(Glyph::Trash)
+                                            .label("Move to Trash")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.start_remove_save(cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+        let import_here = self
+            .import
+            .as_ref()
+            .is_some_and(|import| import.save == entry.path);
+        if import_here {
+            content = content.child(self.render_import(cx));
         }
         let body: AnyElement = match self.view {
             View::Players => self.render_players(window, cx),
@@ -257,7 +610,6 @@ impl FmScoutr {
             View::Squad => self.render_squad(window, cx),
         };
         content
-            .child(self.render_import_action(cx))
             .child(self.render_view_switcher(cx))
             .child(body)
             .into_any_element()
@@ -271,7 +623,7 @@ impl FmScoutr {
     ) -> AnyElement {
         let date = info
             .game_date
-            .map(|date| date.to_string())
+            .map(|date| self.display_preferences.game_date(date))
             .unwrap_or_else(|| String::from("date unreadable"));
         let snapshot = self.selected_snapshot();
         let mut identity = v_flex()
@@ -286,67 +638,112 @@ impl FmScoutr {
             .child(
                 div()
                     .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(entry.file_name.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
-                        "{}  ·  {}  ·  saved {}",
+                        "In-game: {}  ·  Saved {}  ·  {}",
                         date,
+                        self.display_preferences.optional_timestamp(entry.modified),
                         saves_view::bytes_label(entry.size_bytes),
-                        saves::last_saved_label(entry.modified)
                     )),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(saves_list::catalog_line(snapshot, SystemTime::now())),
+                    .child(if snapshot.is_some() {
+                        saves_list::catalog_line(
+                            snapshot,
+                            SystemTime::now(),
+                            &self.display_preferences,
+                        )
+                    } else {
+                        String::from("Not imported yet")
+                    }),
             );
         // The one warning worth a line: this reader borrows another build's layouts. A build it
         // carries layouts for needs no line at all. Everything else about the read — the build,
         // the database version, how long it took, which tables are ported — is in the log.
         if !info.known_build {
             identity = identity.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("build {}  ·  layouts borrowed", info.build)),
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Icon::new(Glyph::Info)
+                            .with_size(gpui_component::Size::Small)
+                            .text_color(cx.theme().warning),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child("Compatibility mode · some values may differ from the game"),
+                    ),
             );
         }
         // The save was written after the snapshot was imported, so the catalog holds an older
         // save than the file does. The import button below is the one that fixes it.
-        if let Some(written) =
-            snapshot.and_then(|snapshot| saves_list::written_since_import(entry, snapshot))
+        if snapshot
+            .and_then(|snapshot| saves_list::written_since_import(entry, snapshot))
+            .is_some()
         {
-            identity = identity.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(written.line()),
-            );
+            identity =
+                identity.child(div().text_sm().text_color(cx.theme().warning).child(
+                    "New save data available. Update the catalog to see the latest changes.",
+                ));
         }
         identity.into_any_element()
     }
 
     pub(crate) fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let imported = self.selected_snapshot_id();
-        let importing = self.import_running();
-        let label = match self.import.as_ref().filter(|_| importing) {
-            Some(import) if self.selected_entry().is_some_and(|entry| entry.path == import.save) => {
-                "Importing…"
-            }
-            Some(_) => "Import in progress",
-            None if imported.is_some() => "Re-import",
-            None => "Import",
+        let importing = self.import.is_some();
+        let readable = self
+            .selected_entry()
+            .is_some_and(|entry| entry.info.is_some());
+        let outdated = self
+            .selected_entry()
+            .zip(self.selected_snapshot())
+            .is_some_and(|(entry, snapshot)| {
+                saves_list::written_since_import(entry, snapshot).is_some()
+            });
+        let label = if importing {
+            "Importing…"
+        } else if outdated {
+            "Update data"
+        } else if imported.is_some() {
+            "Refresh data"
+        } else {
+            "Import save"
         };
-        Button::new("import")
-            .outline()
+        let button = if imported.is_some() && !outdated {
+            Button::new("import").outline()
+        } else {
+            Button::new("import").primary()
+        };
+        button
+            .icon(if imported.is_some() {
+                Glyph::Refresh
+            } else {
+                Glyph::Download
+            })
             .label(label)
-            .disabled(importing)
+            .disabled(importing || !readable || self.remove_running.is_some())
             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                 this.start_import(cx);
             }))
     }
 
-    fn render_import(&self, import: &ImportState, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_import(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(import) = &self.import else {
+            return div().into_any_element();
+        };
         let fraction = if import.total == 0 {
             0.0
         } else {
@@ -361,8 +758,10 @@ impl FmScoutr {
             None => div()
                 .text_sm()
                 .child(format!(
-                    "{}/{} tables  ·  {}  ·  {} rows in the last table",
-                    import.completed, import.total, import.table, import.rows
+                    "{}/{} tables imported · {}",
+                    import.completed,
+                    import.total,
+                    labels::label(&import.table)
                 ))
                 .into_any_element(),
         };
@@ -384,7 +783,7 @@ impl FmScoutr {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("read from the save, committed with the snapshot"),
+                            .child("Keep browsing while data imports"),
                     ),
             )
             .child(
@@ -396,7 +795,7 @@ impl FmScoutr {
                     .child(
                         div()
                             .h_full()
-                            .w(relative(fraction.clamp(0.02, 1.0)))
+                            .w(relative(fraction.clamp(0.0, 1.0)))
                             .rounded_full()
                             .bg(cx.theme().primary),
                     ),
@@ -414,38 +813,49 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// The five tabs, as tabs. The players view is the one the app opened on, and every view
-    /// reads the snapshot the selected save was imported as, but the Saves tab, which acts on
-    /// the save itself.
+    /// Seven views with their original keyboard shortcuts. The active view is visually distinct.
     pub(crate) fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // Seven tabs do not fit one line in a narrow window, and a clipped tab is a tab a
         // reader cannot click, so the row wraps instead.
-        let mut row = h_flex().gap_1().items_center().flex_wrap();
-        for view in View::ALL {
+        let mut row = h_flex()
+            .gap_1()
+            .items_center()
+            .flex_wrap()
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for (index, view) in View::ALL.into_iter().enumerate() {
             let active = self.view == view;
+            let icon = match view {
+                View::Players => Glyph::Players,
+                View::Catalog(CatalogView::Clubs) => Glyph::Building,
+                View::Catalog(CatalogView::Staff) => Glyph::Person,
+                View::Compare => Glyph::Compare,
+                View::Saves => Glyph::Archive,
+                View::Tables => Glyph::Table,
+                View::Squad => Glyph::Squad,
+            };
             // The showing table is filled, the others ghosted, which is the pair this
             // component styles as selected and unselected tabs.
             let button = if active {
-                Button::new(view.slug()).small().primary()
+                Button::new(view.slug()).small().compact().primary()
             } else {
-                Button::new(view.slug()).small().ghost()
+                Button::new(view.slug()).small().compact().ghost()
             };
             row = row.child(
-                div().debug_selector(move || format!("tab-{}", view.slug())).child(
-                    button.label(view.label()).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.set_view(view, cx);
-                        },
-                    )),
-                ),
+                div()
+                    .debug_selector(move || format!("tab-{}", view.slug()))
+                    .child(
+                        button
+                            .icon(icon)
+                            .label(view.label())
+                            .tooltip(format!("{} (Alt+{})", view.label(), index + 1))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.set_view(view, cx);
+                            })),
+                    ),
             );
         }
-        row.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Alt+1-7 switch tabs"),
-        )
-        .into_any_element()
+        row.into_any_element()
     }
 }

@@ -430,8 +430,7 @@ fn rewriting_over_an_existing_file_with_replace_writes_it() {
     let out = scratch.path().join("out.fm");
     fs::write(&out, b"not a save\n").expect("the output file is made");
 
-    let report = rewrite_with(&save, &out, &[], Existing::Replace)
-        .expect("the replacement writes");
+    let report = rewrite_with(&save, &out, &[], Existing::Replace).expect("the replacement writes");
 
     assert!(report.bytes > 0, "the replacement has bytes of its own");
     let container = Container::open(&out).expect("the replacement opens as a save");

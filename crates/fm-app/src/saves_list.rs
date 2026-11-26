@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fm_store::Snapshot;
 
+use crate::preferences::{ImportTime, Preferences};
 use crate::saves::{self, SaveEntry};
 use crate::saves_view::count_of;
 
@@ -74,25 +75,25 @@ fn newest_first(a: &SaveEntry, b: &SaveEntry) -> Ordering {
 
 /// A group's heading under the career name: how many saves it holds, and its newest save's
 /// in-game date and last-saved time.
-pub fn group_heading(group: &Group, entries: &[SaveEntry]) -> String {
+pub fn group_heading(group: &Group, entries: &[SaveEntry], display: &Preferences) -> String {
     let newest = group.saves.first().and_then(|index| entries.get(*index));
     let count = count_of(group.saves.len(), "save");
     match newest {
         Some(newest) => format!(
             "{count}  ·  {}  ·  saved {}",
-            date_label(newest),
-            saves::last_saved_label(newest.modified)
+            date_label(newest, display),
+            display.optional_timestamp(newest.modified)
         ),
         None => count,
     }
 }
 
 /// One save's line under its career: its in-game date, then when the game last wrote the file.
-pub fn save_line(entry: &SaveEntry) -> String {
+pub fn save_line(entry: &SaveEntry, display: &Preferences) -> String {
     format!(
         "{}  ·  saved {}",
-        date_label(entry),
-        saves::last_saved_label(entry.modified)
+        date_label(entry, display),
+        display.optional_timestamp(entry.modified)
     )
 }
 
@@ -111,11 +112,11 @@ pub fn row_name(entry: &SaveEntry, career: &str) -> String {
 }
 
 /// A save's in-game date, or that its own metadata did not read.
-fn date_label(entry: &SaveEntry) -> String {
+fn date_label(entry: &SaveEntry, display: &Preferences) -> String {
     match &entry.info {
         Some(info) => info
             .game_date
-            .map(|date| date.to_string())
+            .map(|date| display.game_date(date))
             .unwrap_or_else(|| String::from("no date")),
         None => String::from("date unreadable"),
     }
@@ -130,6 +131,7 @@ pub struct Written {
 
 impl Written {
     /// The line the identity area carries, naming the snapshot a re-import would replace.
+    #[cfg(test)]
     pub fn line(&self) -> String {
         format!(
             "This save was written after snapshot {} was imported (last saved {}).",
@@ -228,13 +230,19 @@ pub fn ago(at: SystemTime, now: SystemTime) -> String {
 
 /// The identity area's one line about the catalog: the snapshot this save was imported as and how
 /// long ago, or that there is none.
-pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime) -> String {
+pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime, display: &Preferences) -> String {
     let Some(snapshot) = snapshot else {
-        return String::from("not in the catalog yet");
+        return String::from("Not imported yet");
     };
     match imported_at(&snapshot.imported_at) {
-        Some(at) => format!("snapshot {} imported {}", snapshot.id, ago(at, now)),
-        None => format!("snapshot {} imported", snapshot.id),
+        Some(at) => format!(
+            "Data imported {}",
+            match display.import_time {
+                ImportTime::Relative => ago(at, now),
+                ImportTime::Exact => display.timestamp(at),
+            }
+        ),
+        None => String::from("Data imported"),
     }
 }
 
@@ -243,7 +251,16 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    use crate::preferences::{DateStyle, Zone};
     use fm_core::{Date, SaveInfo};
+
+    fn iso_utc() -> Preferences {
+        Preferences {
+            date_style: DateStyle::Iso,
+            zone: Zone::Utc,
+            ..Preferences::default()
+        }
+    }
 
     /// A save as discovery hands one over: named by its container, timed by its file.
     fn save(name: &str, file_name: &str, game_date: Date, saved: u64) -> SaveEntry {
@@ -359,7 +376,7 @@ mod tests {
         assert_eq!(groups[0].name, "Timed");
         assert_eq!(groups[1].name, "Untimed");
         assert_eq!(
-            group_heading(&groups[1], &entries),
+            group_heading(&groups[1], &entries, &iso_utc()),
             "1 save  ·  2026-07-13  ·  saved unknown"
         );
     }
@@ -369,11 +386,11 @@ mod tests {
         let entries = machine();
         let groups = group_saves(&entries);
         assert_eq!(
-            group_heading(&groups[0], &entries),
+            group_heading(&groups[0], &entries, &iso_utc()),
             "3 saves  ·  2028-07-25  ·  saved 2026-09-21 14:13"
         );
         assert_eq!(
-            group_heading(&groups[1], &entries),
+            group_heading(&groups[1], &entries, &iso_utc()),
             "2 saves  ·  2026-07-20  ·  saved 2026-02-02 02:40"
         );
     }
@@ -399,13 +416,13 @@ mod tests {
     fn a_row_names_the_in_game_date_and_when_the_game_last_saved_the_file() {
         let entries = machine();
         assert_eq!(
-            save_line(&entries[2]),
+            save_line(&entries[2], &iso_utc()),
             "2027-06-06  ·  saved 2026-07-25 17:20"
         );
         let mut unreadable = entries[2].clone();
         unreadable.info = None;
         assert_eq!(
-            save_line(&unreadable),
+            save_line(&unreadable, &iso_utc()),
             "date unreadable  ·  saved 2026-07-25 17:20"
         );
     }
@@ -467,16 +484,16 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_line_names_the_snapshot_and_how_long_ago_it_was_imported() {
+    fn the_catalog_line_names_when_data_was_imported_without_technical_ids() {
         let now = imported_at("2026-11-21 20:04:00").expect("a stamp");
         assert_eq!(
-            catalog_line(Some(&snapshot(2, "2026-11-21 18:04:00")), now),
-            "snapshot 2 imported 2 hours ago"
+            catalog_line(Some(&snapshot(2, "2026-11-21 18:04:00")), now, &iso_utc()),
+            "Data imported 2 hours ago"
         );
-        assert_eq!(catalog_line(None, now), "not in the catalog yet");
+        assert_eq!(catalog_line(None, now, &iso_utc()), "Not imported yet");
         assert_eq!(
-            catalog_line(Some(&snapshot(3, "bad stamp")), now),
-            "snapshot 3 imported"
+            catalog_line(Some(&snapshot(3, "bad stamp")), now, &iso_utc()),
+            "Data imported"
         );
         assert_eq!(ago(now, now), "just now");
         assert_eq!(ago(now - Duration::from_secs(90), now), "1 minute ago");
@@ -484,5 +501,21 @@ mod tests {
             ago(now - Duration::from_secs(3 * 86_400), now),
             "3 days ago"
         );
+    }
+
+    #[test]
+    fn exact_import_time_and_save_rows_follow_the_chosen_display_formats() {
+        let now = imported_at("2026-11-21 20:04:00").unwrap();
+        let prefs = Preferences {
+            date_style: DateStyle::European,
+            zone: Zone::Utc,
+            import_time: ImportTime::Exact,
+            ..Preferences::default()
+        };
+        assert_eq!(
+            catalog_line(Some(&snapshot(2, "2026-11-21 18:04:00")), now, &prefs),
+            "Data imported 21/11/2026 18:04"
+        );
+        assert!(save_line(&machine()[0], &prefs).starts_with("25/07/2028  ·  saved "));
     }
 }

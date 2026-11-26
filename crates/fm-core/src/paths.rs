@@ -17,3 +17,13 @@ pub fn data_path(data_home: &Path, name: &str) -> PathBuf {
     let previous = data_home.join("fm-scout").join(name);
     if previous.exists() { previous } else { path }
 }
+
+/// Use the default config directory for new settings and find existing ones in the old name.
+pub fn config_path(config_home: &Path, name: &str) -> PathBuf {
+    let path = config_home.join("fm-scoutr").join(name);
+    if path.exists() {
+        return path;
+    }
+    let previous = config_home.join("fm-scout").join(name);
+    if previous.exists() { previous } else { path }
+}

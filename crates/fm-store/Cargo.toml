@@ -3,6 +3,7 @@ name = "fm-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "SQLite catalog for imported Football Manager saves."
 
 [dependencies]

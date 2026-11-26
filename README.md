@@ -1,4 +1,4 @@
-# Scoutr for Football Manager
+# Scoutr
 
 A desktop app and command-line tool for reading Football Manager saves — and for making a small,
 verified set of changes to them.
@@ -15,8 +15,8 @@ seven tabs:
 
 | Tab | Key | What it is |
 |---|---|---|
-| Players | `Alt+1` | Every player, with name search, club and position filters, a CA/PA range, and CSV export |
-| Clubs | `Alt+2` | Clubs with short name, nation and reputation |
+| Players | `Alt+1` | Player portraits, club crests, click-to-open player profiles, highlighting for your managed club, name search, club and position filters, CA/PA range, and CSV export |
+| Clubs | `Alt+2` | Club crests, short name, nation and reputation |
 | Staff | `Alt+3` | Staff with club, job, age, CA and PA |
 | Compare | `Alt+4` | What changed between two imported snapshots, per table and per field |
 | Saves | `Alt+5` | Backups of a save: take one, list them, restore one |
@@ -55,6 +55,8 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
 - `fm restore` refuses a backup from another career, refuses a save the game has played past
   unless you pass `--force`, and keeps a copy of the save it replaces.
 - Nothing is uploaded. There is no telemetry and no network code in the binary.
+- The app writes its own SQLite catalog under `~/.local/share/fm-scoutr/` and, if you choose a
+  graphics folder, one small preference file under `~/.config/fm-scoutr/`.
 
 ## Requirements
 
@@ -73,14 +75,16 @@ Download the tarball for your architecture from the
 
 ```sh
 tar xzf fm-scoutr-*.tar.gz
-cd fm-scoutr-*/
+cd fm-scoutr-*-linux-x86_64
 sudo install -m0755 fm-scoutr fm /usr/local/bin/
-mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps ~/.local/share/licenses/fm-scoutr
 install -m0644 fm-scoutr.desktop ~/.local/share/applications/
 install -m0644 fm-scoutr.svg ~/.local/share/icons/hicolor/scalable/apps/
+install -m0644 LICENSE.lucide ~/.local/share/licenses/fm-scoutr/
 ```
 
-`fm-scoutr` opens Scoutr. `fm` is the CLI. Both use the same readers.
+`fm-scoutr` opens the window; `fm` is the CLI. Both are the same build of the same readers. The
+release includes `LICENSE.lucide` for the embedded UI icons.
 
 ### From source
 
@@ -108,12 +112,86 @@ If you use `XDG_DATA_HOME`, look there for both directories.
 1. Launch **Scoutr**. It scans the usual save folders — the live snapshot folder, the
    `Sports Interactive` folder in a Proton prefix, and `<scout>/../saves` — and lists what it
    finds, grouped by the career named inside the save.
-2. Select a save and press **Import**. This appends a snapshot to the catalog and reports each of
-   the 32 tables as it lands. Importing is what makes the Players, Clubs, Staff, Compare and
-   Tables tabs work, because they read the catalog rather than the file.
+2. Select a save and press **Import save**. This appends a snapshot to the catalog and reports each of
+   the 32 tables as it lands. Importing makes the Players, Clubs, Staff and Compare tabs available;
+   the Tables and Squad tabs read the save directly.
 3. Walk the tabs with `Alt+1` … `Alt+7`.
 4. When the game writes a new save, the row says the file is newer than its snapshot; import again
    and use **Compare** to see what moved.
+
+To remove a save, select it and choose **Remove** beside **Import**, then confirm **Move to Trash**.
+This moves only the selected `.fm` file to the operating system's Trash/Recycle Bin (not a
+permanent deletion). The app checks that the file has not changed since it was listed, updates the
+save list and selection, and reports any filesystem error. Previously imported SQLite snapshots
+and any backups are retained; removing a save never silently prunes either.
+
+Use **Settings** at the bottom of the sidebar to change how dates and times appear, choose a
+graphics folder or rescan images. Paths and catalog diagnostics are available under
+**Show technical details** so they don't clutter the day-to-day interface. Seven views keep their
+`Alt+1`–`Alt+7` shortcuts.
+
+In **Players**, Scoutr reads the club your human manager controls from the selected save and
+subtly highlights its players (including youth teams) with a tinted row and small marker. The
+**My club · On/Off** button toggles this display-only highlight. Membership uses the Football
+Manager club ID, not text matching, so sorting, filtering, CSV exports and manually resized
+table columns remain unchanged. The control is hidden when no managed club can be identified.
+
+**Click any player** in the Players table to open a dismissible profile drawer with their
+portrait, club, age, CA/PA and natural position. The detail navigation separates
+**Attributes** (Technical, Mental, Physical, Goalkeeping and Set Pieces), **Info** (biographical
+data, eligibility and hidden ratings), **Traits** and **Contract** (terms, clauses, loans and
+registration history). **All fields** reveals the complete original archived player record;
+**Back** closes the drawer. Dates follow the display preferences. Unresolved money figures
+are identified as raw save units rather than being assigned a guessed currency.
+The profile comes from the currently imported snapshot, not a fresh read of the source `.fm` file.
+It uses one indexed catalog lookup and leaves the virtualized table, sorting, filters, scroll
+position and manually resized columns intact.
+
+### Date and time preferences
+
+**Settings → Dates & time** offers European (`DD/MM/YYYY`), ISO (`YYYY-MM-DD`), American
+(`MM/DD/YYYY`) and written (`D MMM YYYY`) dates; 24-hour or 12-hour (AM/PM) time; optional seconds;
+device-local time or UTC for file timestamps; and relative (`2 days ago`) or exact timestamps for
+catalog imports. Changes are previewed immediately and saved in
+`~/.config/fm-scoutr/display.json` (or `$XDG_CONFIG_HOME/fm-scoutr/display.json`). Defaults are
+European dates, 24-hour clock, no seconds, device-local time and relative import times.
+
+These are **display-only preferences**. Dates from Football Manager remain calendar dates rather
+than being shifted across time zones; backup filenames, database timestamps, exports, CLI output
+and raw JSON/technical table fields retain their original values.
+
+The button at the top-right of the save sidebar (or `Ctrl+B`) smoothly collapses it to a slim icon
+rail in about 200 ms. Expanding it restores your career and save selection, while the table gains
+the freed space. In Players, Clubs
+and Staff the text columns automatically size to their loaded contents within sensible limits;
+drag a column divider to adjust its width, and scroll sideways to see columns that don't fit.
+
+The interface uses [Lucide icons](https://lucide.dev/) bundled into the application (version
+`1.81.0`). Their copyright and licensing notices are in
+[`crates/fm-app/assets/icons/LICENSE`](crates/fm-app/assets/icons/LICENSE).
+
+### Faces and club logos
+
+Scoutr can display **player portraits and club crests** beside their names in Players, Clubs,
+Staff and Squad. Images come from existing Football Manager graphics packs installed on your
+computer; the app doesn't download or ship any portraits or club logos. It reads each pack's
+`config.xml` to associate the picture with the unique person or club ID in the save. If a picture
+isn't available, a small badge with the name's initials appears instead.
+
+Scoutr checks `~/Documents/Sports Interactive/Football Manager 27/graphics` (and FM26), common
+Linux/Proton user-data locations and the corresponding macOS directory. If your pack is elsewhere,
+point the app at the folder containing your graphics packs:
+
+```sh
+FM_SCOUTR_GRAPHICS="$HOME/path/to/Football Manager 27/graphics" fm-scoutr
+```
+
+You can specify multiple folders separated by `:` on Linux/macOS. You can also press
+**Choose folder** under *Faces & logos* in the app; Scoutr remembers that selection between
+sessions in `~/.config/fm-scoutr/graphics-folder` (or `$XDG_CONFIG_HOME/fm-scoutr/graphics-folder`).
+After installing or changing a pack, use **Rescan**. Keep a pack's `config.xml` and its images
+together. Image loading and indexing happen in the background, so large save tables still scroll
+normally.
 
 Command-line equivalents:
 
