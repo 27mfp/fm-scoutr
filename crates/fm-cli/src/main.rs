@@ -532,7 +532,10 @@ mod tests {
 
     #[test]
     fn a_joined_flag_is_expanded_into_a_flag_and_its_value() {
-        assert_eq!(expand_option_values(args(&["--limit=200"])), ["--limit", "200"]);
+        assert_eq!(
+            expand_option_values(args(&["--limit=200"])),
+            ["--limit", "200"]
+        );
     }
 
     #[test]
@@ -597,7 +600,13 @@ mod tests {
 
     #[test]
     fn a_table_command_takes_its_own_flags() {
-        assert!(options("table", &args(&["--json", "--limit", "3", "--season", "2028"])).is_ok());
+        assert!(
+            options(
+                "table",
+                &args(&["--json", "--limit", "3", "--season", "2028"])
+            )
+            .is_ok()
+        );
     }
 
     #[test]

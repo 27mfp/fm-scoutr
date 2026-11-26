@@ -93,6 +93,7 @@ pub struct TablesView {
     save: Option<PathBuf>,
     /// The table the picker marks.
     table: &'static str,
+    picker_open: bool,
     state: TableState,
     /// The row whose detail is open, by position in the read.
     selected: Option<usize>,
@@ -122,6 +123,7 @@ impl TablesView {
         Self {
             save: None,
             table: DEFAULT_TABLE,
+            picker_open: false,
             state: TableState::Idle,
             selected: None,
             sort: Sort::default(),
@@ -134,6 +136,15 @@ impl TablesView {
     /// The table the picker marks.
     pub fn table(&self) -> &'static str {
         self.table
+    }
+
+    /// Whether the full table list is visible.
+    pub fn picker_open(&self) -> bool {
+        self.picker_open
+    }
+
+    pub fn toggle_picker(&mut self) {
+        self.picker_open = !self.picker_open;
     }
 
     /// What the pane holds for it.
@@ -222,6 +233,7 @@ impl TablesView {
             return false;
         }
         self.save = Some(save.to_path_buf());
+        self.picker_open = false;
         self.state = TableState::Idle;
         self.selected = None;
         self.save_year = save_year;
@@ -253,6 +265,7 @@ impl TablesView {
 
     /// Pick a table. Returns the table to read, or `None` when the click changed nothing.
     pub fn pick(&mut self, table: &'static str) -> Option<&'static str> {
+        self.picker_open = false;
         if self.table == table && self.pending().is_none() {
             return None;
         }

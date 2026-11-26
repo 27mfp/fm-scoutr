@@ -123,7 +123,9 @@ fn version_one_snapshots_read_before_and_after_additive_migration() {
     // The tables each migration added are writable in the migrated catalog, not just present.
     let transaction = catalog.connection.transaction().unwrap();
     let third = snapshot(&transaction);
-    let affiliates = [String::from(r#"{"group_index":0,"club_uids":[1],"club_names":["A"]}"#)];
+    let affiliates = [String::from(
+        r#"{"group_index":0,"club_uids":[1],"club_names":["A"]}"#,
+    )];
     insert_table(
         &transaction,
         schema::table("affiliates").unwrap(),
@@ -181,7 +183,9 @@ fn a_catalog_written_before_a_table_existed_gains_it_on_the_next_open() {
         &jobs,
     )
     .unwrap();
-    let managed = [String::from(r#"{"club_uid":1487,"club_name":"SL Benfica"}"#)];
+    let managed = [String::from(
+        r#"{"club_uid":1487,"club_name":"SL Benfica"}"#,
+    )];
     insert_table(
         &transaction,
         schema::table("managed-clubs").unwrap(),
@@ -190,7 +194,10 @@ fn a_catalog_written_before_a_table_existed_gains_it_on_the_next_open() {
     )
     .unwrap();
     transaction.commit().unwrap();
-    assert_eq!(catalog.table_rows(save, "job-vacancies", 0, 1).unwrap(), jobs);
+    assert_eq!(
+        catalog.table_rows(save, "job-vacancies", 0, 1).unwrap(),
+        jobs
+    );
     assert_eq!(
         catalog.table_rows(save, "managed-clubs", 0, 1).unwrap(),
         managed
@@ -428,7 +435,14 @@ fn the_tactics_tables_project_the_json_they_archive() {
         .unwrap();
     assert_eq!(
         tactic,
-        (1487, "SL Benfica".to_string(), 1206, 1, "Positive".to_string(), "positive".to_string())
+        (
+            1487,
+            "SL Benfica".to_string(),
+            1206,
+            1,
+            "Positive".to_string(),
+            "positive".to_string()
+        )
     );
     let routine: (i64, i64, Option<String>) = catalog
         .connection
@@ -517,14 +531,23 @@ fn comparing_a_snapshot_with_itself_finds_no_change() {
     assert_eq!(players.unchanged, 2);
     assert_eq!((players.added, players.removed), (0, 0));
     assert_eq!(
-        (players.keys_added, players.keys_removed, players.keys_changed),
+        (
+            players.keys_added,
+            players.keys_removed,
+            players.keys_changed
+        ),
         (0, 0, 0)
     );
     // A table neither snapshot imported is not the same as one imported and empty.
     let clubs = table_diff(&diff, "clubs");
     assert!(!clubs.old_imported && !clubs.new_imported);
     assert!(clubs.comparable);
-    assert!(catalog.compare_rows(first, second, "players", 10).unwrap().is_empty());
+    assert!(
+        catalog
+            .compare_rows(first, second, "players", 10)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -546,7 +569,11 @@ fn a_changed_row_is_one_changed_key() {
     assert_eq!(players.unchanged, 1);
     assert_eq!((players.added, players.removed), (1, 1));
     assert_eq!(
-        (players.keys_added, players.keys_removed, players.keys_changed),
+        (
+            players.keys_added,
+            players.keys_removed,
+            players.keys_changed
+        ),
         (0, 0, 1)
     );
 
@@ -587,7 +614,9 @@ fn a_changed_row_whose_key_is_null_still_names_its_fields() {
         )],
     );
 
-    let rows = catalog.compare_rows(first, second, "contracts", 10).unwrap();
+    let rows = catalog
+        .compare_rows(first, second, "contracts", 10)
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].change, Change::Changed);
     // The row is listed either way; the field that moved is what the command exists to show.
@@ -620,7 +649,11 @@ fn a_key_that_came_or_went_is_named_with_its_row() {
     assert_eq!(players.unchanged, 1);
     assert_eq!((players.added, players.removed), (1, 1));
     assert_eq!(
-        (players.keys_added, players.keys_removed, players.keys_changed),
+        (
+            players.keys_added,
+            players.keys_removed,
+            players.keys_changed
+        ),
         (1, 1, 0)
     );
 
@@ -694,7 +727,11 @@ fn a_table_without_a_key_is_compared_by_content() {
     assert_eq!(affiliates.unchanged, 1);
     assert_eq!(affiliates.added, 1);
     assert_eq!(
-        (affiliates.keys_added, affiliates.keys_removed, affiliates.keys_changed),
+        (
+            affiliates.keys_added,
+            affiliates.keys_removed,
+            affiliates.keys_changed
+        ),
         (0, 0, 0)
     );
     assert!(matches!(
@@ -711,7 +748,10 @@ fn rows_imported_before_hashing_are_not_comparable() {
     let second = imported(&mut catalog, "players", &rows);
     catalog
         .connection
-        .execute("UPDATE players SET row_hash = NULL WHERE save_id = ?1", [first])
+        .execute(
+            "UPDATE players SET row_hash = NULL WHERE save_id = ?1",
+            [first],
+        )
         .unwrap();
 
     let diff = catalog.compare(first, second).unwrap();
@@ -719,7 +759,10 @@ fn rows_imported_before_hashing_are_not_comparable() {
     assert!(!players.comparable);
     // The counts are still what the snapshot says it imported.
     assert_eq!(players.old_rows, 1);
-    assert_eq!((players.unchanged, players.added, players.removed), (0, 0, 0));
+    assert_eq!(
+        (players.unchanged, players.added, players.removed),
+        (0, 0, 0)
+    );
     assert!(matches!(
         catalog.compare_rows(first, second, "players", 10),
         Err(Error::NotComparable(name)) if name == "players"
@@ -782,11 +825,17 @@ fn a_key_that_only_gained_a_row_is_changed_rather_than_untouched() {
     assert_eq!((facilities.added, facilities.removed), (1, 0));
     // The key was in both snapshots, so it is neither added nor removed: it changed.
     assert_eq!(
-        (facilities.keys_added, facilities.keys_removed, facilities.keys_changed),
+        (
+            facilities.keys_added,
+            facilities.keys_removed,
+            facilities.keys_changed
+        ),
         (0, 0, 1)
     );
     assert_eq!(
-        catalog.compare_rows(first, second, "facilities", 10).unwrap(),
+        catalog
+            .compare_rows(first, second, "facilities", 10)
+            .unwrap(),
         [RowDiff {
             key: vec!["7".into()],
             name: None,
@@ -919,7 +968,13 @@ fn pruning_keeps_the_newest_snapshots_of_each_save() {
     };
 
     let pruned = catalog.prune(2).unwrap();
-    assert_eq!(pruned.iter().map(|snapshot| snapshot.id).collect::<Vec<_>>(), [ids[0]]);
+    assert_eq!(
+        pruned
+            .iter()
+            .map(|snapshot| snapshot.id)
+            .collect::<Vec<_>>(),
+        [ids[0]]
+    );
     // The newest two of the first save and the only one of the second survive.
     let survivors: Vec<i64> = catalog
         .snapshots()
@@ -1035,10 +1090,19 @@ fn what_pruning_would_delete_is_answerable_without_deleting_it() {
     }
 
     let doomed = catalog.prunable(1, None).unwrap();
-    assert_eq!(doomed.iter().map(|snapshot| snapshot.id).collect::<Vec<_>>(), [ids[1], ids[0]]);
+    assert_eq!(
+        doomed
+            .iter()
+            .map(|snapshot| snapshot.id)
+            .collect::<Vec<_>>(),
+        [ids[1], ids[0]]
+    );
     // Nothing went: the preview is a read.
     assert_eq!(catalog.snapshots().unwrap().len(), 3);
-    assert!(matches!(catalog.prunable(0, None), Err(Error::PruneEverything)));
+    assert!(matches!(
+        catalog.prunable(0, None),
+        Err(Error::PruneEverything)
+    ));
 }
 
 #[test]

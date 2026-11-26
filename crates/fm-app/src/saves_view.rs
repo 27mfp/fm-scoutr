@@ -6,11 +6,12 @@
 //! a button is about to do, and the rule that decides when a restore has to ask first — so all
 //! of it is tested without a window.
 
+use crate::preferences::Preferences;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use fm_core::Date;
-use fm_core::backup::{self, Backup};
+use fm_core::backup::Backup;
 use fm_store::Snapshot;
 
 /// How many snapshots of one save a prune keeps: the count `fm catalog-prune` keeps unless it is
@@ -111,11 +112,12 @@ pub struct Confirm {
 
 impl Confirm {
     /// The question, naming both dates: neither is left for the reader to work out.
-    pub fn question(&self) -> String {
+    pub fn question(&self, display: &Preferences) -> String {
         format!(
             "This copy is from {}; the save has been played to {}. Restoring it throws away \
              every game since then.",
-            self.backup_date, self.save_date
+            display.game_date(self.backup_date),
+            display.game_date(self.save_date)
         )
     }
 }
@@ -347,7 +349,13 @@ impl SavesView {
     }
 
     /// Take a finished restore, and return the line the log gets.
-    pub fn restored(&mut self, save: &Path, backup: &Path, ms: f64) -> String {
+    pub fn restored(
+        &mut self,
+        save: &Path,
+        backup: &Path,
+        ms: f64,
+        display: &Preferences,
+    ) -> String {
         let line = format!(
             "restored {} over {} in {ms:.0} ms",
             backup.display(),
@@ -362,7 +370,7 @@ impl SavesView {
                 // The save on disk is this copy now, so a later click on an older copy is
                 // measured against the copy's date rather than against the one discovery read.
                 self.save_date = Some(date);
-                vec![format!("The save is back at {date}.")]
+                vec![format!("The save is back at {}.", display.game_date(date))]
             }
             None => Vec::new(),
         };
@@ -473,36 +481,25 @@ pub fn backup_folder(backups: &[Backup]) -> Option<&Path> {
 }
 
 /// One copy as one row: when it was taken, the in-game date it was taken at, and its size.
-pub fn backup_row(backup: &Backup) -> String {
+pub fn backup_row(backup: &Backup, display: &Preferences) -> String {
     format!(
         "{}  ·  {}  ·  {}",
-        taken_label(backup.created),
-        date_label(backup.game_date),
+        taken_label(backup.created, display),
+        date_label(backup.game_date, display),
         bytes_label(backup.bytes)
     )
 }
 
 /// When a copy was taken, read the way a reader reads a time rather than the compact stamp the
 /// file name carries. The milliseconds a name holds are for ordering, not for the reader.
-pub fn taken_label(created: SystemTime) -> String {
-    let stamp = backup::timestamp(created);
-    // `timestamp` always writes `YYYYMMDDTHHMMSSmmmZ`, so every field sits at a fixed offset.
-    let field = |from: usize, to: usize| stamp.get(from..to).unwrap_or_default();
-    format!(
-        "{}-{}-{} {}:{}:{}",
-        field(0, 4),
-        field(4, 6),
-        field(6, 8),
-        field(9, 11),
-        field(11, 13),
-        field(13, 15)
-    )
+pub fn taken_label(created: SystemTime, display: &Preferences) -> String {
+    display.timestamp(created)
 }
 
 /// A copy's in-game date, or that its name carries none.
-pub fn date_label(date: Option<Date>) -> String {
+pub fn date_label(date: Option<Date>, display: &Preferences) -> String {
     match date {
-        Some(date) => date.to_string(),
+        Some(date) => display.game_date(date),
         None => String::from("no date"),
     }
 }
@@ -548,6 +545,27 @@ pub fn snapshot_lines(snapshots: &[Snapshot]) -> Vec<String> {
     snapshots.iter().map(snapshot_line).collect()
 }
 
+/// Reformat only displayed game dates; snapshot IDs and catalog metadata remain untouched.
+pub fn snapshot_lines_formatted(snapshots: &[Snapshot], display: &Preferences) -> Vec<String> {
+    snapshots
+        .iter()
+        .map(|snapshot| {
+            format!(
+                "snapshot {}  ·  {}  ·  {}  ·  {}  ·  {}",
+                snapshot.id,
+                snapshot
+                    .game_date
+                    .as_deref()
+                    .map(|date| display.game_date_text(date))
+                    .unwrap_or_else(|| "no date".into()),
+                snapshot.save_name,
+                bytes_label(snapshot.size_bytes.max(0) as u64),
+                snapshot.source,
+            )
+        })
+        .collect()
+}
+
 pub fn snapshot_line(snapshot: &Snapshot) -> String {
     format!(
         "snapshot {}  ·  {}  ·  {}  ·  {}  ·  {}",
@@ -570,7 +588,17 @@ fn file_label(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::{DateStyle, Zone};
     use std::time::{Duration, UNIX_EPOCH};
+
+    fn iso_utc_seconds() -> Preferences {
+        Preferences {
+            date_style: DateStyle::Iso,
+            zone: Zone::Utc,
+            seconds: true,
+            ..Preferences::default()
+        }
+    }
 
     fn date(year: u16, month: u8, day: u8) -> Date {
         Date { year, month, day }
@@ -631,12 +659,12 @@ mod tests {
             148_000_000,
         );
         assert_eq!(
-            backup_row(&made),
+            backup_row(&made, &iso_utc_seconds()),
             "2023-11-14 22:13:20  ·  2033-06-30  ·  148 MB"
         );
         let undated = copy("Benfica-no-date-20231114T221320000Z", None, 72_500);
         assert_eq!(
-            backup_row(&undated),
+            backup_row(&undated, &iso_utc_seconds()),
             "2023-11-14 22:13:20  ·  no date  ·  72.5 KB"
         );
     }
@@ -644,10 +672,16 @@ mod tests {
     #[test]
     fn a_taken_label_reads_the_stamp_the_name_carries() {
         assert_eq!(
-            taken_label(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            taken_label(
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                &iso_utc_seconds()
+            ),
             "2023-11-14 22:13:20"
         );
-        assert_eq!(taken_label(UNIX_EPOCH), "1970-01-01 00:00:00");
+        assert_eq!(
+            taken_label(UNIX_EPOCH, &iso_utc_seconds()),
+            "1970-01-01 00:00:00"
+        );
     }
 
     #[test]
@@ -686,7 +720,7 @@ mod tests {
         };
         assert_eq!(confirm.backup_date, date(2033, 1, 1));
         assert_eq!(confirm.save_date, date(2034, 6, 30));
-        let question = confirm.question();
+        let question = confirm.question(&iso_utc_seconds());
         assert!(
             question.contains("2033-01-01"),
             "the copy's date: {question}"
@@ -775,7 +809,7 @@ mod tests {
         assert!(pane.confirm().is_none(), "the answered question stayed");
         assert!(pane.restore_action().running());
 
-        let line = pane.restored(save(), &older.path, 88.0);
+        let line = pane.restored(save(), &older.path, 88.0, &iso_utc_seconds());
         assert_eq!(
             line,
             "restored /backups/Benfica/older.fm over /saves/Benfica.fm in 88 ms"

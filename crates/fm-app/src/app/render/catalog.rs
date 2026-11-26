@@ -2,16 +2,17 @@ use super::super::*;
 
 impl FmScoutr {
     /// One browsable view: its heading and count, the name search, and the virtualized table.
-    pub(crate) fn render_catalog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_catalog_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let noun = self.view.noun();
         let total = self.catalog_rows.len();
         let visible = self.catalog_visible.len();
         let summary = match &self.catalog_state {
-            LoadState::Ready { save_id, ms } => format!(
-                "{} from snapshot {save_id}, read in {ms:.0} ms",
-                catalog_table::count_label(visible, total, noun)
-            ),
-            _ => self.catalog_headers.join(" · "),
+            LoadState::Ready => catalog_table::count_label(visible, total, noun),
+            _ => String::new(),
         };
         let status: AnyElement = if let Some(error) = &self.search_error {
             div()
@@ -42,7 +43,7 @@ impl FmScoutr {
                 let message = if self.selected_snapshot_id().is_some() {
                     "Reading the imported rows…"
                 } else {
-                    "No imported snapshot for this save. Import it to list its clubs and staff."
+                    "Import this save to browse its clubs and staff."
                 };
                 div()
                     .p_3()
@@ -55,7 +56,7 @@ impl FmScoutr {
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Reading the rows from the catalog…")
+                .child("Loading records…")
                 .into_any_element(),
             LoadState::Failed(error) => div()
                 .p_3()
@@ -63,7 +64,18 @@ impl FmScoutr {
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read the rows: {error}"))
                 .into_any_element(),
-            LoadState::Ready { .. } => self.render_catalog_table(window, cx),
+            LoadState::Ready => self.render_catalog_table(window, cx),
+        };
+        let scroll_hint = self.catalog_table.as_ref().is_some_and(|table| {
+            table
+                .read(cx)
+                .delegate()
+                .overflows(table_available_width(window, self.sidebar_collapsed))
+        });
+        let summary = if scroll_hint {
+            format!("{summary} · Scroll sideways for more columns")
+        } else {
+            summary
         };
         v_flex()
             .flex_1()
@@ -73,74 +85,123 @@ impl FmScoutr {
                 h_flex()
                     .gap_3()
                     .items_center()
+                    .flex_wrap()
+                    .justify_between()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.view.label()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(summary),
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(self.view.label()),
+                            )
+                            .when(!summary.is_empty(), |heading| {
+                                heading.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(summary),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("catalog-export")
                             .outline()
                             .small()
                             .label("Export CSV")
-                            .disabled(self.catalog_visible.is_empty())
+                            .disabled(
+                                !matches!(self.catalog_state, LoadState::Ready)
+                                    || self.catalog_visible.is_empty(),
+                            )
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 this.export_csv(cx);
                             })),
                     ),
             )
             .child(
-                h_flex().gap_2().items_end().child(labeled_input(
-                    "Search names (FTS5)",
-                    &self.inputs.search,
-                    260.,
-                    cx,
-                )),
+                h_flex()
+                    .gap_2()
+                    .items_end()
+                    .flex_wrap()
+                    .child(labeled_input(
+                        "Search by name",
+                        &self.inputs.search,
+                        260.,
+                        cx,
+                    ))
+                    .child(
+                        Button::new("clear-catalog-search")
+                            .small()
+                            .ghost()
+                            .label("Clear search")
+                            .disabled(self.inputs.search.read(cx).value().is_empty())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.inputs
+                                    .search
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                            })),
+                    ),
             )
             .child(status)
             .child(body)
             .into_any_element()
     }
 
-    pub(crate) fn render_catalog_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_catalog_table(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut body: AnyElement = div()
             .p_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No rows.")
+            .child(if self.catalog_rows.is_empty() {
+                "This snapshot contains no records."
+            } else if self.search_error.is_some() {
+                "Check the search or filter error above."
+            } else {
+                "No records match this name. Try a different name or clear the search."
+            })
             .into_any_element();
-        if !self.catalog_rows.is_empty() {
+        if !self.catalog_visible.is_empty() {
             if self.catalog_table.is_none() {
                 let headers = self.catalog_headers;
                 let rows = self.catalog_rows.clone();
                 let visible = self.catalog_visible.clone();
+                let graphics = self.graphics.clone();
                 let noun = self.view.row_noun();
+                let sidebar_collapsed = self.sidebar_collapsed;
                 self.catalog_table = Some(cx.new(|cx| {
-                    catalog_table::state(headers, rows, visible, noun, window, cx)
+                    catalog_table::state(
+                        headers,
+                        rows,
+                        visible,
+                        graphics,
+                        noun,
+                        sidebar_collapsed,
+                        window,
+                        cx,
+                    )
                 }));
             }
             let table = self
                 .catalog_table
                 .clone()
                 .expect("the catalog table state was just created");
-            // The virtual list needs a measured, pixel-tall parent, as the players table does.
-            let height = (window.viewport_size().height - px(430.)).max(px(200.));
+            let height = self.data_table_height(window, false);
             body = v_flex()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
                 .child(
-                    div()
-                        .h(height)
-                        .w_full()
-                        .child(Table::new(&table).stripe(true).bordered(false)),
+                    div().h(height).w_full().child(
+                        Table::new(&table)
+                            .stripe(true)
+                            .bordered(false)
+                            .scrollbar_visible(true, true),
+                    ),
                 )
                 .into_any_element();
         }

@@ -12,18 +12,19 @@ bin=${XDG_BIN_HOME:-$HOME/.local/bin}
 entry=$data/applications/fm-scoutr.desktop
 icon=$data/icons/hicolor/scalable/apps/fm-scoutr.svg
 
-cargo build --release -p fm-app --manifest-path "$root/Cargo.toml"
+cargo build --release --locked -p fm-app --manifest-path "$root/Cargo.toml"
 
-mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/licenses/fm-scoutr"
 install -m 0755 "$root/target/release/fm-scoutr" "$bin/fm-scoutr"
 install -m 0644 "$root/crates/fm-app/assets/fm-scoutr.svg" "$icon"
+install -m 0644 "$root/crates/fm-app/assets/icons/LICENSE" "$data/licenses/fm-scoutr/LICENSE.lucide"
 
 cat >"$entry" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Scoutr
-GenericName=Football Manager save tool
-Comment=Browse and manage Football Manager saves
+GenericName=Football Manager save explorer
+Comment=Explore saves, compare snapshots and manage backups
 Exec=$bin/fm-scoutr
 Icon=fm-scoutr
 Terminal=false

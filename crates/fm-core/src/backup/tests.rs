@@ -191,7 +191,9 @@ fn earlier_backups(folder: &Path, source: &Path, count: usize) -> Vec<PathBuf> {
     (1..=count)
         .map(|day| {
             let path = folder.join(file_name(
-                "Benfica", None, UNIX_EPOCH + Duration::from_secs(day as u64 * SECONDS_PER_DAY),
+                "Benfica",
+                None,
+                UNIX_EPOCH + Duration::from_secs(day as u64 * SECONDS_PER_DAY),
                 &career_tag(SAVE_NAME),
             ));
             fs::copy(source, &path).expect("the earlier backup writes");
@@ -244,11 +246,17 @@ fn retention_keeps_each_careers_copies_in_a_shared_folder() {
     std::thread::sleep(Duration::from_millis(2));
 
     let (new_first, evicted) = backup(&first, &root, 1).unwrap();
-    assert!(old_second.path.exists(), "first career evicted the second career's copy");
+    assert!(
+        old_second.path.exists(),
+        "first career evicted the second career's copy"
+    );
     assert_eq!(evicted, [old_first.path]);
 
     let (new_second, evicted) = backup(&second, &root, 1).unwrap();
-    assert!(new_first.path.exists(), "second career evicted the first career's copy");
+    assert!(
+        new_first.path.exists(),
+        "second career evicted the first career's copy"
+    );
     assert_eq!(evicted, [old_second.path]);
     assert!(new_second.path.exists());
 }
@@ -268,7 +276,10 @@ fn an_untagged_legacy_backup_is_listed_and_never_evicted() {
     assert!(legacy.exists(), "retention evicted a legacy backup");
     assert!(evicted.is_empty());
     let listed = list_save(&save, &root).unwrap();
-    assert_eq!(listed.into_iter().map(|copy| copy.path).collect::<Vec<_>>(), [made.path, legacy]);
+    assert_eq!(
+        listed.into_iter().map(|copy| copy.path).collect::<Vec<_>>(),
+        [made.path, legacy]
+    );
 }
 
 #[test]

@@ -114,10 +114,7 @@ pub(super) const TABLES: &[Table] = &[
         search: None,
         columns: &[
             integer("club_uid", "$.club_uid"),
-            integer(
-                "corporate_facilities_code",
-                "$.corporate_facilities_code",
-            ),
+            integer("corporate_facilities_code", "$.corporate_facilities_code"),
         ],
     },
     Table {
@@ -496,7 +493,9 @@ fn add_column(
         |row| row.get(0),
     )?;
     if !exists {
-        transaction.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {sql_type};"))?;
+        transaction.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {sql_type};"
+        ))?;
     }
     Ok(())
 }

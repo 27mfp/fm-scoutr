@@ -108,8 +108,12 @@ pub fn backup(save: &Path, root: &Path, keep: usize) -> Result<(Backup, Vec<Path
     let mut kept = folder_backups(&folder)?;
     kept.retain(|backup| {
         backup.path != path
-            && backup.path.file_stem().and_then(|stem| stem.to_str())
-                .and_then(|stem| split_career_tag(stem).1) == Some(tag.as_str())
+            && backup
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| split_career_tag(stem).1)
+                == Some(tag.as_str())
             && Container::open(&backup.path).is_ok_and(|copy| copy.save_name == save_name)
     });
     kept.insert(0, made.clone());
@@ -275,7 +279,11 @@ fn safe_stem(save: &Path) -> String {
 /// Two different file names for the same career carry the same tag.
 fn career_tag(save_name: &str) -> String {
     let hash = Sha256::digest(save_name.as_bytes());
-    let prefix = u128::from_be_bytes(hash[..16].try_into().expect("a SHA-256 digest has 32 bytes"));
+    let prefix = u128::from_be_bytes(
+        hash[..16]
+            .try_into()
+            .expect("a SHA-256 digest has 32 bytes"),
+    );
     format!("{prefix:032x}")
 }
 
@@ -285,14 +293,19 @@ fn file_name(stem: &str, game_date: Option<Date>, at: SystemTime, tag: &str) -> 
         Some(date) => date.to_string(),
         None => String::from(NO_DATE),
     };
-    let suffix = format!("-{date}-{}{CAREER_SEPARATOR}{tag}.{EXTENSION}", timestamp(at));
+    let suffix = format!(
+        "-{date}-{}{CAREER_SEPARATOR}{tag}.{EXTENSION}",
+        timestamp(at)
+    );
     let end = stem.floor_char_boundary(MAX_FILENAME_BYTES - suffix.len());
     format!("{}{suffix}", &stem[..end])
 }
 
 fn split_career_tag(stem: &str) -> (&str, Option<&str>) {
     match stem.rsplit_once(CAREER_SEPARATOR) {
-        Some((base, tag)) if tag.len() == CAREER_TAG_LEN && tag.bytes().all(|c| c.is_ascii_hexdigit()) => {
+        Some((base, tag))
+            if tag.len() == CAREER_TAG_LEN && tag.bytes().all(|c| c.is_ascii_hexdigit()) =>
+        {
             (base, Some(tag))
         }
         _ => (stem, None),
