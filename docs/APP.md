@@ -130,6 +130,14 @@ initials badge so cell geometry remains stable. A native *Choose folder* dialog 
 another pack folder and stores it in their XDG config directory. *Rescan* refreshes graphics
 without re-reading the saved game or discarding table sorting.
 
+`~/.local/share/fm-scoutr/base-graphics/` is indexed before any downloaded pack, so artwork taken
+from the game itself wins where both exist. `tools/import-base-graphics.py` fills it from the
+game's own Addressables bundles: the game stores licensed crests (512 px) and portraits (256 px)
+named after the club or person, and the tool resolves those names to FM UIDs through the catalog
+and writes a normal `config.xml` pack. It needs Python with UnityPy and never writes inside the
+game install. `--game` names the folder holding `fm_Data` when it cannot be auto-detected; the
+output is `club/<uid>.png` and `person/<uid>.png`, so no third-party pack is required.
+
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always
 last in either direction. Machine names are written as words where the window shows them
