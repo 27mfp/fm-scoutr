@@ -27,6 +27,7 @@ pub mod names;
 pub mod patch;
 pub mod nations;
 pub mod officials;
+pub mod paths;
 mod persons;
 pub mod player_matches;
 pub mod players;

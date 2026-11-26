@@ -504,7 +504,7 @@ fn add_column(
 pub(super) fn check(connection: &Connection) -> Result<i64> {
     if application_id(connection)? != APPLICATION_ID {
         return Err(Error::WrongCatalog(
-            "the database is not an fm-scout catalog".into(),
+            "the database is not a Scoutr catalog".into(),
         ));
     }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;

@@ -54,18 +54,18 @@ jobs:
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
-          name="fm-scout-${version}-linux-x86_64"
+          name="fm-scoutr-${version}-linux-x86_64"
           mkdir -p "dist/${name}"
-          install -m0755 target/release/fm-scout "dist/${name}/fm-scout"
+          install -m0755 target/release/fm-scoutr "dist/${name}/fm-scoutr"
           install -m0755 target/release/fm "dist/${name}/fm"
-          install -m0644 crates/fm-app/assets/fm-scout.svg "dist/${name}/fm-scout.svg"
+          install -m0644 crates/fm-app/assets/fm-scoutr.svg "dist/${name}/fm-scoutr.svg"
           install -m0644 LICENSE "dist/${name}/LICENSE"
           install -m0644 README.md "dist/${name}/README.md"
           {
-            printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=fm-scout'
+            printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Scoutr'
             printf '%s\n' 'Comment=Browse and manage Football Manager saves'
-            printf '%s\n' 'Exec=fm-scout' 'Icon=fm-scout' 'Terminal=false' 'Categories=Game;Utility;'
-          } > "dist/${name}/fm-scout.desktop"
+            printf '%s\n' 'Exec=fm-scoutr' 'Icon=fm-scoutr' 'Terminal=false' 'Categories=Game;'
+          } > "dist/${name}/fm-scoutr.desktop"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           echo "${name}.tar.gz" > dist/asset-name.txt
 
@@ -74,6 +74,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            --title "fm-scout ${GITHUB_REF_NAME#v}" \
+            --title "Scoutr ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             "dist/$(cat dist/asset-name.txt)"

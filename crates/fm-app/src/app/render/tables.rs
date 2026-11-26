@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     pub(crate) fn render_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let table = self.tables.table();
         let reading = self.tables.is_reading();

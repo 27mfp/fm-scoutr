@@ -6,7 +6,7 @@ license.workspace = true
 description = "Desktop app for browsing Football Manager saves and the SQLite catalog."
 
 [[bin]]
-name = "fm-scout"
+name = "fm-scoutr"
 path = "src/main.rs"
 
 [dev-dependencies]

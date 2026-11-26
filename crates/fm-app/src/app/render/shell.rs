@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
         let groups = saves_list::group_saves(&self.saves);
@@ -46,7 +46,7 @@ impl FmScout {
                         div()
                             .text_xl()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child("fm-scout"),
+                            .child(crate::APP_NAME),
                     )
                     .child(
                         div()

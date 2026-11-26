@@ -9,23 +9,23 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=${XDG_BIN_HOME:-$HOME/.local/bin}
-entry=$data/applications/fm-scout.desktop
-icon=$data/icons/hicolor/scalable/apps/fm-scout.svg
+entry=$data/applications/fm-scoutr.desktop
+icon=$data/icons/hicolor/scalable/apps/fm-scoutr.svg
 
 cargo build --release -p fm-app --manifest-path "$root/Cargo.toml"
 
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
-install -m 0755 "$root/target/release/fm-scout" "$bin/fm-scout"
-install -m 0644 "$root/crates/fm-app/assets/fm-scout.svg" "$icon"
+install -m 0755 "$root/target/release/fm-scoutr" "$bin/fm-scoutr"
+install -m 0644 "$root/crates/fm-app/assets/fm-scoutr.svg" "$icon"
 
 cat >"$entry" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=fm-scout
-GenericName=Football Manager scout
-Comment=Read a Football Manager save natively: browse it, compare snapshots, edit it
-Exec=$bin/fm-scout
-Icon=fm-scout
+Name=Scoutr
+GenericName=Football Manager save tool
+Comment=Browse and manage Football Manager saves
+Exec=$bin/fm-scoutr
+Icon=fm-scoutr
 Terminal=false
 Categories=Game;
 Keywords=football manager;fm;save;scout;catalog;
@@ -42,5 +42,5 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 	update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 fi
 
-printf 'installed %s\n' "$bin/fm-scout"
+printf 'installed %s\n' "$bin/fm-scoutr"
 printf 'launcher entry %s\n' "$entry"

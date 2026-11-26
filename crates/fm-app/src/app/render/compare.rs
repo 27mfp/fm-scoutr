@@ -1,6 +1,6 @@
 use super::super::*;
 
-impl FmScout {
+impl FmScoutr {
     /// The Compare pane: the pair its two pickers hold, one row per table either snapshot
     /// imported, and the keys of the picked table. The pair, the list and the picked row live
     /// in [`compare_view`], so leaving the tab and coming back shows what was read.

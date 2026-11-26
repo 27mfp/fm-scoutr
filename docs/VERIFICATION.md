@@ -310,9 +310,9 @@ disappear because the app wrote another one. Measured on the three-snapshot cata
 keeping one per save: **1,216,106,496 → 679,161,856 bytes, 537 MB reclaimed in 8.3 s**,
 vacuum included.
 
-**Save files.** `fm backup <save> [--keep N]` copies the save into `fm-scout/backups/<save>/`
+**Save files.** `fm backup <save> [--keep N]` copies the save into `fm-scoutr/backups/<save>/`
 under a name carrying its own in-game date and a UTC stamp, keeps the newest 5 by default, and
-prints every path it evicts; `$FM_SCOUT_BACKUPS` moves the folder. The copy is read back as a
+prints every path it evicts. `$FM_SCOUTR_BACKUPS` selects a different folder. The copy is read back as a
 save before it counts, so a torn copy of a save the game was writing is deleted rather than
 kept. `fm restore <backup> <save>` refuses a backup that is not a save, a target holding a
 different career — the containers' `save_name` decides that — and a target the game has played
