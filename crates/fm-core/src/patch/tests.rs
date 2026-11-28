@@ -219,3 +219,158 @@ fn a_real_save_reads_and_writes_a_player_back() {
     );
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn fixed_fields_read_the_values_the_synthetic_record_holds() {
+    let db = one_record(4096);
+    assert_eq!(db.fixed(1000, FixedField::Condition).unwrap(), 9900);
+    assert_eq!(db.fixed(1000, FixedField::MatchSharpness).unwrap(), 9800);
+    assert_eq!(db.fixed(1000, FixedField::TransferValue).unwrap(), 1_500_000);
+    assert_eq!(db.fixed(1000, FixedField::Height).unwrap(), 181);
+    assert_eq!(db.fixed(1000, FixedField::ReputationHome).unwrap(), 8000);
+    assert_eq!(db.fixed(1000, FixedField::ReputationCurrent).unwrap(), 9000);
+    assert_eq!(db.fixed(1000, FixedField::ReputationWorld).unwrap(), 8500);
+    // The synthetic record stores raw 8 and 60 in the foot bytes, which display as 2 and 12.
+    assert_eq!(db.fixed(1000, FixedField::LeftFoot).unwrap(), 2);
+    assert_eq!(db.fixed(1000, FixedField::RightFoot).unwrap(), 12);
+}
+
+#[test]
+fn fixed_fields_write_little_endian_at_the_layout_offset_and_width() {
+    let mut db = one_record(4096);
+    let layout = &fm27::PLAYER_RECORDS;
+    let base = 4096u64;
+
+    let edit = db.set_fixed(1000, FixedField::Condition, 5000).unwrap();
+    assert_eq!(
+        (edit.width, edit.offset),
+        (2, base + layout.condition_offset as u64)
+    );
+    assert_eq!(edit.before, 9900u16.to_le_bytes());
+    assert_eq!(edit.after, 5000u16.to_le_bytes());
+    assert_eq!(db.fixed(1000, FixedField::Condition).unwrap(), 5000);
+
+    let edit = db
+        .set_fixed(1000, FixedField::MatchSharpness, 7500)
+        .unwrap();
+    assert_eq!(
+        (edit.width, edit.offset),
+        (2, base + layout.match_sharpness_offset as u64)
+    );
+
+    let edit = db
+        .set_fixed(1000, FixedField::TransferValue, 2_500_000)
+        .unwrap();
+    assert_eq!(
+        (edit.width, edit.offset),
+        (4, base + layout.transfer_value_offset as u64)
+    );
+    assert_eq!(edit.after, 2_500_000u32.to_le_bytes());
+
+    let edit = db.set_fixed(1000, FixedField::Height, 190).unwrap();
+    assert_eq!(
+        (edit.width, edit.offset),
+        (1, base + layout.height_offset as u64)
+    );
+    assert_eq!(db.fixed(1000, FixedField::Height).unwrap(), 190);
+
+    for (field, offset) in [
+        (FixedField::ReputationHome, layout.home_reputation_offset),
+        (FixedField::ReputationCurrent, layout.current_reputation_offset),
+        (FixedField::ReputationWorld, layout.world_reputation_offset),
+    ] {
+        let edit = db.set_fixed(1000, field, 9100).unwrap();
+        assert_eq!(
+            (edit.width, edit.offset),
+            (2, (base as i64 + offset) as u64),
+            "{} was written at the wrong offset",
+            field.name()
+        );
+        assert_eq!(db.fixed(1000, field).unwrap(), 9100);
+    }
+
+    // A foot is stored as the byte the 1-to-20 display scale maps to, and read back on that
+    // scale; the neighbouring foot and the attributes beside them do not move.
+    let edit = db.set_fixed(1000, FixedField::LeftFoot, 18).unwrap();
+    assert_eq!(
+        edit.offset,
+        base + layout.attributes_offset as u64 + layout.left_foot_index as u64
+    );
+    assert_eq!(edit.after, [88]);
+    assert_eq!(db.fixed(1000, FixedField::LeftFoot).unwrap(), 18);
+    assert_eq!(db.fixed(1000, FixedField::RightFoot).unwrap(), 12);
+    assert_eq!(db.attribute(1000, "acceleration").unwrap(), 7);
+}
+
+#[test]
+fn fixed_fields_refuse_values_outside_the_range_the_save_uses() {
+    let mut db = one_record(4096);
+    let before = db.bytes().to_vec();
+    let refused = [
+        (FixedField::Condition, 10_001),
+        (FixedField::MatchSharpness, 10_001),
+        (FixedField::TransferValue, 0),
+        (FixedField::TransferValue, 300_000_000),
+        (FixedField::TransferValue, u32::MAX),
+        (FixedField::Height, 0),
+        (FixedField::Height, 256),
+        (FixedField::ReputationHome, 10_001),
+        (FixedField::ReputationCurrent, 10_001),
+        (FixedField::ReputationWorld, 10_001),
+        (FixedField::LeftFoot, 0),
+        (FixedField::LeftFoot, 21),
+        (FixedField::RightFoot, 0),
+        (FixedField::RightFoot, 21),
+    ];
+    for (field, value) in refused {
+        assert!(
+            matches!(db.set_fixed(1000, field, value), Err(Error::Patch(_))),
+            "{} {value} was accepted",
+            field.name()
+        );
+    }
+    assert_eq!(db.bytes(), before, "a refused write touched the section");
+}
+
+#[test]
+fn a_field_name_reads_back_through_the_same_encoding_the_writer_uses() {
+    let current = Field::named("ability.current").unwrap();
+    assert_eq!(
+        current.value_from_bytes(&140u16.to_le_bytes()).unwrap(),
+        FieldValue::Number(140)
+    );
+    let potential = Field::named("ability.potential").unwrap();
+    assert_eq!(
+        potential.value_from_bytes(&(-3i16).to_le_bytes()).unwrap(),
+        FieldValue::RangeCode(-3)
+    );
+    let foot = Field::named("foot.left").unwrap();
+    assert_eq!(foot.name(), "left_foot");
+    assert_eq!(foot.value_from_bytes(&[88]).unwrap(), FieldValue::Number(18));
+    let value = Field::named("transfer_value").unwrap();
+    assert_eq!(
+        value
+            .value_from_bytes(&2_500_000u32.to_le_bytes())
+            .unwrap(),
+        FieldValue::Number(2_500_000)
+    );
+    assert!(Field::named("attribute.").is_none());
+    assert!(Field::named("height_mm").is_none());
+}
+
+#[test]
+fn a_fixed_field_name_reads_the_same_field_through_its_aliases() {
+    assert_eq!(
+        FixedField::named("raw_condition"),
+        Some(FixedField::Condition)
+    );
+    assert_eq!(
+        FixedField::named("raw_match_sharpness"),
+        Some(FixedField::MatchSharpness)
+    );
+    assert_eq!(FixedField::named("height_cm"), Some(FixedField::Height));
+    assert_eq!(
+        FixedField::named("foot.right"),
+        Some(FixedField::RightFoot)
+    );
+}

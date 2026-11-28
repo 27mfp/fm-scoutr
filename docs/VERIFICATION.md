@@ -265,15 +265,19 @@ two rows.
 Every reader here is one-way, so the write path began with deciding what a write may touch at
 all. A field is writable only where the layout gives its byte offset, the reader gives its width
 and encoding, and the value fits that width: a player's current and potential ability (two bytes
-each at the record's first offsets) and the fifty-four attributes (one byte each, written and
-shown in the levels a profile shows — 1 to 20 — through one scale the reader and the writer
-share). Nothing variable-length is writable, because a name or a contract moves every following
-byte of a 232 MB section, and a writer that does that without the game to check against corrupts
-saves quietly.
+each at the record's first offsets), the fifty-four attributes (one byte each, written and shown
+in the levels a profile shows — 1 to 20 — through one scale the reader and the writer share),
+condition and match sharpness (two bytes on the save's 0-to-10000 scale), transfer value (four
+bytes, refusing the zero and placeholder words the reader reports as no value), height (one byte
+in centimetres), home/current/world reputation (two bytes each on the same 0-to-10000 scale) and
+both foot strengths (one byte each, on the attributes' display scale). Nothing variable-length is
+writable, because a name or a contract moves every following byte of a 232 MB section, and a
+writer that does that without the game to check against corrupts saves quietly.
 
 ```sh
 fm patch <save.fm> --out <new.fm> --set 12306.ability.current=150 \
-    --set 12306.attribute.acceleration=20 [--dry-run]
+    --set 12306.attribute.acceleration=20 --set 12306.condition=7500 \
+    --set 12306.height=190 [--dry-run] [--journal patch.jsonl]
 ```
 
 The command writes into a copy — never over its own source — and proves the write four ways
@@ -281,6 +285,19 @@ before it exits: the value read before and after, the byte range in `game_db` it
 `rewrite::verify` showing every other section byte-identical to the source, and the field read
 back through the reader that decoded it. It refuses a value outside the field's range, an unknown
 field or uid, and a run where every value already holds what was asked for.
+
+A save whose build has no registered layout is refused before any write, naming the save's build
+and `info::FM27_REGISTERED_BUILD`/`FM26_REGISTERED_BUILD`; `--allow-borrowed-layout` is the only
+way past it. A dry run still reads and reports the edits, and prints the refusal it would hit.
+`--journal <path>` writes JSONL only after the save is published: a `patch` header with both
+paths, both SHA-256 digests and a UTC stamp, then one `edit` line per `--set` carrying the uid,
+field, section, offset, width and the before/after bytes as hex. `fm undo <journal> --out
+<new.fm>` reads that file back, refuses when the journaled output's current digest differs, checks
+each offset still holds the journaled `after` bytes, writes the `before` bytes into a copy, and
+runs the same `rewrite::verify` with only the journaled ranges allowed before reading every
+restored value back. It refuses to write over the journaled output, and over the patch's source
+unless `--force` is passed. A journal is written atomically (a temporary file beside it, then a
+rename).
 
 Measured on `current.fm` (160 MB): a three-field patch takes **3.1 s** — 0.6 s to rewrite the
 section, 1.3 s to verify, 0.6 s to read back — and writes a 162 MB save, because a section
