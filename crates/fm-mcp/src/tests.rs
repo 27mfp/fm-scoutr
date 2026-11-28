@@ -67,6 +67,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
         [
             "fm_continue",
             "fm_status",
+            "game_bridge_ping",
+            "game_ui_dump",
             "saves_list",
             "window_list",
             "screen_capture",

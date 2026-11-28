@@ -207,7 +207,7 @@ mod tests {
         fs::write(base.join("nested").join("new.fm"), b"xx").unwrap();
         fs::write(base.join("notes.txt"), b"x").unwrap();
 
-        let found = scan_in(&[base.clone()]);
+        let found = scan_in(std::slice::from_ref(&base));
         let names: Vec<&str> = found.iter().map(|save| save.name.as_str()).collect();
         assert_eq!(names.len(), 2);
         assert!(names.contains(&"old") && names.contains(&"new"));
@@ -224,7 +224,7 @@ mod tests {
         let path = base.join("broken.fm");
         fs::write(&path, b"not a save").unwrap();
 
-        let mut found = scan_in(&[base.clone()]);
+        let mut found = scan_in(std::slice::from_ref(&base));
         assert_eq!(found.len(), 1);
         describe(&mut found[0]);
         assert!(found[0].error.is_some());
