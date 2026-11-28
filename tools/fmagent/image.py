@@ -39,6 +39,9 @@ AGENT_DIRS = "root/*/drive_c/fmagent"
 MODULES = {
     "virtio_dma_buf.ko": "kernel/drivers/virtio/virtio_dma_buf.ko.zst",
     "virtio_gpu.ko": "kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst",
+    # Without this one Xorg has no keyboard or pointer at all: the guest boots,
+    # /dev/dri works, the game renders, and nothing can be clicked.
+    "virtio_input.ko": "kernel/drivers/virtio/virtio_input.ko.zst",
 }
 OUT_FILES = (
     "status.txt",
