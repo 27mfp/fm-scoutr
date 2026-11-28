@@ -133,6 +133,60 @@ impl FmScoutr {
             PlayerProfileLoad::Ready(json) => self.render_profile_sections(json, profile_width, cx),
         };
 
+        let compare_ready = match &profile.detail {
+            PlayerProfileLoad::Ready(json) => Some(json.clone()),
+            _ => None,
+        };
+        let compare_row = profile.row.clone();
+        let compare_uid = compare_row.uid;
+        let candidate = self.compare_candidate.clone();
+        let compare_action = compare_ready.map(|json| {
+            let selected = candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.uid == compare_row.uid);
+            let label = if selected {
+                String::from("Selected · Compare")
+            } else if let Some(candidate) = &candidate {
+                format!("Compare with {}", candidate.name)
+            } else {
+                String::from("Compare")
+            };
+            div()
+                .debug_selector(|| String::from("player-compare-select"))
+                .child(
+                    Button::new("select-player-for-compare")
+                        .small()
+                        .outline()
+                        .icon(Glyph::Compare)
+                        .label(label)
+                        .tooltip("Select this player for a side-by-side comparison")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.select_for_comparison(compare_row.clone(), json.clone(), cx);
+                        })),
+                )
+                .into_any_element()
+        });
+        let compare_note: AnyElement = match (&candidate, &self.compare_error) {
+            (_, Some(error)) => div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element(),
+            (Some(candidate), None)
+                if !candidate.name.is_empty() && candidate.uid != compare_uid =>
+            {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} is selected for comparison; open another player to compare.",
+                        candidate.name
+                    ))
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        };
+
         let panel = v_flex()
             .debug_selector(|| String::from("player-profile-popup"))
             .occlude()
@@ -172,6 +226,10 @@ impl FmScoutr {
             )
             .child(h_flex().gap_3().items_center().child(portrait).child(info))
             .child(stats)
+            .when_some(compare_action, |panel, action| {
+                panel.child(h_flex().gap_2().items_center().child(action))
+            })
+            .child(compare_note)
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
             .child(details)
             .child(
