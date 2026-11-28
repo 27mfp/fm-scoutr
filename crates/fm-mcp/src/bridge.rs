@@ -138,6 +138,16 @@ pub fn dump_ui() -> Result<Value, String> {
     request("dump_ui", Map::new())
 }
 
+/// The manager's inbox: every message with the fields the game exposes, read-only.
+pub fn inbox_list() -> Result<Value, String> {
+    request("inbox_list", Map::new())
+}
+
+/// Every property the game exposes for the first inbox message, for discovering the rest.
+pub fn inbox_fields() -> Result<Value, String> {
+    request("inbox_fields", Map::new())
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -288,5 +298,25 @@ mod tests {
         let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
         assert_eq!(request["op"], json!("ping"));
         assert!(request["id"].is_i64(), "{request}");
+    }
+
+    #[test]
+    fn the_inbox_ops_keep_their_names() {
+        for (op, call) in [
+            ("inbox_list", inbox_list as fn() -> Result<Value, String>),
+            (
+                "inbox_fields",
+                inbox_fields as fn() -> Result<Value, String>,
+            ),
+        ] {
+            let server = TestServer::start(|line| {
+                format!(r#"{{"id":{},"ok":true,"result":{{}}}}"#, id_of(line))
+            });
+            let _env = BridgeEnv::set(server.addr());
+            call().expect("a reply");
+            let request: Value =
+                serde_json::from_str(&server.request()).expect("the request is JSON");
+            assert_eq!(request["op"], json!(op));
+        }
     }
 }

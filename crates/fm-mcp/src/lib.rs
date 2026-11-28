@@ -230,6 +230,14 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             Ok(text) => tool_result(text, false),
             Err(message) => tool_result(message, true),
         },
+        "game_inbox" => match bridge::inbox_list() {
+            Ok(value) => tool_result(value.to_string(), false),
+            Err(message) => tool_result(message, true),
+        },
+        "game_inbox_fields" => match bridge::inbox_fields() {
+            Ok(value) => tool_result(value.to_string(), false),
+            Err(message) => tool_result(message, true),
+        },
         "next_match" => match game::path_for(arguments.get("save").and_then(Value::as_str))
             .and_then(|path| {
                 game::next_match_json(&path, arguments.get("club").and_then(Value::as_str))
@@ -405,6 +413,8 @@ fn read_only(name: &str) -> bool {
             | "next_match"
             | "window_list"
             | "screen_capture"
+            | "game_inbox"
+            | "game_inbox_fields"
             | "board_requests"
             | "finances_get"
     )
@@ -420,6 +430,8 @@ fn title(name: &str) -> &'static str {
         "squad_list" => "List squad",
         "squad_analyze" => "Analyse squad",
         "tactics_get" => "Read tactics",
+        "game_inbox" => "Read inbox",
+        "game_inbox_fields" => "Inspect inbox fields",
         "next_match" => "Next match",
         "window_list" => "List windows",
         "screen_capture" => "Capture screen",
@@ -581,6 +593,18 @@ fn tools() -> Vec<Value> {
                 },
                 "text": {"type": "string", "description": "The text to type."}
             }),
+        ),
+        tool(
+            "game_inbox",
+            "Read the manager's inbox from the running game: every message with its title, body, \
+             read state, importance and whether it can be answered. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_inbox_fields",
+            "List every property the game exposes for the first inbox message, with its value. \
+             Use it to discover fields the named tools do not cover. Read-only.",
+            json!({}),
         ),
         tool(
             "next_match",
