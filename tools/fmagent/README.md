@@ -149,6 +149,27 @@ same job with no risk.
   second client, so no `game-vm.py send` can attach afterwards. Drive boot and commands from one
   connection, or start qemu with `wait=off` and reconnect.
 
+## Clicking without fighting the person at the keyboard
+
+A click through Hyprland's dispatchers moves the *shared* cursor and then presses the button, so a
+hand on the mouse lands the press wherever the human moved the pointer. That is why clicks on small
+widgets "did not register" while `wtype` keys always worked: the keyboard goes through
+`zwp_virtual_keyboard_v1`, a separate device.
+
+`vptr.c` does the same for the pointer: it binds `zwlr_virtual_pointer_manager_v1` and sends
+`motion_absolute` plus a button press as a virtual device, so the physical cursor never moves and
+the two cannot race. Build it once:
+
+```sh
+wayland-scanner client-header wlr-virtual-pointer-unstable-v1.xml vptr-protocol.h
+wayland-scanner private-code  wlr-virtual-pointer-unstable-v1.xml vptr-protocol.c
+cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client)
+```
+
+`linux_ui.py click` uses `vptr` when it is next to the script and falls back to the dispatchers
+otherwise. Verified against the running game: clicking a message row opens it and the unread count
+drops from 11 to 10 while the human keeps using the mouse.
+
 ## Reading the UI without OCR
 
 Two deterministic channels exist; neither needs pixels.

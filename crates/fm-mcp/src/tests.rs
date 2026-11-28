@@ -109,6 +109,65 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
 }
 
 #[test]
+fn ping_answers_with_an_empty_result() {
+    let response = respond(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
+    assert_eq!(response["id"], json!(9));
+    assert_eq!(response["result"], json!({}));
+}
+
+#[test]
+fn initialize_echoes_a_version_it_supports_and_offers_its_own_otherwise() {
+    let supported = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+    );
+    assert_eq!(supported["result"]["protocolVersion"], json!("2025-06-18"));
+
+    let other = respond(
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+    );
+    assert_eq!(
+        other["result"]["protocolVersion"],
+        json!(crate::PROTOCOL_VERSION)
+    );
+
+    let absent = respond(r#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#);
+    assert_eq!(
+        absent["result"]["protocolVersion"],
+        json!(crate::PROTOCOL_VERSION)
+    );
+}
+
+#[test]
+fn every_tool_carries_a_title_and_read_only_hints() {
+    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    for tool in response["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            tool["title"]
+                .as_str()
+                .is_some_and(|title| !title.is_empty()),
+            "{name} has no title"
+        );
+        let hints = tool["annotations"].as_object().unwrap();
+        assert_eq!(hints["destructiveHint"], json!(false), "{name}");
+        assert_eq!(hints["openWorldHint"], json!(false), "{name}");
+        assert!(hints["readOnlyHint"].is_boolean(), "{name}");
+    }
+
+    let tools = response["result"]["tools"].as_array().unwrap();
+    let capture = tools
+        .iter()
+        .find(|tool| tool["name"] == json!("screen_capture"))
+        .unwrap();
+    assert_eq!(capture["annotations"]["readOnlyHint"], json!(true));
+    let click = tools
+        .iter()
+        .find(|tool| tool["name"] == json!("screen_click"))
+        .unwrap();
+    assert_eq!(click["annotations"]["readOnlyHint"], json!(false));
+}
+
+#[test]
 fn an_unknown_method_is_method_not_found() {
     let response = respond(r#"{"jsonrpc":"2.0","id":9,"method":"resources/list"}"#);
     assert_eq!(response["id"], json!(9));

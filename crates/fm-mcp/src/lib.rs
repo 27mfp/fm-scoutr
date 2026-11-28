@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 /// one, which is what the specification asks a server to do.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// Revisions this server answers. A client asking for one of these gets it echoed back; any other
+/// request is answered with [`PROTOCOL_VERSION`], as the specification asks.
+pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
+
 mod game;
 mod saves;
 mod screen;
@@ -105,8 +109,9 @@ fn handle_request(request: Request) -> Option<Value> {
         return None;
     };
     let result = match request.method.as_str() {
-        "initialize" => Ok(initialize_result()),
-        "tools/list" => Ok(json!({"tools": tools()})),
+        "ping" => Ok(json!({})),
+        "initialize" => Ok(initialize_result(request.params.as_ref())),
+        "tools/list" => Ok(json!({"tools": annotate(tools())})),
         "tools/call" => call_tool(request.params.as_ref()),
         method => Err(RpcError::method_not_found(method)),
     };
@@ -116,9 +121,15 @@ fn handle_request(request: Request) -> Option<Value> {
     })
 }
 
-fn initialize_result() -> Value {
+fn initialize_result(params: Option<&Value>) -> Value {
+    let requested = params
+        .and_then(|params| params.get("protocolVersion"))
+        .and_then(Value::as_str);
+    let version = requested
+        .filter(|version| SUPPORTED_VERSIONS.contains(version))
+        .unwrap_or(PROTOCOL_VERSION);
     json!({
-        "protocolVersion": PROTOCOL_VERSION,
+        "protocolVersion": version,
         "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"tools": {}},
     })
@@ -369,6 +380,72 @@ fn tool_requiring(
     let mut tool = tool(name, description, properties);
     tool["inputSchema"]["required"] = required;
     tool
+}
+
+/// Whether a tool only reads. The annotation tells a client what it may do without asking.
+fn read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "fm_status"
+            | "saves_list"
+            | "squad_list"
+            | "squad_analyze"
+            | "tactics_get"
+            | "next_match"
+            | "window_list"
+            | "screen_capture"
+            | "board_requests"
+            | "finances_get"
+    )
+}
+
+/// A short display name, because a client shows tools by title when it has one.
+fn title(name: &str) -> &'static str {
+    match name {
+        "fm_status" => "Game status",
+        "saves_list" => "List saves",
+        "squad_list" => "List squad",
+        "squad_analyze" => "Analyse squad",
+        "tactics_get" => "Read tactics",
+        "next_match" => "Next match",
+        "window_list" => "List windows",
+        "screen_capture" => "Capture screen",
+        "screen_click" => "Click",
+        "screen_key" => "Press key",
+        "screen_type" => "Type text",
+        "fm_continue" => "Continue game",
+        "tactics_set" => "Set tactics",
+        "lineup_set" => "Set lineup",
+        "transfers_search" => "Search transfers",
+        "transfer_offer_make" => "Make offer",
+        "transfer_offer_respond" => "Answer offer",
+        "contract_renew" => "Renew contract",
+        "inbox_list" => "List messages",
+        "inbox_reply" => "Reply to message",
+        "match_play" => "Play match",
+        "board_requests" => "Board requests",
+        "finances_get" => "Read finances",
+        _ => "Tool",
+    }
+}
+
+/// Stamp every tool with its title and hints. `destructiveHint` stays false: nothing here deletes,
+/// but a writing tool is never advertised as read-only either.
+fn annotate(mut tools: Vec<Value>) -> Vec<Value> {
+    for tool in &mut tools {
+        let Some(name) = tool["name"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let reads = read_only(&name);
+        tool["title"] = json!(title(&name));
+        tool["annotations"] = json!({
+            "readOnlyHint": reads,
+            "destructiveHint": false,
+            "idempotentHint": reads,
+            "openWorldHint": false,
+        });
+    }
+    tools
 }
 
 /// Every tool this server advertises, in the order the catalog groups them.
