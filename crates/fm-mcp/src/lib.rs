@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 /// one, which is what the specification asks a server to do.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+mod saves;
+mod squad;
+
 const SERVER_NAME: &str = "fm-mcp";
 
 /// One JSON-RPC request. A notification is the same object without an `id`.
@@ -138,9 +141,19 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
     }
     Ok(match name {
         "fm_status" => tool_result(status_text(), false),
+        "squad_list" => match squad_list(&arguments) {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
+        "squad_analyze" => match squad_analyze(&arguments) {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
+        "saves_list" => match saves_list(&arguments) {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
         "fm_continue"
-        | "squad_list"
-        | "squad_analyze"
         | "tactics_get"
         | "tactics_set"
         | "lineup_set"
@@ -168,17 +181,85 @@ fn not_wired(name: &str) -> String {
     format!("{name} is not wired yet: this build configures no game bridge, save files or catalog.")
 }
 
-/// The `fm_status` payload: the build, and the three backends a wired server would use.
+/// The `fm_status` payload: the build, the backends, and what the save search found.
 fn status_text() -> String {
+    let roots = saves::roots();
+    let found = saves::scan_in(&roots);
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "backends": {
             "game_bridge": false,
-            "save_files": false,
+            "save_files": true,
             "catalog": false,
         },
+        "save_roots": roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>(),
+        "saves": found.len(),
+        "newest_save": found.first().map(|save| save.name.clone()),
     })
     .to_string()
+}
+
+/// `squad_list`: one club's players, best ability first.
+fn squad_list(arguments: &Value) -> Result<String, String> {
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(100)
+        .clamp(1, 200) as usize;
+    let path = squad::pick_save(arguments.get("save").and_then(Value::as_str))?;
+    let club = arguments.get("club").and_then(Value::as_str);
+    let squad = squad::read(&path, club)?;
+    Ok(squad::list_json(&squad, limit).to_string())
+}
+
+/// `squad_analyze`: the same squad, counted by line, with the gaps and expiring contracts.
+fn squad_analyze(arguments: &Value) -> Result<String, String> {
+    let path = squad::pick_save(arguments.get("save").and_then(Value::as_str))?;
+    let club = arguments.get("club").and_then(Value::as_str);
+    let squad = squad::read(&path, club)?;
+    Ok(squad::analyze_json(&squad).to_string())
+}
+
+/// `saves_list`: the saves on this machine, newest first, described by their own metadata.
+fn saves_list(arguments: &Value) -> Result<String, String> {
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, 200) as usize;
+    let roots = match arguments.get("root").and_then(Value::as_str) {
+        Some(root) if !root.trim().is_empty() => vec![std::path::PathBuf::from(root)],
+        _ => saves::roots(),
+    };
+    let mut found = saves::scan_in(&roots);
+    let total = found.len();
+    found.truncate(limit);
+    for save in &mut found {
+        saves::describe(save);
+    }
+    let items: Vec<Value> = found
+        .iter()
+        .map(|save| {
+            json!({
+                "name": save.name,
+                "path": save.path.display().to_string(),
+                "bytes": save.bytes,
+                "modified": saves::modified_seconds(save),
+                "build": save.build,
+                "build_number": save.build_number,
+                "known_build": save.known_build,
+                "game_date": save.game_date,
+                "error": save.error,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "total": total,
+        "returned": items.len(),
+        "roots": roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>(),
+        "saves": items,
+    })
+    .to_string())
 }
 
 /// Serve MCP until the input ends. Every response is one compact line, flushed immediately.
@@ -253,6 +334,21 @@ fn tools() -> Vec<Value> {
             "Report the server build and which backends (live game bridge, save files, SQLite \
              catalog) are configured. Diagnostic only; changes nothing.",
             json!({}),
+        ),
+        tool(
+            "saves_list",
+            "List the Football Manager saves found on this machine, newest first, with the build \
+             and in-game date each one carries. Read-only: it opens every save it reports.",
+            json!({
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 20,
+                    "description": "How many saves to describe, newest first; the total found is always reported."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "A directory to scan instead of the default Sports Interactive and Steam Proton locations."
+                }
+            }),
         ),
         // squad
         tool(
