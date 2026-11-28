@@ -3,17 +3,20 @@
 //! Every reader in this crate is one-way: it decodes records and builds JSON. Editing needs the
 //! other direction, and the boundary it may cross is narrow on purpose. A field is writable only
 //! where all three of these are true: the layout gives its byte offset, the reader gives its
-//! width and encoding, and the value fits in that width. That is why the first writable fields
-//! are the numbers a player record holds at a fixed position — current and potential ability, and
-//! the fifty-four attributes — and why nothing variable-length (a name, a contract, a list) is
-//! writable yet: those move every following byte of a 232 MB section, and a writer that does that
-//! without a copy of the game to check against is a writer that silently corrupts saves.
+//! width and encoding, and the value fits in that width. That is why the writable fields are the
+//! numbers a player record holds at a fixed position — current and potential ability, the
+//! fifty-four attributes, condition, match sharpness, transfer value, height, the three
+//! reputation figures and both foot strengths — and why nothing variable-length (a name, a
+//! contract, a list) is writable yet: those move every following byte of a 232 MB section, and a
+//! writer that does that without a copy of the game to check against is a writer that silently
+//! corrupts saves.
 //!
 //! A patch returns the byte range it changed in the *decompressed* section, which is what a
 //! rewritten save is then checked against: the sections a patch did not name must come back
 //! byte-identical, and the one it did must differ only inside the ranges reported here.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::bytes::{i16_at, u16_at, u32_at};
 use crate::container::{Container, Error, Result};
@@ -21,8 +24,17 @@ use crate::info::SaveInfo;
 use crate::layouts::PlayerRecordLayout;
 use crate::read_session::ReadSession;
 
+mod journal;
+
+pub use journal::{EditRecord, Journal, Restored, UndoReport, undo};
+
 /// The section every field here is written in.
 pub const SECTION: &str = "game_db";
+
+/// Every field name this build writes, in the order the help text lists them.
+pub const FIELD_NAMES: &str = "ability.current, ability.potential, attribute.<name>, condition, \
+     match_sharpness, transfer_value, height, reputation.home, reputation.current, \
+     reputation.world, left_foot, right_foot";
 
 /// How many displayed levels an attribute has: what a player's profile shows, 1 to 20.
 pub const ATTRIBUTE_DISPLAY_MAX: u32 = 20;
@@ -39,6 +51,233 @@ pub fn displayed_attribute(raw: u8) -> u8 {
 /// every level a profile shows.
 fn raw_attribute(displayed: u32) -> u8 {
     (displayed * 5 - 2) as u8
+}
+
+/// The condition and match-sharpness scale the save stores: the game shows the value as a
+/// percentage, so these are hundredths (0 to 10000, not 0 to 100).
+const PERCENT_HUNDREDTHS_MAX: u32 = 10_000;
+
+/// A fixed-width number a player record holds outside its ability and attribute runs.
+///
+/// Every offset comes from [`PlayerRecordLayout`] and every width is the one the player reader
+/// decodes. The range is the one the save's own scale uses: the reference decoder documents
+/// condition and match sharpness as 0 to 10000, club reputation as 1 to 10000, and the foot
+/// bytes on the same 1-to-20 display scale as the attributes. Nothing here guesses a position
+/// or a scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedField {
+    Condition,
+    MatchSharpness,
+    TransferValue,
+    Height,
+    ReputationHome,
+    ReputationCurrent,
+    ReputationWorld,
+    LeftFoot,
+    RightFoot,
+}
+
+impl FixedField {
+    /// Every field, in the order the help text and journal examples name them.
+    pub const ALL: [FixedField; 9] = [
+        FixedField::Condition,
+        FixedField::MatchSharpness,
+        FixedField::TransferValue,
+        FixedField::Height,
+        FixedField::ReputationHome,
+        FixedField::ReputationCurrent,
+        FixedField::ReputationWorld,
+        FixedField::LeftFoot,
+        FixedField::RightFoot,
+    ];
+
+    /// The field's canonical name, which is also how a `--set` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            FixedField::Condition => "condition",
+            FixedField::MatchSharpness => "match_sharpness",
+            FixedField::TransferValue => "transfer_value",
+            FixedField::Height => "height",
+            FixedField::ReputationHome => "reputation.home",
+            FixedField::ReputationCurrent => "reputation.current",
+            FixedField::ReputationWorld => "reputation.world",
+            FixedField::LeftFoot => "left_foot",
+            FixedField::RightFoot => "right_foot",
+        }
+    }
+
+    /// The field a name means, accepting the reader's JSON spellings as aliases. Aliases
+    /// canonicalise, so `raw_condition` and `condition` are the same field for duplicate checks.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "condition" | "raw_condition" => FixedField::Condition,
+            "match_sharpness" | "raw_match_sharpness" => FixedField::MatchSharpness,
+            "transfer_value" => FixedField::TransferValue,
+            "height" | "height_cm" => FixedField::Height,
+            "reputation.home" => FixedField::ReputationHome,
+            "reputation.current" => FixedField::ReputationCurrent,
+            "reputation.world" => FixedField::ReputationWorld,
+            "left_foot" | "foot.left" => FixedField::LeftFoot,
+            "right_foot" | "foot.right" => FixedField::RightFoot,
+            _ => return None,
+        })
+    }
+
+    /// The width the player reader decodes this field with.
+    pub fn width(self) -> u8 {
+        match self {
+            FixedField::Condition
+            | FixedField::MatchSharpness
+            | FixedField::ReputationHome
+            | FixedField::ReputationCurrent
+            | FixedField::ReputationWorld => 2,
+            FixedField::TransferValue => 4,
+            FixedField::Height | FixedField::LeftFoot | FixedField::RightFoot => 1,
+        }
+    }
+
+    /// The range the save stores the field in, as the reader's own scale documents it.
+    pub fn range(self) -> (u32, u32) {
+        match self {
+            FixedField::Condition | FixedField::MatchSharpness => (0, PERCENT_HUNDREDTHS_MAX),
+            // A transfer value of zero reads as no value, and the placeholder is the word the
+            // game itself uses for "not set", so neither is a value worth writing.
+            FixedField::TransferValue => (1, u32::MAX - 1),
+            // Height is one byte in centimetres; zero would read as no height at all.
+            FixedField::Height => (1, u32::from(u8::MAX)),
+            FixedField::ReputationHome
+            | FixedField::ReputationCurrent
+            | FixedField::ReputationWorld => (0, PERCENT_HUNDREDTHS_MAX),
+            FixedField::LeftFoot | FixedField::RightFoot => (1, ATTRIBUTE_DISPLAY_MAX),
+        }
+    }
+}
+
+/// One writable field: an ability, a named attribute, or one of the [`FixedField`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Field {
+    AbilityCurrent,
+    AbilityPotential,
+    Attribute(String),
+    Fixed(FixedField),
+}
+
+impl Field {
+    /// The field a `--set` name means, or None when this build does not write that name.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "ability.current" => Field::AbilityCurrent,
+            "ability.potential" => Field::AbilityPotential,
+            name if name.starts_with("attribute.") => {
+                let attribute = &name["attribute.".len()..];
+                if attribute.is_empty() {
+                    return None;
+                }
+                Field::Attribute(attribute.to_owned())
+            }
+            name => Field::Fixed(FixedField::named(name)?),
+        })
+    }
+
+    /// The field's canonical name, which is also how a duplicate `--set` is recognised.
+    pub fn name(&self) -> String {
+        match self {
+            Field::AbilityCurrent => String::from("ability.current"),
+            Field::AbilityPotential => String::from("ability.potential"),
+            Field::Attribute(name) => format!("attribute.{name}"),
+            Field::Fixed(field) => String::from(field.name()),
+        }
+    }
+
+    /// The field's width in the decompressed section.
+    pub fn width(&self) -> u8 {
+        match self {
+            Field::AbilityCurrent | Field::AbilityPotential => 2,
+            Field::Attribute(_) => 1,
+            Field::Fixed(field) => field.width(),
+        }
+    }
+
+    /// The value as the reader would read it, on the scale a profile shows.
+    pub fn read(&self, db: &GameDb, uid: u32) -> Result<FieldValue> {
+        match self {
+            Field::AbilityCurrent => db.ability(uid).map(|ability| FieldValue::Number(ability.current)),
+            Field::AbilityPotential => db.ability(uid).and_then(|ability| match ability.potential {
+                Some(value) => Ok(FieldValue::Number(value)),
+                None => Err(Error::Patch(format!(
+                    "uid {uid} potential ability is a range code, not a number"
+                ))),
+            }),
+            Field::Attribute(name) => db
+                .attribute(uid, name)
+                .map(|value| FieldValue::Number(u32::from(value))),
+            Field::Fixed(field) => db.fixed(uid, *field).map(FieldValue::Number),
+        }
+    }
+
+    /// Write the value into the record, after checking it against the field's own range.
+    pub fn write(&self, db: &mut GameDb, uid: u32, value: u32) -> Result<Edit> {
+        match self {
+            Field::AbilityCurrent => db.set_ability_current(uid, value),
+            Field::AbilityPotential => db.set_ability_potential(uid, value),
+            Field::Attribute(name) => db.set_attribute(uid, name, value),
+            Field::Fixed(field) => db.set_fixed(uid, *field, value),
+        }
+    }
+
+    /// Decode a field's before or after bytes, which is how a journal's hex is read back
+    /// without a save in hand.
+    pub fn value_from_bytes(&self, bytes: &[u8]) -> Result<FieldValue> {
+        if bytes.len() != self.width() as usize {
+            return Err(Error::Patch(format!(
+                "{} is {} byte(s) wide; the journal holds {}",
+                self.name(),
+                self.width(),
+                bytes.len()
+            )));
+        }
+        Ok(match self {
+            Field::AbilityCurrent => FieldValue::Number(u32::from(u16::from_le_bytes([
+                bytes[0], bytes[1],
+            ]))),
+            Field::AbilityPotential => {
+                let value = i16::from_le_bytes([bytes[0], bytes[1]]);
+                if value < 0 {
+                    FieldValue::RangeCode(value)
+                } else {
+                    FieldValue::Number(u32::from(value as u16))
+                }
+            }
+            Field::Attribute(_) => FieldValue::Number(u32::from(displayed_attribute(bytes[0]))),
+            Field::Fixed(FixedField::LeftFoot | FixedField::RightFoot) => {
+                FieldValue::Number(u32::from(displayed_attribute(bytes[0])))
+            }
+            Field::Fixed(_) => {
+                let mut value = 0u32;
+                for (index, byte) in bytes.iter().enumerate() {
+                    value |= u32::from(*byte) << (8 * index);
+                }
+                FieldValue::Number(value)
+            }
+        })
+    }
+}
+
+/// A value read back through a [`Field`]: a number, or the negative range code a potential
+/// ability may store instead of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldValue {
+    Number(u32),
+    RangeCode(i16),
+}
+
+impl fmt::Display for FieldValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FieldValue::Number(value) => write!(f, "{value}"),
+            FieldValue::RangeCode(code) => write!(f, "range code {code}"),
+        }
+    }
 }
 
 /// One field a patch changed: where it sits in the decompressed section, how wide it is, and the
@@ -163,7 +402,7 @@ impl GameDb {
             .layout
             .edited_ability_maximum
             .unwrap_or(self.layout.current_ability_range.1);
-        let value = self.check("current ability", uid, value, limit)?;
+        let value = self.check_range("current ability", uid, value, 1, limit as u32)?;
         let at = self.record(uid)? as i64 + self.layout.current_ability_offset;
         self.write_u16(at, value as u16)
     }
@@ -176,14 +415,14 @@ impl GameDb {
             .layout
             .edited_ability_maximum
             .unwrap_or(self.layout.potential_ability_range.1);
-        let value = self.check("potential ability", uid, value, limit)?;
+        let value = self.check_range("potential ability", uid, value, 1, limit as u32)?;
         let at = self.record(uid)? as i64 + self.layout.potential_ability_offset;
         self.write_u16(at, value as u16)
     }
 
     /// Write one attribute, in the levels a profile shows, as a single stored byte.
     pub fn set_attribute(&mut self, uid: u32, name: &str, displayed: u32) -> Result<Edit> {
-        let displayed = self.check(name, uid, displayed, i64::from(ATTRIBUTE_DISPLAY_MAX))?;
+        let displayed = self.check_range(name, uid, displayed, 1, ATTRIBUTE_DISPLAY_MAX)?;
         let at = self.attribute_at(uid, name)? as i64;
         let before = self.bytes[at as usize];
         let after = raw_attribute(displayed);
@@ -197,19 +436,98 @@ impl GameDb {
         })
     }
 
+    /// One fixed-width field as the player reader would read it: a stored number, or a foot
+    /// strength on the same 1-to-20 display scale as an attribute.
+    pub fn fixed(&self, uid: u32, field: FixedField) -> Result<u32> {
+        let at = self.fixed_at(uid, field)?;
+        let raw = self.unsigned_at(at, field.width())?;
+        Ok(match field {
+            FixedField::LeftFoot | FixedField::RightFoot => {
+                u32::from(displayed_attribute(raw as u8))
+            }
+            _ => raw,
+        })
+    }
+
+    /// Write one fixed-width field at the offset the layout gives and the width the reader uses.
+    pub fn set_fixed(&mut self, uid: u32, field: FixedField, value: u32) -> Result<Edit> {
+        let (minimum, maximum) = field.range();
+        let value = self.check_range(field.name(), uid, value, minimum, maximum)?;
+        if field == FixedField::TransferValue
+            && i64::from(value) == self.layout.transfer_value_placeholder
+        {
+            return Err(Error::Patch(format!(
+                "transfer value {value} is the save's placeholder word, which the reader reports \
+                 as no value at all"
+            )));
+        }
+        let at = self.fixed_at(uid, field)?;
+        let encoded = match field {
+            FixedField::LeftFoot | FixedField::RightFoot => u32::from(raw_attribute(value)),
+            _ => value,
+        };
+        match field.width() {
+            1 => self.write_le(at, &[encoded as u8]),
+            2 => self.write_le(at, &(encoded as u16).to_le_bytes()),
+            4 => self.write_le(at, &encoded.to_le_bytes()),
+            width => Err(Error::Corrupt(format!(
+                "{SECTION}: {} has an unsupported width {width}",
+                field.name()
+            ))),
+        }
+    }
+
     /// A writable value's own range, which the layout carries and the game's editor uses: the
     /// modified maxima are higher than what a scanned record normally holds, and that is the
     /// point of editing at all.
-    fn check(&self, field: &str, uid: u32, value: u32, limit: i64) -> Result<u32> {
-        let limit = u32::try_from(limit).unwrap_or(255);
-        if value == 0 || value > limit {
+    fn check_range(
+        &self,
+        field: &str,
+        uid: u32,
+        value: u32,
+        minimum: u32,
+        maximum: u32,
+    ) -> Result<u32> {
+        if value < minimum || value > maximum {
             return Err(Error::Patch(format!(
-                "{field} is written as 1..={limit}; {value} would read as no value at all or \
-                 overrun the field"
+                "{field} is written as {minimum}..={maximum}; {value} is outside the range the \
+                 save stores it in"
             )));
         }
         if !self.players.contains_key(&uid) {
             self.record(uid)?;
+        }
+        Ok(value)
+    }
+
+    /// The signed record offset of one fixed-width field.
+    fn fixed_at(&self, uid: u32, field: FixedField) -> Result<i64> {
+        let record = self.record(uid)? as i64;
+        let offset = match field {
+            FixedField::Condition => self.layout.condition_offset,
+            FixedField::MatchSharpness => self.layout.match_sharpness_offset,
+            FixedField::TransferValue => self.layout.transfer_value_offset,
+            FixedField::Height => self.layout.height_offset,
+            FixedField::ReputationHome => self.layout.home_reputation_offset,
+            FixedField::ReputationCurrent => self.layout.current_reputation_offset,
+            FixedField::ReputationWorld => self.layout.world_reputation_offset,
+            FixedField::LeftFoot => self.layout.attributes_offset + self.layout.left_foot_index,
+            FixedField::RightFoot => self.layout.attributes_offset + self.layout.right_foot_index,
+        };
+        Ok(record + offset)
+    }
+
+    /// An unsigned little-endian number, bounded by the section.
+    fn unsigned_at(&self, at: i64, width: u8) -> Result<u32> {
+        let at = usize::try_from(at)
+            .map_err(|_| Error::Corrupt(format!("{SECTION}: a field offset is negative")))?;
+        let bytes = self
+            .bytes
+            .get(at..at + width as usize)
+            .ok_or_else(|| Error::Corrupt(format!("{SECTION}: a field runs past the section")))?;
+        let mut value = 0u32;
+        for (index, byte) in bytes.iter().enumerate() {
+            value |= u32::from(*byte) << (8 * index);
         }
         Ok(value)
     }
@@ -238,20 +556,24 @@ impl GameDb {
     }
 
     fn write_u16(&mut self, at: i64, value: u16) -> Result<Edit> {
+        self.write_le(at, &value.to_le_bytes())
+    }
+
+    fn write_le(&mut self, at: i64, after: &[u8]) -> Result<Edit> {
         let at = usize::try_from(at)
             .map_err(|_| Error::Corrupt(format!("{SECTION}: a field offset is negative")))?;
         let field = self
             .bytes
-            .get_mut(at..at + 2)
+            .get_mut(at..at + after.len())
             .ok_or_else(|| Error::Corrupt(format!("{SECTION}: a field runs past the section")))?;
         let before = field.to_vec();
-        field.copy_from_slice(&value.to_le_bytes());
+        field.copy_from_slice(after);
         Ok(Edit {
             section: SECTION,
             offset: at as u64,
-            width: 2,
+            width: after.len() as u8,
             before,
-            after: value.to_le_bytes().to_vec(),
+            after: after.to_vec(),
         })
     }
 }

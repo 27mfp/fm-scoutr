@@ -1,30 +1,29 @@
-//! `fm patch`: one fixed-width field of a player record, written into a copy of a save.
+//! `fm patch`: fixed-width fields of a player record, written into a copy of a save.
 //!
 //! The command exists to make the edit's proof part of the edit: every value is read before and
 //! after, the section it belongs to is the only one replaced, the written save is verified
 //! against its source for everything the edit did not name, and the field is read back through
 //! the same reader that decoded it. A patch that cannot say all four is not a patch.
+//!
+//! `fm undo` is the other direction: it reads a patch's journal, checks that the journaled output
+//! still hashes to what the journal records, and writes the before bytes back into a new copy.
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use fm_core::patch::{Ability, Edit, GameDb, SECTION, displayed_attribute};
+use fm_core::Container;
+use fm_core::SaveInfo;
+use fm_core::patch::{
+    Edit, EditRecord, Field, FieldValue, GameDb, Journal, SECTION, undo as core_undo,
+};
 use fm_core::rewrite::{self, EditRange, SectionEdit};
-use fm_core::{Container, SaveInfo};
 
 /// One `--set` on the command line, parsed.
 struct Set {
     uid: u32,
     field: Field,
     value: u32,
-}
-
-/// The fields this build can write, spelled the way the readers name them.
-enum Field {
-    Current,
-    Potential,
-    Attribute(String),
 }
 
 /// What one `fm patch` invocation asks for.
@@ -34,21 +33,40 @@ struct Request {
     sets: Vec<Set>,
     dry_run: bool,
     force: bool,
+    journal: Option<String>,
+    allow_borrowed_layout: bool,
+}
+
+/// What one `fm undo` invocation asks for.
+struct UndoRequest {
+    journal: String,
+    out: String,
+    force: bool,
 }
 
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
-    if command != "patch" {
-        return None;
-    }
-    let result = match parse(args) {
-        Ok(request) => patch(
-            Path::new(&request.save),
-            Path::new(&request.out),
-            &request.sets,
-            request.dry_run,
-            request.force,
-        ),
-        Err(message) => Err(message),
+    let result = match command {
+        "patch" => match parse(args) {
+            Ok(request) => patch(
+                Path::new(&request.save),
+                Path::new(&request.out),
+                &request.sets,
+                request.dry_run,
+                request.force,
+                request.journal.as_deref(),
+                request.allow_borrowed_layout,
+            ),
+            Err(message) => Err(message),
+        },
+        "undo" => match parse_undo(args) {
+            Ok(request) => undo(
+                Path::new(&request.journal),
+                Path::new(&request.out),
+                request.force,
+            ),
+            Err(message) => Err(message),
+        },
+        _ => return None,
     };
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -59,7 +77,8 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]`.
+/// `fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
+/// [--journal <path>] [--allow-borrowed-layout]`.
 ///
 /// The output is required and may not be the save itself: nothing here writes in place, because
 /// the only copy of a career is the one a reader would be modifying. An output that already
@@ -70,6 +89,8 @@ fn parse(args: &[String]) -> Result<Request, String> {
     let mut sets = Vec::new();
     let mut dry_run = false;
     let mut force = false;
+    let mut journal = None;
+    let mut allow_borrowed_layout = false;
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -79,8 +100,12 @@ fn parse(args: &[String]) -> Result<Request, String> {
             "--set" => sets.push(parse_set(
                 rest.next().ok_or("--set needs UID.FIELD=VALUE")?,
             )?),
+            "--journal" if journal.is_none() => {
+                journal = Some(rest.next().ok_or("--journal needs a path")?.clone())
+            }
             "--dry-run" if !dry_run => dry_run = true,
             "--force" if !force => force = true,
+            "--allow-borrowed-layout" if !allow_borrowed_layout => allow_borrowed_layout = true,
             flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
             path if save.is_none() => save = Some(path.to_owned()),
             extra => return Err(format!("{extra} is a second save; patch takes one")),
@@ -108,10 +133,40 @@ fn parse(args: &[String]) -> Result<Request, String> {
         sets,
         dry_run,
         force,
+        journal,
+        allow_borrowed_layout,
     })
 }
 
-/// `12306.ability.current=180`, and the two other field names a patch can name.
+/// `fm undo <journal.jsonl> --out <new.fm> [--force]`.
+fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
+    let mut journal = None;
+    let mut out = None;
+    let mut force = false;
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--out" if out.is_none() => {
+                out = Some(rest.next().ok_or("--out needs a path")?.clone())
+            }
+            "--force" if !force => force = true,
+            flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
+            path if journal.is_none() => journal = Some(path.to_owned()),
+            extra => {
+                return Err(format!(
+                    "{extra} is a second journal; undo takes one journal to read"
+                ));
+            }
+        }
+    }
+    Ok(UndoRequest {
+        journal: journal.ok_or("undo needs a journal to read")?,
+        out: out.ok_or("undo needs --out: it never writes over the journaled output")?,
+        force,
+    })
+}
+
+/// `12306.ability.current=180`, and every other field name this build writes.
 fn parse_set(text: &str) -> Result<Set, String> {
     let (target, value) = text
         .rsplit_once('=')
@@ -125,50 +180,80 @@ fn parse_set(text: &str) -> Result<Set, String> {
     let uid: u32 = uid
         .parse()
         .map_err(|_| format!("{uid:?} is not a player uid"))?;
-    let field = match field {
-        "ability.current" => Field::Current,
-        "ability.potential" => Field::Potential,
-        name if name.starts_with("attribute.") => {
-            let attribute = &name["attribute.".len()..];
-            if attribute.is_empty() {
-                return Err(String::from("attribute needs a name: attribute.<name>"));
-            }
-            Field::Attribute(attribute.to_owned())
-        }
-        other => {
-            return Err(format!(
-                "{other:?} is not a field this build writes; it writes ability.current, \
-                 ability.potential and attribute.<name>"
-            ));
-        }
-    };
+    let field = Field::named(field).ok_or_else(|| {
+        format!(
+            "{field:?} is not a field this build writes; it writes {}",
+            fm_core::patch::FIELD_NAMES
+        )
+    })?;
     Ok(Set { uid, field, value })
 }
 
-fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> Result<(), String> {
+/// The write gate: a save whose build has no registered layout is refused unless the operator
+/// says so. A dry run may still read and report, but says the write is gated.
+fn gate(info: &SaveInfo, allow: bool, dry_run: bool) -> Result<Option<String>, String> {
+    if info.known_build || allow {
+        return Ok(None);
+    }
+    let message = format!(
+        "build {} has no registered layout; the registered build is {} and this save would be \
+         written with a borrowed layout. Pass --allow-borrowed-layout to write it anyway",
+        info.build,
+        crate::registered_build(major(&info.game)),
+    );
+    if dry_run {
+        Ok(Some(message))
+    } else {
+        Err(message)
+    }
+}
+
+fn major(game: &str) -> u16 {
+    game.strip_prefix("FM")
+        .and_then(|major| major.parse::<u16>().ok())
+        .unwrap_or(27)
+}
+
+fn patch(
+    save: &Path,
+    out: &Path,
+    sets: &[Set],
+    dry_run: bool,
+    force: bool,
+    journal: Option<&str>,
+    allow_borrowed_layout: bool,
+) -> Result<(), String> {
     let started = Instant::now();
-    let (container, info) = crate::open_save(save).map_err(|error| error.to_string())?;
+    let container = Container::open(save).map_err(|error| error.to_string())?;
+    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    let gate = gate(&info, allow_borrowed_layout, dry_run)?;
+    if gate.is_none() {
+        crate::warn_unregistered_build(&info);
+    }
     let mut db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
     let located = started.elapsed();
 
     let mut edits = Vec::with_capacity(sets.len());
     let mut unchanged = 0;
     for set in sets {
-        let edit = write(&mut db, set)?;
+        let edit = set
+            .field
+            .write(&mut db, set.uid, set.value)
+            .map_err(|error| error.to_string())?;
         if edit.before == edit.after {
             unchanged += 1;
             println!(
                 "uid {}\t{}\talready {}",
                 set.uid,
-                field_name(set),
-                render(set, &edit)
+                set.field.name(),
+                render(&set.field, &edit)
             );
         } else {
             println!(
                 "uid {}\t{}\t{}",
                 set.uid,
-                field_name(set),
-                render(set, &edit)
+                set.field.name(),
+                render(&set.field, &edit)
             );
             println!(
                 "\t{} offset {}: {:02x?} -> {:02x?}",
@@ -186,6 +271,12 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
                 edits.len(),
                 located.as_secs_f64()
             );
+        }
+        if let Some(message) = gate {
+            println!("dry run: writing would be refused: {message}");
+        }
+        if journal.is_some() {
+            println!("dry run: no journal was written");
         }
         return Ok(());
     }
@@ -250,53 +341,41 @@ fn patch(save: &Path, out: &Path, sets: &[Set], dry_run: bool, force: bool) -> R
         verified.as_secs_f64(),
         reread_in.as_secs_f64(),
     );
+
+    if let Some(path) = journal {
+        let records: Vec<EditRecord> = sets
+            .iter()
+            .zip(&edits)
+            .map(|(set, edit)| EditRecord::new(set.uid, &set.field.name(), edit))
+            .collect();
+        let journal = Journal::for_patch(save, out, records).map_err(|error| {
+            format!(
+                "{} was written, but its journal could not be prepared: {error}",
+                out.display()
+            )
+        })?;
+        journal.write(Path::new(path)).map_err(|error| {
+            format!(
+                "{} was written, but its journal {} could not be written: {error}",
+                out.display(),
+                path
+            )
+        })?;
+        println!("journaled {} edit(s) to {path}", journal.edits.len());
+    }
     Ok(())
 }
 
-/// Apply one `--set` and return what moved.
-fn write(db: &mut GameDb, set: &Set) -> Result<Edit, String> {
-    let result = match &set.field {
-        Field::Current => db.set_ability_current(set.uid, set.value),
-        Field::Potential => db.set_ability_potential(set.uid, set.value),
-        Field::Attribute(name) => db.set_attribute(set.uid, name, set.value),
-    };
-    result.map_err(|error| error.to_string())
-}
-
-fn field_name(set: &Set) -> String {
-    match &set.field {
-        Field::Current => String::from("ability.current"),
-        Field::Potential => String::from("ability.potential"),
-        Field::Attribute(name) => format!("attribute.{name}"),
-    }
-}
-
-impl Field {
-    /// The field's own name, which is also how a duplicate `--set` is recognised.
-    fn name(&self) -> String {
-        match self {
-            Field::Current => String::from("ability.current"),
-            Field::Potential => String::from("ability.potential"),
-            Field::Attribute(name) => format!("attribute.{name}"),
-        }
-    }
-}
-
-/// The value as the reader would read it: an ability is the number itself, an attribute is the
-/// level a profile shows rather than the byte that stores it.
-fn render(set: &Set, edit: &Edit) -> String {
-    match set.field {
-        Field::Attribute(_) => format!(
-            "{} -> {}",
-            displayed_attribute(edit.before[0]),
-            displayed_attribute(edit.after[0])
-        ),
-        _ => {
-            let before = u16::from_le_bytes([edit.before[0], edit.before[1]]);
-            let after = u16::from_le_bytes([edit.after[0], edit.after[1]]);
-            format!("{before} -> {after}")
-        }
-    }
+/// The value as the reader would read it: an ability is the number itself, an attribute and a
+/// foot are the level a profile shows, and a reputation or condition is the stored scale.
+fn render(field: &Field, edit: &Edit) -> String {
+    let before = field
+        .value_from_bytes(&edit.before)
+        .expect("an edit carries its field's own width");
+    let after = field
+        .value_from_bytes(&edit.after)
+        .expect("an edit carries its field's own width");
+    format!("{before} -> {after}")
 }
 
 /// Verify the written save against its source, allowing only the ranges the edits name.
@@ -313,31 +392,44 @@ fn reread(out: &Path, sets: &[Set]) -> Result<(), String> {
     let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
     let db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
     for set in sets {
-        let read_back = match &set.field {
-            Field::Current => db
-                .ability(set.uid)
-                .map(|ability| ability.current.to_string()),
-            Field::Potential => {
-                db.ability(set.uid)
-                    .map(|ability: Ability| match ability.potential {
-                        Some(value) => value.to_string(),
-                        None => String::from("a range code"),
-                    })
-            }
-            Field::Attribute(name) => db.attribute(set.uid, name).map(|value| value.to_string()),
-        }
-        .map_err(|error| error.to_string())?;
-        let expected = set.value.to_string();
+        let read_back = set
+            .field
+            .read(&db, set.uid)
+            .map_err(|error| error.to_string())?;
+        let expected = FieldValue::Number(set.value);
         if read_back != expected {
             return Err(format!(
                 "the written save reads {} as {read_back}, not {expected}",
-                field_name(set)
+                set.field.name()
             ));
         }
         println!(
             "\tread back uid {} {} = {read_back}",
             set.uid,
-            field_name(set)
+            set.field.name()
+        );
+    }
+    Ok(())
+}
+
+/// `fm undo`: put a journal's before bytes back into a copy of its output.
+fn undo(journal: &Path, out: &Path, force: bool) -> Result<(), String> {
+    let started = Instant::now();
+    let report = core_undo(journal, out, force).map_err(|error| error.to_string())?;
+    println!(
+        "wrote {} ({} bytes, {} edit(s) restored) in {:.2} s",
+        report.path.display(),
+        report.bytes,
+        report.edits,
+        started.elapsed().as_secs_f64(),
+    );
+    println!(
+        "\tsections other than {SECTION} are byte-identical to the journaled output"
+    );
+    for restored in &report.restored {
+        println!(
+            "\tread back uid {} {} = {}",
+            restored.uid, restored.field, restored.value
         );
     }
     Ok(())
@@ -398,5 +490,90 @@ mod tests {
     #[test]
     fn a_field_name_that_this_build_does_not_write_is_refused() {
         assert!(parse_set("1.something.else=5").is_err());
+    }
+
+    #[test]
+    fn every_fixed_field_is_a_set_this_build_parses() {
+        for (name, value) in [
+            ("condition", "5000"),
+            ("match_sharpness", "5000"),
+            ("transfer_value", "2500000"),
+            ("height", "190"),
+            ("reputation.home", "9000"),
+            ("reputation.current", "9000"),
+            ("reputation.world", "9000"),
+            ("left_foot", "20"),
+            ("right_foot", "20"),
+        ] {
+            let set = parse_set(&format!("1.{name}={value}")).expect("the field parses");
+            assert_eq!(set.field.name(), name);
+        }
+    }
+
+    #[test]
+    fn the_borrowed_layout_flag_parses_and_a_clean_build_needs_no_flag() {
+        let request = parse(&args(&[
+            "save.fm",
+            "--out",
+            "new.fm",
+            "--set",
+            "1.height=190",
+            "--allow-borrowed-layout",
+            "--journal",
+            "patch.jsonl",
+        ]))
+        .expect("the flags parse");
+        assert!(request.allow_borrowed_layout);
+        assert_eq!(request.journal.as_deref(), Some("patch.jsonl"));
+        assert!(gate(&save_info("27.0.0+2486695", true), false, false).is_ok());
+    }
+
+    fn save_info(build: &str, known_build: bool) -> SaveInfo {
+        SaveInfo {
+            game: String::from("FM27"),
+            build: build.to_owned(),
+            build_number: 0,
+            known_build,
+            db_version: String::new(),
+            game_date: None,
+            time_slot: 0,
+            section_schemas: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_borrowed_layout_is_refused_and_names_both_builds() {
+        let info = save_info("27.0.0+2493426", false);
+        let error = gate(&info, false, false).unwrap_err();
+        assert!(error.contains("27.0.0+2493426"), "{error}");
+        assert!(
+            error.contains(fm_core::info::FM27_REGISTERED_BUILD),
+            "{error}"
+        );
+        assert!(error.contains("--allow-borrowed-layout"), "{error}");
+    }
+
+    #[test]
+    fn a_borrowed_layout_dry_run_reports_the_gate_but_still_runs() {
+        let info = save_info("27.0.0+2493426", false);
+        let message = gate(&info, false, true)
+            .expect("a dry run proceeds")
+            .expect("the gate is reported");
+        assert!(message.contains("--allow-borrowed-layout"), "{message}");
+    }
+
+    #[test]
+    fn a_borrowed_layout_can_be_written_only_when_allowed() {
+        let info = save_info("27.0.0+2493426", false);
+        assert!(gate(&info, true, false).is_ok());
+    }
+
+    #[test]
+    fn an_undo_without_an_output_or_a_journal_is_refused() {
+        assert!(parse_undo(&args(&["patch.jsonl"])).is_err());
+        assert!(parse_undo(&args(&["--out", "new.fm"])).is_err());
+        let request = parse_undo(&args(&["patch.jsonl", "--out", "new.fm", "--force"]))
+            .expect("a complete undo parses");
+        assert!(request.force);
     }
 }
