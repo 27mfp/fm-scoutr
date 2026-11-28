@@ -1,0 +1,317 @@
+//! The in-process bridge to the running game.
+//!
+//! A DLL injected into the game listens on the loopback interface. The transport is TCP rather than
+//! a Unix socket because Wine's `AF_UNIX` support is unreliable and the same client works unchanged
+//! against a real Windows machine. The exchange is one JSON object per line: a request
+//! `{"id": 7, "op": "ping", ...}` and a reply `{"id": 7, "ok": true, "result": ...}` or
+//! `{"id": 7, "ok": false, "error": "..."}`.
+//!
+//! The client is deliberately generic: it carries any op and any extra fields, and hands back the
+//! parsed `result`, so a new op on the game side needs no change here.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+/// Environment variable holding another address instead of the default.
+pub const ADDR_ENV: &str = "FM_BRIDGE_ADDR";
+
+/// Where the bridge listens when the environment says nothing.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:27127";
+
+/// How long one connection attempt, and each read or write after it, may take.
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Request ids for this process. Every call takes the next value, so no two calls share one.
+static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+
+/// The address the bridge listens on: [`ADDR_ENV`] when set, [`DEFAULT_ADDR`] otherwise.
+pub fn addr() -> String {
+    std::env::var(ADDR_ENV)
+        .ok()
+        .filter(|addr| !addr.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ADDR.to_string())
+}
+
+/// Send one request and return the parsed `result`.
+///
+/// `fields` carries the op-specific fields; `id` and `op` are set here. An `ok: false` reply becomes
+/// `Err` with the game's own error text. Every transport failure names the address, because the
+/// usual cause is that the game, and with it the bridge, is not running.
+pub fn request(op: &str, fields: Map<String, Value>) -> Result<Value, String> {
+    let addr = addr();
+    let mut request = fields;
+    request.insert("id".into(), json!(NEXT_ID.fetch_add(1, Ordering::Relaxed)));
+    request.insert("op".into(), json!(op));
+    exchange(&addr, &Value::Object(request).to_string())
+}
+
+/// Connect, write the request line, read one reply line and decode it.
+fn exchange(addr: &str, request: &str) -> Result<Value, String> {
+    let stream = connect(addr)?;
+    stream
+        .set_read_timeout(Some(TIMEOUT))
+        .map_err(|error| unavailable(addr, error))?;
+    stream
+        .set_write_timeout(Some(TIMEOUT))
+        .map_err(|error| unavailable(addr, error))?;
+
+    let mut line = String::with_capacity(request.len() + 1);
+    line.push_str(request);
+    line.push('\n');
+    (&stream)
+        .write_all(line.as_bytes())
+        .map_err(|error| unavailable(addr, error))?;
+
+    let mut reply = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut reply)
+        .map_err(|error| unavailable(addr, error))?;
+    decode(addr, &reply)
+}
+
+/// Connect to the first address the name resolves to that accepts, within [`TIMEOUT`] each.
+fn connect(addr: &str) -> Result<TcpStream, String> {
+    let addresses = addr
+        .to_socket_addrs()
+        .map_err(|error| format!("the game bridge address {addr:?} is not host:port: {error}"))?;
+    let mut last = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(unavailable(
+        addr,
+        last.map_or_else(
+            || "it resolved to no address".to_string(),
+            |error| error.to_string(),
+        ),
+    ))
+}
+
+/// Parse one reply line: `ok: true` yields `result`, `ok: false` yields the game's error.
+fn decode(addr: &str, line: &str) -> Result<Value, String> {
+    let reply: Value = serde_json::from_str(line.trim()).map_err(|error| {
+        unavailable(
+            addr,
+            format!("its reply was not one JSON object: {error} ({line:?})"),
+        )
+    })?;
+    match reply.get("ok").and_then(Value::as_bool) {
+        Some(true) => Ok(reply.get("result").cloned().unwrap_or(Value::Null)),
+        Some(false) => Err(reply
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("the game bridge reported an error with no message")
+            .to_string()),
+        None => Err(format!(
+            "something at {addr} answered {reply}, which is not a bridge reply: it has no boolean \"ok\""
+        )),
+    }
+}
+
+/// A failure that names the address, since an absent game is the likely cause.
+fn unavailable(addr: &str, error: impl std::fmt::Display) -> String {
+    format!(
+        "the game bridge at {addr} is not answering: {error}; the game bridge is probably not \
+         running (start the game with the bridge DLL loaded, or set {ADDR_ENV})"
+    )
+}
+
+/// Ask the bridge whether it is alive; the game fills in the result.
+pub fn ping() -> Result<Value, String> {
+    request("ping", Map::new())
+}
+
+/// Dump the game's UI as a JSON tree of windows, panels and controls.
+pub fn dump_ui() -> Result<Value, String> {
+    request("dump_ui", Map::new())
+}
+
+/// List the objects of one type the game holds, for example `"player"` or `"club"`.
+pub fn list_objects(kind: &str) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("type".into(), json!(kind));
+    request("list_objects", fields)
+}
+
+/// Call one method on one object type with positional arguments.
+pub fn call(kind: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("type".into(), json!(kind));
+    fields.insert("method".into(), json!(method));
+    fields.insert("args".into(), json!(args));
+    request("call", fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::{Mutex, MutexGuard};
+    use std::thread::{JoinHandle, spawn};
+
+    use super::*;
+
+    /// The address is process-global state, so tests that set it take this lock in turn.
+    static ENV: Mutex<()> = Mutex::new(());
+
+    fn env_lock() -> MutexGuard<'static, ()> {
+        ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Points [`ADDR_ENV`] at one address for the life of the guard, with the lock held.
+    struct BridgeEnv {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl BridgeEnv {
+        fn set(addr: &str) -> Self {
+            let lock = env_lock();
+            // SAFETY: the guard holds ENV, and no other test touches this variable meantime.
+            unsafe { std::env::set_var(ADDR_ENV, addr) };
+            Self { _lock: lock }
+        }
+    }
+
+    impl Drop for BridgeEnv {
+        fn drop(&mut self) {
+            // SAFETY: as above; the lock is released only after this runs.
+            unsafe { std::env::remove_var(ADDR_ENV) };
+        }
+    }
+
+    /// One listener thread on a loopback port, answering exactly one connection with one line.
+    struct TestServer {
+        addr: String,
+        requests: Receiver<String>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        /// Start a server that answers the request line with whatever `respond` returns.
+        fn start(respond: impl FnOnce(&str) -> String + Send + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+            let addr = listener
+                .local_addr()
+                .expect("the bound address")
+                .to_string();
+            let (send, requests) = channel();
+            let handle = spawn(move || {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = String::new();
+                if BufReader::new(&stream).read_line(&mut request).is_err() {
+                    return;
+                }
+                let _ = send.send(request.clone());
+                let reply = respond(request.trim_end());
+                let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+            });
+            Self {
+                addr,
+                requests,
+                handle: Some(handle),
+            }
+        }
+
+        fn addr(&self) -> &str {
+            &self.addr
+        }
+
+        /// The request line the client sent, once it arrives.
+        fn request(&self) -> String {
+            self.requests.recv().expect("the client sent a line")
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// The id of a request line, so a reply can echo it.
+    fn id_of(line: &str) -> i64 {
+        let request: Value = serde_json::from_str(line).expect("the request is JSON");
+        request["id"]
+            .as_i64()
+            .expect("the request has an integer id")
+    }
+
+    #[test]
+    fn a_successful_round_trip_returns_the_result() {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"state":"loaded","frame":42}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let result = request("ping", Map::new()).expect("a successful reply");
+        assert_eq!(result, json!({"state": "loaded", "frame": 42}));
+    }
+
+    #[test]
+    fn a_failed_reply_is_the_servers_error() {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":false,"error":"no such object type"}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let error = list_objects("area").unwrap_err();
+        assert_eq!(error, "no such object type");
+    }
+
+    #[test]
+    fn a_missing_listener_names_the_address_and_does_not_panic() {
+        // Binding and releasing a port leaves a loopback address that refuses connections.
+        let closed = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let addr = closed.local_addr().expect("the bound address").to_string();
+        drop(closed);
+        let _env = BridgeEnv::set(&addr);
+        let error = ping().unwrap_err();
+        assert!(error.contains(&addr), "{error}");
+        assert!(error.contains("probably not running"), "{error}");
+    }
+
+    #[test]
+    fn ping_sends_the_op_and_an_integer_id() {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"alive":true}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        ping().expect("a reply");
+        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+        assert_eq!(request["op"], json!("ping"));
+        assert!(request["id"].is_i64(), "{request}");
+    }
+
+    #[test]
+    fn call_carries_type_method_and_args() {
+        let server = TestServer::start(|line| {
+            format!(r#"{{"id":{},"ok":true,"result":null}}"#, id_of(line))
+        });
+        let _env = BridgeEnv::set(server.addr());
+        call("player", "set_position", &[json!(7), json!("striker")]).expect("a reply");
+        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+        assert_eq!(request["op"], json!("call"));
+        assert_eq!(request["type"], json!("player"));
+        assert_eq!(request["method"], json!("set_position"));
+        assert_eq!(request["args"], json!([7, "striker"]));
+    }
+}

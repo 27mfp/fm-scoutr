@@ -16,6 +16,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// request is answered with [`PROTOCOL_VERSION`], as the specification asks.
 pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
+pub mod bridge;
 mod game;
 mod saves;
 mod screen;
@@ -154,6 +155,14 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
     }
     Ok(match name {
         "fm_status" => tool_result(status_text(), false),
+        "game_bridge_ping" => match bridge::ping() {
+            Ok(value) => tool_result(value.to_string(), false),
+            Err(message) => tool_result(message, true),
+        },
+        "game_ui_dump" => match bridge::dump_ui() {
+            Ok(value) => tool_result(value.to_string(), false),
+            Err(message) => tool_result(message, true),
+        },
         "squad_list" => match squad_list(&arguments) {
             Ok(text) => tool_result(text, false),
             Err(message) => tool_result(message, true),
@@ -387,6 +396,8 @@ fn read_only(name: &str) -> bool {
     matches!(
         name,
         "fm_status"
+            | "game_bridge_ping"
+            | "game_ui_dump"
             | "saves_list"
             | "squad_list"
             | "squad_analyze"
@@ -403,6 +414,8 @@ fn read_only(name: &str) -> bool {
 fn title(name: &str) -> &'static str {
     match name {
         "fm_status" => "Game status",
+        "game_bridge_ping" => "Game bridge ping",
+        "game_ui_dump" => "Dump game UI",
         "saves_list" => "List saves",
         "squad_list" => "List squad",
         "squad_analyze" => "Analyse squad",
@@ -475,6 +488,19 @@ fn tools() -> Vec<Value> {
             "fm_status",
             "Report the server build and which backends (live game bridge, save files, SQLite \
              catalog) are configured. Diagnostic only; changes nothing.",
+            json!({}),
+        ),
+        // bridge
+        tool(
+            "game_bridge_ping",
+            "Ping the in-process bridge inside the running game and return its answer. Read-only: \
+             the bridge only reports its own state.",
+            json!({}),
+        ),
+        tool(
+            "game_ui_dump",
+            "Dump the running game's UI as a JSON tree of windows, panels and controls, as the \
+             in-process bridge sees it. Read-only.",
             json!({}),
         ),
         tool(
