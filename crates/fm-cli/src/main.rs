@@ -7,6 +7,7 @@ use fm_core::{Container, SaveInfo, json_string};
 
 mod args;
 mod backups;
+mod bulk;
 mod catalog;
 mod patch;
 
@@ -70,11 +71,17 @@ Usage:
                                   it wrote; the journaled output's SHA-256 must still
                                   match the journal, and --out must not already exist
                                   unless --force is passed
+  fm presets                      list the built-in squad presets and their fields
+  fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...]
+          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
+                                  apply a built-in preset to named players and write a
+                                  verified copy; values are read, clamped to the field's
+                                  range, journaled and read back before fm exits
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
-fm writes a save only with `fm restore`, `fm patch` and `fm undo`, and each writes to a
+fm writes a save only with `fm restore`, `fm patch`, `fm bulk` and `fm undo`, and each writes to a
 file you name: no command here edits a save in place.";
 
 fn main() -> ExitCode {
@@ -116,6 +123,9 @@ fn main() -> ExitCode {
         return result;
     }
     if let Some(result) = backups::run(command, rest) {
+        return result;
+    }
+    if let Some(result) = bulk::run(command, rest) {
         return result;
     }
     if let Some(result) = patch::run(command, rest) {

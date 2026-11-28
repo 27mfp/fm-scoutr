@@ -97,6 +97,9 @@ fm restore <backup.fm> <save.fm> [--force]
 fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
          [--journal <journal.jsonl>] [--allow-borrowed-layout]
 fm undo <journal.jsonl> --out <new.fm> [--force]
+fm presets
+fm bulk <save.fm> --out <new.fm> --preset NAME --uid UID [--uid ...] [--force]
+        [--journal <journal.jsonl>] [--allow-borrowed-layout]
 ```
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
