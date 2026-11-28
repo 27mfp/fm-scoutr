@@ -216,7 +216,9 @@ static void *invoke_static(void *klass, const char *method_name, void **result) 
     if (!rt.class_get_method_from_name || !rt.runtime_invoke) return NULL;
     void *method = rt.class_get_method_from_name(klass, method_name, 0);
     if (!method) return NULL;
-    if (rt.runtime_class_init) rt.runtime_class_init(klass);
+    /* Deliberately no il2cpp_runtime_class_init: it runs the class's static constructor,
+     * which is arbitrary game code and belongs to the main thread. Calling it from here
+     * while the game loads a session crashed FM27 inside Wine's winmm. */
     void *exception = NULL;
     void *value = rt.runtime_invoke(method, NULL, NULL, &exception);
     if (exception) return NULL;
@@ -238,6 +240,8 @@ static void *find_component(void *klass) {
 }
 
 static void discover_instances(FILE *out) {
+#ifdef FMAGENT_INVOKE
+    /* Opt-in only, and never during a session load: see the note in invoke_static. */
     static const char *watch[][2] = {
         {"", "GameModules"},
         {"FM.UI", "ContinueManagerModule"},
@@ -266,6 +270,9 @@ static void discover_instances(FILE *out) {
             fprintf(out, "%s\t%s\t%p\n", full, via ? via : "?", value);
         say("instance %s: %s", full, value ? (via ? via : "?") : "not live yet");
     }
+#else
+    (void)out;
+#endif
 }
 
 static int watch_class(const char *name) {
@@ -470,6 +477,16 @@ static void handle_command(const char *cmd, FILE *resp) {
 static DWORD WINAPI worker(void *unused) {
     (void)unused;
     CreateDirectoryA(OUT_DIR, NULL);
+#ifdef FMAGENT_THREAD_ONLY
+    /* Bisect build: prove that a bare thread in the process is harmless. */
+    FILE *marker = fopen(OUT_DIR "\\thread.txt", "w");
+    if (marker) {
+        fprintf(marker, "thread ran in pid %lu\n", GetCurrentProcessId());
+        fclose(marker);
+    }
+    Sleep(8000);
+    return 0;
+#endif
     /* AppInit_DLLs loads this into every process of the prefix, so early output goes to a
      * per-process file; only the process that actually hosts GameAssembly owns status.txt. */
     char early[64];
@@ -512,20 +529,11 @@ static DWORD WINAPI worker(void *unused) {
     char last[256] = {0}, now[256];
     int tick = 0;
     for (;;) {
-        if (tick == 121 && rt.thread_detach) {
-            /* Leave the GC alone once the refresh window closes: an attached thread
-             * that never returns to our code keeps its stack registered as a root. */
+        if (++tick == 60 && rt.thread_detach) {
+            /* Metadata is dumped; stop touching the runtime and leave the GC's thread
+             * list alone for the rest of the session. */
             rt.thread_detach(NULL);
-            say("thread detached after refresh window");
-        }
-        if (++tick % 5 == 0 && tick <= 120) {
-            /* the module registry only exists once the shell of the game is up, so keep
-             * refreshing it: whoever reads the image later gets the live graph. */
-            FILE *instances = fopen(OUT_DIR "\\api-instances.tsv", "w");
-            if (instances) {
-                discover_instances(instances);
-                fclose(instances);
-            }
+            say("thread detached");
         }
         if (read_all(CMD, now, sizeof now) > 0 && strcmp(now, last) != 0) {
             memcpy(last, now, sizeof last);
