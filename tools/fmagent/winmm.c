@@ -470,7 +470,12 @@ static void handle_command(const char *cmd, FILE *resp) {
 static DWORD WINAPI worker(void *unused) {
     (void)unused;
     CreateDirectoryA(OUT_DIR, NULL);
-    status_stream = fopen(STATUS, "w");
+    /* AppInit_DLLs loads this into every process of the prefix, so early output goes to a
+     * per-process file; only the process that actually hosts GameAssembly owns status.txt. */
+    char early[64];
+    snprintf(early, sizeof early, OUT_DIR "\\procs\\%lu.txt", GetCurrentProcessId());
+    CreateDirectoryA(OUT_DIR "\\procs", NULL);
+    status_stream = fopen(early, "w");
     if (!status_stream) return 0;
 
     say("fmagent up: pid %lu, %lu-bit", GetCurrentProcessId(), sizeof(void *) * 8);
@@ -487,7 +492,9 @@ static DWORD WINAPI worker(void *unused) {
         say("GameAssembly.dll never became ready");
         return 0;
     }
-    say("GameAssembly.dll at %p", (void *)gameassembly);
+    fclose(status_stream);
+    status_stream = fopen(STATUS, "w");
+    say("GameAssembly.dll at %p (pid %lu)", (void *)gameassembly, GetCurrentProcessId());
     Sleep(2000); /* let il2cpp finish its own start-up */
 
     unsigned long long started_at = GetTickCount64();
