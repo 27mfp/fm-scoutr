@@ -141,6 +141,28 @@ same job with no risk.
   second client, so no `game-vm.py send` can attach afterwards. Drive boot and commands from one
   connection, or start qemu with `wait=off` and reconnect.
 
+## Bisect: what kills the session load
+
+Three builds were loaded into the same guest, each time loading a save:
+
+| Build | Startup behaviour | Save load |
+|---|---|---|
+| stub (`-DFMAGENT_STUB`) | forwarders only, no code | loads |
+| `-DFMAGENT_THREAD_ONLY` | one thread, writes a marker, sleeps 8 s | loads |
+| full payload | thread + `il2cpp_thread_attach` + walk of every image/class/method/field | **crash** |
+
+The crash lands inside Wine's `winmm` with `getaddrinfo() thread failed to start` in the game log
+and Unity's "Check graphics drivers" dialog on top, i.e. thread creation in the process starts
+failing after the walk. A bare thread does not cause it, so it is the IL2CPP work from a foreign
+thread, not our code being present.
+
+Two consequences:
+
+* The API map is a property of the build, not of a session. It was captured once with the full
+  payload (see `API-MAP.md`); the in-game payload must never re-enumerate.
+* Anything that calls into the runtime (instance lookup, dispatch) has to run on the game's main
+  thread. That is the frame hook below, still missing.
+
 ## What is still missing
 
 Dispatching actions. The first dump shows the shape of the API:
