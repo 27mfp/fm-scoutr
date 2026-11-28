@@ -1,5 +1,5 @@
-//! The player rows the app's table reads: the projected columns plus the two fields that
-//! exist only in the archived row, its club name and its natural positions.
+//! The player rows the app's table reads: the projected columns plus the fields that exist
+//! only in the archived row, its club name, natural positions, contract and position ratings.
 //!
 //! The catalog stores a player's club as a uid and keeps the club name on the `clubs` row, so
 //! the club name comes from the join rather than from decoding the payload twice. Positions
@@ -18,11 +18,20 @@ pub struct PlayerRow {
     pub name: String,
     pub club_uid: Option<i64>,
     pub club: Option<String>,
+    pub nation_id: Option<i64>,
     pub age: Option<i64>,
     pub current_ability: i64,
     pub potential_ability: Option<i64>,
+    /// Raw weekly wage units from the archived contract, when the contract names one.
+    pub wage: Option<i64>,
+    /// The archived contract's end date, ISO `YYYY-MM-DD`.
+    pub contract_end: Option<String>,
+    /// Raw transfer value units, from the projected column.
+    pub transfer_value: Option<i64>,
     /// Natural position codes, best rating first, as the reader derived them.
     pub positions: Vec<String>,
+    /// FM position code to familiarity (1..=20), in the archived `positions` order.
+    pub position_ratings: Vec<(String, u8)>,
 }
 
 impl PlayerRow {
@@ -94,7 +103,7 @@ impl Catalog {
         let clubs = self.club_names(save_id)?;
         let mut statement = self.connection.prepare(
             "SELECT uid, unique_id, name, age, current_ability, potential_ability, club_uid,
-                    payload, payload_bytes
+                    nation_id, transfer_value, payload, payload_bytes
              FROM players WHERE save_id = ?1 ORDER BY ordinal",
         )?;
         let mut rows = statement.query([save_id])?;
@@ -107,8 +116,10 @@ impl Catalog {
             let current_ability: i64 = row.get(4)?;
             let potential_ability: Option<i64> = row.get(5)?;
             let club_uid: Option<i64> = row.get(6)?;
-            let compressed: &[u8] = row.get_ref(7)?.as_blob().map_err(rusqlite::Error::from)?;
-            let size: i64 = row.get(8)?;
+            let nation_id: Option<i64> = row.get(7)?;
+            let transfer_value: Option<i64> = row.get(8)?;
+            let compressed: &[u8] = row.get_ref(9)?.as_blob().map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(10)?;
             if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
                 return Err(Error::WrongCatalog(format!(
                     "players: invalid row length ({size} bytes)"
@@ -118,16 +129,22 @@ impl Catalog {
             let json = std::str::from_utf8(&json).map_err(|error| {
                 Error::WrongCatalog(format!("players: decoded row is not UTF-8: {error}"))
             })?;
+            let (wage, contract_end) = archived_contract(json);
             players.push(PlayerRow {
                 uid,
                 unique_id,
                 name: name.unwrap_or_default(),
                 club_uid,
                 club: club_uid.and_then(|uid| clubs.get(&uid).cloned()),
+                nation_id,
                 age,
                 current_ability,
                 potential_ability,
+                wage,
+                contract_end,
+                transfer_value,
                 positions: natural_positions(json),
+                position_ratings: archived_position_ratings(json),
             });
         }
         Ok(players)
@@ -192,9 +209,117 @@ fn natural_positions(json: &str) -> Vec<String> {
     positions
 }
 
+/// The FM position codes, in the order the archived `positions` object writes them.
+const POSITION_CODES: [(&str, &str); 15] = [
+    ("gk", "GK"),
+    ("sw", "SW"),
+    ("dl", "DL"),
+    ("dc", "DC"),
+    ("dr", "DR"),
+    ("dm", "DM"),
+    ("ml", "ML"),
+    ("mc", "MC"),
+    ("mr", "MR"),
+    ("aml", "AML"),
+    ("amc", "AMC"),
+    ("amr", "AMR"),
+    ("stc", "STC"),
+    ("wbl", "WBL"),
+    ("wbr", "WBR"),
+];
+
+/// `(wage, end)` out of an archived player row's contract.
+///
+/// A row without a contract, or with a null one, yields two `None`s. Only the contract's own
+/// top-level fields are read: its registration chain repeats both names for past clubs, and
+/// those are not the player's current terms. Malformed JSON omits both rather than panicking.
+fn archived_contract(json: &str) -> (Option<i64>, Option<String>) {
+    let Some(contract) = archived_object(json, "contract") else {
+        return (None, None);
+    };
+    let number = |key: &str| contract.get(key).and_then(serde_json::Value::as_i64);
+    let wage = number("wage");
+    let end = contract
+        .get("end")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    (wage, end)
+}
+
+/// The familiarity rating of every position the archived object rates within 1..=20.
+///
+/// A missing object, a value that is not a number, or a rating outside the game's own 1..=20
+/// range omits that position instead of clamping it or guessing. The order is the object's
+/// written order, not the rating, so a caller sees the same 15 codes in the same places.
+fn archived_position_ratings(json: &str) -> Vec<(String, u8)> {
+    let Some(positions) = archived_object(json, "positions") else {
+        return Vec::new();
+    };
+    let Some(positions) = positions.as_object() else {
+        return Vec::new();
+    };
+    POSITION_CODES
+        .iter()
+        .filter_map(|(key, code)| {
+            let rating = u8::try_from(positions.get(*key)?.as_u64()?).ok()?;
+            (1..=20)
+                .contains(&rating)
+                .then(|| ((*code).to_owned(), rating))
+        })
+        .collect()
+}
+
+/// The JSON object that a top-level archived key holds, parsed without decoding the rest of
+/// the row a second time.
+///
+/// The player payload is one flat object whose `positions` and `contract` keys each hold an
+/// object; the contract nests further, so its slice is found by matching braces while skipping
+/// strings. A missing key, a null value or a truncated object yields `None`.
+fn archived_object(json: &str, key: &str) -> Option<serde_json::Value> {
+    let pattern = format!("\"{key}\":");
+    let at = json.find(&pattern)? + pattern.len();
+    let rest = json[at..].trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let end = object_end(rest)?;
+    serde_json::from_str(&rest[..end]).ok()
+}
+
+/// The byte just past the `}` that closes the object starting at `text[0]`.
+fn object_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::natural_positions;
+    use super::{archived_contract, archived_position_ratings, natural_positions};
     use crate::Catalog;
     use crate::ingest::insert_table;
     use crate::schema;
@@ -221,7 +346,7 @@ mod tests {
             row(
                 1,
                 "João Silva",
-                r#","age":30,"club_uid":7,"ability":{"current":100,"potential":150},"natural_positions":["DC","DM"]"#,
+                r#","nation_id":42,"age":30,"club_uid":7,"ability":{"current":100,"potential":150},"natural_positions":["DC","DM"],"positions":{"gk":0,"sw":0,"dl":0,"dc":18,"dr":0,"dm":15,"ml":0,"mc":12,"mr":0,"aml":0,"amc":0,"amr":0,"stc":0,"wbl":0,"wbr":0},"transfer_value":2500000,"contract":{"wage":12000,"end":"2028-06-30","chain":[{"wage":1,"end":"2020-06-30"}]}"#,
             ),
             row(2, "No Positions", r#","ability":{"current":40}"#),
         ];
@@ -246,7 +371,23 @@ mod tests {
         assert_eq!(rows[0].position(), "DC");
         assert_eq!(rows[0].current_ability, 100);
         assert_eq!(rows[0].potential_ability, Some(150));
+        assert_eq!(rows[0].nation_id, Some(42));
+        assert_eq!(rows[0].transfer_value, Some(2_500_000));
+        assert_eq!(rows[0].wage, Some(12_000));
+        assert_eq!(rows[0].contract_end.as_deref(), Some("2028-06-30"));
+        assert_eq!(
+            rows[0].position_ratings,
+            [
+                (String::from("DC"), 18),
+                (String::from("DM"), 15),
+                (String::from("MC"), 12),
+            ]
+        );
+        assert_eq!(rows[1].nation_id, None);
+        assert_eq!(rows[1].wage, None);
+        assert_eq!(rows[1].contract_end, None);
         assert!(rows[1].positions.is_empty());
+        assert!(rows[1].position_ratings.is_empty());
 
         // The staff row carries the same name but is not a player.
         assert_eq!(catalog.search_players(save, "silva", 10).unwrap(), [1]);
@@ -277,5 +418,61 @@ mod tests {
         // A row written before positions existed, or with the key removed, has none.
         assert!(natural_positions(r#"{"uid":1,"age":20}"#).is_empty());
         assert!(natural_positions(r#"{"natural_positions":null}"#).is_empty());
+    }
+
+    #[test]
+    fn contract_terms_are_read_from_the_top_level_object() {
+        let row = r#"{"uid":1,"contract":{"wage":9000,"end":"2027-06-30",
+            "chain":[{"wage":100,"end":"2019-06-30"}]}}"#;
+        assert_eq!(
+            archived_contract(row),
+            (Some(9000), Some(String::from("2027-06-30")))
+        );
+
+        // A missing, null or malformed contract has no terms, and neither does a row whose
+        // fields are null rather than absent.
+        assert_eq!(archived_contract(r#"{"uid":1}"#), (None, None));
+        assert_eq!(
+            archived_contract(r#"{"uid":1,"contract":null}"#),
+            (None, None)
+        );
+        assert_eq!(
+            archived_contract(r#"{"uid":1,"contract":{"wage":null,"end":null}}"#),
+            (None, None)
+        );
+        assert_eq!(
+            archived_contract(r#"{"uid":1,"contract":{"wage":12"#),
+            (None, None)
+        );
+        // A `contract` key inside a string or a nested object is not the top-level one.
+        assert_eq!(
+            archived_contract(r#"{"name":"no contract here"}"#),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn position_ratings_keep_only_the_fm_range_in_the_archived_order() {
+        let row = r#"{"uid":1,"positions":{"gk":0,"sw":1,"dl":21,"dc":18,"dr":20,"dm":15,
+            "ml":0,"mc":12,"mr":0,"aml":0,"amc":0,"amr":0,"stc":17,"wbl":0,"wbr":0}}"#;
+        assert_eq!(
+            archived_position_ratings(row),
+            [
+                (String::from("SW"), 1),
+                (String::from("DC"), 18),
+                (String::from("DR"), 20),
+                (String::from("DM"), 15),
+                (String::from("MC"), 12),
+                (String::from("STC"), 17),
+            ]
+        );
+
+        // No object, a null one, a value that is not a number and malformed JSON all omit
+        // positions instead of panicking or clamping the rating.
+        assert!(archived_position_ratings(r#"{"uid":1}"#).is_empty());
+        assert!(archived_position_ratings(r#"{"positions":null}"#).is_empty());
+        assert!(archived_position_ratings(r#"{"positions":[1,2]}"#).is_empty());
+        assert!(archived_position_ratings(r#"{"positions":{"dc":"high"}}"#).is_empty());
+        assert!(archived_position_ratings(r#"{"positions":{"dc":18"#).is_empty());
     }
 }

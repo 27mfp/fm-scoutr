@@ -2231,6 +2231,14 @@ impl FmScoutr {
             ca_max: &ca_max,
             pa_min: &pa_min,
             pa_max: &pa_max,
+            // The advanced fields have no inputs yet; the empty values keep every row.
+            age_min: "",
+            age_max: "",
+            wage_max: "",
+            contract_before: "",
+            value_max: "",
+            familiarity_min: "",
+            my_club: false,
         }) {
             Ok(filter) => filter,
             Err(error) => {
@@ -2244,10 +2252,10 @@ impl FmScoutr {
         let search = self.filter.search.clone();
         self.queue_name_query("players", &search, cx);
         self.visible = Rc::new(if search.is_empty() {
-            self.filter.apply(&self.players, None)
+            self.filter.apply(&self.players, None, None)
         } else {
             self.name_matches()
-                .map(|uids| self.filter.apply(&self.players, Some(uids)))
+                .map(|uids| self.filter.apply(&self.players, Some(uids), None))
                 .unwrap_or_default()
         });
         if let Some(table) = self.table.clone() {
