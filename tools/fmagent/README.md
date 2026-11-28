@@ -1,4 +1,12 @@
-# fmagent — a control surface for Football Manager 27
+# fmagent — notes from the VM lab (superseded)
+
+> **The lab is gone.** The VM, its disk image and the crack are removed; the game now runs from
+> Steam under Proton (27.1.1, native GPU). Everything below is kept because it is what the
+> investigation learned, not because it is the plan: the payload rode in a cracked build, and the
+> plan is now Windows-first with UI Automation, which needs no injection at all. The one thing this
+> folder still ships is `atspi_probe.py` and the API map.
+
+# a control surface for Football Manager 27
 
 FM27 is a Unity 6 game compiled with IL2CPP: the managed code lives in `GameAssembly.dll` as
 native x86-64, but the class, method and field names stay in `fm_Data/il2cpp_data/Metadata/global-metadata.dat`
