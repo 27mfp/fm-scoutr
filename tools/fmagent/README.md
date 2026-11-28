@@ -105,6 +105,11 @@ it through a loop device with `sudo` and verifies the copy by hash. `./image.py 
 `cd /root/prefix/drive_c/FM27` and then exports `WINEPREFIX=/root/ge-check`, so `C:\fmagent` lands in
 `/root/ge-check/drive_c/fmagent`. `image.py read` looks in every `*/drive_c/fmagent`.
 
+**Never mount the image while the guest runs.** QEMU holds it read-write and its block cache
+overwrites anything a second writer puts on disk; an offline `mount -o loop` that skipped the "is the
+ VM up?" check produced `bad block bitmap checksum` at the next boot and silently lost the copy.
+`image.py` refuses in that case for this reason.
+
 **Do not write the raw image with `debugfs`.** `rm` + `write` in one `-f` script allocated the 65
 blocks of the DLL without updating group 0's bitmap counters; the guest then reported
 `ext4_validate_block_bitmap: bad block bitmap checksum` at boot and `e2fsck -fn` asked to repair
@@ -113,11 +118,13 @@ same job with no risk.
 
 ## The lab state this found
 
-* `virtio_gpu.ko` and `virtio_dma_buf.ko` in the image were built for `7.2.15-1-omarchy` while the
-  guest boots the current `7.2.15-4-omarchy` kernel, so both failed with `invalid module format`,
-  `/dev/dri` never appeared and Xorg never started (`Can't open display :99`). `./image.py modules`
-  installs matching builds from `/usr/lib/modules/$(uname -r)`; the originals are kept as
-  `backups/*.ko.old`.
+* A host kernel update from `7.2.15-1-omarchy` to `7.2.15-4-omarchy` invalidated four modules at
+  once: the guest's `virtio_gpu.ko` (no `/dev/dri`, Xorg never starts), `virtio_dma_buf.ko`, and
+  `virtio_input.ko` (the game renders but **nothing can be clicked**: X only sees its XTEST devices),
+  plus `tools/cpuid-fault-emulation-lab-v2/cpuid_fault_emulation.ko`, which makes `launch-from-menu.py`
+  refuse a cold start with "The host kernel changed". `./image.py modules` now installs all three
+  guest modules from `/usr/lib/modules/$(uname -r)`; the host module is rebuilt with
+  `make -C tools/cpuid-fault-emulation-lab-v2`. Originals are kept as `backups/*.old`.
 * `game-vm.py start` holds the qemu chardev connection for the whole boot and qemu does not accept a
   second client, so no `game-vm.py send` can attach afterwards. Drive boot and commands from one
   connection, or start qemu with `wait=off` and reconnect.
