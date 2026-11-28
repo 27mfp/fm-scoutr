@@ -265,7 +265,7 @@ fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
 ## Development
 
 ```sh
-cargo test --release            # 422 tests: the window, the CLI, the readers, the store
+cargo test --release            # 541 tests: the window, the CLI, the readers, the store
 cargo clippy --all-targets -p fm-core -p fm-store -p fm-cli
 ```
 
