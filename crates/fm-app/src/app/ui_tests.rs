@@ -392,6 +392,54 @@ fn advanced_ability_filters_open_only_when_requested(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn more_filters_and_my_club_are_opt_in(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("more-filters");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert!(!cx.update(|_, app| view.read(app).show_more_filters));
+    let toggle = cx
+        .debug_bounds("more-filter-toggle")
+        .expect("more filters toggle not rendered");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_more_filters));
+
+    let age_min = cx.update(|_, app| view.read(app).inputs.age_min.clone());
+    cx.update(|window, app| {
+        age_min.update(app, |state, cx| state.set_value("24", window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).filter.age_min), Some(24));
+
+    // The My club scope only exists when the selected save names a managed club.
+    assert!(cx.debug_bounds("my-club-filter").is_none());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.managed_club = Some((1487, String::from("SL Benfica")));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let my_club = cx
+        .debug_bounds("my-club-filter")
+        .expect("my club filter not rendered");
+    cx.simulate_click(my_club.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).my_club_filter));
+    assert!(cx.update(|_, app| view.read(app).filter.my_club));
+
+    let clear = cx
+        .debug_bounds("clear-player-filters")
+        .expect("clear filters button");
+    cx.simulate_click(clear.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).my_club_filter));
+    assert_eq!(cx.update(|_, app| view.read(app).filter.age_min), None);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn sidebar_gives_more_room_to_the_main_pane_on_narrow_windows(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("sidebar-width");
     let (_, cx) = open(cx, catalog.clone());

@@ -25,7 +25,8 @@ use gpui_component::Icon;
 use gpui_component::input::InputState;
 use gpui_component::table::{Table, TableEvent};
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
+    ActiveTheme, Disableable, Sizable, Theme, ThemeMode, button::Button, button::ButtonVariants,
+    h_flex, v_flex,
 };
 
 #[cfg(test)]
@@ -353,6 +354,34 @@ pub(crate) fn table_available_width(window: &Window, collapsed: bool) -> f32 {
     (f32::from(window.viewport_size().width) - sidebar_width(window, collapsed) - 40.).max(320.)
 }
 
+/// Apply the display-only theme and zoom preferences at startup and after a settings change.
+///
+/// The UI scale is applied twice on purpose: `set_rem_size` scales rem-based component spacing,
+/// and the theme's font sizes scale text that components set in pixels. Neither touches the
+/// game's calendar, the catalog or any save byte.
+pub(crate) fn apply_appearance(
+    preferences: &Preferences,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use crate::preferences::ThemeChoice;
+
+    let mode = match preferences.theme {
+        ThemeChoice::System => ThemeMode::from(window.appearance()),
+        ThemeChoice::Light => ThemeMode::Light,
+        ThemeChoice::Dark => ThemeMode::Dark,
+    };
+    Theme::change(mode, Some(window), cx);
+    let scale = preferences.ui_scale.clamp(
+        crate::preferences::MIN_UI_SCALE,
+        crate::preferences::MAX_UI_SCALE,
+    ) as f32;
+    window.set_rem_size(px(16.0 * scale));
+    let theme = Theme::global_mut(cx);
+    theme.font_size = px(16.0 * scale);
+    theme.mono_font_size = px(13.0 * scale);
+}
+
 /// The filter inputs, created once with the window so their focus and edit history survive
 /// redraws.
 struct Inputs {
@@ -363,6 +392,12 @@ struct Inputs {
     ca_max: Entity<InputState>,
     pa_min: Entity<InputState>,
     pa_max: Entity<InputState>,
+    age_min: Entity<InputState>,
+    age_max: Entity<InputState>,
+    wage_max: Entity<InputState>,
+    contract_before: Entity<InputState>,
+    value_max: Entity<InputState>,
+    familiarity_min: Entity<InputState>,
 }
 
 impl Inputs {
@@ -375,10 +410,18 @@ impl Inputs {
             ca_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
             pa_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
             pa_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+            age_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
+            age_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+            wage_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
+            contract_before: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Contract ends before YYYY-MM-DD")
+            }),
+            value_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
+            familiarity_min: cx.new(|cx| InputState::new(window, cx).placeholder("1–20")),
         }
     }
 
-    fn states(&self) -> [&Entity<InputState>; 7] {
+    fn states(&self) -> [&Entity<InputState>; 13] {
         [
             &self.search,
             &self.club,
@@ -387,10 +430,16 @@ impl Inputs {
             &self.ca_max,
             &self.pa_min,
             &self.pa_max,
+            &self.age_min,
+            &self.age_max,
+            &self.wage_max,
+            &self.contract_before,
+            &self.value_max,
+            &self.familiarity_min,
         ]
     }
 
-    fn texts(&self, cx: &App) -> [String; 7] {
+    fn texts(&self, cx: &App) -> [String; 13] {
         self.states()
             .map(|state| state.read(cx).value().to_string())
     }
@@ -426,6 +475,9 @@ pub struct FmScoutr {
     display_preferences_path: PathBuf,
     display_preferences_error: Option<String>,
     import: Option<ImportState>,
+    /// The save revision an automatic import already attempted, so a failed import is not retried
+    /// every time the folder watcher reports the same file.
+    auto_import_attempt: Option<(PathBuf, Option<SystemTime>)>,
     view: View,
     graphics: Rc<Graphics>,
     graphics_ready: bool,
@@ -465,6 +517,9 @@ pub struct FmScoutr {
     tables: TablesView,
     inputs: Inputs,
     show_ability_filters: bool,
+    show_more_filters: bool,
+    /// The Players filter that keeps only the human manager's club.
+    my_club_filter: bool,
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
@@ -539,6 +594,7 @@ impl FmScoutr {
             display_preferences_path,
             display_preferences_error: None,
             import: None,
+            auto_import_attempt: None,
             view: View::Players,
             graphics: Rc::new(Graphics::default()),
             graphics_ready: false,
@@ -573,6 +629,8 @@ impl FmScoutr {
             tables: TablesView::new(),
             inputs,
             show_ability_filters: false,
+            show_more_filters: false,
+            my_club_filter: false,
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,
@@ -587,6 +645,7 @@ impl FmScoutr {
         this.start_graphics_scan();
         this.start_save_scan(roots);
         this.start_polling(cx);
+        apply_appearance(&this.display_preferences, window, cx);
         this
     }
 
@@ -906,6 +965,7 @@ impl FmScoutr {
                     }
                     self.refresh_save_time();
                     self.start_managed_club(cx);
+                    self.maybe_auto_import(cx);
                     self.load_selected_snapshot();
                     self.load_catalog_rows();
                     self.refilter(cx);
@@ -1021,6 +1081,9 @@ impl FmScoutr {
                     // The file can have been written while the import ran, which is a re-import
                     // the identity area should say is due again.
                     self.refresh_save_time();
+                    self.auto_import_attempt = self
+                        .selected_entry()
+                        .map(|entry| (entry.path.clone(), entry.modified));
                     self.load_selected_snapshot();
                     // An open Clubs or Staff tab has no rows for the committed snapshot yet.
                     self.load_catalog_rows();
@@ -1340,6 +1403,7 @@ impl FmScoutr {
         self.show_settings = false;
         self.remove_pending = None;
         self.selected = Some(index);
+        self.auto_import_attempt = None;
         self.refresh_save_time();
         self.start_managed_club(cx);
         if let Some(entry) = self.saves.get(index) {
@@ -1359,6 +1423,7 @@ impl FmScoutr {
         self.start_compare(cx);
         self.start_squad(cx);
         self.refilter(cx);
+        self.maybe_auto_import(cx);
         cx.notify();
     }
 
@@ -1423,6 +1488,9 @@ impl FmScoutr {
                 cx.notify();
             });
         }
+        if self.my_club_filter {
+            self.refilter_players(cx);
+        }
         cx.notify();
     }
 
@@ -1476,6 +1544,7 @@ impl FmScoutr {
         self.compare_candidate = None;
         self.player_comparison = None;
         self.compare_error = None;
+        self.my_club_filter = false;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
@@ -2094,6 +2163,42 @@ impl FmScoutr {
             .is_some_and(|import| import.error.is_none())
     }
 
+    /// Import a save the game has written since its snapshot, when the reader opted in.
+    ///
+    /// The watcher already knows only that a folder changed. This compares the selected save's
+    /// file time with the snapshot imported from it, and records the revision it tried so a
+    /// failed import does not loop until the file is written again.
+    fn maybe_auto_import(&mut self, cx: &mut Context<Self>) {
+        if !self.display_preferences.auto_import
+            || self.import.is_some()
+            || self.remove_running.is_some()
+        {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        if entry.info.is_none() {
+            return;
+        }
+        let Some(snapshot) = self.selected_snapshot() else {
+            return;
+        };
+        if saves_list::written_since_import(entry, snapshot).is_none() {
+            return;
+        }
+        let key = (entry.path.clone(), entry.modified);
+        if self.auto_import_attempt.as_ref() == Some(&key) {
+            return;
+        }
+        self.auto_import_attempt = Some(key.clone());
+        println!(
+            "fm-scoutr: auto-importing {} after the game wrote it",
+            key.0.display()
+        );
+        self.start_import(cx);
+    }
+
     fn start_import(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry() else {
             return;
@@ -2263,7 +2368,21 @@ impl FmScoutr {
     }
 
     fn refilter_players(&mut self, cx: &mut Context<Self>) {
-        let [search, club, position, ca_min, ca_max, pa_min, pa_max] = self.inputs.texts(cx);
+        let [
+            search,
+            club,
+            position,
+            ca_min,
+            ca_max,
+            pa_min,
+            pa_max,
+            age_min,
+            age_max,
+            wage_max,
+            contract_before,
+            value_max,
+            familiarity_min,
+        ] = self.inputs.texts(cx);
         let filter = match PlayerFilter::parse(FilterFields {
             search: &search,
             club: &club,
@@ -2272,14 +2391,13 @@ impl FmScoutr {
             ca_max: &ca_max,
             pa_min: &pa_min,
             pa_max: &pa_max,
-            // The advanced fields have no inputs yet; the empty values keep every row.
-            age_min: "",
-            age_max: "",
-            wage_max: "",
-            contract_before: "",
-            value_max: "",
-            familiarity_min: "",
-            my_club: false,
+            age_min: &age_min,
+            age_max: &age_max,
+            wage_max: &wage_max,
+            contract_before: &contract_before,
+            value_max: &value_max,
+            familiarity_min: &familiarity_min,
+            my_club: self.my_club_filter,
         }) {
             Ok(filter) => filter,
             Err(error) => {
@@ -2292,11 +2410,18 @@ impl FmScoutr {
         self.filter_error = None;
         let search = self.filter.search.clone();
         self.queue_name_query("players", &search, cx);
+        let my_club_uid = if self.my_club_filter {
+            self.managed_club
+                .as_ref()
+                .map(|(uid, _)| i64::from(*uid))
+        } else {
+            None
+        };
         self.visible = Rc::new(if search.is_empty() {
-            self.filter.apply(&self.players, None, None)
+            self.filter.apply(&self.players, None, my_club_uid)
         } else {
             self.name_matches()
-                .map(|uids| self.filter.apply(&self.players, Some(uids), None))
+                .map(|uids| self.filter.apply(&self.players, Some(uids), my_club_uid))
                 .unwrap_or_default()
         });
         if let Some(table) = self.table.clone() {

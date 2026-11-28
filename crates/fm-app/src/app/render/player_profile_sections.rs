@@ -258,14 +258,17 @@ impl FmScoutr {
             "Homegrown clubs",
         );
         if let Some(value) = object.get("transfer_value").and_then(Value::as_u64) {
-            club.push(("Transfer value".into(), format_integer(value)));
+            club.push((
+                "Transfer value".into(),
+                self.display_preferences.money(value as i64),
+            ));
         } else {
             push_value(&mut club, object, "transfer_value_state", "Transfer status");
         }
         if !club.is_empty() {
             body = body.child(info_card(
                 "Club & transfers",
-                Some("Monetary figures are raw save units, without an assumed currency."),
+                Some("Amounts use your display currency; the save keeps its raw values."),
                 club,
                 cx,
             ));
@@ -339,7 +342,10 @@ impl FmScoutr {
         push_value(&mut terms, contract, "kind", "Contract type");
         push_value(&mut terms, contract, "squad_status", "Squad status");
         if let Some(wage) = contract.get("wage").and_then(Value::as_u64) {
-            terms.push(("Wage".into(), format_integer(wage)));
+            terms.push((
+                "Wage".into(),
+                self.display_preferences.wage(wage as i64),
+            ));
         }
         push_date(
             &mut terms,
@@ -357,7 +363,7 @@ impl FmScoutr {
         );
         body = body.child(info_card(
             "Current deal",
-            Some("Wage is in raw save units; currency and payment period are not inferred."),
+            Some("Wage uses your display currency and period; the save keeps its raw values."),
             terms,
             cx,
         ));
@@ -414,7 +420,7 @@ impl FmScoutr {
                 let value = fields
                     .get("value")
                     .and_then(Value::as_u64)
-                    .map(format_integer);
+                    .map(|value| self.display_preferences.money(value as i64));
                 card = card.child(
                     h_flex()
                         .gap_2()
@@ -465,7 +471,10 @@ impl FmScoutr {
                     &self.display_preferences,
                 );
                 if let Some(wage) = fields.get("wage").and_then(Value::as_u64) {
-                    values.push(("Wage".into(), format_integer(wage)));
+                    values.push((
+                        "Wage".into(),
+                        self.display_preferences.wage(wage as i64),
+                    ));
                 }
                 history = history.child(info_card(
                     &format!("Registration {}", index + 1),
@@ -539,6 +548,7 @@ fn readable_value(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn format_integer(number: u64) -> String {
     let text = number.to_string();
     let mut result = String::with_capacity(text.len() + text.len() / 3);
