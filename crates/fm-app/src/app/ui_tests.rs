@@ -199,10 +199,15 @@ fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
                     name: "Synthetic Player".into(),
                     club_uid: Some(1487),
                     club: Some("SL Benfica".into()),
+                    nation_id: None,
                     age: Some(23),
                     current_ability: 130,
                     potential_ability: Some(152),
+                    wage: None,
+                    contract_end: None,
+                    transfer_value: None,
                     positions: vec!["ST".into()],
+                    position_ratings: Vec::new(),
                 })]);
             this.visible = std::rc::Rc::new(vec![0]);
             cx.notify();
