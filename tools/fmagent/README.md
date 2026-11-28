@@ -25,10 +25,22 @@ the game falls back to its licence check, fails to reach the server and stops at
 "The server is not reachable" during loading. This was measured both with the full payload and with a
 stub that has no code at all, so the file, not the payload, is what matters.
 
-`image.py install` therefore refuses to touch `winmm.dll` unless you pass `--force-winmm`. The next
-vector under test is `version.dll` (UnityPlayer imports it) or Wine's `AppInit_DLLs`, neither of which
-disturbs the crack. The rest of this document describes the payload, which works; only the file it
-rides in has to change.
+`image.py install` therefore refuses to touch `winmm.dll` unless you pass `--force-winmm`.
+
+### The vector that works: `version.dll`
+
+`UnityPlayer.dll` imports `VERSION.dll` and Wine only resolves it to the builtin when the load order
+says so, so a `version.dll` proxy in the game directory is picked up after adding `version=n,b` to the
+launcher's `WINEDLLOVERRIDES` (one line; `winmm=n,b;version=n,b`). `version.def` forwards its sixteen
+exports to `C:\Windows\System32\version.<name>`, the same absolute-path trick the shipped `winmm.dll`
+uses. The anti-tamper accepts the extra file: the game loads to its normal 16 KB player log while the
+payload enumerates 143 assemblies, 20 004 classes and 142 649 methods.
+
+`AppInit_DLLs` in the prefix registry does **not** work: Proton 9 accepted the two values and loaded
+nothing, so the DLL never ran.
+
+That build is `version.dll` in this directory; `build.sh` produces `winmm.dll` (same payload, kept for
+the notes above).
 
 `winmm.def` reproduces all 195 forwarders of the shipped file, pointing at
 `C:\Windows\System32\winmm.<name>`. `build.sh` can regenerate it from a reference DLL after a game
