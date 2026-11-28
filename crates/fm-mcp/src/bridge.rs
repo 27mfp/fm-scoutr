@@ -22,8 +22,13 @@ pub const ADDR_ENV: &str = "FM_BRIDGE_ADDR";
 /// Where the bridge listens when the environment says nothing.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:27127";
 
-/// How long one connection attempt, and each read or write after it, may take.
-const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a connect attempt may take. The bridge listens locally, so this only guards against a
+/// half-open port.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a reply may take. A UI tree dump walks thousands of elements through IL2CPP, and the
+/// whole walk happens in one request on the game's frame thread.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Request ids for this process. Every call takes the next value, so no two calls share one.
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
@@ -53,10 +58,10 @@ pub fn request(op: &str, fields: Map<String, Value>) -> Result<Value, String> {
 fn exchange(addr: &str, request: &str) -> Result<Value, String> {
     let stream = connect(addr)?;
     stream
-        .set_read_timeout(Some(TIMEOUT))
+        .set_read_timeout(Some(REPLY_TIMEOUT))
         .map_err(|error| unavailable(addr, error))?;
     stream
-        .set_write_timeout(Some(TIMEOUT))
+        .set_write_timeout(Some(REPLY_TIMEOUT))
         .map_err(|error| unavailable(addr, error))?;
 
     let mut line = String::with_capacity(request.len() + 1);
@@ -73,14 +78,14 @@ fn exchange(addr: &str, request: &str) -> Result<Value, String> {
     decode(addr, &reply)
 }
 
-/// Connect to the first address the name resolves to that accepts, within [`TIMEOUT`] each.
+/// Connect to the first address the name resolves to that accepts, within [`CONNECT_TIMEOUT`] each.
 fn connect(addr: &str) -> Result<TcpStream, String> {
     let addresses = addr
         .to_socket_addrs()
         .map_err(|error| format!("the game bridge address {addr:?} is not host:port: {error}"))?;
     let mut last = None;
     for address in addresses {
-        match TcpStream::connect_timeout(&address, TIMEOUT) {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = Some(error),
         }
@@ -131,22 +136,6 @@ pub fn ping() -> Result<Value, String> {
 /// Dump the game's UI as a JSON tree of windows, panels and controls.
 pub fn dump_ui() -> Result<Value, String> {
     request("dump_ui", Map::new())
-}
-
-/// List the objects of one type the game holds, for example `"player"` or `"club"`.
-pub fn list_objects(kind: &str) -> Result<Value, String> {
-    let mut fields = Map::new();
-    fields.insert("type".into(), json!(kind));
-    request("list_objects", fields)
-}
-
-/// Call one method on one object type with positional arguments.
-pub fn call(kind: &str, method: &str, args: &[Value]) -> Result<Value, String> {
-    let mut fields = Map::new();
-    fields.insert("type".into(), json!(kind));
-    fields.insert("method".into(), json!(method));
-    fields.insert("args".into(), json!(args));
-    request("call", fields)
 }
 
 #[cfg(test)]
@@ -265,13 +254,13 @@ mod tests {
     fn a_failed_reply_is_the_servers_error() {
         let server = TestServer::start(|line| {
             format!(
-                r#"{{"id":{},"ok":false,"error":"no such object type"}}"#,
+                r#"{{"id":{},"ok":false,"error":"the UI tree is not ready"}}"#,
                 id_of(line)
             )
         });
         let _env = BridgeEnv::set(server.addr());
-        let error = list_objects("area").unwrap_err();
-        assert_eq!(error, "no such object type");
+        let error = dump_ui().unwrap_err();
+        assert_eq!(error, "the UI tree is not ready");
     }
 
     #[test]
@@ -299,19 +288,5 @@ mod tests {
         let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
         assert_eq!(request["op"], json!("ping"));
         assert!(request["id"].is_i64(), "{request}");
-    }
-
-    #[test]
-    fn call_carries_type_method_and_args() {
-        let server = TestServer::start(|line| {
-            format!(r#"{{"id":{},"ok":true,"result":null}}"#, id_of(line))
-        });
-        let _env = BridgeEnv::set(server.addr());
-        call("player", "set_position", &[json!(7), json!("striker")]).expect("a reply");
-        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
-        assert_eq!(request["op"], json!("call"));
-        assert_eq!(request["type"], json!("player"));
-        assert_eq!(request["method"], json!("set_position"));
-        assert_eq!(request["args"], json!([7, "striker"]));
     }
 }
