@@ -68,6 +68,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "fm_continue",
             "fm_status",
             "saves_list",
+            "next_match",
             "squad_list",
             "squad_analyze",
             "tactics_get",

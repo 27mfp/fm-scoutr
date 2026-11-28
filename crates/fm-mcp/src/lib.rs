@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 /// one, which is what the specification asks a server to do.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+mod game;
 mod saves;
 mod squad;
 
@@ -153,8 +154,25 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             Ok(text) => tool_result(text, false),
             Err(message) => tool_result(message, true),
         },
+        "tactics_get" => match game::path_for(arguments.get("save").and_then(Value::as_str))
+            .and_then(|path| {
+                game::tactics_json(&path, arguments.get("club").and_then(Value::as_str))
+            })
+            .map(|value| value.to_string())
+        {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
+        "next_match" => match game::path_for(arguments.get("save").and_then(Value::as_str))
+            .and_then(|path| {
+                game::next_match_json(&path, arguments.get("club").and_then(Value::as_str))
+            })
+            .map(|value| value.to_string())
+        {
+            Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
         "fm_continue"
-        | "tactics_get"
         | "tactics_set"
         | "lineup_set"
         | "transfers_search"
@@ -347,6 +365,21 @@ fn tools() -> Vec<Value> {
                 "root": {
                     "type": "string",
                     "description": "A directory to scan instead of the default Sports Interactive and Steam Proton locations."
+                }
+            }),
+        ),
+        tool(
+            "next_match",
+            "Report the club's next match and the one after it: date, kick-off, competition id, \
+             opponent, venue and stadium, from the save's fixture list. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to a save; omit to use the newest save on this machine."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or club uid; omit for the club the save says you manage."
                 }
             }),
         ),
