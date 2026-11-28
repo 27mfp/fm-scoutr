@@ -34,6 +34,7 @@
 
 typedef void *(*fn_domain_get)(void);
 typedef void *(*fn_thread_attach)(void *domain);
+typedef void (*fn_thread_detach)(void *thread);
 typedef void **(*fn_domain_get_assemblies)(void *domain, size_t *count);
 typedef void *(*fn_assembly_get_image)(void *assembly);
 typedef const char *(*fn_image_get_name)(void *image);
@@ -64,6 +65,7 @@ typedef void *(*fn_type_get_object)(void *type);
 static struct {
     fn_domain_get domain_get;
     fn_thread_attach thread_attach;
+    fn_thread_detach thread_detach;
     fn_domain_get_assemblies domain_get_assemblies;
     fn_assembly_get_image assembly_get_image;
     fn_image_get_name image_get_name;
@@ -113,6 +115,7 @@ static int resolve_runtime(HMODULE gameassembly) {
     } symbols[] = {
         {"il2cpp_domain_get", (void **)&rt.domain_get},
         {"il2cpp_thread_attach", (void **)&rt.thread_attach},
+        {"il2cpp_thread_detach", (void **)&rt.thread_detach},
         {"il2cpp_domain_get_assemblies", (void **)&rt.domain_get_assemblies},
         {"il2cpp_assembly_get_image", (void **)&rt.assembly_get_image},
         {"il2cpp_image_get_name", (void **)&rt.image_get_name},
@@ -258,10 +261,6 @@ static void discover_instances(FILE *out) {
         const char *via = NULL;
         for (size_t a = 0; a < sizeof accessors / sizeof accessors[0] && !value; a++) {
             if (invoke_static(klass, accessors[a], &value) && value) via = accessors[a];
-        }
-        if (!value) {
-            value = find_component(klass);
-            if (value) via = "FindObjectOfType";
         }
         if (value && out)
             fprintf(out, "%s\t%s\t%p\n", full, via ? via : "?", value);
@@ -506,7 +505,13 @@ static DWORD WINAPI worker(void *unused) {
     char last[256] = {0}, now[256];
     int tick = 0;
     for (;;) {
-        if (++tick % 5 == 0) {
+        if (tick == 121 && rt.thread_detach) {
+            /* Leave the GC alone once the refresh window closes: an attached thread
+             * that never returns to our code keeps its stack registered as a root. */
+            rt.thread_detach(NULL);
+            say("thread detached after refresh window");
+        }
+        if (++tick % 5 == 0 && tick <= 120) {
             /* the module registry only exists once the shell of the game is up, so keep
              * refreshing it: whoever reads the image later gets the live graph. */
             FILE *instances = fopen(OUT_DIR "\\api-instances.tsv", "w");
@@ -532,10 +537,15 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     (void)instance;
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
+#ifndef FMAGENT_STUB
         if (InterlockedExchange(&started, 1) == 0) {
             DisableThreadLibraryCalls(instance);
             CreateThread(NULL, 0, worker, NULL, 0, NULL);
         }
+#else
+        (void)started;
+        DisableThreadLibraryCalls(instance);
+#endif
     }
     return TRUE;
 }

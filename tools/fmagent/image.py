@@ -48,6 +48,7 @@ OUT_FILES = (
     "heartbeat.txt",
     "api-fields.tsv",
     "api-statics.tsv",
+    "api-instances.tsv",
 )
 
 
@@ -140,6 +141,12 @@ def agent_dirs(root: Path) -> list[Path]:
 
 
 def cmd_install(args: argparse.Namespace) -> None:
+    if not args.force_winmm:
+        sys.exit(
+            "refusing to replace winmm.dll: that file is the crack's loader (it imports "
+            "artifact.dll by ordinal) and replacing it breaks the game's licence check. "
+            "Pass --force-winmm only for a deliberate, short experiment."
+        )
     dll = Path(args.dll).expanduser().resolve()
     if not dll.is_file():
         sys.exit(f"no DLL at {dll}; run ./build.sh first")
@@ -237,6 +244,7 @@ def main() -> None:
 
     install = sub.add_parser("install")
     install.add_argument("--dll", default=str(HERE / "winmm.dll"))
+    install.add_argument("--force-winmm", action="store_true")
     install.set_defaults(func=cmd_install)
 
     restore = sub.add_parser("restore")

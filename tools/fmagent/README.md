@@ -9,12 +9,26 @@ This directory is the first spike towards an MCP server that can read the game s
 (change tactics, pick a lineup, make offers). It proves the injection slot and the introspection, and
 writes the whole managed API to disk so the tool surface can be designed from evidence.
 
-## Why `winmm.dll`
+## Why not `winmm.dll`
 
-The launcher already runs the game with `WINEDLLOVERRIDES='winmm=n,b'` and the game directory holds
-a 14 KB forwarder-only `winmm.dll`. `UnityPlayer.dll` imports `WINMM.dll` (`waveIn*`, `waveOut*`), so
-that file is loaded into the game process on every start. Replacing it is enough to get code running
-inside the game — no debugger, no memory patching, no anti-tamper interaction.
+The game directory holds a 14 KB forwarder-only `winmm.dll` and the launcher runs with
+`WINEDLLOVERRIDES='winmm=n,b'`, which makes it look like a free injection slot. It is not: that file
+is the crack's loader. Its import table pulls `artifact.dll` by ordinal 1, and loading the file *is*
+the DRM bypass:
+
+```
+Import Directory -> DLL Name: artifact.dll   Ordinal 1
+```
+
+Replacing it with an equivalent forwarder-only proxy (same 195 exports, verified) removes the bypass:
+the game falls back to its licence check, fails to reach the server and stops at
+"The server is not reachable" during loading. This was measured both with the full payload and with a
+stub that has no code at all, so the file, not the payload, is what matters.
+
+`image.py install` therefore refuses to touch `winmm.dll` unless you pass `--force-winmm`. The next
+vector under test is `version.dll` (UnityPlayer imports it) or Wine's `AppInit_DLLs`, neither of which
+disturbs the crack. The rest of this document describes the payload, which works; only the file it
+rides in has to change.
 
 `winmm.def` reproduces all 195 forwarders of the shipped file, pointing at
 `C:\Windows\System32\winmm.<name>`. `build.sh` can regenerate it from a reference DLL after a game
@@ -66,10 +80,19 @@ The runtime also exports everything needed to *call* code later: `il2cpp_runtime
 
 ```sh
 ./build.sh
-./image.py modules      # only needed after a kernel update, see below
-./image.py install      # copies winmm.dll into every <prefix>/drive_c/FM27
+./image.py modules              # only needed after a kernel update, see below
+./image.py install --force-winmm   # KNOWN BAD: breaks the crack, see above
 # boot the guest and start the game as usual
 ./image.py read
+```
+
+Until the payload rides in `version.dll` or `AppInit_DLLs`, the DLL can be dropped into the guest by
+hand (`game-vm.py put winmm.dll /root/prefix/drive_c/FM27/winmm.dll`) for a single experiment, and the
+original must be put back afterwards:
+
+```sh
+game-vm.py put ~/Games/FM27-test/lab/backups/winmm.original.prefix.dll \
+    /root/prefix/drive_c/FM27/winmm.dll
 ```
 
 `image.py` refuses to touch the image while a qemu process or a pid file says the guest is up, mounts
