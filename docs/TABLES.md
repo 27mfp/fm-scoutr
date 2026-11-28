@@ -21,7 +21,11 @@
   is neither dropped nor reinterpreted, and a no-edit rewrite reproduces the directory byte for
   byte.
 - `patch.rs` — the fields a write may touch, at the offset and width the reader decodes them,
-  with the value checked against the field's own range.
+  with the value checked against the field's own range. Beyond current/potential ability and the
+  attributes it writes condition, match sharpness, transfer value, height, the three reputation
+  figures and both foot strengths, all from offsets the layout already carries. `patch/journal.rs`
+  is the other direction: a JSONL record of what a patch wrote and the digests of both files, and
+  an undo that refuses a save whose digest has moved since.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
   dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
   FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen_layouts.py
@@ -90,7 +94,9 @@ fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
 fm restore <backup.fm> <save.fm> [--force]
-fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run]
+fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
+         [--journal <journal.jsonl>] [--allow-borrowed-layout]
+fm undo <journal.jsonl> --out <new.fm> [--force]
 ```
 
 `fm compare` reads two committed snapshots of one catalog and reports, per table, how many
