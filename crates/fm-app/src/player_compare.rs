@@ -167,6 +167,29 @@ impl PlayerComparison {
     }
 }
 
+/// What choosing a player for comparison does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionOutcome {
+    /// A first player was chosen.
+    Candidate(ComparePlayer),
+    /// The second player completed the pair.
+    Comparison(PlayerComparison),
+    /// The chosen player was already selected, so the selection is cleared.
+    Cleared,
+}
+
+/// Advance the comparison selection by one player.
+///
+/// A player chosen twice clears the selection; a different player completes it. This is a pure
+/// state transition so the drawer's button can be tested without a window.
+pub fn choose(candidate: Option<ComparePlayer>, player: ComparePlayer) -> SelectionOutcome {
+    match candidate {
+        None => SelectionOutcome::Candidate(player),
+        Some(candidate) if candidate.uid == player.uid => SelectionOutcome::Cleared,
+        Some(candidate) => SelectionOutcome::Comparison(PlayerComparison::new(candidate, player)),
+    }
+}
+
 /// Which side holds the higher value, for the renderer's emphasis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Higher {
@@ -232,6 +255,24 @@ mod tests {
         assert_eq!(player.transfer_value, Some(42_000_000));
         assert_eq!(player.height_cm, Some(181));
         assert_eq!(player.preferred_foot, Some("Right"));
+    }
+
+    #[test]
+    fn choosing_advances_from_candidate_to_pair_and_back() {
+        let first = sample(false);
+        let second = sample(true);
+        let outcome = choose(None, first.clone());
+        assert_eq!(outcome, SelectionOutcome::Candidate(first.clone()));
+        let outcome = choose(Some(first.clone()), second.clone());
+        assert!(matches!(outcome, SelectionOutcome::Comparison(_)));
+        if let SelectionOutcome::Comparison(pair) = outcome {
+            assert_eq!(pair.left.uid, 1);
+            assert_eq!(pair.right.uid, 2);
+        }
+        assert_eq!(
+            choose(Some(first), sample(false)),
+            SelectionOutcome::Cleared
+        );
     }
 
     #[test]

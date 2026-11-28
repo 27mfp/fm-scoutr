@@ -1525,20 +1525,16 @@ impl FmScoutr {
     ) {
         match ComparePlayer::from_profile(&row, &json) {
             Ok(player) => {
-                if self
-                    .compare_candidate
-                    .as_ref()
-                    .is_some_and(|candidate| candidate.uid == player.uid)
-                {
-                    self.compare_candidate = None;
-                } else if let Some(left) = self.compare_candidate.take() {
-                    if left.uid == player.uid {
-                        self.compare_candidate = Some(left);
-                    } else {
-                        self.player_comparison = Some(PlayerComparison::new(left, player));
+                match crate::player_compare::choose(self.compare_candidate.take(), player) {
+                    crate::player_compare::SelectionOutcome::Candidate(player) => {
+                        self.compare_candidate = Some(player);
                     }
-                } else {
-                    self.compare_candidate = Some(player);
+                    crate::player_compare::SelectionOutcome::Comparison(pair) => {
+                        self.player_comparison = Some(pair);
+                    }
+                    crate::player_compare::SelectionOutcome::Cleared => {
+                        self.compare_candidate = None;
+                    }
                 }
                 self.compare_error = None;
             }
