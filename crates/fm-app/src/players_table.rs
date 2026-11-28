@@ -374,10 +374,15 @@ mod tests {
             name: String::from(name),
             club_uid: None,
             club: club.map(String::from),
+            nation_id: None,
             age,
             current_ability: 100,
             potential_ability: None,
+            wage: None,
+            contract_end: None,
+            transfer_value: None,
             positions: Vec::new(),
+            position_ratings: Vec::new(),
         })
     }
 
