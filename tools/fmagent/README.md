@@ -141,6 +141,37 @@ same job with no risk.
   second client, so no `game-vm.py send` can attach afterwards. Drive boot and commands from one
   connection, or start qemu with `wait=off` and reconnect.
 
+## Reading the UI without OCR
+
+Two deterministic channels exist; neither needs pixels.
+
+**Windows UI Automation is compiled in.** `UnityPlayer.dll` imports the whole accessibility
+provider surface:
+
+```
+UiaReturnRawElementProvider      UiaClientsAreListening
+UiaRaiseStructureChangedEvent    UiaRaiseAutomationEvent
+UiaRaiseAutomationPropertyChangedEvent   UiaRaiseNotificationEvent
+UiaHostProviderFromHwnd          UiaDisconnectAllProviders
+```
+
+and the player includes `com.unity.modules.accessibility`, with
+`UnityEngine.AccessibilityModule.dll` loaded at runtime (22 classes: `AccessibilityManager`,
+`AccessibilityRole`, `AccessibilityState`, `AccessibilityNodeData`). The game only builds the tree
+when a client is listening (`UiaClientsAreListening`), which is the normal UIA handshake. So on
+Windows every visible control is reachable by name, role and pattern — the same tree a screen
+reader reads.
+
+**The layouts are a finite set of bundles.** The Addressables catalog lists six visual-tree
+bundles (`init`, `intro`, `global`, `gameworld`, `fantasydraft`, `match`), so the element inventory
+is fixed per build and can be enumerated offline. Decompressing those bundles needs a UnityFS
+reader; a first attempt at the block format (`unityfs.py`) did not decode the blocks-info table, so
+the element names are not extracted yet.
+
+OCR (`inbox_ocr.py`) read ten messages with sender, tag, title and time, and the body of the
+selected one, but it mispaired a row and lost a digit inside a timestamp. It is kept as a
+cross-check, not as the sensor.
+
 ## Bisect: what kills the session load
 
 Three builds were loaded into the same guest, each time loading a save:
