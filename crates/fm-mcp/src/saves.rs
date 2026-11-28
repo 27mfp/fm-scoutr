@@ -51,6 +51,7 @@ pub fn roots() -> Vec<PathBuf> {
             home.join("Library/Application Support/Sports Interactive"),
         ] {
             push_versions(&base, &mut push);
+            push_cloud(&base, &mut push);
         }
     }
     if let Some(userprofile) = std::env::var_os("USERPROFILE") {
@@ -67,6 +68,9 @@ pub fn roots() -> Vec<PathBuf> {
                     &user.join("OneDrive/Documents/Sports Interactive"),
                     &mut push,
                 );
+                // The game defaults to Steam Cloud and keeps those saves under AppData\Local,
+                // which is a different folder from the one "Local" mode uses.
+                push_cloud(&user.join("AppData/Local/Sports Interactive"), &mut push);
             }
         }
     }
@@ -100,6 +104,16 @@ fn push_versions(base: &Path, push: &mut impl FnMut(PathBuf)) {
         let games = version.join("games");
         if games.is_dir() {
             push(games);
+        }
+    }
+}
+
+/// `Football Manager 27/cloud/games` under one `Sports Interactive` folder, if it exists.
+fn push_cloud(base: &Path, push: &mut impl FnMut(PathBuf)) {
+    for version in child_dirs(base) {
+        let cloud = version.join("cloud/games");
+        if cloud.is_dir() {
+            push(cloud);
         }
     }
 }
