@@ -70,12 +70,21 @@ Usage:
                                   it wrote; the journaled output's SHA-256 must still
                                   match the journal, and --out must not already exist
                                   unless --force is passed
+  fm presets                      list the built-in preset names and the fields each
+                                  one writes
+  fm bulk <save.fm> --out <new.fm> --preset <name> --uid <uid> [--uid ...]
+          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
+                                  apply a built-in preset to several players in a copy:
+                                  the copy is verified against the source and read back
+                                  before fm exits, exactly as fm patch proves one edit;
+                                  --out, --force, --journal and --allow-borrowed-layout
+                                  mean what they mean for fm patch
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
-fm writes a save only with `fm restore`, `fm patch` and `fm undo`, and each writes to a
-file you name: no command here edits a save in place.";
+fm writes a save only with `fm restore`, `fm patch`, `fm undo` and `fm bulk`, and each
+writes to a file you name: no command here edits a save in place.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.

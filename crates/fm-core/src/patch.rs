@@ -24,9 +24,15 @@ use crate::info::SaveInfo;
 use crate::layouts::PlayerRecordLayout;
 use crate::read_session::ReadSession;
 
+mod apply;
 mod journal;
+mod preset;
 
+pub use apply::{apply, AppliedEdit, ApplyReport};
 pub use journal::{EditRecord, Journal, Restored, UndoReport, undo};
+pub use preset::{
+    Preset, PresetField, PresetOp, apply_preset, builtin_preset, builtin_presets,
+};
 
 /// The section every field here is written in.
 pub const SECTION: &str = "game_db";
@@ -56,6 +62,10 @@ fn raw_attribute(displayed: u32) -> u8 {
 /// The condition and match-sharpness scale the save stores: the game shows the value as a
 /// percentage, so these are hundredths (0 to 10000, not 0 to 100).
 const PERCENT_HUNDREDTHS_MAX: u32 = 10_000;
+
+/// The highest ability the registered player layouts let an edit write. Both FM26 and FM27
+/// carry the same modified maximum; a borrowed layout with a lower limit still refuses at write.
+const EDITED_ABILITY_MAXIMUM: u32 = 255;
 
 /// A fixed-width number a player record holds outside its ability and attribute runs.
 ///
@@ -195,6 +205,19 @@ impl Field {
             Field::AbilityCurrent | Field::AbilityPotential => 2,
             Field::Attribute(_) => 1,
             Field::Fixed(field) => field.width(),
+        }
+    }
+
+    /// The range this build writes the field in, on the scale a profile shows.
+    ///
+    /// Abilities use the modified maximum both registered player layouts carry; a write still
+    /// checks the save's own layout, so a borrowed layout with a lower limit refuses the value
+    /// rather than writing past it. Attributes and fixed fields use their own documented range.
+    pub fn range(&self) -> (u32, u32) {
+        match self {
+            Field::AbilityCurrent | Field::AbilityPotential => (1, EDITED_ABILITY_MAXIMUM),
+            Field::Attribute(_) => (1, ATTRIBUTE_DISPLAY_MAX),
+            Field::Fixed(field) => field.range(),
         }
     }
 
@@ -589,6 +612,9 @@ pub(crate) fn player_offsets(
     let pools = crate::scan::locate_name_pools(bytes, pools)?;
     Ok(crate::scan::locate_player_records(bytes, pools.end_offset, records)?.record_offsets)
 }
+
+#[cfg(test)]
+pub(crate) mod fixtures;
 
 #[cfg(test)]
 mod tests;
