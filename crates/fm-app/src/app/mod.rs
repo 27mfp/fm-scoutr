@@ -31,7 +31,7 @@ use gpui_component::{
 #[cfg(test)]
 mod ui_tests;
 
-mod player_profile_data;
+pub(crate) mod player_profile_data;
 mod render;
 mod sidebar_animation;
 
@@ -43,6 +43,7 @@ use crate::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_lin
 use crate::graphics::Graphics;
 use crate::icons::Glyph;
 use crate::labels;
+use crate::player_compare::{ComparePlayer, PlayerComparison};
 use crate::players_table::{self, PlayerTableState};
 use crate::preferences::{self, Preferences};
 use crate::saves::{self, SaveEntry};
@@ -441,6 +442,10 @@ pub struct FmScoutr {
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
+    /// The player chosen for a comparison, and the pair once the second one is picked.
+    compare_candidate: Option<ComparePlayer>,
+    player_comparison: Option<PlayerComparison>,
+    compare_error: Option<String>,
     players_state: LoadState,
     loaded_for: Option<i64>,
     /// The source file and stamp for the last managed-club read. Late results for another
@@ -548,6 +553,9 @@ impl FmScoutr {
             player_profile: None,
             player_profile_all_fields: false,
             player_profile_section: ProfileSection::default(),
+            compare_candidate: None,
+            player_comparison: None,
+            compare_error: None,
             players_state: LoadState::Empty,
             loaded_for: None,
             managed_club_source: None,
@@ -1465,6 +1473,9 @@ impl FmScoutr {
         self.table = None;
         self.player_table_subscription = None;
         self.player_profile = None;
+        self.compare_candidate = None;
+        self.player_comparison = None;
+        self.compare_error = None;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
@@ -1499,6 +1510,40 @@ impl FmScoutr {
                 result,
             });
         });
+        cx.notify();
+    }
+
+    /// Choose a player for comparison, or complete the pair when one is already selected.
+    ///
+    /// The archived profile has already been decoded for the drawer, so this is a local state
+    /// change: no worker, no catalog query and no new read of the save.
+    fn select_for_comparison(
+        &mut self,
+        row: PlayerRow,
+        json: String,
+        cx: &mut Context<Self>,
+    ) {
+        match ComparePlayer::from_profile(&row, &json) {
+            Ok(player) => {
+                if self
+                    .compare_candidate
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.uid == player.uid)
+                {
+                    self.compare_candidate = None;
+                } else if let Some(left) = self.compare_candidate.take() {
+                    if left.uid == player.uid {
+                        self.compare_candidate = Some(left);
+                    } else {
+                        self.player_comparison = Some(PlayerComparison::new(left, player));
+                    }
+                } else {
+                    self.compare_candidate = Some(player);
+                }
+                self.compare_error = None;
+            }
+            Err(error) => self.compare_error = Some(error),
+        }
         cx.notify();
     }
 

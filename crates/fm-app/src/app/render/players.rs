@@ -88,6 +88,10 @@ impl FmScoutr {
             .as_ref()
             .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id))
             .then(|| self.render_player_profile(window, cx));
+        let compare_popup = self
+            .player_comparison
+            .is_some()
+            .then(|| self.render_player_comparison(window, cx));
         v_flex()
             .relative()
             .flex_1()
@@ -168,6 +172,7 @@ impl FmScoutr {
             .child(status)
             .child(body)
             .when_some(profile_popup, |pane, popup| pane.child(popup))
+            .when_some(compare_popup, |pane, popup| pane.child(popup))
             .into_any_element()
     }
 
