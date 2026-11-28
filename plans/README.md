@@ -7,6 +7,7 @@ Quick `improve` audit of `a5a6ec8`, 2026-11-22. The maintainer selected all thre
 | 001 | [Publish patches after verification](001-publish-verified-patches.md) | P1 | M | Medium | High | None | DONE (`dde81df`, 303 tests, CLI build and Clippy verified) |
 | 002 | [Publish backups only after validation](002-publish-validated-backups.md) | P1 | M | Medium | High | 001 for shared dependency and lockfile edits | DONE (`f0e4902`, backup tests and integrated checks verified) |
 | 003 | [Refresh catalog tabs after import](003-refresh-catalog-after-import.md) | P2 | S | Low | High | None | DONE (`bb66314`, 136 tests and app build verified) |
+| 004 | [Wave 1: close the gap with live editors](004-wave-1.md) | P1 | L | Medium | High | None | DONE (branch `wave-1`, 539 tests, real-save patch/undo verified) |
 
 Run 003 independently. If 001 and 002 land in the same workspace, finish 001 first so 002 can reuse its `tempfile` dependency. This is an integration order. The backup behavior has no runtime dependency on the patch behavior.
 

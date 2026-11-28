@@ -342,10 +342,7 @@ impl FmScoutr {
         push_value(&mut terms, contract, "kind", "Contract type");
         push_value(&mut terms, contract, "squad_status", "Squad status");
         if let Some(wage) = contract.get("wage").and_then(Value::as_u64) {
-            terms.push((
-                "Wage".into(),
-                self.display_preferences.wage(wage as i64),
-            ));
+            terms.push(("Wage".into(), self.display_preferences.wage(wage as i64)));
         }
         push_date(
             &mut terms,
@@ -471,10 +468,7 @@ impl FmScoutr {
                     &self.display_preferences,
                 );
                 if let Some(wage) = fields.get("wage").and_then(Value::as_u64) {
-                    values.push((
-                        "Wage".into(),
-                        self.display_preferences.wage(wage as i64),
-                    ));
+                    values.push(("Wage".into(), self.display_preferences.wage(wage as i64)));
                 }
                 history = history.child(info_card(
                     &format!("Registration {}", index + 1),

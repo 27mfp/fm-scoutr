@@ -331,11 +331,31 @@ impl FmScoutr {
             "Currency",
             "currency-choice",
             [
-                ("Raw save units", prefs.currency_code.is_empty(), DisplayChange::Currency("")),
-                ("€", prefs.currency_code == "€", DisplayChange::Currency("€")),
-                ("£", prefs.currency_code == "£", DisplayChange::Currency("£")),
-                ("$", prefs.currency_code == "$", DisplayChange::Currency("$")),
-                ("EUR", prefs.currency_code == "EUR", DisplayChange::Currency("EUR")),
+                (
+                    "Raw save units",
+                    prefs.currency_code.is_empty(),
+                    DisplayChange::Currency(""),
+                ),
+                (
+                    "€",
+                    prefs.currency_code == "€",
+                    DisplayChange::Currency("€"),
+                ),
+                (
+                    "£",
+                    prefs.currency_code == "£",
+                    DisplayChange::Currency("£"),
+                ),
+                (
+                    "$",
+                    prefs.currency_code == "$",
+                    DisplayChange::Currency("$"),
+                ),
+                (
+                    "EUR",
+                    prefs.currency_code == "EUR",
+                    DisplayChange::Currency("EUR"),
+                ),
             ],
             cx,
         );
@@ -343,10 +363,26 @@ impl FmScoutr {
             "Displayed units per raw unit",
             "money-scale",
             [
-                ("1:1", (prefs.money_scale - 1.0).abs() < f64::EPSILON, DisplayChange::MoneyScale(1.0)),
-                ("÷10", (prefs.money_scale - 0.1).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.1)),
-                ("÷100", (prefs.money_scale - 0.01).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.01)),
-                ("÷1 000", (prefs.money_scale - 0.001).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.001)),
+                (
+                    "1:1",
+                    (prefs.money_scale - 1.0).abs() < f64::EPSILON,
+                    DisplayChange::MoneyScale(1.0),
+                ),
+                (
+                    "÷10",
+                    (prefs.money_scale - 0.1).abs() < f64::EPSILON,
+                    DisplayChange::MoneyScale(0.1),
+                ),
+                (
+                    "÷100",
+                    (prefs.money_scale - 0.01).abs() < f64::EPSILON,
+                    DisplayChange::MoneyScale(0.01),
+                ),
+                (
+                    "÷1 000",
+                    (prefs.money_scale - 0.001).abs() < f64::EPSILON,
+                    DisplayChange::MoneyScale(0.001),
+                ),
             ],
             cx,
         );

@@ -15,7 +15,7 @@ seven tabs:
 
 | Tab | Key | What it is |
 |---|---|---|
-| Players | `Alt+1` | Player portraits, club crests, click-to-open player profiles, highlighting for your managed club, name search, club and position filters, CA/PA range, and CSV export |
+| Players | `Alt+1` | Player portraits, club crests, click-to-open profiles, side-by-side comparison, managed-club highlight and filter, name search, club/position/age/wage/contract/value filters, position familiarity, CA/PA range, and CSV export |
 | Clubs | `Alt+2` | Club crests, short name, nation and reputation |
 | Staff | `Alt+3` | Staff with club, job, age, CA and PA |
 | Compare | `Alt+4` | What changed between two imported snapshots, per table and per field |
@@ -40,7 +40,8 @@ seven tabs:
 | `fm compare <catalog> <old> <new>` | What two snapshots differ by |
 | `fm catalog-prune <catalog>` | Keep the newest N snapshots of each save |
 | `fm backup <save>`, `fm backups`, `fm restore <backup> <save>` | Byte copies of a save, with retention |
-| `fm patch <save> --out <new> --set UID.FIELD=VALUE` | Write a player's ability or attributes into a **copy** |
+| `fm patch <save> --out <new> --set UID.FIELD=VALUE [--journal <jsonl>] [--allow-borrowed-layout]` | Write fixed-width player fields into a **copy**, with an optional edit journal |
+| `fm undo <journal> --out <new>` | Reverse a journaled patch after checking the output digest |
 
 Any ported table name also works as a command: `fm clubs <save> --json` is `fm table <save> clubs
 --json`. `fm help` prints the full usage.
@@ -51,7 +52,9 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
 
 - `fm patch` writes a **new file** you name, refuses to overwrite an existing one unless you pass
   `--force`, verifies every section it did not edit is byte-identical to the source, and reads the
-  value back through the same reader that decoded it — before it reports success.
+  value back through the same reader that decoded it — before it reports success. It refuses a
+  save whose build has no registered layout unless you pass `--allow-borrowed-layout`, and
+  `--journal` records every edit so `fm undo` can reverse it after rechecking the file digest.
 - `fm restore` refuses a backup from another career, refuses a save the game has played past
   unless you pass `--force`, and keeps a copy of the save it replaces.
 - Nothing is uploaded. There is no telemetry and no network code in the binary.
@@ -141,11 +144,23 @@ portrait, club, age, CA/PA and natural position. The detail navigation separates
 **Attributes** (Technical, Mental, Physical, Goalkeeping and Set Pieces), **Info** (biographical
 data, eligibility and hidden ratings), **Traits** and **Contract** (terms, clauses, loans and
 registration history). **All fields** reveals the complete original archived player record;
-**Back** closes the drawer. Dates follow the display preferences. Unresolved money figures
-are identified as raw save units rather than being assigned a guessed currency.
+**Back** closes the drawer. Dates follow the display preferences. Money uses the display
+currency and wage period configured in Settings; the save keeps its raw values.
 The profile comes from the currently imported snapshot, not a fresh read of the source `.fm` file.
 It uses one indexed catalog lookup and leaves the virtualized table, sorting, filters, scroll
 position and manually resized columns intact.
+
+**Advanced filters** sit behind the **Ability filters** and **More filters** buttons. They cover
+CA/PA, age, maximum wage, contract end date, maximum transfer value and a minimum position
+familiarity that applies with the position filter. **My club only** keeps the human manager's
+club, including its youth teams. Wage and value bounds use raw save units so no currency is
+guessed.
+
+**Compare players.** In a player profile choose **Compare**, then open another player and choose
+**Compare with …**. The read-only overlay shows both identities, age, CA/PA, position, contract,
+height, preferred foot and every visible attribute in two labelled columns. **Swap** exchanges
+the columns and **Close** returns to the table. A missing rating stays unavailable rather than
+being drawn as zero.
 
 ### Date and time preferences
 
@@ -159,6 +174,19 @@ European dates, 24-hour clock, no seconds, device-local time and relative import
 These are **display-only preferences**. Dates from Football Manager remain calendar dates rather
 than being shifted across time zones; backup filenames, database timestamps, exports, CLI output
 and raw JSON/technical table fields retain their original values.
+
+### Appearance, money and automatic imports
+
+**Settings → Appearance & updates** switches between matching the system, light and dark themes,
+scales the interface from 75% to 150%, and opts into automatic imports. With automatic imports
+on, Scoutr adds a catalog snapshot when the game writes the selected save, so **Compare** gains a
+timeline without a manual **Update data** click. Each snapshot can take up to a minute and about
+400 MB; the default is off.
+
+**Settings → Money & wages** chooses the display currency, the displayed units per raw save unit
+(calibration) and whether wages appear weekly, monthly or yearly. These are display-only: CSV,
+backups, the catalog and the save keep their raw numbers. With no currency configured, amounts
+say `raw` explicitly.
 
 The button at the top-right of the save sidebar (or `Ctrl+B`) smoothly collapses it to a slim icon
 rail in about 200 ms. Expanding it restores your career and save selection, while the table gains
@@ -211,13 +239,15 @@ fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
 
 ## Limits worth knowing before you rely on it
 
-- **Edits are narrow on purpose.** `fm patch` writes a player's current ability, potential ability
-  and attributes — fixed-width fields inside one section. Names, contracts and transfers change the
-  length of a section and are not supported yet. The window has no edit surface at all.
+- **Edits are narrow on purpose.** `fm patch` writes fixed-width player fields inside one section:
+  current and potential ability, the visible attributes, condition, match sharpness, transfer
+  value, height, reputation and foot strength. Names, contracts and transfers change the length of
+  a section and are not supported yet. The window has no edit surface at all.
 - **Unregistered builds borrow a layout.** A save from a game build this version has no layout for
   still opens; every command says so on stderr, and tables that decode differently are reported
-  rather than guessed at. On this author's machine all saves are in that state (`27.0.0+2493426`
-  against a registered `27.0.0+2486695`).
+  rather than guessed at. Writes are refused on a borrowed layout unless
+  `--allow-borrowed-layout` is passed explicitly. On this author's machine all saves are in that
+  state (`27.0.0+2493426` against a registered `27.0.0+2486695`).
 - **No save is a supported input format for anything else.** Nothing here is official, and a save
   written by this tool is written by an unofficial editor.
 

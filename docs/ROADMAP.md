@@ -40,3 +40,12 @@ Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
 policy above rather than by disk luck: the three snapshots the comparison was measured on are a
 1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
+
+18. **Wave 1 — the everyday surface of a live editor, without the live attach.** Advanced player
+    filters (age, wage, contract end, transfer value, familiarity, My club only), side-by-side
+    player comparison, display currency and wage period, theme and interface scale, opt-in
+    automatic imports, and the Wave 2 write foundation: a borrowed-layout write gate, more
+    fixed-width fields (`condition`, `match_sharpness`, `transfer_value`, `height`,
+    `reputation.*`, feet) and a JSONL patch journal with `fm undo`. See
+    [`plans/004-wave-1.md`](plans/004-wave-1.md). The window still has no edit surface, and
+    variable-length edits (names, contracts, transfers) remain open.

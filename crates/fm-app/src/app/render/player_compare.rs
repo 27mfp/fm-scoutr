@@ -38,17 +38,21 @@ impl FmScoutr {
                     .gap_2()
                     .items_center()
                     .child(
-                        Button::new("swap-player-comparison")
-                            .small()
-                            .outline()
-                            .icon(Glyph::Compare)
-                            .label("Swap")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(comparison) = this.player_comparison.as_mut() {
-                                    comparison.swap();
-                                }
-                                cx.notify();
-                            })),
+                        div()
+                            .debug_selector(|| String::from("swap-player-comparison"))
+                            .child(
+                                Button::new("swap-player-comparison")
+                                    .small()
+                                    .outline()
+                                    .icon(Glyph::Compare)
+                                    .label("Swap")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if let Some(comparison) = this.player_comparison.as_mut() {
+                                            comparison.swap();
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -90,11 +94,15 @@ impl FmScoutr {
                 .into_any_element()
         };
 
-        let mut context = v_flex()
-            .gap_1()
-            .child(context_header(&comparison, cx));
+        let mut context = v_flex().gap_1().child(context_header(&comparison, cx));
         for (label, left, right) in context_rows(&comparison, &self.display_preferences) {
-            context = context.child(value_row(&label, &left, &right, higher_text(&left, &right), cx));
+            context = context.child(value_row(
+                &label,
+                &left,
+                &right,
+                higher_text(&left, &right),
+                cx,
+            ));
         }
 
         let mut attributes = v_flex().gap_3();
@@ -180,11 +188,13 @@ impl FmScoutr {
     }
 }
 
-fn identity_card(player: &ComparePlayer, graphics: &crate::graphics::Graphics, cx: &App) -> AnyElement {
+fn identity_card(
+    player: &ComparePlayer,
+    graphics: &crate::graphics::Graphics,
+    cx: &App,
+) -> AnyElement {
     let portrait = crate::graphics::picture(
-        player
-            .unique_id
-            .and_then(|uid| graphics.face(uid)),
+        player.unique_id.and_then(|uid| graphics.face(uid)),
         &player.name,
         56.,
         cx.theme().muted,
@@ -372,11 +382,7 @@ fn value_row(label: &str, left: &str, right: &str, higher: Higher, cx: &App) -> 
         Higher::Neither => (cx.theme().muted_foreground, cx.theme().muted_foreground),
     };
     let marker = |side: Higher, want: Higher| {
-        if side == want {
-            "▲"
-        } else {
-            ""
-        }
+        if side == want { "▲" } else { "" }
     };
     h_flex()
         .gap_2()
