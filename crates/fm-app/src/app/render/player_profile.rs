@@ -240,10 +240,18 @@ impl FmScoutr {
             (None, Some(edit)) if edit.uid == profile.row.uid as u32 => div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{} change(s) staged. Editing writes a new save copy; the source is never touched.",
-                    edit.changed_count()
-                ))
+                .child(match &edit.status {
+                    EditStatus::Applied { .. } => String::from(
+                        "Applied to a new save copy. The editor keeps the journal for undo.",
+                    ),
+                    EditStatus::Undone { .. } => {
+                        String::from("The edit was undone into a new save copy.")
+                    }
+                    _ => format!(
+                        "{} change(s) staged. Editing writes a new save copy; the source is never touched.",
+                        edit.changed_count()
+                    ),
+                })
                 .into_any_element(),
             _ => div().into_any_element(),
         };
