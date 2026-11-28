@@ -67,6 +67,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
         [
             "fm_continue",
             "fm_status",
+            "saves_list",
             "squad_list",
             "squad_analyze",
             "tactics_get",
@@ -116,12 +117,10 @@ fn fm_status_returns_parseable_json() {
     let status: Value = serde_json::from_str(text).unwrap();
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
     let backends = status["backends"].as_object().unwrap();
-    assert!(!backends.is_empty());
-    assert!(
-        backends
-            .values()
-            .all(|value| value.as_bool() == Some(false))
-    );
+    assert_eq!(backends["save_files"], json!(true));
+    assert_eq!(backends["game_bridge"], json!(false));
+    assert!(status["saves"].is_u64());
+    assert!(status["save_roots"].is_array());
 }
 
 #[test]
