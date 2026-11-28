@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 BUTTON = "mouse:272"  # BTN_LEFT
+VPTR = Path(__file__).with_name("vptr")  # virtual pointer, built from vptr.c
 
 
 def hyprctl(*args: str) -> str:
@@ -80,6 +81,14 @@ def inside(window: dict, x: int, y: int) -> bool:
     return left <= x < left + width and top <= y < top + height
 
 
+def layout_extent() -> tuple[int, int]:
+    width = height = 0
+    for monitor in monitors():
+        width = max(width, monitor["x"] + monitor["width"])
+        height = max(height, monitor["y"] + monitor["height"])
+    return width, height
+
+
 def click(window: dict, x: int, y: int) -> None:
     """Click at window-local coordinates, after proving the point is in that window."""
     ensure_visible(window)
@@ -87,6 +96,19 @@ def click(window: dict, x: int, y: int) -> None:
     global_x, global_y = window["at"][0] + x, window["at"][1] + y
     if not inside(window, global_x, global_y):
         sys.exit(f"{x},{y} is outside {window['title']!r} ({window['size']})")
+
+    if VPTR.is_file():
+        # A virtual pointer is a separate device: the physical cursor never moves, so the person
+        # at the keyboard cannot steal the click between the move and the button press.
+        width, height = layout_extent()
+        result = subprocess.run(
+            [str(VPTR), str(global_x), str(global_y), str(width), str(height), "left"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            sys.exit(f"virtual pointer failed: {result.stderr.strip() or result.returncode}")
+        return
+
     eval_lua(f'hl.dispatch(hl.dsp.cursor.move({{x={global_x},y={global_y}}}))')
     time.sleep(0.1)
     for state in ("down", "up"):
