@@ -45,6 +45,7 @@ use crate::graphics::Graphics;
 use crate::icons::Glyph;
 use crate::labels;
 use crate::player_compare::{ComparePlayer, PlayerComparison};
+use crate::player_edit::{self, EditStatus, PlayerEdit};
 use crate::players_table::{self, PlayerTableState};
 use crate::preferences::{self, Preferences};
 use crate::saves::{self, SaveEntry};
@@ -65,6 +66,22 @@ const NAME_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200)
 
 /// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
 const MAX_SEARCH_MATCHES: u32 = 200_000;
+
+/// What a worker reports after writing a verified copy.
+struct PlayerEditOutcome {
+    output: PathBuf,
+    journal: Option<PathBuf>,
+    edits: usize,
+    ms: f64,
+}
+
+struct BulkEditOutcome {
+    output: PathBuf,
+    journal: Option<PathBuf>,
+    edits: usize,
+    players: usize,
+    ms: f64,
+}
 
 /// What a worker thread reports to the window.
 enum Worker {
@@ -212,6 +229,24 @@ enum Worker {
         ms: f64,
     },
     PruneFailed(String),
+    /// A staged player edit wrote a verified copy, or the journal could not be applied.
+    PlayerEditApplied {
+        uid: u32,
+        result: Result<PlayerEditOutcome, String>,
+    },
+    PlayerEditUndone {
+        uid: u32,
+        result: Result<PlayerEditOutcome, String>,
+    },
+    /// A bulk preset wrote a verified copy.
+    BulkApplied {
+        save: PathBuf,
+        result: Result<BulkEditOutcome, String>,
+    },
+    BulkUndone {
+        save: PathBuf,
+        result: Result<BulkEditOutcome, String>,
+    },
 }
 
 /// The table the window is showing. The two catalog views read the store's browsable rows; the
@@ -321,6 +356,7 @@ struct NameSearch {
 
 /// A player profile belongs to an imported snapshot, not the current live save file.
 /// The lightweight table row is available instantly; the full archived JSON arrives later.
+#[derive(Clone)]
 struct OpenPlayerProfile {
     save_id: i64,
     ordinal: i64,
@@ -328,6 +364,7 @@ struct OpenPlayerProfile {
     detail: PlayerProfileLoad,
 }
 
+#[derive(Clone)]
 enum PlayerProfileLoad {
     Loading,
     Ready(String),
@@ -494,6 +531,16 @@ pub struct FmScoutr {
     compare_candidate: Option<ComparePlayer>,
     player_comparison: Option<PlayerComparison>,
     compare_error: Option<String>,
+    /// The staged edit of the player currently open, if any.
+    player_edit: Option<PlayerEdit>,
+    edit_error: Option<String>,
+    /// The squad preset awaiting confirmation, and the last bulk outcome for this save.
+    bulk_pending: Option<String>,
+    bulk_confirm_borrowed: bool,
+    bulk_first_team_only: bool,
+    bulk_outcome: Option<Result<BulkEditOutcome, String>>,
+    bulk_running: bool,
+    bulk_save: Option<PathBuf>,
     players_state: LoadState,
     loaded_for: Option<i64>,
     /// The source file and stamp for the last managed-club read. Late results for another
@@ -608,6 +655,14 @@ impl FmScoutr {
             compare_candidate: None,
             player_comparison: None,
             compare_error: None,
+            player_edit: None,
+            edit_error: None,
+            bulk_pending: None,
+            bulk_confirm_borrowed: false,
+            bulk_first_team_only: true,
+            bulk_outcome: None,
+            bulk_running: false,
+            bulk_save: None,
             players_state: LoadState::Empty,
             loaded_for: None,
             managed_club_source: None,
@@ -1351,6 +1406,81 @@ impl FmScoutr {
                     let line = self.saves_pane.prune_failed(error);
                     println!("fm-scoutr: {line}");
                 }
+                Worker::PlayerEditApplied { uid, result } => {
+                    if let Some(edit) = self
+                        .player_edit
+                        .as_mut()
+                        .filter(|edit| edit.uid == uid)
+                    {
+                        edit.status = match result {
+                            Ok(report) => {
+                                println!(
+                                    "fm-scoutr: wrote {} edit(s) to {} in {:.0} ms",
+                                    report.edits,
+                                    report.output.display(),
+                                    report.ms
+                                );
+                                EditStatus::Applied {
+                                    output: report.output,
+                                    journal: report.journal,
+                                    edits: report.edits,
+                                }
+                            }
+                            Err(error) => {
+                                println!("fm-scoutr: player edit failed: {error}");
+                                EditStatus::Failed(error)
+                            }
+                        };
+                    }
+                    self.refresh_saves(cx);
+                }
+                Worker::PlayerEditUndone { uid, result } => {
+                    if let Some(edit) = self
+                        .player_edit
+                        .as_mut()
+                        .filter(|edit| edit.uid == uid)
+                    {
+                        edit.status = match result {
+                            Ok(report) => {
+                                println!(
+                                    "fm-scoutr: undid {} edit(s) into {} in {:.0} ms",
+                                    report.edits,
+                                    report.output.display(),
+                                    report.ms
+                                );
+                                EditStatus::Undone {
+                                    output: report.output,
+                                }
+                            }
+                            Err(error) => EditStatus::Failed(error),
+                        };
+                    }
+                    self.refresh_saves(cx);
+                }
+                Worker::BulkApplied { save, result } => {
+                    self.bulk_running = false;
+                    if self.bulk_save.as_ref() == Some(&save) {
+                        match &result {
+                            Ok(report) => println!(
+                                "fm-scoutr: bulk edit wrote {} field(s) for {} player(s) to {} in {:.0} ms",
+                                report.edits,
+                                report.players,
+                                report.output.display(),
+                                report.ms
+                            ),
+                            Err(error) => println!("fm-scoutr: bulk edit failed: {error}"),
+                        }
+                        self.bulk_outcome = Some(result);
+                        self.refresh_saves(cx);
+                    }
+                }
+                Worker::BulkUndone { save, result } => {
+                    self.bulk_running = false;
+                    if self.bulk_save.as_ref() == Some(&save) {
+                        self.bulk_outcome = Some(result);
+                        self.refresh_saves(cx);
+                    }
+                }
             }
         }
         cx.notify();
@@ -1401,6 +1531,11 @@ impl FmScoutr {
         self.remove_pending = None;
         self.selected = Some(index);
         self.auto_import_attempt = None;
+        self.bulk_pending = None;
+        self.bulk_outcome = None;
+        self.bulk_confirm_borrowed = false;
+        self.bulk_first_team_only = true;
+        self.bulk_save = None;
         self.refresh_save_time();
         self.start_managed_club(cx);
         if let Some(entry) = self.saves.get(index) {
@@ -1541,6 +1676,8 @@ impl FmScoutr {
         self.compare_candidate = None;
         self.player_comparison = None;
         self.compare_error = None;
+        self.player_edit = None;
+        self.edit_error = None;
         self.my_club_filter = false;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
@@ -1554,6 +1691,14 @@ impl FmScoutr {
             return;
         };
         let uid = row.uid;
+        if self
+            .player_edit
+            .as_ref()
+            .is_some_and(|edit| edit.uid != uid as u32)
+        {
+            self.player_edit = None;
+            self.edit_error = None;
+        }
         self.player_profile = Some(OpenPlayerProfile {
             save_id,
             ordinal: ordinal as i64,
@@ -1601,6 +1746,312 @@ impl FmScoutr {
             }
             Err(error) => self.compare_error = Some(error),
         }
+        cx.notify();
+    }
+
+    /// Open the staged editor for the player whose profile drawer is showing.
+    fn start_player_edit(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        let Some(profile) = self.player_profile.as_ref() else {
+            return;
+        };
+        let PlayerProfileLoad::Ready(json) = &profile.detail else {
+            self.edit_error = Some(String::from(
+                "The full profile is still loading; edit after it arrives.",
+            ));
+            cx.notify();
+            return;
+        };
+        let Some(entry) = self.selected_entry() else {
+            self.edit_error = Some(String::from("Select a save before editing."));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(entry, snapshot).is_some())
+        {
+            self.edit_error = Some(String::from(
+                "The save was written after this snapshot. Update the catalog before editing, so \
+                 the staged values come from the file on disk.",
+            ));
+            cx.notify();
+            return;
+        }
+        match PlayerEdit::from_profile(
+            profile.row.uid as u32,
+            entry.path.clone(),
+            profile.row.name.clone(),
+            json,
+        ) {
+            Ok(edit) => {
+                self.player_edit = Some(edit);
+                self.player_profile_section = ProfileSection::default();
+            }
+            Err(error) => self.edit_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Write the staged values into a new save copy and a journal, on a worker.
+    fn start_player_edit_apply(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        let Some(edit) = self.player_edit.as_ref() else {
+            return;
+        };
+        if matches!(edit.status, EditStatus::Applying | EditStatus::Undoing) {
+            return;
+        }
+        let edits = match edit.edits() {
+            Ok(edits) if !edits.is_empty() => edits,
+            Ok(_) => {
+                self.edit_error = Some(String::from("No field has been changed yet."));
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.edit_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(entry) = self.selected_entry().cloned() else {
+            self.edit_error = Some(String::from("Select a save before editing."));
+            cx.notify();
+            return;
+        };
+        let Some(info) = entry.info.as_ref() else {
+            self.edit_error = Some(String::from(
+                "This save's identity could not be read, so it cannot be edited.",
+            ));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
+        {
+            self.edit_error = Some(String::from(
+                "The save was written after this snapshot. Update the catalog before applying an edit.",
+            ));
+            cx.notify();
+            return;
+        }
+        let allow = info.known_build || edit.confirm_borrowed;
+        if !allow {
+            self.edit_error = Some(String::from(
+                "This build has no registered layout. Confirm the borrowed-layout warning first.",
+            ));
+            cx.notify();
+            return;
+        }
+        let save = entry.path.clone();
+        let output = player_edit::edited_output_path(&save, "edited");
+        let journal = player_edit::journal_path(&self.catalog_path, &save);
+        if let Some(parent) = journal.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.edit_error = Some(format!("Couldn't create the journal folder: {error}"));
+            cx.notify();
+            return;
+        }
+        let uid = edit.uid;
+        if let Some(edit) = self.player_edit.as_mut() {
+            edit.status = EditStatus::Applying;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::apply(
+                &save,
+                &output,
+                &edits,
+                false,
+                Some(&journal),
+                allow,
+            )
+            .map(|report| PlayerEditOutcome {
+                output: report.output,
+                journal: Some(journal),
+                edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerEditApplied { uid, result });
+        });
+        cx.notify();
+    }
+
+    /// Reverse the last applied player edit through its journal.
+    fn start_player_edit_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.player_edit.as_ref() else {
+            return;
+        };
+        let EditStatus::Applied {
+            output, journal, ..
+        } = &edit.status
+        else {
+            return;
+        };
+        let Some(journal) = journal.clone() else {
+            self.edit_error = Some(String::from("This edit has no journal to undo."));
+            cx.notify();
+            return;
+        };
+        let uid = edit.uid;
+        let undo_out = player_edit::edited_output_path(output, "undone");
+        if let Some(edit) = self.player_edit.as_mut() {
+            edit.status = EditStatus::Undoing;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::undo(&journal, &undo_out, false)
+                .map(|report| PlayerEditOutcome {
+                    output: report.path,
+                    journal: None,
+                    edits: report.edits,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerEditUndone { uid, result });
+        });
+        cx.notify();
+    }
+
+    /// Stage the confirmation of one built-in squad preset.
+    fn ask_bulk_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.bulk_pending = Some(name);
+        self.bulk_outcome = None;
+        cx.notify();
+    }
+
+    /// Apply the pending preset to every player in the squad on a worker.
+    fn start_bulk_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.bulk_pending.clone() else {
+            return;
+        };
+        let Some(entry) = self.selected_entry().cloned() else {
+            self.bulk_outcome = Some(Err(String::from("Select a save before editing.")));
+            cx.notify();
+            return;
+        };
+        let Some(info) = entry.info.as_ref() else {
+            self.bulk_outcome = Some(Err(String::from(
+                "This save's identity could not be read, so it cannot be edited.",
+            )));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
+        {
+            self.bulk_outcome = Some(Err(String::from(
+                "The save was written after this snapshot. Update the catalog before a bulk edit.",
+            )));
+            cx.notify();
+            return;
+        }
+        let mut uids: Vec<u32> = self
+            .squad
+            .rows()
+            .iter()
+            .filter(|row| {
+                !self.bulk_first_team_only || row.cells.get(6).is_some_and(|slot| slot == "0")
+            })
+            .map(|row| row.uid as u32)
+            .collect();
+        uids.sort_unstable();
+        uids.dedup();
+        if uids.is_empty() {
+            self.bulk_outcome = Some(Err(String::from(
+                "No players are in the chosen squad scope.",
+            )));
+            cx.notify();
+            return;
+        }
+        let Some(preset) = fm_core::patch::builtin_presets()
+            .into_iter()
+            .find(|preset| preset.name == name)
+        else {
+            self.bulk_outcome = Some(Err(format!("Unknown preset {name:?}.")));
+            cx.notify();
+            return;
+        };
+        let allow = info.known_build || self.bulk_confirm_borrowed;
+        if !allow {
+            self.bulk_outcome = Some(Err(String::from(
+                "This build has no registered layout. Confirm the borrowed-layout warning first.",
+            )));
+            cx.notify();
+            return;
+        }
+        let save = entry.path.clone();
+        let output = player_edit::edited_output_path(&save, "bulk edited");
+        let journal = player_edit::journal_path(&self.catalog_path, &save);
+        if let Some(parent) = journal.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.bulk_outcome = Some(Err(format!("Couldn't create the journal folder: {error}")));
+            cx.notify();
+            return;
+        }
+        self.bulk_pending = None;
+        self.bulk_running = true;
+        self.bulk_outcome = None;
+        self.bulk_save = Some(save.clone());
+        let players = uids.len();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::apply_preset(
+                &save,
+                &output,
+                &uids,
+                &preset,
+                false,
+                Some(&journal),
+                allow,
+            )
+            .map(|report| BulkEditOutcome {
+                output: report.output,
+                journal: Some(journal),
+                edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                players,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::BulkApplied { save, result });
+        });
+        cx.notify();
+    }
+
+    /// Reverse the last bulk edit through its journal.
+    fn start_bulk_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(report)) = &self.bulk_outcome else {
+            return;
+        };
+        let Some(journal) = report.journal.clone() else {
+            return;
+        };
+        let undo_out = player_edit::edited_output_path(&report.output, "undone");
+        let save = self.bulk_save.clone().unwrap_or_else(|| report.output.clone());
+        self.bulk_running = true;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::undo(&journal, &undo_out, false)
+                .map(|report| BulkEditOutcome {
+                    output: report.path,
+                    journal: None,
+                    edits: report.edits,
+                    players: 0,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::BulkUndone { save, result });
+        });
         cx.notify();
     }
 

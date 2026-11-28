@@ -15,7 +15,7 @@ seven tabs:
 
 | Tab | Key | What it is |
 |---|---|---|
-| Players | `Alt+1` | Player portraits, club crests, click-to-open profiles, side-by-side comparison, managed-club highlight and filter, name search, club/position/age/wage/contract/value filters, position familiarity, CA/PA range, and CSV export |
+| Players | `Alt+1` | Player portraits, club crests, click-to-open profiles, side-by-side comparison, staged editing of fixed-width fields, managed-club highlight and filter, name search, club/position/age/wage/contract/value filters, position familiarity, CA/PA range, and CSV export |
 | Clubs | `Alt+2` | Club crests, short name, nation and reputation |
 | Staff | `Alt+3` | Staff with club, job, age, CA and PA |
 | Compare | `Alt+4` | What changed between two imported snapshots, per table and per field |
@@ -41,6 +41,8 @@ seven tabs:
 | `fm catalog-prune <catalog>` | Keep the newest N snapshots of each save |
 | `fm backup <save>`, `fm backups`, `fm restore <backup> <save>` | Byte copies of a save, with retention |
 | `fm patch <save> --out <new> --set UID.FIELD=VALUE [--journal <jsonl>] [--allow-borrowed-layout]` | Write fixed-width player fields into a **copy**, with an optional edit journal |
+| `fm presets` | List the built-in squad presets |
+| `fm bulk <save> --out <new> --preset NAME --uid UID …` | Apply a preset to named players in a **copy**, journaled and verified |
 | `fm undo <journal> --out <new>` | Reverse a journaled patch after checking the output digest |
 
 Any ported table name also works as a command: `fm clubs <save> --json` is `fm table <save> clubs
@@ -55,6 +57,9 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
   value back through the same reader that decoded it — before it reports success. It refuses a
   save whose build has no registered layout unless you pass `--allow-borrowed-layout`, and
   `--journal` records every edit so `fm undo` can reverse it after rechecking the file digest.
+- The window's **Edit** and **Squad actions** use the same writer: they create a new `.fm` beside
+  the source (never replace it), verify every unedited section, journal the changes and offer an
+  undo. A save newer than its imported snapshot must be updated before it can be edited.
 - `fm restore` refuses a backup from another career, refuses a save the game has played past
   unless you pass `--force`, and keeps a copy of the save it replaces.
 - Nothing is uploaded. There is no telemetry and no network code in the binary.
@@ -162,6 +167,22 @@ height, preferred foot and every visible attribute in two labelled columns. **Sw
 the columns and **Close** returns to the table. A missing rating stays unavailable rather than
 being drawn as zero.
 
+**Editing a player.** The profile's **Edit** button opens a staged editor for the fixed-width
+values: current/potential ability, the 47 visible attributes, condition, match sharpness, transfer
+value, height, reputation and foot strength. Arrows change only the local copy; **Reset** restores
+one row and **Preview** lists every original → staged value. **Apply to a copy** writes a new
+`.fm` beside the source, plus a JSONL journal under the app's data folder, and never touches the
+source. The writer verifies every section it did not edit byte-for-byte and reads every value back
+before publishing. The result offers **Undo this edit**, which checks the journaled copy's digest
+and writes a restored copy. Editing is refused when the save was written after the imported
+snapshot, or when the build has no registered layout until you explicitly acknowledge the warning.
+
+**Squad actions.** The Squad tab applies the built-in presets to the loaded squad: **Match fit**
+(condition and sharpness), **Potential at least 170**, **Physical +1** and **Technical +1**. First
+team only is the default scope; the toggle includes every team the club runs. A confirmation names
+the preset and the number of players before anything is written, and the result has the same
+journal and undo path as a single-player edit.
+
 ### Date and time preferences
 
 **Settings → Dates & time** offers European (`DD/MM/YYYY`), ISO (`YYYY-MM-DD`), American
@@ -239,10 +260,11 @@ fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
 
 ## Limits worth knowing before you rely on it
 
-- **Edits are narrow on purpose.** `fm patch` writes fixed-width player fields inside one section:
-  current and potential ability, the visible attributes, condition, match sharpness, transfer
-  value, height, reputation and foot strength. Names, contracts and transfers change the length of
-  a section and are not supported yet. The window has no edit surface at all.
+- **Edits are fixed-width on purpose.** The window and `fm patch` write current and potential
+  ability, the visible attributes, condition, match sharpness, transfer value, height, reputation
+  and foot strength — fixed-width fields inside one section. Names, contracts and transfers change
+  the length of a section and are not supported yet. Every write goes to a new copy with a journal;
+  the source is never edited in place.
 - **Unregistered builds borrow a layout.** A save from a game build this version has no layout for
   still opens; every command says so on stderr, and tables that decode differently are reported
   rather than guessed at. Writes are refused on a borrowed layout unless

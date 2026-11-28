@@ -227,6 +227,24 @@ preferred foot and all five visible attribute groups, with the higher value mark
 **Swap** and **Close** are in the header. No worker, catalog query or save read is involved: both
 profiles were already decoded for their drawers.
 
+**Player editing** keeps the same rule as the CLI: the source save is never replaced. The profile
+drawer's **Edit** button builds a local `PlayerEdit` from the archived JSON; only fields the
+snapshot actually carries become rows, and a potential ability stored as a negative range code is
+omitted. Arrows nudge inside each field's range, Reset restores one row, Preview lists
+original → staged, and Apply sends the changed `(uid, Field, value)` triples to
+`fm_core::patch::apply` on a worker. The worker writes a new `.fm` beside the source and a JSONL
+journal under the catalog's `edits/` folder, verifies every unedited section, and reads every
+field back before the window shows the result. The drawer then offers **Undo this edit**, which
+calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
+than the imported snapshot, and a borrowed layout needs an explicit acknowledgement.
+
+**Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
+(condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
+scope is first team only by default; the toggle includes every team the club runs. A preset is
+staged behind a confirmation that names the preset and the player count, then runs on a worker
+with the same gate, verification and journal as a player edit. The result keeps its journal and
+offers the same undo.
+
 **Settings** now carries appearance, money and automatic imports beside dates and time. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
 the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
@@ -239,8 +257,9 @@ The window also names competitions, from the same two-column map `fm import --na
 `$FM_SCOUTR_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
 looked for when an import starts, not when the window opened, so a file dropped in place is used
 by the next import; a map that is there but does not read stops the import with its path in the
-error, because an import that quietly leaves every competition unnamed is the worse trap. What
-the window still does not do is edit a save — that is the next section.
+error, because an import that quietly leaves every competition unnamed is the worse trap. The
+window's editor writes only fixed-width fields to a new copy; variable-length edits remain the
+next boundary.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

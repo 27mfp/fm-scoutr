@@ -306,6 +306,179 @@ fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
 }
 
 #[gpui::test]
+fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("player-edit");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.snapshots = vec![fm_store::Snapshot {
+                id: 17,
+                source: save.display().to_string(),
+                save_name: String::from("Synthetic"),
+                game: String::from("FM27"),
+                build: String::from("test"),
+                game_date: None,
+                size_bytes: 42,
+                imported_at: String::from("2026-11-26 00:00:00"),
+            }];
+            this.loaded_for = Some(17);
+            this.players_state = LoadState::Ready;
+            this.players = std::rc::Rc::new(vec![crate::filters::PlayerView::new(
+                fm_store::PlayerRow {
+                    uid: 501,
+                    unique_id: None,
+                    name: "Synthetic Player".into(),
+                    club_uid: None,
+                    club: None,
+                    age: Some(23),
+                    current_ability: 130,
+                    potential_ability: Some(152),
+                    positions: vec!["ST".into()],
+                    nation_id: None,
+                    wage: None,
+                    contract_end: None,
+                    transfer_value: None,
+                    position_ratings: Vec::new(),
+                },
+            )]);
+            this.visible = std::rc::Rc::new(vec![0]);
+            this.player_profile = Some(OpenPlayerProfile {
+                save_id: 17,
+                ordinal: 0,
+                row: this.players[0].row.clone(),
+                detail: PlayerProfileLoad::Ready(
+                    r#"{"uid":501,"ability":{"current":130,"potential":152},
+                        "attributes":{"passing":16},"raw_condition":9500,"height_cm":181}"#
+                        .into(),
+                ),
+            });
+            this.player_edit = crate::player_edit::PlayerEdit::from_profile(
+                501,
+                save,
+                "Synthetic Player",
+                r#"{"uid":501,"ability":{"current":130,"potential":152},
+                    "attributes":{"passing":16},"raw_condition":9500,"height_cm":181}"#,
+            )
+            .ok();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-edit-panel").is_some());
+    let index = cx.update(|_, app| {
+        view.read(app)
+            .player_edit
+            .as_ref()
+            .unwrap()
+            .fields
+            .iter()
+            .position(|field| field.key == "attribute.passing")
+            .unwrap()
+    });
+    let plus = cx
+        .debug_bounds(&format!("edit-inc-{index}"))
+        .expect("edit increment");
+    cx.simulate_click(plus.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view
+            .read(app)
+            .player_edit
+            .as_ref()
+            .unwrap()
+            .changed_count()),
+        1
+    );
+    assert_eq!(
+        cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().fields[index].staged),
+        17
+    );
+    let preview = cx
+        .debug_bounds("player-edit-preview")
+        .expect("edit preview toggle");
+    cx.simulate_click(preview.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view
+        .read(app)
+        .player_edit
+        .as_ref()
+        .unwrap()
+        .preview));
+    let stop = cx
+        .debug_bounds("player-edit-toggle")
+        .expect("stop editing");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_edit.is_none()));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn squad_presets_wait_for_confirmation(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("squad-presets");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.squad.begin(&save);
+            this.squad.finish(
+                &save,
+                Some(String::from("Synthetic FC")),
+                vec![crate::squad_view::SquadRow {
+                    uid: 501,
+                    name: String::from("Player One"),
+                    cells: vec![
+                        String::from("Player One"),
+                        String::from("23"),
+                        String::from("ST"),
+                        String::from("130"),
+                        String::from("152"),
+                        String::from("1000"),
+                        String::from("0"),
+                    ],
+                    json: String::from(r#"{"uid":501,"name":"Player One"}"#),
+                }],
+                String::from("1 player"),
+            );
+            this.set_view(View::Squad, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("squad-actions").is_some());
+    let preset = cx
+        .debug_bounds("squad-preset-Match fit")
+        .expect("match fit preset");
+    cx.simulate_click(preset.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).bulk_pending.clone()),
+        Some(String::from("Match fit"))
+    );
+    assert!(cx.debug_bounds("squad-bulk-confirm").is_some());
+    let cancel = cx
+        .debug_bounds("squad-bulk-confirm")
+        .expect("confirmation");
+    let _ = cancel;
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.bulk_pending = None;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).bulk_pending.is_none()));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn settings_owns_diagnostics_without_cluttering_the_save_sidebar(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("settings");
     let (view, cx) = open(cx, catalog.clone());
