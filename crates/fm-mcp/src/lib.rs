@@ -14,6 +14,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 mod game;
 mod saves;
+mod screen;
 mod squad;
 
 const SERVER_NAME: &str = "fm-mcp";
@@ -152,6 +153,52 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
         },
         "saves_list" => match saves_list(&arguments) {
             Ok(text) => tool_result(text, false),
+            Err(message) => tool_result(message, true),
+        },
+        "window_list" => match screen::windows() {
+            Ok(value) => tool_result(screen::describe("window_list", value), false),
+            Err(message) => tool_result(message, true),
+        },
+        "screen_capture" => match screen::capture(
+            arguments
+                .get("window")
+                .and_then(Value::as_str)
+                .unwrap_or("Football Manager"),
+            arguments.get("out").and_then(Value::as_str),
+        ) {
+            Ok(value) => tool_result(screen::describe("screen_capture", value), false),
+            Err(message) => tool_result(message, true),
+        },
+        "screen_click" => match screen::click(
+            arguments
+                .get("window")
+                .and_then(Value::as_str)
+                .unwrap_or("Football Manager"),
+            arguments.get("x").and_then(Value::as_i64).unwrap_or(-1),
+            arguments.get("y").and_then(Value::as_i64).unwrap_or(-1),
+        ) {
+            Ok(value) => tool_result(screen::describe("screen_click", value), false),
+            Err(message) => tool_result(message, true),
+        },
+        "screen_key" => match screen::key(
+            arguments
+                .get("window")
+                .and_then(Value::as_str)
+                .unwrap_or("Football Manager"),
+            arguments.get("key").and_then(Value::as_str).unwrap_or(""),
+            arguments.get("mods").and_then(Value::as_str).unwrap_or(""),
+        ) {
+            Ok(value) => tool_result(screen::describe("screen_key", value), false),
+            Err(message) => tool_result(message, true),
+        },
+        "screen_type" => match screen::type_text(
+            arguments
+                .get("window")
+                .and_then(Value::as_str)
+                .unwrap_or("Football Manager"),
+            arguments.get("text").and_then(Value::as_str).unwrap_or(""),
+        ) {
+            Ok(value) => tool_result(screen::describe("screen_type", value), false),
             Err(message) => tool_result(message, true),
         },
         "tactics_get" => match game::path_for(arguments.get("save").and_then(Value::as_str))
@@ -366,6 +413,70 @@ fn tools() -> Vec<Value> {
                     "type": "string",
                     "description": "A directory to scan instead of the default Sports Interactive and Steam Proton locations."
                 }
+            }),
+        ),
+        // screen
+        tool(
+            "window_list",
+            "List the windows the desktop compositor knows, with their monitor, workspace, \
+             position and size. Read-only: the starting point before capturing or clicking.",
+            json!({}),
+        ),
+        tool(
+            "screen_capture",
+            "Capture the game window to a PNG and report where the image is and how big the \
+             window is. Read-only; the caller reads the image.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "out": {
+                    "type": "string",
+                    "description": "Where to write the PNG; omit for a path in the temp folder."
+                }
+            }),
+        ),
+        tool(
+            "screen_click",
+            "Click one point of the game window, given in window-local pixels. Refuses when the \
+             window is not visible on its monitor or the point is outside it.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "x": {"type": "integer", "minimum": 0, "description": "Pixels from the window's left edge."},
+                "y": {"type": "integer", "minimum": 0, "description": "Pixels from the window's top edge."}
+            }),
+        ),
+        tool(
+            "screen_key",
+            "Press and release one key in the game window, with optional modifiers.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "key": {
+                    "type": "string",
+                    "description": "XKB key name, for example Return, Escape, Down, Tab, space, a."
+                },
+                "mods": {
+                    "type": "string", "default": "",
+                    "description": "Modifier names separated by +, for example SUPER or SHIFT+CTRL; empty for none."
+                }
+            }),
+        ),
+        tool(
+            "screen_type",
+            "Type text into the game window, as a keyboard would.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "text": {"type": "string", "description": "The text to type."}
             }),
         ),
         tool(
