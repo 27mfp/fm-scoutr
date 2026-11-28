@@ -18,6 +18,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{FmScoutr, LoadState, View, Worker};
 use crate::compare_view::NEEDS_TWO;
+use crate::preferences::Preferences;
 use crate::saves::SaveEntry;
 
 /// A catalog path of its own, which nothing writes to: the window opens it as empty, the state
@@ -436,6 +437,125 @@ fn more_filters_and_my_club_are_opt_in(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.update(|_, app| view.read(app).my_club_filter));
     assert_eq!(cx.update(|_, app| view.read(app).filter.age_min), None);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("appearance-settings");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(2400.)));
+    select_a_save(&view, cx);
+
+    let settings = cx
+        .debug_bounds("settings-navigation")
+        .expect("settings button");
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_settings));
+
+    let theme = cx.debug_bounds("theme-choice-2").expect("dark theme choice");
+    cx.simulate_click(theme.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.theme),
+        crate::preferences::ThemeChoice::Dark
+    );
+
+    let scale = cx.debug_bounds("ui-scale-5").expect("150% scale choice");
+    cx.simulate_click(scale.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!((cx.update(|_, app| view.read(app).display_preferences.ui_scale) - 1.5).abs() < 0.001);
+
+    let currency = cx.debug_bounds("currency-choice-1").expect("euro choice");
+    cx.simulate_click(currency.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.currency_code.clone()),
+        "€"
+    );
+
+    let wage = cx.debug_bounds("wage-period-2").expect("yearly wage choice");
+    cx.simulate_click(wage.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.wage_period),
+        crate::preferences::WagePeriod::Yearly
+    );
+
+    let saved = catalog.with_extension("display.json");
+    let preferences: Preferences =
+        serde_json::from_slice(&std::fs::read(&saved).expect("saved preferences"))
+            .expect("preferences JSON");
+    assert_eq!(preferences.theme, crate::preferences::ThemeChoice::Dark);
+    assert!((preferences.ui_scale - 1.5).abs() < 0.001);
+    assert_eq!(preferences.currency_code, "€");
+    assert_eq!(preferences.wage_period, crate::preferences::WagePeriod::Yearly);
+    let _ = std::fs::remove_file(&saved);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn player_comparison_swaps_and_closes(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("player-comparison");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    // Let the startup snapshot worker settle before installing a comparison; a later empty
+    // snapshot list legitimately clears player state.
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let player = |uid: i64, name: &str| crate::player_compare::ComparePlayer {
+        uid,
+        unique_id: None,
+        name: name.into(),
+        club_uid: None,
+        club: None,
+        age: Some(24),
+        current_ability: 100,
+        potential_ability: Some(150),
+        position: String::from("ST"),
+        attributes: std::collections::BTreeMap::new(),
+        wage: None,
+        contract_end: None,
+        transfer_value: None,
+        height_cm: None,
+        preferred_foot: None,
+    };
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_comparison = Some(crate::player_compare::PlayerComparison::new(
+                player(1, "Left"),
+                player(2, "Right"),
+            ));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-comparison-popup").is_some());
+
+    let swap = cx
+        .debug_bounds("swap-player-comparison")
+        .expect("comparison swap button");
+    cx.simulate_click(swap.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view
+            .read(app)
+            .player_comparison
+            .as_ref()
+            .map(|comparison| comparison.left.uid)),
+        Some(2)
+    );
+
+    let close = cx
+        .debug_bounds("player-comparison-close")
+        .expect("comparison close button");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_comparison.is_none()));
     let _ = std::fs::remove_file(&catalog);
 }
 

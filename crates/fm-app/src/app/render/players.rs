@@ -209,12 +209,10 @@ impl FmScoutr {
                                 };
                                 button
                                     .tooltip("Keep only players at the club your manager runs")
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, _, cx| {
-                                            this.my_club_filter = !this.my_club_filter;
-                                            this.refilter(cx);
-                                        },
-                                    ))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.my_club_filter = !this.my_club_filter;
+                                        this.refilter(cx);
+                                    }))
                             }),
                     )
                 })
@@ -307,41 +305,49 @@ impl FmScoutr {
         }
         if show_more {
             bar = bar.child(
-                v_flex().gap_2().child(
-                    h_flex()
-                        .gap_3()
-                        .items_end()
-                        .flex_wrap()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_end()
-                                .child(labeled_input("Age min", &inputs.age_min, 64., cx))
-                                .child(labeled_input("Age max", &inputs.age_max, 64., cx)),
-                        )
-                        .child(labeled_input("Max wage (raw)", &inputs.wage_max, 110., cx))
-                        .child(labeled_input(
-                            "Contract ends before",
-                            &inputs.contract_before,
-                            190.,
-                        cx))
-                        .child(labeled_input("Max value (raw)", &inputs.value_max, 110., cx))
-                        .child(labeled_input(
-                            "Min familiarity",
-                            &inputs.familiarity_min,
-                            90.,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Familiarity applies with a position filter (1–20). \
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_end()
+                            .flex_wrap()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_end()
+                                    .child(labeled_input("Age min", &inputs.age_min, 64., cx))
+                                    .child(labeled_input("Age max", &inputs.age_max, 64., cx)),
+                            )
+                            .child(labeled_input("Max wage (raw)", &inputs.wage_max, 110., cx))
+                            .child(labeled_input(
+                                "Contract ends before",
+                                &inputs.contract_before,
+                                190.,
+                                cx,
+                            ))
+                            .child(labeled_input(
+                                "Max value (raw)",
+                                &inputs.value_max,
+                                110.,
+                                cx,
+                            ))
+                            .child(labeled_input(
+                                "Min familiarity",
+                                &inputs.familiarity_min,
+                                90.,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "Familiarity applies with a position filter (1–20). \
                              Wage and value are raw save units.",
-                        ),
-                ),
+                            ),
+                    ),
             );
         }
         bar.into_any_element()

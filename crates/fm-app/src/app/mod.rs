@@ -359,11 +359,7 @@ pub(crate) fn table_available_width(window: &Window, collapsed: bool) -> f32 {
 /// The UI scale is applied twice on purpose: `set_rem_size` scales rem-based component spacing,
 /// and the theme's font sizes scale text that components set in pixels. Neither touches the
 /// game's calendar, the catalog or any save byte.
-pub(crate) fn apply_appearance(
-    preferences: &Preferences,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn apply_appearance(preferences: &Preferences, window: &mut Window, cx: &mut App) {
     use crate::preferences::ThemeChoice;
 
     let mode = match preferences.theme {
@@ -1043,6 +1039,7 @@ impl FmScoutr {
                     }
                     self.start_compare(cx);
                     self.start_squad(cx);
+                    self.maybe_auto_import(cx);
                 }
                 Worker::SnapshotsFailed(error) => self.catalog_error = Some(error),
                 Worker::Import(progress) => {
@@ -1586,12 +1583,7 @@ impl FmScoutr {
     ///
     /// The archived profile has already been decoded for the drawer, so this is a local state
     /// change: no worker, no catalog query and no new read of the save.
-    fn select_for_comparison(
-        &mut self,
-        row: PlayerRow,
-        json: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn select_for_comparison(&mut self, row: PlayerRow, json: String, cx: &mut Context<Self>) {
         match ComparePlayer::from_profile(&row, &json) {
             Ok(player) => {
                 match crate::player_compare::choose(self.compare_candidate.take(), player) {
@@ -2411,9 +2403,7 @@ impl FmScoutr {
         let search = self.filter.search.clone();
         self.queue_name_query("players", &search, cx);
         let my_club_uid = if self.my_club_filter {
-            self.managed_club
-                .as_ref()
-                .map(|(uid, _)| i64::from(*uid))
+            self.managed_club.as_ref().map(|(uid, _)| i64::from(*uid))
         } else {
             None
         };
