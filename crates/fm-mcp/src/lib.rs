@@ -1,0 +1,575 @@
+//! A Model Context Protocol server for Football Manager scouting, over stdio.
+//!
+//! MCP over stdio is one JSON-RPC 2.0 object per line: no `Content-Length` headers, one compact
+//! response line per request, and stdout reserved for protocol traffic. Diagnostics go to stderr.
+
+use std::io::{self, BufRead, Write};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// The MCP revision this server speaks. A client asking for another revision is answered with this
+/// one, which is what the specification asks a server to do.
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+const SERVER_NAME: &str = "fm-mcp";
+
+/// One JSON-RPC request. A notification is the same object without an `id`.
+#[derive(Debug, Deserialize)]
+struct Request {
+    jsonrpc: String,
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Option<Value>,
+}
+
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn parse(error: serde_json::Error) -> Self {
+        Self::new(-32700, format!("parse error: {error}"))
+    }
+
+    fn invalid_request(error: impl std::fmt::Display) -> Self {
+        Self::new(-32600, format!("invalid request: {error}"))
+    }
+
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(-32602, message)
+    }
+
+    fn method_not_found(method: &str) -> Self {
+        Self::new(-32601, format!("method not found: {method}"))
+    }
+
+    fn response(self, id: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": self.code, "message": self.message},
+        })
+    }
+}
+
+fn success(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn parse_request(line: &str) -> Result<Request, RpcError> {
+    let value: Value = serde_json::from_str(line).map_err(RpcError::parse)?;
+    let request: Request = serde_json::from_value(value).map_err(RpcError::invalid_request)?;
+    if request.jsonrpc != "2.0" {
+        return Err(RpcError::invalid_request(format!(
+            "jsonrpc must be \"2.0\", not {:?}",
+            request.jsonrpc
+        )));
+    }
+    Ok(request)
+}
+
+/// Answer one request line, or return `None` when the line was a notification and takes no reply.
+///
+/// Returns the compact JSON line to write, without its trailing newline.
+pub fn handle_line(line: &str) -> Option<String> {
+    let response = match parse_request(line) {
+        Ok(request) => handle_request(request),
+        Err(error) => Some(error.response(Value::Null)),
+    };
+    response.map(|response| response.to_string())
+}
+
+fn handle_request(request: Request) -> Option<Value> {
+    if request.method == "notifications/initialized" {
+        return None;
+    }
+    let Some(id) = request.id else {
+        eprintln!("fm-mcp: ignoring notification {:?}", request.method);
+        return None;
+    };
+    let result = match request.method.as_str() {
+        "initialize" => Ok(initialize_result()),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => call_tool(request.params.as_ref()),
+        method => Err(RpcError::method_not_found(method)),
+    };
+    Some(match result {
+        Ok(result) => success(id, result),
+        Err(error) => error.response(id),
+    })
+}
+
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"tools": {}},
+    })
+}
+
+fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
+    let params = params.ok_or_else(|| {
+        RpcError::invalid_params("tools/call requires a params object with a name")
+    })?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("tools/call requires a string params.name"))?;
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        return Err(RpcError::invalid_params(
+            "tools/call params.arguments must be an object",
+        ));
+    }
+    Ok(match name {
+        "fm_status" => tool_result(status_text(), false),
+        "fm_continue"
+        | "squad_list"
+        | "squad_analyze"
+        | "tactics_get"
+        | "tactics_set"
+        | "lineup_set"
+        | "transfers_search"
+        | "transfer_offer_make"
+        | "transfer_offer_respond"
+        | "contract_renew"
+        | "inbox_list"
+        | "inbox_reply"
+        | "match_play"
+        | "board_requests"
+        | "finances_get" => tool_result(not_wired(name), true),
+        _ => tool_result(format!("unknown tool {name:?}"), true),
+    })
+}
+
+fn tool_result(text: String, is_error: bool) -> Value {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    })
+}
+
+fn not_wired(name: &str) -> String {
+    format!("{name} is not wired yet: this build configures no game bridge, save files or catalog.")
+}
+
+/// The `fm_status` payload: the build, and the three backends a wired server would use.
+fn status_text() -> String {
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "backends": {
+            "game_bridge": false,
+            "save_files": false,
+            "catalog": false,
+        },
+    })
+    .to_string()
+}
+
+/// Serve MCP until the input ends. Every response is one compact line, flushed immediately.
+pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_line(trimmed) {
+            writeln!(output, "{response}")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn tool(name: &'static str, description: &'static str, properties: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": [],
+            "additionalProperties": false,
+        },
+    })
+}
+
+fn tool_requiring(
+    name: &'static str,
+    description: &'static str,
+    properties: Value,
+    required: Value,
+) -> Value {
+    let mut tool = tool(name, description, properties);
+    tool["inputSchema"]["required"] = required;
+    tool
+}
+
+/// Every tool this server advertises, in the order the catalog groups them.
+///
+/// The schemas are the contract an LLM reads instead of this source: each property names its type,
+/// range and meaning, enums list every accepted value, and `required` holds only what a call cannot
+/// omit.
+fn tools() -> Vec<Value> {
+    vec![
+        // cycle
+        tool(
+            "fm_continue",
+            "Advance the running game by pressing Continue, stopping at the next event as the game \
+             itself does. Returns the stoppage that ended the advance.",
+            json!({
+                "times": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 1,
+                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event."
+                },
+                "stop_on_match_day": {
+                    "type": "boolean", "default": true,
+                    "description": "Stop when a match involving the managed club is due instead of continuing past it."
+                }
+            }),
+        ),
+        tool(
+            "fm_status",
+            "Report the server build and which backends (live game bridge, save files, SQLite \
+             catalog) are configured. Diagnostic only; changes nothing.",
+            json!({}),
+        ),
+        // squad
+        tool(
+            "squad_list",
+            "List the players in one squad of the managed club, with the player UIDs the other \
+             tools take.",
+            json!({
+                "squad": {
+                    "type": "string", "default": "senior",
+                    "enum": ["senior", "reserve", "youth", "all"],
+                    "description": "Which squad to list: the senior side, the reserve side, the youth side, or every squad at once."
+                },
+                "include_loaned_out": {
+                    "type": "boolean", "default": false,
+                    "description": "Include players currently out on loan."
+                },
+                "include_injured": {
+                    "type": "boolean", "default": true,
+                    "description": "Include players who are injured or suspended."
+                }
+            }),
+        ),
+        tool(
+            "squad_analyze",
+            "Summarise one squad of the managed club by depth, ability, contract situation or \
+             development, with the weakest positions named.",
+            json!({
+                "squad": {
+                    "type": "string", "default": "senior",
+                    "enum": ["senior", "reserve", "youth", "all"],
+                    "description": "Which squad to analyse: the senior side, the reserve side, the youth side, or every squad at once."
+                },
+                "focus": {
+                    "type": "string", "default": "depth",
+                    "enum": ["depth", "ability", "contracts", "development"],
+                    "description": "What to summarise: positional depth, current and potential ability, expiring contracts, or young-player development."
+                }
+            }),
+        ),
+        // tactics
+        tool(
+            "tactics_get",
+            "Read one of the managed club's tactic slots: formation, mentality, team instructions \
+             and the selected lineup.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots to read, 1 to 3."
+                }
+            }),
+        ),
+        tool_requiring(
+            "tactics_set",
+            "Change one of the managed club's tactic slots. Fields that are omitted keep their \
+             current value.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots to change, 1 to 3."
+                },
+                "formation": {
+                    "type": "string",
+                    "enum": ["4-4-2", "4-4-1-1", "4-2-3-1", "4-3-3", "4-1-4-1", "4-1-2-1-2", "4-3-1-2", "3-5-2", "3-4-3", "3-1-4-2", "5-3-2", "5-2-1-2"],
+                    "description": "The shape to play, written as defence-midfield-attack lines."
+                },
+                "mentality": {
+                    "type": "string",
+                    "enum": ["very_defensive", "defensive", "cautious", "balanced", "positive", "attacking", "very_attacking"],
+                    "description": "The overall risk the team takes, from very defensive to very attacking."
+                },
+                "pressing_intensity": {
+                    "type": "string",
+                    "enum": ["much_lower", "lower", "standard", "higher", "much_higher"],
+                    "description": "How hard the team closes down opponents, relative to standard."
+                },
+                "passing_directness": {
+                    "type": "string",
+                    "enum": ["much_shorter", "shorter", "standard", "longer", "much_longer"],
+                    "description": "How direct the team passes, from much shorter to much longer."
+                },
+                "tempo": {
+                    "type": "string",
+                    "enum": ["much_lower", "lower", "standard", "higher", "much_higher"],
+                    "description": "How quickly the team moves the ball, relative to standard."
+                }
+            }),
+            json!(["formation"]),
+        ),
+        tool_requiring(
+            "lineup_set",
+            "Set the starting eleven and bench for one tactic slot, chosen by player UID.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots the lineup belongs to, 1 to 3."
+                },
+                "starters": {
+                    "type": "array", "minItems": 11, "maxItems": 11,
+                    "items": {"type": "integer", "minimum": 1},
+                    "description": "Exactly eleven player UIDs, in the order they take the pitch."
+                },
+                "bench": {
+                    "type": "array", "maxItems": 12,
+                    "items": {"type": "integer", "minimum": 1},
+                    "description": "Up to twelve substitute player UIDs; omit to keep the current bench."
+                }
+            }),
+            json!(["starters"]),
+        ),
+        // transfers
+        tool(
+            "transfers_search",
+            "Search for players the club could sign, filtered by name, position, age, fee and \
+             current ability. Every filter is optional and combines with the others.",
+            json!({
+                "name": {
+                    "type": "string",
+                    "description": "Full or partial player name; omit to search by the other filters."
+                },
+                "position": {
+                    "type": "string",
+                    "enum": ["goalkeeper", "centre_back", "left_back", "right_back", "defensive_midfielder", "central_midfielder", "attacking_midfielder", "left_winger", "right_winger", "striker"],
+                    "description": "The player's preferred position."
+                },
+                "max_age": {
+                    "type": "integer", "minimum": 15, "maximum": 50,
+                    "description": "Oldest age to include, in years."
+                },
+                "max_fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Highest transfer fee to include, in whole currency units; 0 limits the search to free transfers."
+                },
+                "min_ability": {
+                    "type": "integer", "minimum": 1, "maximum": 200,
+                    "description": "Lowest current ability to include, on Football Manager's 1-200 scale."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+                    "description": "Maximum number of players to return."
+                }
+            }),
+        ),
+        tool_requiring(
+            "transfer_offer_make",
+            "Make a transfer offer for a player, with the fee, wage and contract terms.",
+            json!({
+                "player_uid": {
+                    "type": "integer", "minimum": 1,
+                    "description": "The UID of the player to bid for, as returned by transfers_search or squad_list."
+                },
+                "fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Transfer fee in whole currency units; 0 makes a free-transfer offer."
+                },
+                "wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Weekly wage offered, in whole currency units."
+                },
+                "contract_years": {
+                    "type": "integer", "minimum": 1, "maximum": 5,
+                    "description": "Length of the contract offered, in years."
+                },
+                "squad_status": {
+                    "type": "string",
+                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
+                    "description": "The role promised to the player in the squad."
+                },
+                "sell_on_percentage": {
+                    "type": "integer", "minimum": 0, "maximum": 50,
+                    "description": "Percentage of a future sale to give the selling club, from 0 to 50."
+                }
+            }),
+            json!(["player_uid", "fee"]),
+        ),
+        tool_requiring(
+            "transfer_offer_respond",
+            "Accept, reject or counter a transfer offer the club has received for one of its \
+             players.",
+            json!({
+                "offer_id": {
+                    "type": "string", "minLength": 1,
+                    "description": "Identifier of the offer, as reported by inbox_list."
+                },
+                "response": {
+                    "type": "string",
+                    "enum": ["accept", "reject", "counter"],
+                    "description": "What to do with the offer."
+                },
+                "counter_fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Fee to ask for when response is counter, in whole currency units; ignored otherwise."
+                }
+            }),
+            json!(["offer_id", "response"]),
+        ),
+        // contracts
+        tool_requiring(
+            "contract_renew",
+            "Offer a new contract to a player already at the club, with wage, length, squad role \
+             and release clause.",
+            json!({
+                "player_uid": {
+                    "type": "integer", "minimum": 1,
+                    "description": "The UID of the player to renew, as returned by squad_list."
+                },
+                "wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Weekly wage offered, in whole currency units."
+                },
+                "contract_years": {
+                    "type": "integer", "minimum": 1, "maximum": 5,
+                    "description": "Length of the new contract, in years."
+                },
+                "squad_status": {
+                    "type": "string",
+                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
+                    "description": "The role promised to the player in the squad."
+                },
+                "release_clause": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Release clause in whole currency units; 0 means no clause."
+                }
+            }),
+            json!(["player_uid"]),
+        ),
+        // inbox
+        tool(
+            "inbox_list",
+            "List inbox messages newest first, with the message identifiers inbox_reply takes.",
+            json!({
+                "unread_only": {
+                    "type": "boolean", "default": true,
+                    "description": "Return only unread messages."
+                },
+                "category": {
+                    "type": "string", "default": "all",
+                    "enum": ["all", "transfer", "contract", "board", "match", "news"],
+                    "description": "Only return messages in this category, or every category."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+                    "description": "Maximum number of messages to return."
+                }
+            }),
+        ),
+        tool_requiring(
+            "inbox_reply",
+            "Answer an inbox message with text or by choosing one of the responses it offers.",
+            json!({
+                "message_id": {
+                    "type": "string", "minLength": 1,
+                    "description": "Identifier of the message, as returned by inbox_list."
+                },
+                "action": {
+                    "type": "string", "default": "reply",
+                    "enum": ["reply", "accept", "decline", "dismiss"],
+                    "description": "Reply with text, accept the offer, decline it, or dismiss the message."
+                },
+                "body": {
+                    "type": "string",
+                    "description": "The reply text; required when action is reply, ignored for the other actions."
+                }
+            }),
+            json!(["message_id"]),
+        ),
+        // match
+        tool(
+            "match_play",
+            "Play the managed club's next match, either instantly or in a chosen highlight mode.",
+            json!({
+                "mode": {
+                    "type": "string", "default": "instant",
+                    "enum": ["instant", "key_highlights", "extended_highlights", "comprehensive"],
+                    "description": "How much of the match to watch: the result only, key highlights, extended highlights, or the full ninety minutes."
+                },
+                "approach": {
+                    "type": "string", "default": "keep_current",
+                    "enum": ["keep_current", "attacking", "balanced", "defensive"],
+                    "description": "Touchline instructions for this match, or keep the tactic's own approach."
+                }
+            }),
+        ),
+        // club
+        tool_requiring(
+            "board_requests",
+            "Ask the club's board for a budget, facility, affiliate or staffing change.",
+            json!({
+                "request": {
+                    "type": "string",
+                    "enum": ["transfer_budget", "wage_budget", "training_facilities", "youth_facilities", "youth_recruitment", "affiliate_club", "extra_staff", "stadium_expansion"],
+                    "description": "The change to ask the board for."
+                },
+                "note": {
+                    "type": "string",
+                    "description": "A short justification the board sees, for example the squad's weakest position."
+                }
+            }),
+            json!(["request"]),
+        ),
+        tool(
+            "finances_get",
+            "Read the managed club's finances: summary, income, expenses, wages or transfer \
+             spending.",
+            json!({
+                "section": {
+                    "type": "string", "default": "summary",
+                    "enum": ["summary", "income", "expenses", "wages", "transfers"],
+                    "description": "Which part of the finances to report."
+                },
+                "season": {
+                    "type": "string",
+                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the current season."
+                }
+            }),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests;
