@@ -299,8 +299,8 @@ fn context_rows(
     ));
     rows.push((
         String::from("Wage"),
-        money_or_unavailable(left.wage, preferences),
-        money_or_unavailable(right.wage, preferences),
+        wage_or_unavailable(left.wage, preferences),
+        wage_or_unavailable(right.wage, preferences),
     ));
     rows.push((
         String::from("Contract end"),
@@ -330,22 +330,16 @@ fn context_rows(
 
 fn money_or_unavailable(
     value: Option<u64>,
-    _preferences: &crate::preferences::Preferences,
+    preferences: &crate::preferences::Preferences,
 ) -> String {
-    value.map_or_else(|| "—".into(), |value| format_raw_integer(value))
+    value.map_or_else(|| "—".into(), |value| preferences.money(value as i64))
 }
 
-/// Raw save units until the display-currency preference is wired in.
-fn format_raw_integer(value: u64) -> String {
-    let text = value.to_string();
-    let mut result = String::with_capacity(text.len() + text.len() / 3);
-    for (index, digit) in text.bytes().enumerate() {
-        if index > 0 && (text.len() - index).is_multiple_of(3) {
-            result.push(' ');
-        }
-        result.push(char::from(digit));
-    }
-    result
+fn wage_or_unavailable(
+    value: Option<u64>,
+    preferences: &crate::preferences::Preferences,
+) -> String {
+    value.map_or_else(|| "—".into(), |value| preferences.wage(value as i64))
 }
 
 fn date_or_unavailable(

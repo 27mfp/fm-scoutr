@@ -1,7 +1,9 @@
 //! Low-frequency configuration and diagnostic information belongs here, not in the save list.
 
 use super::super::*;
-use crate::preferences::{DateStyle, ImportTime, TimeStyle, Zone};
+use crate::preferences::{
+    DateStyle, ImportTime, MAX_UI_SCALE, MIN_UI_SCALE, ThemeChoice, TimeStyle, WagePeriod, Zone,
+};
 
 #[derive(Clone, Copy)]
 enum DisplayChange {
@@ -10,11 +12,23 @@ enum DisplayChange {
     Zone(Zone),
     Seconds(bool),
     Imported(ImportTime),
+    Theme(ThemeChoice),
+    Scale(f64),
+    Currency(&'static str),
+    MoneyScale(f64),
+    Wage(WagePeriod),
+    AutoImport(bool),
     Reset,
 }
 
 impl FmScoutr {
-    fn change_display(&mut self, change: DisplayChange, cx: &mut Context<Self>) {
+    fn change_display(
+        &mut self,
+        change: DisplayChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut appearance_changed = false;
         let preferences = &mut self.display_preferences;
         match change {
             DisplayChange::Date(style) => preferences.date_style = style,
@@ -22,12 +36,33 @@ impl FmScoutr {
             DisplayChange::Zone(zone) => preferences.zone = zone,
             DisplayChange::Seconds(seconds) => preferences.seconds = seconds,
             DisplayChange::Imported(style) => preferences.import_time = style,
-            DisplayChange::Reset => *preferences = Preferences::default(),
+            DisplayChange::Theme(theme) => {
+                preferences.theme = theme;
+                appearance_changed = true;
+            }
+            DisplayChange::Scale(scale) => {
+                preferences.ui_scale = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+                appearance_changed = true;
+            }
+            DisplayChange::Currency(code) => preferences.currency_code = code.to_owned(),
+            DisplayChange::MoneyScale(scale) => preferences.money_scale = scale,
+            DisplayChange::Wage(period) => preferences.wage_period = period,
+            DisplayChange::AutoImport(enabled) => preferences.auto_import = enabled,
+            DisplayChange::Reset => {
+                *preferences = Preferences::default();
+                appearance_changed = true;
+            }
         }
         self.display_preferences_error =
             preferences::save_to(&self.display_preferences_path, preferences)
                 .err()
                 .map(|error| format!("Couldn't save these preferences: {error}"));
+        if appearance_changed {
+            apply_appearance(&self.display_preferences, window, cx);
+        }
+        if matches!(change, DisplayChange::AutoImport(true)) {
+            self.maybe_auto_import(cx);
+        }
         cx.notify();
     }
 
@@ -46,8 +81,8 @@ impl FmScoutr {
                 button.outline()
             };
             buttons = buttons.child(div().debug_selector(move || format!("{id}-{index}")).child(
-                button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.change_display(change, cx);
+                button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.change_display(change, window, cx);
                 })),
             ));
         }
@@ -186,8 +221,8 @@ impl FmScoutr {
                             .small()
                             .ghost()
                             .label("Restore defaults")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.change_display(DisplayChange::Reset, cx);
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.change_display(DisplayChange::Reset, window, cx);
                             })),
                     ),
             );
@@ -200,6 +235,178 @@ impl FmScoutr {
             );
         }
         card.into_any_element()
+    }
+
+    /// Appearance and money choices share one page with dates: all of them are display-only.
+    pub(crate) fn render_appearance_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::preferences::{MAX_UI_SCALE, MIN_UI_SCALE, ThemeChoice};
+
+        let prefs = self.display_preferences.clone();
+        let theme_choices = Self::display_choices(
+            "Theme",
+            "theme-choice",
+            ThemeChoice::ALL.map(|theme| {
+                (
+                    theme.label(),
+                    prefs.theme == theme,
+                    DisplayChange::Theme(theme),
+                )
+            }),
+            cx,
+        );
+        let scale_values = [
+            (0.75, "75%"),
+            (0.90, "90%"),
+            (1.0, "100%"),
+            (1.10, "110%"),
+            (1.25, "125%"),
+            (1.50, "150%"),
+        ];
+        let scale_choices = Self::display_choices(
+            "Interface scale",
+            "ui-scale",
+            scale_values.into_iter().map(|(scale, label)| {
+                (
+                    label,
+                    (prefs.ui_scale - scale).abs() < 0.001,
+                    DisplayChange::Scale(scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)),
+                )
+            }),
+            cx,
+        );
+        let auto_choices = Self::display_choices(
+            "Automatic import",
+            "auto-import",
+            [
+                ("Off", !prefs.auto_import, DisplayChange::AutoImport(false)),
+                ("On", prefs.auto_import, DisplayChange::AutoImport(true)),
+            ],
+            cx,
+        );
+        v_flex()
+            .w_full()
+            .gap_4()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(Glyph::Settings).with_size(gpui_component::Size::Large))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Appearance & updates"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Choose how Scoutr looks and whether a save the game writes is imported automatically."),
+            )
+            .child(theme_choices)
+            .child(scale_choices)
+            .child(auto_choices)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Automatic import reads the save in the background and adds a snapshot. \
+                         It can take up to a minute and about 400 MB per snapshot.",
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_money_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::preferences::WagePeriod;
+
+        let prefs = self.display_preferences.clone();
+        let currency_choices = Self::display_choices(
+            "Currency",
+            "currency-choice",
+            [
+                ("Raw save units", prefs.currency_code.is_empty(), DisplayChange::Currency("")),
+                ("€", prefs.currency_code == "€", DisplayChange::Currency("€")),
+                ("£", prefs.currency_code == "£", DisplayChange::Currency("£")),
+                ("$", prefs.currency_code == "$", DisplayChange::Currency("$")),
+                ("EUR", prefs.currency_code == "EUR", DisplayChange::Currency("EUR")),
+            ],
+            cx,
+        );
+        let scale_choices = Self::display_choices(
+            "Displayed units per raw unit",
+            "money-scale",
+            [
+                ("1:1", (prefs.money_scale - 1.0).abs() < f64::EPSILON, DisplayChange::MoneyScale(1.0)),
+                ("÷10", (prefs.money_scale - 0.1).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.1)),
+                ("÷100", (prefs.money_scale - 0.01).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.01)),
+                ("÷1 000", (prefs.money_scale - 0.001).abs() < f64::EPSILON, DisplayChange::MoneyScale(0.001)),
+            ],
+            cx,
+        );
+        let wage_choices = Self::display_choices(
+            "Wage period",
+            "wage-period",
+            WagePeriod::ALL.map(|period| {
+                (
+                    period.label(),
+                    prefs.wage_period == period,
+                    DisplayChange::Wage(period),
+                )
+            }),
+            cx,
+        );
+        v_flex()
+            .w_full()
+            .gap_4()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(Glyph::Database).with_size(gpui_component::Size::Large))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Money & wages"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Display only. Scoutr never converts or rewrites the raw values in your save."),
+            )
+            .child(currency_choices)
+            .child(scale_choices)
+            .child(wage_choices)
+            .child(
+                v_flex()
+                    .debug_selector(|| String::from("money-preview"))
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Preview"),
+                    )
+                    .child(format!("Transfer value: {}", prefs.money(12_000_000)))
+                    .child(format!("Wage: {}", prefs.wage(95_000))),
+            )
+            .into_any_element()
     }
 
     /// Keep the lower-left corner quiet and give technical preferences one predictable home.
@@ -423,6 +630,8 @@ impl FmScoutr {
                     .max_w(px(760.))
                     .gap_3()
                     .child(self.render_date_time_settings(cx))
+                    .child(self.render_appearance_settings(cx))
+                    .child(self.render_money_settings(cx))
                     .child(graphics)
                     .child(storage)
                     .child(

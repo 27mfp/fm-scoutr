@@ -179,8 +179,12 @@ impl FmScoutr {
     pub(crate) fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let inputs = &self.inputs;
         let texts = inputs.texts(cx);
-        let abilities_active = texts[3..].iter().any(|text| !text.is_empty());
+        let abilities_active = texts[3..7].iter().any(|text| !text.is_empty());
+        let more_active = texts[7..13].iter().any(|text| !text.is_empty());
         let show_abilities = self.show_ability_filters;
+        let show_more = self.show_more_filters;
+        let my_club_filter = self.my_club_filter;
+        let has_managed_club = self.managed_club.is_some();
         let mut bar = v_flex().gap_2().child(
             h_flex()
                 .flex_wrap()
@@ -189,6 +193,31 @@ impl FmScoutr {
                 .child(labeled_input("Search by name", &inputs.search, 210., cx))
                 .child(labeled_input("Club", &inputs.club, 190., cx))
                 .child(labeled_input("Position", &inputs.position, 100., cx))
+                .when(has_managed_club, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(|| String::from("my-club-filter"))
+                            .child({
+                                let button = Button::new("toggle-my-club-filter")
+                                    .small()
+                                    .icon(Glyph::Shield)
+                                    .label("My club only");
+                                let button = if my_club_filter {
+                                    button.primary()
+                                } else {
+                                    button.outline()
+                                };
+                                button
+                                    .tooltip("Keep only players at the club your manager runs")
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.my_club_filter = !this.my_club_filter;
+                                            this.refilter(cx);
+                                        },
+                                    ))
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .debug_selector(|| String::from("ability-filter-toggle"))
@@ -211,16 +240,47 @@ impl FmScoutr {
                         ),
                 )
                 .child(
-                    Button::new("clear-player-filters")
-                        .small()
-                        .ghost()
-                        .label("Clear filters")
-                        .disabled(texts.iter().all(|text| text.is_empty()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            for input in this.inputs.states() {
-                                input.update(cx, |state, cx| state.set_value("", window, cx));
-                            }
-                        })),
+                    div()
+                        .debug_selector(|| String::from("more-filter-toggle"))
+                        .child(
+                            Button::new("toggle-more-filters")
+                                .small()
+                                .outline()
+                                .icon(Glyph::Filter)
+                                .label(if show_more {
+                                    "Hide more"
+                                } else if more_active {
+                                    "More active"
+                                } else {
+                                    "More filters"
+                                })
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.show_more_filters = !this.show_more_filters;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| String::from("clear-player-filters"))
+                        .child(
+                            Button::new("clear-player-filters")
+                                .small()
+                                .ghost()
+                                .label("Clear filters")
+                                .disabled(
+                                    texts.iter().all(|text| text.is_empty()) && !my_club_filter,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    for input in this.inputs.states() {
+                                        input.update(cx, |state, cx| {
+                                            state.set_value("", window, cx);
+                                        });
+                                    }
+                                    this.my_club_filter = false;
+                                    this.refilter(cx);
+                                })),
+                        ),
                 ),
         );
         if show_abilities {
@@ -243,6 +303,45 @@ impl FmScoutr {
                             .child(labeled_input("PA min", &inputs.pa_min, 64., cx))
                             .child(labeled_input("PA max", &inputs.pa_max, 64., cx)),
                     ),
+            );
+        }
+        if show_more {
+            bar = bar.child(
+                v_flex().gap_2().child(
+                    h_flex()
+                        .gap_3()
+                        .items_end()
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_end()
+                                .child(labeled_input("Age min", &inputs.age_min, 64., cx))
+                                .child(labeled_input("Age max", &inputs.age_max, 64., cx)),
+                        )
+                        .child(labeled_input("Max wage (raw)", &inputs.wage_max, 110., cx))
+                        .child(labeled_input(
+                            "Contract ends before",
+                            &inputs.contract_before,
+                            190.,
+                        cx))
+                        .child(labeled_input("Max value (raw)", &inputs.value_max, 110., cx))
+                        .child(labeled_input(
+                            "Min familiarity",
+                            &inputs.familiarity_min,
+                            90.,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "Familiarity applies with a position filter (1–20). \
+                             Wage and value are raw save units.",
+                        ),
+                ),
             );
         }
         bar.into_any_element()
