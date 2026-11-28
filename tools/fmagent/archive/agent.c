@@ -18,9 +18,9 @@
 #include <string.h>
 
 #define PORT 27127
-#define MAX_REPLY (512 * 1024)
+#define MAX_REPLY (2 * 1024 * 1024)
 #define MAX_DEPTH 12
-#define MAX_NODES 4000
+#define MAX_NODES 2000
 
 /* ---- IL2CPP runtime ------------------------------------------------------ */
 
@@ -230,15 +230,49 @@ static void op_dump_ui(buf *out) {
 
 /* ---- the request pump ---------------------------------------------------- */
 
+static void logf(const char *fmt, ...) {
+    FILE *file = fopen("Z:\\tmp\\fmagent.log", "a");
+    if (!file) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(file, fmt, ap);
+    va_end(ap);
+    fputc('\n', file);
+    fclose(file);
+}
+
+static HHOOK g_hook;
+static DWORD g_hooked_thread;
+static DWORD g_hook_error;
+static volatile LONG g_fires;
+static DWORD ui_thread_id(void);
+
 static CRITICAL_SECTION lock;
 static HANDLE go, done;
 static volatile LONG pending;
 static char request[4096];
 static char reply[MAX_REPLY];
 
+/* send() may accept only part of the buffer, especially for a large reply; loop until done. */
+static void send_all(SOCKET client, const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        int chunk = send(client, data + sent, (int)(len - sent), 0);
+        if (chunk <= 0) return;
+        sent += (size_t)chunk;
+    }
+}
+
 static void op_ping(buf *out) {
-    bprintf(out, "{\"agent\":\"fmagent-6\",\"pid\":%lu,\"il2cpp\":true,\"ui_thread\":%lu}",
-            GetCurrentProcessId(), GetCurrentThreadId());
+    bprintf(out, "{\"agent\":\"fmagent-6\",\"pid\":%lu,\"on_ui_thread\":%lu,"
+                 "\"hooked_thread\":%lu,\"hooked\":%s,\"hook_error\":%lu,\"hook_fires\":%ld}",
+            GetCurrentProcessId(), GetCurrentThreadId(), g_hooked_thread,
+            g_hook ? "true" : "false", g_hook_error, (long)g_fires);
+}
+
+/* Answer on the socket thread: diagnostics must not depend on the mechanism they diagnose. */
+static int is_ping(const char *line) {
+    return strstr(line, "\"op\"") && strstr(line, "ping") != NULL;
 }
 
 static void op_list_objects(const char *type, buf *out) {
@@ -275,8 +309,11 @@ static void execute(const char *line) {
             memcpy(op, q + 1, (size_t)(end - q - 1));
     }
 
+    logf("execute start op=%s", op);
     bprintf(&out, "{\"id\":%ld,\"ok\":true,\"result\":", id);
-    if (strcmp(op, "ping") == 0) op_ping(&out);
+    if (strcmp(op, "whoami") == 0) {
+        bprintf(&out, "{\"pid\":%lu,\"thread\":%lu}", GetCurrentProcessId(), GetCurrentThreadId());
+    } else if (strcmp(op, "ping") == 0) op_ping(&out);
     else if (strcmp(op, "dump_ui") == 0) op_dump_ui(&out);
     else if (strcmp(op, "list_objects") == 0) {
         const char *t = strstr(line, "\"type\"");
@@ -294,12 +331,22 @@ static void execute(const char *line) {
     bput(&out, "}");
 }
 
+/* WH_GETMESSAGE fires for every message the thread retrieves, which Unity does every frame;
+ * WH_CALLWNDPROC only fires for messages another thread *sends*, and a game with its own input
+ * loop may send almost none. */
 static LRESULT CALLBACK message_hook(int code, WPARAM wparam, LPARAM lparam) {
-    if (code == HC_ACTION && InterlockedCompareExchange(&pending, 0, 0)) {
+    (void)wparam;
+    (void)lparam;
+    InterlockedIncrement(&g_fires);
+    if (code >= 0 && InterlockedCompareExchange(&pending, 0, 0)) {
         EnterCriticalSection(&lock);
         if (pending) {
-            execute(request);
+            /* Clear the flag *before* running: the work below pumps the message queue, which
+             * re-enters this hook, and a flag still set would run the same request again. */
             pending = 0;
+            DWORD started = GetTickCount();
+            execute(request);
+            logf("executed in %lu ms", GetTickCount() - started);
             SetEvent(done);
         }
         LeaveCriticalSection(&lock);
@@ -308,13 +355,35 @@ static LRESULT CALLBACK message_hook(int code, WPARAM wparam, LPARAM lparam) {
 }
 
 /* The thread that owns a window of this process: the one that pumps messages. */
+/* The window that matters appears a few seconds after the process starts, and it may belong to a
+ * different thread than the first visible one. Keep watching and move the hook when it does. */
+static DWORD WINAPI supervisor(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 3600; i++) {
+        DWORD thread = ui_thread_id();
+        if (thread && thread != g_hooked_thread) {
+            if (g_hook) UnhookWindowsHookEx(g_hook);
+            g_hook = SetWindowsHookExA(WH_GETMESSAGE, message_hook, NULL, thread);
+            g_hooked_thread = g_hook ? thread : 0;
+            if (!g_hook) g_hook_error = GetLastError();
+            logf("hook thread %lu -> %s err %lu", thread, g_hook ? "ok" : "failed", g_hook_error);
+        }
+        Sleep(500);
+    }
+    return 0;
+}
+
 static DWORD ui_thread_id(void) {
     DWORD pid = GetCurrentProcessId();
     HWND found = NULL;
     for (HWND window = GetTopWindow(NULL); window; window = GetWindow(window, GW_HWNDNEXT)) {
         DWORD owner = 0;
         GetWindowThreadProcessId(window, &owner);
-        if (owner == pid && IsWindowVisible(window)) { found = window; break; }
+        if (owner != pid || !IsWindowVisible(window)) continue;
+        char title[128] = {0};
+        GetWindowTextA(window, title, sizeof title);
+        if (!found) found = window;
+        if (strstr(title, "Football Manager")) { found = window; break; }
     }
     return found ? GetWindowThreadProcessId(found, NULL) : 0;
 }
@@ -336,12 +405,7 @@ static DWORD WINAPI worker(void *unused) {
     }
     if (!gameassembly) return 0;
 
-    DWORD thread = 0;
-    for (int i = 0; i < 300 && !thread; i++) {
-        thread = ui_thread_id();
-        if (!thread) Sleep(200);
-    }
-    HHOOK hook = thread ? SetWindowsHookExA(WH_CALLWNDPROC, message_hook, NULL, thread) : NULL;
+    CreateThread(NULL, 0, supervisor, NULL, 0, NULL);
 
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -351,8 +415,11 @@ static DWORD WINAPI worker(void *unused) {
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(PORT);
-    if (server == INVALID_SOCKET || bind(server, (struct sockaddr *)&address, sizeof address) != 0)
+    if (server == INVALID_SOCKET || bind(server, (struct sockaddr *)&address, sizeof address) != 0) {
+        logf("bind failed, pid %lu, err %d", GetCurrentProcessId(), WSAGetLastError());
         return 0;
+    }
+    logf("listening, pid %lu", GetCurrentProcessId());
     listen(server, 4);
 
     for (;;) {
@@ -368,22 +435,38 @@ static DWORD WINAPI worker(void *unused) {
             char *newline;
             while ((newline = strchr(line, '\n')) != NULL) {
                 *newline = 0;
+                logf("request pid %lu: %s", GetCurrentProcessId(), line);
+                if (is_ping(line)) {
+                    /* static, not stack: these are megabytes and the socket thread has a 1 MB stack */
+                    static char local[MAX_REPLY];
+                    static char wrapped[MAX_REPLY];
+                    buf out = {local, 0, sizeof local};
+                    op_ping(&out);
+                    snprintf(wrapped, sizeof wrapped, "{\"id\":0,\"ok\":true,\"result\":%s}", local);
+                    send_all(client, wrapped, strlen(wrapped));
+                    send_all(client, "\n", 1);
+                    memmove(line, newline + 1, used - (size_t)(newline + 1 - line) + 1);
+                    used = strlen(line);
+                    continue;
+                }
                 EnterCriticalSection(&lock);
                 snprintf(request, sizeof request, "%s", line);
                 pending = 1;
                 LeaveCriticalSection(&lock);
-                if (WaitForSingleObject(done, 3000) == WAIT_OBJECT_0)
-                    send(client, reply, (int)strlen(reply), 0);
-                else
-                    send(client, "{\"id\":0,\"ok\":false,\"error\":\"the game UI thread did not pump\"}", 69, 0);
-                send(client, "\n", 1, 0);
+                if (WaitForSingleObject(done, 25000) == WAIT_OBJECT_0) {
+                    send_all(client, reply, strlen(reply));
+                } else {
+                    const char *timeout =
+                        "{\"id\":0,\"ok\":false,\"error\":\"the game UI thread did not pump\"}";
+                    send_all(client, timeout, strlen(timeout));
+                }
+                send_all(client, "\n", 1);
                 memmove(line, newline + 1, used - (size_t)(newline + 1 - line) + 1);
                 used = strlen(line);
             }
         }
         closesocket(client);
     }
-    if (hook) UnhookWindowsHookEx(hook);
     return 0;
 }
 
