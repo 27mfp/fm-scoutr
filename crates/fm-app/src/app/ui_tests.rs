@@ -348,11 +348,11 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
                 },
             )]);
             this.visible = std::rc::Rc::new(vec![0]);
-            this.player_profile = Some(OpenPlayerProfile {
+            this.player_profile = Some(super::OpenPlayerProfile {
                 save_id: 17,
                 ordinal: 0,
                 row: this.players[0].row.clone(),
-                detail: PlayerProfileLoad::Ready(
+                detail: super::PlayerProfileLoad::Ready(
                     r#"{"uid":501,"ability":{"current":130,"potential":152},
                         "attributes":{"passing":16},"raw_condition":9500,"height_cm":181}"#
                         .into(),
@@ -381,8 +381,9 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
             .position(|field| field.key == "attribute.passing")
             .unwrap()
     });
+    assert_eq!(index, 2, "the fixture's passing attribute is the third field");
     let plus = cx
-        .debug_bounds(&format!("edit-inc-{index}"))
+        .debug_bounds("edit-inc-2")
         .expect("edit increment");
     cx.simulate_click(plus.center(), gpui::Modifiers::none());
     cx.run_until_parked();

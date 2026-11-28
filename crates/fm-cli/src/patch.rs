@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use fm_core::Container;
 use fm_core::SaveInfo;
 use fm_core::patch::{
-    Edit, EditRecord, Field, FieldValue, GameDb, Journal, SECTION, undo as core_undo,
+    Edit, EditRecord, Field, FieldValue, GameDb, Journal, PresetOp, SECTION, apply_preset,
+    builtin_preset, builtin_presets, undo as core_undo,
 };
 use fm_core::rewrite::{self, EditRange, SectionEdit};
 
@@ -44,6 +45,17 @@ struct UndoRequest {
     force: bool,
 }
 
+/// What one `fm bulk` invocation asks for.
+struct BulkRequest {
+    save: String,
+    out: String,
+    preset: String,
+    uids: Vec<u32>,
+    force: bool,
+    journal: Option<String>,
+    allow_borrowed_layout: bool,
+}
+
 pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
     let result = match command {
         "patch" => match parse(args) {
@@ -64,6 +76,11 @@ pub(super) fn run(command: &str, args: &[String]) -> Option<ExitCode> {
                 Path::new(&request.out),
                 request.force,
             ),
+            Err(message) => Err(message),
+        },
+        "presets" => presets(args),
+        "bulk" => match parse_bulk(args) {
+            Ok(request) => bulk(&request),
             Err(message) => Err(message),
         },
         _ => return None,
@@ -164,6 +181,133 @@ fn parse_undo(args: &[String]) -> Result<UndoRequest, String> {
         out: out.ok_or("undo needs --out: it never writes over the journaled output")?,
         force,
     })
+}
+
+/// `fm bulk <save.fm> --out <new.fm> --preset "<name>" --uid <uid> [--uid ...] [--force]
+/// [--journal <path>] [--allow-borrowed-layout]`.
+fn parse_bulk(args: &[String]) -> Result<BulkRequest, String> {
+    let mut save = None;
+    let mut out = None;
+    let mut preset = None;
+    let mut uids = Vec::new();
+    let mut force = false;
+    let mut journal = None;
+    let mut allow_borrowed_layout = false;
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--out" if out.is_none() => {
+                out = Some(rest.next().ok_or("--out needs a path")?.clone())
+            }
+            "--preset" if preset.is_none() => {
+                preset = Some(rest.next().ok_or("--preset needs a name")?.clone())
+            }
+            "--uid" => uids.push(parse_uid(rest.next().ok_or("--uid needs a player uid")?)?),
+            "--journal" if journal.is_none() => {
+                journal = Some(rest.next().ok_or("--journal needs a path")?.clone())
+            }
+            "--force" if !force => force = true,
+            "--allow-borrowed-layout" if !allow_borrowed_layout => allow_borrowed_layout = true,
+            flag if flag.starts_with("--") => return Err(format!("{flag} is not an option here")),
+            path if save.is_none() => save = Some(path.to_owned()),
+            extra => {
+                return Err(format!(
+                    "{extra} is a second save; bulk takes one save to read"
+                ));
+            }
+        }
+    }
+    let save = save.ok_or("bulk needs a save to read")?;
+    let out = out.ok_or("bulk needs --out: it never writes over its own source")?;
+    let preset = preset.ok_or("bulk needs --preset; fm presets lists the built-in names")?;
+    if uids.is_empty() {
+        return Err("bulk needs at least one --uid".into());
+    }
+    Ok(BulkRequest {
+        save,
+        out,
+        preset,
+        uids,
+        force,
+        journal,
+        allow_borrowed_layout,
+    })
+}
+
+fn parse_uid(text: &str) -> Result<u32, String> {
+    text.parse()
+        .map_err(|_| format!("{text:?} is not a player uid"))
+}
+
+/// `fm presets`: the built-in names and the fields each one writes.
+fn presets(args: &[String]) -> Result<(), String> {
+    if let Some(flag) = args.iter().find(|argument| argument.starts_with("--")) {
+        return Err(format!("{flag} is not an option here"));
+    }
+    if let Some(extra) = args.first() {
+        return Err(format!(
+            "{extra} is an argument; presets takes no arguments"
+        ));
+    }
+    for preset in builtin_presets() {
+        let fields: Vec<String> = preset
+            .fields
+            .iter()
+            .map(|field| {
+                let op = match field.op {
+                    PresetOp::Set(value) => format!("={value}"),
+                    PresetOp::AtLeast(value) => format!(">={value}"),
+                    PresetOp::Add(delta) if delta >= 0 => format!("+{delta}"),
+                    PresetOp::Add(delta) => format!("{delta}"),
+                };
+                format!("{}{op}", field.field.name())
+            })
+            .collect();
+        println!("{}\t{}", preset.name, fields.join(", "));
+    }
+    Ok(())
+}
+
+/// `fm bulk`: apply one built-in preset to several players in a verified copy.
+fn bulk(request: &BulkRequest) -> Result<(), String> {
+    let preset = builtin_preset(&request.preset).ok_or_else(|| {
+        format!(
+            "{:?} is not a built-in preset; fm presets lists the names",
+            request.preset
+        )
+    })?;
+    let started = Instant::now();
+    let report = apply_preset(
+        Path::new(&request.save),
+        Path::new(&request.out),
+        &request.uids,
+        &preset,
+        request.force,
+        request.journal.as_deref().map(Path::new),
+        request.allow_borrowed_layout,
+    )
+    .map_err(|error| error.to_string())?;
+    println!(
+        "wrote {} ({} bytes, {} entries) in {:.2} s",
+        report.output.display(),
+        report.bytes,
+        report.entries,
+        started.elapsed().as_secs_f64(),
+    );
+    for edit in &report.edits {
+        println!(
+            "uid {}\t{}\t{} -> {}",
+            edit.uid, edit.field, edit.before, edit.after
+        );
+    }
+    if let Some(path) = &report.journal {
+        println!(
+            "journaled {} edit(s) to {}",
+            report.edits.len(),
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// `12306.ability.current=180`, and every other field name this build writes.
@@ -575,5 +719,81 @@ mod tests {
         let request = parse_undo(&args(&["patch.jsonl", "--out", "new.fm", "--force"]))
             .expect("a complete undo parses");
         assert!(request.force);
+    }
+
+    #[test]
+    fn a_bulk_without_an_output_a_preset_or_a_uid_is_refused() {
+        assert!(parse_bulk(&args(&["save.fm"])).is_err());
+        assert!(
+            parse_bulk(&args(&["save.fm", "--out", "new.fm"])).is_err(),
+            "a bulk without a preset parsed"
+        );
+        assert!(
+            parse_bulk(&args(&[
+                "save.fm",
+                "--out",
+                "new.fm",
+                "--preset",
+                "Match fit"
+            ]))
+            .is_err(),
+            "a bulk without a uid parsed"
+        );
+    }
+
+    #[test]
+    fn a_complete_bulk_parses_its_preset_uids_and_flags() {
+        let request = parse_bulk(&args(&[
+            "save.fm",
+            "--out",
+            "new.fm",
+            "--preset",
+            "Match fit",
+            "--uid",
+            "1000",
+            "--uid",
+            "1001",
+            "--force",
+            "--journal",
+            "patch.jsonl",
+            "--allow-borrowed-layout",
+        ]))
+        .expect("a complete bulk parses");
+        assert_eq!(request.preset, "Match fit");
+        assert_eq!(request.uids, [1000, 1001]);
+        assert!(request.force);
+        assert_eq!(request.journal.as_deref(), Some("patch.jsonl"));
+        assert!(request.allow_borrowed_layout);
+        assert_eq!(request.save, "save.fm");
+        assert_eq!(request.out, "new.fm");
+    }
+
+    #[test]
+    fn a_uid_that_is_not_a_number_is_refused() {
+        assert!(parse_uid("1000").is_ok());
+        assert!(parse_uid("player").is_err());
+        assert!(parse_uid("-1").is_err());
+    }
+
+    #[test]
+    fn an_unknown_preset_is_refused_before_a_save_is_opened() {
+        let request = BulkRequest {
+            save: String::from("no-such-save.fm"),
+            out: String::from("new.fm"),
+            preset: String::from("Match perfect"),
+            uids: vec![1000],
+            force: false,
+            journal: None,
+            allow_borrowed_layout: false,
+        };
+        let error = bulk(&request).unwrap_err();
+        assert!(error.contains("not a built-in preset"), "{error}");
+    }
+
+    #[test]
+    fn presets_takes_no_arguments_and_writes_nothing() {
+        assert!(presets(&[]).is_ok());
+        assert!(presets(&args(&["extra"])).is_err());
+        assert!(presets(&args(&["--json"])).is_err());
     }
 }
