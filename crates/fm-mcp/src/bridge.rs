@@ -246,6 +246,35 @@ pub fn load_career() -> Result<Value, String> {
     request("load_last_save", Map::new())
 }
 
+/// Save the open career to its own file — the game's "Guardar", not "Guardar como".
+///
+/// This writes to the game and to disk: the plugin hands the running career to the game's save
+/// module, which owns the file name and the compression. The reply says what was dispatched, not
+/// that the bytes are on disk, because the write finishes after the call returns; `saves_list`
+/// sees the new file when it does.
+pub fn save_game() -> Result<Value, String> {
+    request("save_game", Map::new())
+}
+
+/// The game's passive event log, one action per call: start, read or stop.
+///
+/// The three plugin ops are one surface because they share the same ring: `start` installs the
+/// hooks and clears it, `read` drains it, `stop` unhooks and returns what was left. Nothing the
+/// game does is altered — every hook returns and the game's call proceeds.
+pub fn event_log(action: &str) -> Result<Value, String> {
+    let op = match action {
+        "start" => "event_log_start",
+        "read" => "event_log_read",
+        "stop" => "event_log_stop",
+        other => {
+            return Err(format!(
+                "unknown action {other:?}: the event log takes start, read or stop"
+            ));
+        }
+    };
+    request(op, Map::new())
+}
+
 /// Write the tactic fields the schema names onto the live tactic, and verify by reading back.
 ///
 /// Only `formation` and `mentality` are mapped to the game's own enum members; the other fields

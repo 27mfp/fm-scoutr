@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading.Tasks;
 using FM.GamePlugin;
 using FM.UI;
@@ -110,11 +111,21 @@ internal static class LoadCareer
             {
                 typed = null;
             }
+            // The module's field is assigned from its binding delivery, so when it is still null
+            // the record can be read from the node itself — the same value one step earlier.
+            // (Live on this build the module instance could not be found at the menu, so this
+            // path has not run yet; the reply names whichever path it took.)
+            var via = "StartLoadingSave";
+            if (typed == null)
+            {
+                typed = ReadBoundRecord(handler);
+                via = "StartLoadingSave with the record from m_bindingKey";
+            }
             if (typed == null)
             {
                 throw new InvalidOperationException(
-                    "the load handler was found but holds no last-save record yet " +
-                    "(m_loadGameDataRecord is null): wait for the main menu to finish loading");
+                    "the load handler was found but neither m_loadGameDataRecord nor its binding key " +
+                    "holds a last-save record yet: wait for the main menu to finish loading");
             }
             try
             {
@@ -127,7 +138,7 @@ internal static class LoadCareer
             return new Dictionary<string, object>
             {
                 ["dispatched"] = true,
-                ["via"] = "StartLoadingSave",
+                ["via"] = via,
                 ["save_path"] = LastSavePath(),
                 ["note"] = "the load runs in the game over tens of seconds; poll fm_continue until it " +
                            "reports a flow state instead of the main-menu refusal",
@@ -307,8 +318,57 @@ internal static class LoadCareer
         return found;
     }
 
-    private static LoadGameHandlerModule FindLoadHandler()
+    /// <summary>
+    /// The last-save record as the module's own bindings key holds it. OnLastSave gets the same
+    /// value through this node, so reading it here is the delivery one step earlier; the key
+    /// lives in <c>m_bindingKey</c> and a zero key means the menu has not bound it yet.
+    /// </summary>
+    private static SI.Core.Record ReadBoundRecord(LoadGameHandlerModule handler)
     {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        object boxed;
+        try
+        {
+            var field = typeof(LoadGameHandlerModule).GetField("m_bindingKey", flags);
+            if (field == null)
+            {
+                Log("the load module declares no m_bindingKey");
+                return null;
+            }
+            boxed = field.GetValue(handler);
+        }
+        catch (Exception error)
+        {
+            Log("m_bindingKey read failed: " + error.Message);
+            return null;
+        }
+        if (boxed is not Bindings.Key key)
+        {
+            Log("m_bindingKey is not a Bindings.Key (" + (boxed?.GetType().FullName ?? "null") + ")");
+            return null;
+        }
+        try
+        {
+            var bindings = Inbox.BindingsInstance();
+            if (bindings == null)
+            {
+                return null;
+            }
+            var value = bindings.Get(ref key);
+            if (value == null || value.IsNull)
+            {
+                return null;
+            }
+            return Inbox.Raw(value)?.TryCast<SI.Core.Record>();
+        }
+        catch (Exception error)
+        {
+            Log("the bound record could not be read: " + error.Message);
+            return null;
+        }
+    }
+
+    private static LoadGameHandlerModule FindLoadHandler()    {
         // The subsystem registry is a static map (upstream's Get<T>() works on the type alone).
         LoadGameHandlerModule handler = null;
         try
@@ -322,6 +382,24 @@ internal static class LoadCareer
         if (handler != null)
         {
             return handler;
+        }
+
+        // The handler is a ScriptableObject, so the Unity object search finds the live instance
+        // even when the subsystem map has not registered it yet (the menu's own module is created
+        // before the registry answers). LoadCareer's registry ladders can all miss this one.
+        try
+        {
+            foreach (var candidate in Resources.FindObjectsOfTypeAll<LoadGameHandlerModule>())
+            {
+                if (candidate != null)
+                {
+                    return candidate;
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Log("LoadGameHandlerModule search: " + error.Message);
         }
 
         // The module registry needs its instance; the modules are not Unity objects, so the

@@ -482,6 +482,8 @@ internal static class Ops
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
                 return LoadCareer.Begin();
+            case "save_game":
+                return SaveGame.Run();
             case "tactics_set":
                 return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
                     request.PassingDirectness, request.Tempo);
