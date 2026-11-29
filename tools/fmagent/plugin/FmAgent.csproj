@@ -39,6 +39,29 @@
       <HintPath>$(FmGameDir)/BepInEx/interop/Il2Cppmscorlib.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- Raw game data layer used by the read-only inbox reader: the Bindings tree, the
+         property name/id registry and the interop reference types (PersonReference,
+         NewsItemReference). Same assemblies the upstream compiles against. -->
+    <Reference Include="SI.Bindable">
+      <HintPath>$(FmGameDir)/BepInEx/interop/SI.Bindable.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Bindable.Reference.Core">
+      <HintPath>$(FmGameDir)/BepInEx/interop/SI.Bindable.Reference.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Core">
+      <HintPath>$(FmGameDir)/BepInEx/interop/SI.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SI.Interop">
+      <HintPath>$(FmGameDir)/BepInEx/interop/SI.Interop.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.UI">
+      <HintPath>$(FmGameDir)/BepInEx/interop/FM.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.UIElementsModule">
       <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>

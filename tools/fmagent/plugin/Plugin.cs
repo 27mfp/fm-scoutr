@@ -59,6 +59,7 @@ public class Plugin : BasePlugin
         try
         {
             MainThread.Drain();
+            Inbox.Tick();
         }
         catch (Exception ex)
         {
