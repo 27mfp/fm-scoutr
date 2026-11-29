@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Il2CppInterop.Runtime.InteropTypes;
@@ -22,6 +23,25 @@ namespace FmAgent;
 internal static class EventLog
 {
     private const int Capacity = 64;
+
+    // The context families the agent surface writes through: team selection, tactic edits,
+    // budget adjustments. Their Serialize takes the reference-only stream.
+    private static readonly string[] ContextFamilies =
+    {
+        "ConfirmTeamSelectionEventContext",
+        "TacticTeamSelectionDropdownEventContext",
+        "TacticSelectPlayerForPositionDropdownEventContext",
+        "ModifyTacticEventContext",
+        "FormationOptionEventContext",
+        "QuickChangeTacticInstructionEventContext",
+        "ResetTacticalTweaksEventContext",
+        "ToggleTacticalTweakEventContext",
+        "TacticsPitchPositionEventContext",
+        "TacticsPositionButtonEventContext",
+        "TacticRoleMenuShowEventContext",
+        "TacticsTeamInstructionShowContextMenuEventContext",
+        "DeleteTacticEventContext",
+    };
     private static readonly object Gate = new();
     private static readonly Queue<Dictionary<string, object>> Entries = new();
     private static Harmony _harmony;
@@ -39,34 +59,38 @@ internal static class EventLog
             }
             _harmony = new Harmony("com.fmscoutr.fmagent.eventlog");
             _prefix = typeof(EventLog).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic);
-            // The two context types whose Serialize fires when the screens write the picks and
-            // the confirmations; both take reference-only parameters, so the trampoline
-            // compiles where the SendEvent(uint, InteropReference, TypedValue) did not.
+            // Every FM.UI EventContext whose Serialize takes the reference-only stream, filtered
+            // to the tactics/selection/budget families the agent surface needs. All take
+            // reference-only parameters, so the trampolines compile.
             var patched = new List<string>();
-            foreach (var typeName in new[]
-                     {
-                         "FM.UI.TacticTeamSelectionDropdownEventContext",
-                         "FM.UI.ConfirmTeamSelectionEventContext",
-                     })
+            var failed = new List<string>();
+            foreach (var typeName in ContextFamilies)
             {
-                var contextType = Type.GetType(typeName) ?? FindLoadedType(typeName);
-                var serialize = contextType?.GetMethod(
-                    "Serialize",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                    null,
-                    new[] { typeof(SI.Core.SerializationStream) },
-                    null);
-                if (contextType == null || serialize == null)
+                try
                 {
-                    patched.Add(typeName + ": not found");
-                    continue;
+                    var contextType = FindLoadedType("FM.UI." + typeName);
+                    var serialize = contextType?.GetMethod(
+                        "Serialize",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                        null,
+                        new[] { typeof(SI.Core.SerializationStream) },
+                        null);
+                    if (contextType == null || serialize == null)
+                    {
+                        failed.Add(typeName + ": not found");
+                        continue;
+                    }
+                    _harmony.Patch(serialize, prefix: new HarmonyMethod(_prefix));
+                    patched.Add(typeName);
                 }
-                _harmony.Patch(serialize, prefix: new HarmonyMethod(_prefix));
-                patched.Add(typeName + ": patched");
+                catch (Exception error)
+                {
+                    failed.Add(typeName + ": " + error.GetType().Name);
+                }
             }
             _patched = true;
             Entries.Clear();
-            return new Dictionary<string, object> { ["recording"] = true, ["targets"] = patched };
+            return new Dictionary<string, object> { ["recording"] = true, ["patched"] = patched, ["failed"] = failed };
         }
     }
 
@@ -133,31 +157,43 @@ internal static class EventLog
                 try { entry["event_id"] = Convert.ToUInt64(identityMethod.Invoke(__instance, null)); } catch { }
             }
 
-            // The dropdown context's payload: FillEvent copies the bound values onto a fresh
-            // event, whose members are readable. A read on a fresh proxy; nothing queued.
-            if (contextType == "TacticTeamSelectionDropdownEventContext")
+            // The generic payload extraction: FillEvent copies the context's bound values onto
+            // its event type; every get_* property of the fresh event is then read by name.
+            try
             {
-                try
+                var fill = __instance.GetType().GetMethod(
+                    "FillEvent",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null,
+                    null,
+                    null);
+                var eventType = fill?.GetParameters().FirstOrDefault()?.ParameterType;
+                if (fill != null && eventType != null)
                 {
-                    var evt = new FM.UI.TacticTeamSelectionDropdownEvent();
-                    var fill = __instance.GetType().GetMethod(
-                        "FillEvent",
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                        null,
-                        new[] { typeof(FM.UI.TacticTeamSelectionDropdownEvent) },
-                        null);
-                    fill?.Invoke(__instance, new object[] { evt });
-                    entry["target"] = Text(() => evt.Target.GetPersistentIdentity());
-                    entry["data"] = Text(() => evt.Data.AsString());
-                    entry["team"] = Text(() => evt.Team?.GetPersistentIdentity());
-                    entry["position"] = Text(() => evt.Position.AsString());
-                    entry["is_in_possession"] = Text(() => evt.IsInPossession.AsString());
-                    entry["team_selection_index"] = Text(() => evt.TeamSelectionIndex.AsString());
+                    var evt = Activator.CreateInstance(eventType);
+                    fill.Invoke(__instance, new[] { evt });
+                    var payload = new Dictionary<string, object>();
+                    foreach (var getter in eventType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (getter.GetMethod == null || getter.GetIndexParameters().Length != 0)
+                        {
+                            continue;
+                        }
+                        try
+                        {
+                            payload[getter.Name] = Text(() => Convert.ToString(getter.GetValue(evt)));
+                        }
+                        catch
+                        {
+                            payload[getter.Name] = null;
+                        }
+                    }
+                    entry["payload"] = payload;
                 }
-                catch (Exception error)
-                {
-                    entry["fill_error"] = error.GetType().Name;
-                }
+            }
+            catch (Exception error)
+            {
+                entry["fill_error"] = error.GetType().Name + ": " + error.Message;
             }
 
             lock (Gate)
