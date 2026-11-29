@@ -56,3 +56,9 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     whole club. `fm_core::patch::apply`/`apply_preset` provide the reusable writer, `fm bulk` and
     `fm presets` expose it on the CLI, and every applied edit keeps an undo path. Variable-length
     edits remain out of scope. See [`plans/archive/005-wave-2.md`](plans/archive/005-wave-2.md).
+
+20. **Agent surface — MCP server, game bridge and desktop driver.** `fm-mcp` speaks MCP over
+    stdio and answers from the save first, the live game second and the desktop last (ADR 0006).
+    The BepInEx plugin runs in the game's own runtime and exposes the inbox, the UI tree and the
+    bridge ops (ADR 0008); the desktop fallback drives Hyprland through `vptr` (ADR 0009).
+    **Still open:** a live inbox reply on a copy of a save, and the other action buckets — #8.

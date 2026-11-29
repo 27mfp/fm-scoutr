@@ -38,7 +38,7 @@ pub mod tactics;
 pub mod training;
 pub mod transfer_windows;
 
-pub use table_id::TableId;
+pub use table_id::{Projection, TableId};
 
 use crate::ReadSession;
 use crate::container::{Container, Error, Result};
