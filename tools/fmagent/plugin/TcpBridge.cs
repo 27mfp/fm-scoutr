@@ -340,7 +340,11 @@ internal sealed class Request
     public string Raw;
     public bool Sender;
     public bool Detail;
+    public bool Chain;
+    public bool Confirm;
+    public bool AcceptConfirmation;
     public int Index;
+    public int OptionIndex;
 
     public static Request Parse(string line)
     {
@@ -376,9 +380,16 @@ internal sealed class Request
             // Optional inbox flags: only a JSON true enables the extra work.
             request.Sender = root.TryGetProperty("sender", out var sender) && sender.ValueKind == JsonValueKind.True;
             request.Detail = root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.True;
+            request.Chain = root.TryGetProperty("chain", out var chain) && chain.ValueKind == JsonValueKind.True;
+            request.Confirm = root.TryGetProperty("confirm", out var confirm) && confirm.ValueKind == JsonValueKind.True;
+            request.AcceptConfirmation = root.TryGetProperty("accept_confirmation", out var acceptConfirmation) && acceptConfirmation.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("index", out var index) && index.ValueKind == JsonValueKind.Number)
             {
                 request.Index = index.GetInt32();
+            }
+            if (root.TryGetProperty("option_index", out var optionIndex) && optionIndex.ValueKind == JsonValueKind.Number)
+            {
+                request.OptionIndex = optionIndex.GetInt32();
             }
             return request;
         }
@@ -402,6 +413,18 @@ internal static class Ops
                 return Probe.Capture();
             case "inbox_list":
                 return Inbox.BeginList(request.Sender, request.Detail);
+            case "inbox_options":
+                if (!request.Chain)
+                {
+                    throw new InvalidOperationException("inbox_options needs chain=true: walking the news response chain is still experimental");
+                }
+                return Inbox.BeginOptions(request.Index);
+            case "inbox_respond":
+                if (!request.Confirm)
+                {
+                    throw new InvalidOperationException("inbox_respond needs confirm=true: it sends a news reply to the game");
+                }
+                return Inbox.BeginRespond(request.Index, request.OptionIndex, request.AcceptConfirmation);
             case "inbox_fields":
                 return Inbox.BeginFields(request.Index);
             case "echo":

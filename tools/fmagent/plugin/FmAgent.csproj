@@ -62,6 +62,10 @@
       <HintPath>$(FmGameDir)/BepInEx/interop/FM.UI.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="FM.GamePlugin">
+      <HintPath>$(FmGameDir)/BepInEx/interop/FM.GamePlugin.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.UIElementsModule">
       <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>
