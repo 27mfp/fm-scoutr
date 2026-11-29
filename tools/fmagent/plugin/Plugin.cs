@@ -70,6 +70,7 @@ public class Plugin : BasePlugin
         {
             MainThread.Drain();
             Inbox.Tick();
+            Continue.Tick();
         }
         catch (Exception ex)
         {

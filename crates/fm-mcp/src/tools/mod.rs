@@ -36,7 +36,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Continue game",
         read_only: false,
         destructive: false,
-        wired: false,
+        wired: true,
     },
     Tool {
         name: "fm_status",
@@ -289,6 +289,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "game_inbox_options" => bridge::inbox_options(arguments),
         "game_inbox_respond" => bridge::inbox_respond(arguments),
         "game_inbox_fields" => bridge::inbox_fields(),
+        "fm_continue" => bridge::fm_continue(arguments),
         "next_match" => game::next_match(arguments),
         _ if find(name).is_some_and(|tool| !tool.wired) => Err(stubs::not_wired(name)),
         _ => Err(format!("unknown tool {name:?}")),

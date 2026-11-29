@@ -191,6 +191,19 @@ pub fn inbox_fields() -> Result<Value, String> {
     inbox_fields_at(0)
 }
 
+/// Press the game's Continue button once or a few times and report where the flow stopped.
+///
+/// This writes to the game: it advances the calendar. `times` is the number of consecutive
+/// continues; the game's own flow stops the run at the next event or match day, and the reply
+/// names the flow state it settled in. The bridge clamps `times` and refuses to cross a match
+/// day, so the plugin stays the one that decides what is too much.
+pub fn continue_game(times: i64, stop_on_match_day: bool) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("times".into(), json!(times));
+    fields.insert("stop_on_match_day".into(), json!(stop_on_match_day));
+    request("continue_game", fields)
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -368,6 +381,10 @@ pub(crate) mod tests {
             (
                 "inbox_respond",
                 (|| inbox_respond(0, 0, true, false)) as fn() -> Result<Value, String>,
+            ),
+            (
+                "continue_game",
+                (|| continue_game(1, true)) as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {
