@@ -10,8 +10,8 @@
 
 pub mod affiliates;
 pub mod clubs;
-pub(crate) mod competitions;
 pub mod competition_rules;
+pub(crate) mod competitions;
 pub mod contracts;
 pub mod facilities;
 pub mod finances;
@@ -22,20 +22,23 @@ pub mod league_tables;
 pub mod managed_clubs;
 pub mod nations;
 pub mod officials;
+pub(crate) mod persons;
 pub mod player_matches;
 pub mod players;
-pub(crate) mod persons;
 pub mod season;
 pub(crate) mod session;
 pub mod sponsorships;
 pub mod squad_planner;
+pub mod stadiums;
 pub mod staff;
 pub(crate) mod stages;
-pub mod stadiums;
 pub mod suspensions;
+mod table_id;
 pub mod tactics;
 pub mod training;
 pub mod transfer_windows;
+
+pub use table_id::TableId;
 
 use crate::ReadSession;
 use crate::container::{Container, Error, Result};
@@ -92,7 +95,7 @@ pub struct TableRead {
 
 /// Whether this reader decodes `name` natively.
 pub fn is_implemented(name: &str) -> bool {
-    IMPLEMENTED.contains(&name)
+    TableId::from_name(name).is_some_and(TableId::is_ported)
 }
 
 /// Read one table of an open save, or None when this reader has no reader for `name`.
@@ -133,7 +136,8 @@ pub fn read_filtered(
     if limit == 0 {
         return Ok(None);
     }
-    let session = ReadSession::with_rules(container, info, name == "competition-rules");
+    let needs_rules = TableId::from_name(name).is_some_and(TableId::needs_rules);
+    let session = ReadSession::with_rules(container, info, needs_rules);
     let mut rows = Vec::new();
     let mut total = 0usize;
     let started = std::time::Instant::now();
@@ -173,7 +177,7 @@ pub fn read_filtered(
 /// archive's units for the year each one holds, where the table's own read also decodes every
 /// row and writes its JSON.
 pub fn seasons(container: &Container, info: &SaveInfo, name: &str) -> Result<Vec<u16>> {
-    if name != "player-season-history" {
+    if !TableId::from_name(name).is_some_and(TableId::carries_season) {
         return Ok(Vec::new());
     }
     let layout = match info.game.as_str() {
@@ -216,7 +220,8 @@ pub fn read_with(
     name: &str,
     names: Option<&CompetitionNames>,
 ) -> Result<Option<TableRead>> {
-    let session = ReadSession::with_rules(container, info, name == "competition-rules");
+    let needs_rules = TableId::from_name(name).is_some_and(TableId::needs_rules);
+    let session = ReadSession::with_rules(container, info, needs_rules);
     let session = match names {
         Some(names) => session.with_competition_names(names),
         None => session,
