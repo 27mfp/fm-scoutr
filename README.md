@@ -102,7 +102,7 @@ Rust 1.99 (pinned in `rust-toolchain.toml`), plus the X11 development headers:
 git clone https://github.com/27mfp/fm-scoutr
 cd fm-scoutr
 cargo build --release -p fm-app -p fm-cli
-./tools/install-app.sh          # binary, .desktop entry and icon, in one command
+./tools/dev/install-app.sh          # binary, .desktop entry and icon, in one command
 ```
 
 Building the window needs a few GB of RAM: `gpui` in release with LTO is the heaviest part. On a
@@ -229,7 +229,7 @@ which the catalog reads from the save. If a picture isn't available, a small bad
 initials appears instead.
 
 The game's own licensed crests and portraits can be indexed too, so no downloaded pack is
-required: `tools/import-base-graphics.py` reads them from the installation's AssetBundles with
+required: `tools/gen/import-base-graphics.py` reads them from the installation's AssetBundles with
 UnityPy, resolves their names to the save's IDs through the catalog, and writes
 `~/.local/share/fm-scoutr/base-graphics/`. Scoutr reads that folder before any pack, so the
 official artwork wins where both exist.
@@ -287,7 +287,7 @@ what runs on a change.
 The full suite needs no game and no save. The differential harnesses do:
 
 ```sh
-python3 tools/differential_tables.py --table clubs <save>
+python3 tools/harness/differential_tables.py --table clubs <save>
 ```
 
 They compare this reader against `fmsave`, field by field, and need a Python virtualenv with

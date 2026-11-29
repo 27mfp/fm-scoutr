@@ -295,7 +295,7 @@ _Avoid_: facepack, skin, library
 _(`crates/fm-app/src/graphics.rs`)_
 
 **Base graphics**:
-A **graphics pack** built from the game's own bundles by `tools/import-base-graphics.py`,
+A **graphics pack** built from the game's own bundles by `tools/gen/import-base-graphics.py`,
 indexed before any downloaded pack so official artwork wins.
 
 **Raw unit**:
