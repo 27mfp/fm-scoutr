@@ -34,13 +34,20 @@ impl EditKind {
         }
     }
 
+    /// The range the writer enforces, asked from the one place that knows it.
+    ///
+    /// The layout carries each field's range, so the window cannot be stricter or looser than
+    /// `fm patch`: ability is the layout's `edited_ability_maximum` (255 in both registered
+    /// builds), not the 200 a profile displays.
     fn range(self) -> (u32, u32) {
         match self {
-            Self::Ability => (1, 200),
-            Self::Attribute | Self::Foot => (1, 20),
-            Self::Condition | Self::Sharpness | Self::Reputation => (0, 10_000),
-            Self::TransferValue => (1, u32::MAX - 1),
-            Self::Height => (1, u32::from(u8::MAX)),
+            Self::Ability => Field::AbilityCurrent.range(),
+            Self::Attribute | Self::Foot => Field::Attribute(String::new()).range(),
+            Self::Condition => FixedField::Condition.range(),
+            Self::Sharpness => FixedField::MatchSharpness.range(),
+            Self::TransferValue => FixedField::TransferValue.range(),
+            Self::Height => FixedField::Height.range(),
+            Self::Reputation => FixedField::ReputationCurrent.range(),
         }
     }
 }
@@ -402,6 +409,25 @@ mod tests {
 
     fn edit() -> PlayerEdit {
         PlayerEdit::from_profile(7, "/tmp/save.fm", "Player", profile()).unwrap()
+    }
+
+    #[test]
+    fn the_window_uses_the_range_the_writer_enforces() {
+        assert_eq!(EditKind::Ability.range(), Field::AbilityCurrent.range());
+        assert_eq!(EditKind::Condition.range(), FixedField::Condition.range());
+        assert_eq!(
+            EditKind::Sharpness.range(),
+            FixedField::MatchSharpness.range()
+        );
+        assert_eq!(
+            EditKind::TransferValue.range(),
+            FixedField::TransferValue.range()
+        );
+        assert_eq!(EditKind::Height.range(), FixedField::Height.range());
+        assert_eq!(
+            EditKind::Reputation.range(),
+            FixedField::ReputationCurrent.range()
+        );
     }
 
     #[test]
