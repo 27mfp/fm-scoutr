@@ -2,6 +2,8 @@
 
 pub(crate) mod catalog;
 pub(crate) mod compare;
+pub(crate) mod player_compare;
+pub(crate) mod player_edit;
 pub(crate) mod player_profile;
 pub(crate) mod player_profile_sections;
 pub(crate) mod players;

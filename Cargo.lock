@@ -1823,10 +1823,20 @@ version = "0.1.0"
 dependencies = [
  "memmap2",
  "ryu",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "unicode-general-category",
  "zstd",
+]
+
+[[package]]
+name = "fm-mcp"
+version = "0.1.0"
+dependencies = [
+ "fm-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

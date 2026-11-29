@@ -38,19 +38,19 @@
 
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, starts_with, u16_at, u32_at};
 use crate::clubs::{Club, ClubIndex};
 use crate::container::{Container, Error, Result};
 use crate::contracts::chain::ContractDecoder;
-use crate::info::{decode_date, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date};
 use crate::json;
 use crate::layouts::{
-    fm26, fm27, ContractLayout, FinanceChainLayout, HumansLayout, SponsorChainLayout, StaffLayout,
-    SummaryStringsLayout,
+    ContractLayout, FinanceChainLayout, HumansLayout, SponsorChainLayout, StaffLayout,
+    SummaryStringsLayout, fm26, fm27,
 };
 use crate::scan::MISSING_REFERENCE;
 use crate::sponsorships::current_balance;
-use crate::ReadSession;
 
 /// The section the human managers are named in.
 const HUMANS_SECTION: &str = "humans";
@@ -270,10 +270,7 @@ fn summary_links<'a>(
                     .as_ref()
                     .filter(|earlier| earlier.end_offset == found.length_offset)
                     .map(|earlier| earlier.text.clone());
-                links.push(SummaryLink {
-                    club,
-                    manager_name,
-                });
+                links.push(SummaryLink { club, manager_name });
             }
         }
         previous = Some(found);
@@ -342,8 +339,8 @@ fn manager_staff_uid(
     staff: &StaffLayout,
 ) -> Option<u32> {
     // The header's two uids must lie inside the section to be read as one header at all.
-    let header_extent = (humans.person_uid_offset + WORD_BYTES)
-        .max(humans.person_uid_copy_offset + WORD_BYTES);
+    let header_extent =
+        (humans.person_uid_offset + WORD_BYTES).max(humans.person_uid_copy_offset + WORD_BYTES);
     let last_header_offset = game_db.len() as i64 - header_extent;
     let person_id_bytes = selector.wrapping_sub(1).to_le_bytes();
     let game_db_length = game_db.len() as i64;
@@ -512,9 +509,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<ManagedClubTable> {
                         .join(", "),
                 )));
             }
-            let manager_name = agreeing
-                .first()
-                .and_then(|link| link.manager_name.clone());
+            let manager_name = agreeing.first().and_then(|link| link.manager_name.clone());
             (chain_club, manager_name)
         }
         None if linked_club_uids.len() == 1 => {

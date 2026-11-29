@@ -57,8 +57,263 @@ impl FmScoutr {
             .min_h(px(0.))
             .gap_2()
             .child(heading)
+            .child(self.render_squad_actions(cx))
             .child(body)
             .into_any_element()
+    }
+
+    /// Built-in squad presets, with a confirmation before any copy is written.
+    pub(crate) fn render_squad_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.squad.rows();
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        let first_team = rows
+            .iter()
+            .filter(|row| row.cells.get(6).is_some_and(|slot| slot == "0"))
+            .count();
+        let players = if self.bulk_first_team_only {
+            first_team
+        } else {
+            rows.len()
+        };
+        let scope_label = if self.bulk_first_team_only {
+            "First team only · On"
+        } else {
+            "First team only · Off"
+        };
+        let borrowed = self
+            .selected_entry()
+            .and_then(|entry| entry.info.as_ref())
+            .is_some_and(|info| !info.known_build);
+        let mut presets = h_flex().gap_2().flex_wrap();
+        for (index, preset) in fm_core::patch::builtin_presets().into_iter().enumerate() {
+            let name = preset.name.clone();
+            let label = name.clone();
+            let debug_name = name.clone();
+            let click_name = name.clone();
+            presets = presets.child(
+                div()
+                    .debug_selector(move || format!("squad-preset-{debug_name}"))
+                    .child(
+                        Button::new(("squad-preset", index))
+                            .small()
+                            .outline()
+                            .icon(Glyph::Shield)
+                            .label(label)
+                            .disabled(self.bulk_running || players == 0)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.ask_bulk_preset(click_name.clone(), cx);
+                            })),
+                    ),
+            );
+        }
+        let mut card = v_flex()
+            .debug_selector(|| String::from("squad-actions"))
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("Squad actions · {players} players")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("squad-first-team"))
+                                    .child(
+                                        Button::new("toggle-bulk-first-team")
+                                            .small()
+                                            .outline()
+                                            .label(scope_label)
+                                            .disabled(self.bulk_running)
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.bulk_first_team_only =
+                                                        !this.bulk_first_team_only;
+                                                    this.bulk_pending = None;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("writes a new save copy"),
+                            ),
+                    ),
+            )
+            .child(presets);
+        if let Some(name) = &self.bulk_pending {
+            let fields = fm_core::patch::builtin_presets()
+                .into_iter()
+                .find(|preset| &preset.name == name)
+                .map(|preset| {
+                    preset
+                        .fields
+                        .iter()
+                        .map(|field| field.field.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            card = card.child(
+                v_flex()
+                    .debug_selector(|| String::from("squad-bulk-confirm"))
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(format!(
+                                "Apply {name} to {players} players? Fields: {fields}. Every change is verified and journaled."
+                            )),
+                    )
+                    .when(borrowed, |confirm| {
+                        confirm.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(
+                                    "This build has no registered layout. Confirm you have a backup before writing.",
+                                ),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(borrowed && !self.bulk_confirm_borrowed, |row| {
+                                row.child(
+                                    div()
+                                        .debug_selector(|| {
+                                            String::from("squad-bulk-borrowed-confirm")
+                                        })
+                                        .child(
+                                            Button::new("confirm-bulk-borrowed")
+                                                .small()
+                                                .outline()
+                                                .label("I understand")
+                                                .on_click(cx.listener(
+                                                    |this, _: &ClickEvent, _, cx| {
+                                                        this.bulk_confirm_borrowed = true;
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("squad-bulk-apply"))
+                                    .child(
+                                        Button::new("apply-squad-preset")
+                                            .small()
+                                            .primary()
+                                            .label("Apply")
+                                            .disabled(
+                                                self.bulk_running
+                                                    || (borrowed && !self.bulk_confirm_borrowed),
+                                            )
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.start_bulk_apply(cx);
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Button::new("cancel-squad-preset")
+                                    .small()
+                                    .ghost()
+                                    .label("Cancel")
+                                    .disabled(self.bulk_running)
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.bulk_pending = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    ),
+            );
+        }
+        if self.bulk_running {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Writing and verifying the bulk copy…"),
+            );
+        }
+        if let Some(outcome) = &self.bulk_outcome {
+            card = card.child(match outcome {
+                Ok(report) => v_flex()
+                    .gap_1()
+                    .child(div().text_xs().text_color(cx.theme().success).child(
+                        if report.journal.is_some() {
+                            format!(
+                                "Wrote {} field(s) for {} player(s) to {} in {:.0} ms",
+                                report.edits,
+                                report.players,
+                                report.output.display(),
+                                report.ms
+                            )
+                        } else {
+                            format!(
+                                "Restored {} field(s) into {}",
+                                report.edits,
+                                report.output.display()
+                            )
+                        },
+                    ))
+                    .when_some(report.journal.as_ref(), |status, journal| {
+                        status.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Journal: {}", journal.display())),
+                        )
+                    })
+                    .when(report.journal.is_some(), |status| {
+                        status.child(
+                            div()
+                                .debug_selector(|| String::from("squad-bulk-undo"))
+                                .child(
+                                    Button::new("undo-squad-preset")
+                                        .small()
+                                        .outline()
+                                        .label("Undo this bulk edit")
+                                        .disabled(self.bulk_running)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.start_bulk_undo(cx);
+                                        })),
+                                ),
+                        )
+                    }),
+                Err(error) => div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            });
+        }
+        card.into_any_element()
     }
 
     /// The squad's rows above, the open player's profile below.

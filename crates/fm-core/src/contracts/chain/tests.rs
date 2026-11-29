@@ -77,8 +77,7 @@ fn a_chain_record_reads_its_terms_and_contract_type() {
     write_tail(&mut buf, tail_at, 0, 7);
     // The record's own fields: selector word, team id, wage and start date.
     let team_id = 4242u32;
-    buf[tag + layout.team_id_offset as usize..][..4]
-        .copy_from_slice(&team_id.to_le_bytes());
+    buf[tag + layout.team_id_offset as usize..][..4].copy_from_slice(&team_id.to_le_bytes());
     buf[tag + layout.wage_offset as usize..][..4].copy_from_slice(&1000u32.to_le_bytes());
     buf[(tag as i64 + layout.start_offset) as usize..][..4]
         .copy_from_slice(&(1u32 | (2025u32 << 16)).to_le_bytes());
@@ -121,8 +120,7 @@ fn a_chain_record_reads_its_terms_and_contract_type() {
 
     // A record with no tail has no terms and no type.
     let mut untailed = vec![0u8; 40000];
-    untailed[tag + layout.team_id_offset as usize..][..4]
-        .copy_from_slice(&team_id.to_le_bytes());
+    untailed[tag + layout.team_id_offset as usize..][..4].copy_from_slice(&team_id.to_le_bytes());
     let record = decoder
         .decode_chain_record(&untailed, tag as i64)
         .expect("the record fits");
@@ -150,11 +148,11 @@ fn the_fallback_clause_locator_frames_a_table_with_bonus_lists() {
     // lists would sit.
     let tail_at = 30000i64;
     let mut buf = vec![0u8; 40000];
-    buf[tail_at as usize..][..4]
-        .copy_from_slice(&(60u32 | (2030u32 << 16)).to_le_bytes());
+    buf[tail_at as usize..][..4].copy_from_slice(&(60u32 | (2030u32 << 16)).to_le_bytes());
     let trailer_start = tail_at - layout.clause_trailer_bytes;
     buf[trailer_start as usize..][..layout.clause_trailer_bytes as usize].fill(0);
-    let award_flag_at = trailer_start - layout.clause_award_item_bytes * 1
+    let award_flag_at = trailer_start
+        - layout.clause_award_item_bytes * 1
         - layout.clause_award_count_bytes
         - layout.clause_award_flag_bytes;
     buf[(award_flag_at + layout.clause_award_flag_bytes - 1) as usize] = 1;
@@ -181,4 +179,3 @@ fn the_fallback_clause_locator_frames_a_table_with_bonus_lists() {
         Some((base, 1))
     );
 }
-

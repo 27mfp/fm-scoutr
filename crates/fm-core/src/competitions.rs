@@ -24,8 +24,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<TableRead> {
         .iter()
         .map(|(&id, stage_ids)| {
             let database_id = database_ids.get(&id).copied().flatten();
-            let name = database_id
-                .and_then(|database_id| names.and_then(|names| names.name(database_id)));
+            let name =
+                database_id.and_then(|database_id| names.and_then(|names| names.name(database_id)));
             if name.is_some() {
                 named += 1;
             }

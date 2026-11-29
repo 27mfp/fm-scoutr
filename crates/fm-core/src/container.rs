@@ -63,9 +63,15 @@ pub enum Error {
     /// existing file that is not a save, or a copy that did not come out whole.
     Backup(String),
     /// The backup and the file it would overwrite name different careers.
-    SaveNameMismatch { backup: String, target: String },
+    SaveNameMismatch {
+        backup: String,
+        target: String,
+    },
     /// Restoring would take a save back before its own progress.
-    TargetIsNewer { target: String, backup: String },
+    TargetIsNewer {
+        target: String,
+        backup: String,
+    },
     /// A patch names something the save cannot hold: an unknown record, an unknown field, or a
     /// value that does not fit the field's own range.
     Patch(String),
@@ -299,9 +305,7 @@ fn parse_directory_entry(buf: &[u8], cursor: usize) -> Option<(DirectoryEntry, u
     if !(1..=MAX_ENTRY_NAME_BYTES).contains(&name_length) {
         return None;
     }
-    let extension_length_at = cursor
-        .checked_add(4)?
-        .checked_add(name_length as usize)?;
+    let extension_length_at = cursor.checked_add(4)?.checked_add(name_length as usize)?;
     let tail_at = extension_length_at.checked_add(8)?;
     let end = (tail_at as u64).checked_add(ENTRY_FIXED_TAIL_BYTES)?;
     if end > buf.len() as u64 {
@@ -309,8 +313,7 @@ fn parse_directory_entry(buf: &[u8], cursor: usize) -> Option<(DirectoryEntry, u
     }
     let name = buf.get(cursor + 4..extension_length_at)?;
     let extension = buf.get(extension_length_at + 4..tail_at)?;
-    if !is_name(name) || u32_at(buf, extension_length_at as u64)? != 4 || !is_extension(extension)
-    {
+    if !is_name(name) || u32_at(buf, extension_length_at as u64)? != 4 || !is_extension(extension) {
         return None;
     }
     let at = tail_at as u64;
@@ -326,13 +329,14 @@ fn parse_directory_entry(buf: &[u8], cursor: usize) -> Option<(DirectoryEntry, u
 }
 
 fn is_name(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
 fn is_extension(bytes: &[u8]) -> bool {
-    bytes.len() == 4
-        && bytes[0] == b'.'
-        && bytes[1..].iter().all(u8::is_ascii_alphanumeric)
+    bytes.len() == 4 && bytes[0] == b'.' && bytes[1..].iter().all(u8::is_ascii_alphanumeric)
 }
 
 fn part_bound(compressed: u64) -> u64 {
@@ -449,12 +453,7 @@ fn walk_frame_headers(
 }
 
 /// The offset one compressed frame ends at, read from its frame header and block headers.
-fn compressed_frame_end(
-    map: &[u8],
-    frame_start: u64,
-    region_end: u64,
-    what: &str,
-) -> Result<u64> {
+fn compressed_frame_end(map: &[u8], frame_start: u64, region_end: u64, what: &str) -> Result<u64> {
     if frame_start + 5 > region_end {
         return Err(Error::Corrupt(format!(
             "{what} holds a frame at offset {frame_start} that runs past its region"
@@ -498,7 +497,11 @@ fn compressed_frame_end(
                 "{what} holds an invalid block in the frame at offset {frame_start}"
             )));
         }
-        block_position += 3 + if block_type == BLOCK_TYPE_RLE { 1 } else { block_size };
+        block_position += 3 + if block_type == BLOCK_TYPE_RLE {
+            1
+        } else {
+            block_size
+        };
         if header & 0x01 != 0 {
             break;
         }
@@ -516,8 +519,9 @@ fn compressed_frame_end(
 
 /// Decompress one frame of a region, which declares no size, never past `cap` bytes.
 fn decompress_region_frame(compressed: &[u8], cap: u64, what: &str) -> Result<Vec<u8>> {
-    let capacity = usize::try_from(cap)
-        .map_err(|_| Error::Corrupt(format!("{what} may expand past what this machine can hold")))?;
+    let capacity = usize::try_from(cap).map_err(|_| {
+        Error::Corrupt(format!("{what} may expand past what this machine can hold"))
+    })?;
     let data = zstd::bulk::decompress(compressed, capacity).map_err(|e| {
         if e.to_string().contains("Destination buffer is too small") {
             Error::Corrupt(format!("{what} decompresses to more than {cap} bytes"))
@@ -551,9 +555,7 @@ impl RegionFrames<'_> {
         let compressed = self
             .map
             .get(span.offset as usize..(span.offset + span.size) as usize)
-            .ok_or_else(|| {
-                Error::Corrupt(format!("{} points outside the file", self.name))
-            })?;
+            .ok_or_else(|| Error::Corrupt(format!("{} points outside the file", self.name)))?;
         let mut cap = part_bound(span.size);
         if let Some(limit) = self.bounds.max_frame_output {
             cap = cap.min(limit);
@@ -562,8 +564,7 @@ impl RegionFrames<'_> {
             cap = cap.min(limit.saturating_sub(self.produced));
         }
         cap = cap.min(self.save_bound.saturating_sub(self.counted + self.produced));
-        let data =
-            decompress_region_frame(compressed, cap, &format!("a frame of {}", self.name))?;
+        let data = decompress_region_frame(compressed, cap, &format!("a frame of {}", self.name))?;
         self.produced += data.len() as u64;
         Ok(data)
     }
@@ -740,7 +741,8 @@ impl Container {
     }
 
     pub(crate) fn decompress_entry(&self, entry: &DirectoryEntry, label: &str) -> Result<Vec<u8>> {
-        let compressed = self.map
+        let compressed = self
+            .map
             .get(entry.frame_offset as usize..entry.frame_end() as usize)
             .ok_or_else(|| Error::Corrupt(format!("{label} points outside the file")))?;
         decompress(
@@ -834,7 +836,10 @@ mod tests {
     fn length_prefixed_strings_report_the_offset_after_them() {
         let mut buf = Vec::from(3u32.to_le_bytes());
         buf.extend_from_slice(b"abc");
-        assert_eq!(read_length_prefixed_string(&buf, 0, 16).unwrap(), ("abc", 7));
+        assert_eq!(
+            read_length_prefixed_string(&buf, 0, 16).unwrap(),
+            ("abc", 7)
+        );
         assert!(read_length_prefixed_string(&buf, 0, 2).is_err());
         assert!(read_length_prefixed_string(&buf[..5], 0, 16).is_err());
     }
@@ -895,7 +900,12 @@ mod tests {
         assert!(err.to_string().contains("100001"), "{err}");
     }
 
-    fn entry(name: &str, extension: &str, frame_offset: u64, compressed_size: u64) -> DirectoryEntry {
+    fn entry(
+        name: &str,
+        extension: &str,
+        frame_offset: u64,
+        compressed_size: u64,
+    ) -> DirectoryEntry {
         DirectoryEntry {
             name: name.to_owned(),
             extension: extension.to_owned(),
@@ -938,10 +948,7 @@ mod tests {
             entry("game_info", ".dat", HEADER_SIZE, 20),
             entry("game_db", ".dat", HEADER_SIZE + 20, 50),
         ];
-        assert_eq!(
-            build_regions(&entries, HEADER_SIZE + 70),
-            Vec::new()
-        );
+        assert_eq!(build_regions(&entries, HEADER_SIZE + 70), Vec::new());
     }
 
     /// A real compressed frame, so the header walk reads the bytes a save holds.
@@ -955,8 +962,8 @@ mod tests {
         let mut buf = vec![0u8; 8];
         buf.extend_from_slice(&frame);
         buf.extend_from_slice(b"tail");
-        let spans = walk_frame_headers(&buf, 8, (8 + frame.len()) as u64, 16, "test")
-            .expect("one frame");
+        let spans =
+            walk_frame_headers(&buf, 8, (8 + frame.len()) as u64, 16, "test").expect("one frame");
         assert_eq!(
             spans,
             vec![FrameSpan {
@@ -966,8 +973,8 @@ mod tests {
             }]
         );
         // Two bytes left over are stray bytes rather than a frame too short to hold a header.
-        let err = walk_frame_headers(&buf, 8, (8 + frame.len() + 2) as u64, 16, "test")
-            .unwrap_err();
+        let err =
+            walk_frame_headers(&buf, 8, (8 + frame.len() + 2) as u64, 16, "test").unwrap_err();
         assert!(err.to_string().contains("stray bytes"), "{err}");
     }
 
@@ -996,7 +1003,12 @@ mod tests {
         let mut buf = frame.clone();
         buf.extend_from_slice(&frame);
         let end = buf.len() as u64;
-        assert_eq!(walk_frame_headers(&buf, 0, end, 2, "test").expect("two").len(), 2);
+        assert_eq!(
+            walk_frame_headers(&buf, 0, end, 2, "test")
+                .expect("two")
+                .len(),
+            2
+        );
         let err = walk_frame_headers(&buf, 0, end, 1, "test").unwrap_err();
         assert!(err.to_string().contains("more than 1 frames"), "{err}");
     }

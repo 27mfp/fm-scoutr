@@ -665,9 +665,7 @@ fn backfill_player_unique_ids(transaction: &rusqlite::Transaction<'_>) -> Result
                  WHERE save_id = ?1 AND unique_id IS NULL",
             )?;
             statement
-                .query_map([save_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?
+                .query_map([save_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
         for (ordinal, payload, size) in rows {

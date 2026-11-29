@@ -1,8 +1,8 @@
+use super::calendar::{Continuation, FixtureScan, collect_fixture_records, read_record};
+use super::results::{ResultScan, collect_results, summary_header_is_sound, walk_summary_object};
 use super::*;
 use crate::scan::MISSING_REFERENCE;
 use crate::stages::StageInfo;
-use super::calendar::{Continuation, FixtureScan, collect_fixture_records, read_record};
-use super::results::{ResultScan, collect_results, summary_header_is_sound, walk_summary_object};
 
 fn layout() -> &'static FixtureCalendarLayout {
     &fm27::FIXTURE_CALENDAR
@@ -63,14 +63,17 @@ impl Record {
         let second_sentinel_offset = layout().sentinel_offsets[1].0;
         let first_value = layout().sentinel_offsets[0].1 as u8;
         let second_value = layout().sentinel_offsets[1].1 as u8;
-        self.u8(layout().marker_byte_offset, layout().marker_byte_value as u8)
-            .u8(first_sentinel_offset, first_value)
-            .u8(second_sentinel_offset, second_value)
-            .u16(layout().kick_off_date_offset, 1)
-            .u16(layout().kick_off_date_offset + 2, year)
-            .u32(layout().home_team_id_offset, 41_100)
-            .u32(layout().away_team_id_offset, 41_245)
-            .u8(layout().played_offset, 1)
+        self.u8(
+            layout().marker_byte_offset,
+            layout().marker_byte_value as u8,
+        )
+        .u8(first_sentinel_offset, first_value)
+        .u8(second_sentinel_offset, second_value)
+        .u16(layout().kick_off_date_offset, 1)
+        .u16(layout().kick_off_date_offset + 2, year)
+        .u32(layout().home_team_id_offset, 41_100)
+        .u32(layout().away_team_id_offset, 41_245)
+        .u8(layout().played_offset, 1)
     }
 }
 
@@ -153,30 +156,24 @@ fn the_strict_scan_accepts_only_a_record_inside_the_year_window() {
 fn a_presence_byte_states_whether_the_next_record_was_played() {
     let scan = scan();
     let anchor = Record::new().accepted(2027);
-    let anchor_raw = read_record(&anchor.buf, anchor.at, anchor.at, false, layout())
-        .expect("the anchor fits");
+    let anchor_raw =
+        read_record(&anchor.buf, anchor.at, anchor.at, false, layout()).expect("the anchor fits");
     // A zero presence byte after the anchor's core states that the *following* record was
     // not played, whatever that record stores itself.
     let following_at = anchor.at + scan.core_end + 1 - layout().marker_byte_offset;
-    let following = Record::new()
-        .at(following_at)
-        .accepted(2027);
+    let following = Record::new().at(following_at).accepted(2027);
     let mut buf = following.buf;
     let presence_at = (anchor.at + scan.core_end) as usize;
     buf[..presence_at].copy_from_slice(&anchor.buf[..presence_at]);
     buf[presence_at] = 0;
     let mut continuation = Continuation::EMPTY;
     continuation.reset(Some(&anchor_raw));
-    let closed = continuation.advance(
-        &buf,
-        0,
-        &scan,
-        layout(),
-        2028,
-        Some(following_at),
-    );
+    let closed = continuation.advance(&buf, 0, &scan, layout(), 2028, Some(following_at));
     assert!(closed);
-    assert!(continuation.pending.is_empty(), "no middle record was framed");
+    assert!(
+        continuation.pending.is_empty(),
+        "no middle record was framed"
+    );
     assert_eq!(continuation.pending_presence.len(), 1);
     assert!(!continuation.pending_presence[0].played);
     assert!(continuation.pending_scores.is_empty());
@@ -186,8 +183,8 @@ fn a_presence_byte_states_whether_the_next_record_was_played() {
 fn a_counted_packet_scores_the_record_after_it() {
     let scan = scan();
     let anchor = Record::new().accepted(2027);
-    let anchor_raw = read_record(&anchor.buf, anchor.at, anchor.at, false, layout())
-        .expect("the anchor fits");
+    let anchor_raw =
+        read_record(&anchor.buf, anchor.at, anchor.at, false, layout()).expect("the anchor fits");
     let presence_at = anchor.at + scan.core_end;
     let header_at = presence_at + 1;
     let following_at = header_at + layout().secondary_header_bytes - layout().marker_byte_offset;
@@ -256,10 +253,7 @@ fn a_dropped_record_that_repeats_a_kept_one_costs_nothing() {
     let mut other = kept.clone();
     other.span_offset = 200;
     other.away_team_id = 3;
-    assert_eq!(
-        strays_without_a_copy(&[kept], &[copy, other]),
-        1
-    );
+    assert_eq!(strays_without_a_copy(&[kept], &[copy, other]), 1);
 }
 
 #[test]
@@ -268,7 +262,10 @@ fn a_ground_vote_needs_its_minimum_and_ties_go_to_the_lower_ordinal() {
     counts.insert((1, Some(2026)), [(3, 2), (5, 2)].into_iter().collect());
     counts.insert((2, Some(2026)), [(4, 1)].into_iter().collect());
     let modal = modal_ordinals(&counts, 5);
-    assert!(modal.is_empty(), "below the minimum, no ground is a home ground");
+    assert!(
+        modal.is_empty(),
+        "below the minimum, no ground is a home ground"
+    );
     let modal = modal_ordinals(&counts, 2);
     assert_eq!(modal.get(&(1, Some(2026))), Some(&3));
     assert_eq!(modal.get(&(2, Some(2026))), None);
@@ -350,7 +347,11 @@ fn result_record(home_goals: u8, away_goals: u8) -> Vec<u8> {
     let put_u8 = |buf: &mut Vec<u8>, offset: i64, value: u8| {
         buf[(at + offset) as usize] = value;
     };
-    put_u8(&mut buf, layout.lead_byte_offset, layout.lead_byte_value as u8);
+    put_u8(
+        &mut buf,
+        layout.lead_byte_offset,
+        layout.lead_byte_value as u8,
+    );
     put_u8(&mut buf, layout.home_goals_offset, home_goals);
     put_u8(&mut buf, layout.away_goals_offset, away_goals);
     put_u8(&mut buf, layout.r22_offset, 9);
@@ -361,8 +362,16 @@ fn result_record(home_goals: u8, away_goals: u8) -> Vec<u8> {
     let date = [1u8, 0, 0xEB, 0x07]; // day one of 2027
     at_index(&mut buf, layout.date_offset, date);
     at_index(&mut buf, layout.stage_id_offset, 265u32.to_le_bytes());
-    at_index(&mut buf, layout.home_team_id_offset, 41_100u32.to_le_bytes());
-    at_index(&mut buf, layout.away_team_id_offset, 41_245u32.to_le_bytes());
+    at_index(
+        &mut buf,
+        layout.home_team_id_offset,
+        41_100u32.to_le_bytes(),
+    );
+    at_index(
+        &mut buf,
+        layout.away_team_id_offset,
+        41_245u32.to_le_bytes(),
+    );
     let sentinel = (layout.sentinel_value as u16).to_le_bytes();
     buf[(at + layout.sentinel_offset) as usize] = sentinel[0];
     buf[(at + layout.sentinel_offset + 1) as usize] = sentinel[1];
@@ -376,8 +385,14 @@ fn a_result_record_needs_its_lead_byte_and_a_goal_within_the_ceiling() {
     let scan = ResultScan::new(layout).expect("the sentinel fits a u16");
     let mut results = Vec::new();
     let mut considered = -1;
-    let candidates =
-        collect_results(&result_record(2, 1), 0, 0, &scan, &mut considered, &mut results);
+    let candidates = collect_results(
+        &result_record(2, 1),
+        0,
+        0,
+        &scan,
+        &mut considered,
+        &mut results,
+    );
     assert_eq!(candidates, 1);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].home_goals, 2);
@@ -423,10 +438,13 @@ fn a_result_counts_only_inside_the_calendar_and_the_stage_table() {
         away_goals: 0,
         r22: 0,
     };
-    let stages: HashMap<u32, StageInfo> = [(265, StageInfo {
-        competition_id: Some(1),
-        round_code: None,
-    })]
+    let stages: HashMap<u32, StageInfo> = [(
+        265,
+        StageInfo {
+            competition_id: Some(1),
+            round_code: None,
+        },
+    )]
     .into_iter()
     .collect();
     let (earliest, latest) = (
@@ -558,7 +576,10 @@ fn a_summary_fills_only_a_missing_score_and_a_poisoned_key_outranks_a_packet() {
     let fixtures = vec![fixture_for_tests(1, 2, true)];
     let mut counts = ScoreCounts::default();
     let scored = apply_results(&fixtures, &[], &summaries, &HashMap::new(), &mut counts);
-    assert_eq!((scored[0].home_goals, scored[0].away_goals), (Some(3), Some(2)));
+    assert_eq!(
+        (scored[0].home_goals, scored[0].away_goals),
+        (Some(3), Some(2))
+    );
     assert_eq!(counts.summaries_used, 1);
 
     // A key the summaries disagreed about is poisoned, so a packet cannot revive it.
@@ -581,8 +602,8 @@ fn a_summary_object_states_its_rows_and_their_grammar() {
         .copy_from_slice(&9u32.to_le_bytes());
     game_db[(at + layout.uid_copy_offset) as usize..(at + layout.uid_copy_offset + 4) as usize]
         .copy_from_slice(&9u32.to_le_bytes());
-    game_db[(at + layout.header_word_offset) as usize
-        ..(at + layout.header_word_offset + 4) as usize]
+    game_db
+        [(at + layout.header_word_offset) as usize..(at + layout.header_word_offset + 4) as usize]
         .copy_from_slice(&0u32.to_le_bytes());
     assert!(summary_header_is_sound(&game_db, at, layout));
     // A uid that disagrees with its copy is not a header.
@@ -593,8 +614,7 @@ fn a_summary_object_states_its_rows_and_their_grammar() {
         .copy_from_slice(&9u32.to_le_bytes());
 
     // One row: the lead byte, the date, the competition and both teams, then a goal pair.
-    game_db[(header + layout.lead_byte_offset) as usize] =
-        layout.lead_byte_value as u8;
+    game_db[(header + layout.lead_byte_offset) as usize] = layout.lead_byte_value as u8;
     let date = [1u8, 0, 0xEB, 0x07];
     game_db[(header + layout.date_offset) as usize..(header + layout.date_offset + 4) as usize]
         .copy_from_slice(&date);

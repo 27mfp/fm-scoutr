@@ -1,5 +1,17 @@
 //! Display-only preferences. None of these settings changes the game date, the save on disk,
 //! the catalog's UTC timestamps, backups, or comparisons. Only rendered text changes.
+//!
+//! Money is stored in raw save units and is never rewritten. [`Preferences::money`] converts it
+//! for display only: an empty `currency_code` keeps those raw units and labels them (`12,345 raw`),
+//! while a configured code multiplies by `money_scale` and rounds to whole units. A one-character
+//! code is treated as a symbol and prefixed (`€1,234`); a longer code is suffixed (`1,234 EUR`).
+//! [`Preferences::wage`] converts a weekly raw amount to the chosen period and appends `/wk`,
+//! `/mo` or `/yr`. Negative amounts are shown as `unavailable` rather than guessed at. CSV exports,
+//! backups, catalog timestamps and game dates keep their raw or UTC values unchanged.
+//!
+//! [`ThemeChoice`] intentionally has no `gpui_component::ThemeMode` mapping in this module:
+//! `System` must follow the operating system appearance, which `ThemeMode` cannot express, so the
+//! window layer resolves it when it applies the theme.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -97,9 +109,73 @@ impl ImportTime {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WagePeriod {
+    #[default]
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+// The settings integration consumes these labels and formatters; until it lands, the binary has
+// no caller outside the tests.
+#[allow(dead_code)]
+impl WagePeriod {
+    pub const ALL: [Self; 3] = [Self::Weekly, Self::Monthly, Self::Yearly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Weekly => "Weekly",
+            Self::Monthly => "Monthly",
+            Self::Yearly => "Yearly",
+        }
+    }
+
+    /// Suffix used after a formatted wage, e.g. `€1,234/wk`.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Weekly => "/wk",
+            Self::Monthly => "/mo",
+            Self::Yearly => "/yr",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[allow(dead_code)]
+impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Match system",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
+/// Raw save units per displayed unit; `1.0` means the save's own numbers.
+pub const DEFAULT_MONEY_SCALE: f64 = 1.0;
+pub const DEFAULT_UI_SCALE: f64 = 1.0;
+pub const MIN_UI_SCALE: f64 = 0.75;
+pub const MAX_UI_SCALE: f64 = 2.0;
+
+#[allow(dead_code)]
+const UNAVAILABLE: &str = "unavailable";
+
 /// Defaults favor everyday use in Europe while preserving UTC internally for correctness.
 /// `serde(default)` also lets older files survive newly added settings.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub date_style: DateStyle,
@@ -107,9 +183,89 @@ pub struct Preferences {
     pub zone: Zone,
     pub seconds: bool,
     pub import_time: ImportTime,
+    /// Opt-in: import a save automatically when the game writes it. Off unless chosen.
+    pub auto_import: bool,
+    /// Empty keeps raw save units; otherwise a single character is a symbol (`€1,234`) and a
+    /// longer code is a suffix (`1,234 EUR`).
+    pub currency_code: String,
+    /// Displayed units per raw save unit. Non-finite or non-positive values fall back to `1.0`.
+    pub money_scale: f64,
+    pub wage_period: WagePeriod,
+    pub theme: ThemeChoice,
+    /// UI zoom factor, clamped to [`MIN_UI_SCALE`]..=[`MAX_UI_SCALE`] when loaded.
+    pub ui_scale: f64,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            date_style: DateStyle::default(),
+            time_style: TimeStyle::default(),
+            zone: Zone::default(),
+            seconds: false,
+            import_time: ImportTime::default(),
+            auto_import: false,
+            currency_code: String::new(),
+            money_scale: DEFAULT_MONEY_SCALE,
+            wage_period: WagePeriod::default(),
+            theme: ThemeChoice::default(),
+            ui_scale: DEFAULT_UI_SCALE,
+        }
+    }
 }
 
 impl Preferences {
+    /// Replace values that cannot be rendered with their safe defaults. File loading applies
+    /// this, so a hand-edited `display.json` can never produce a zero scale or an unreadable zoom.
+    pub fn sanitized(mut self) -> Self {
+        if !self.money_scale.is_finite() || self.money_scale <= 0.0 {
+            self.money_scale = DEFAULT_MONEY_SCALE;
+        }
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+        } else {
+            DEFAULT_UI_SCALE
+        };
+        self
+    }
+
+    /// Format raw save units for display. This never changes the stored value.
+    #[allow(dead_code)]
+    pub fn money(&self, raw: i64) -> String {
+        if raw < 0 {
+            return UNAVAILABLE.to_owned();
+        }
+        let code = self.currency_code.trim();
+        if code.is_empty() || !self.money_scale.is_finite() || self.money_scale <= 0.0 {
+            return format!("{} raw", group_thousands(raw));
+        }
+        let scaled = (raw as f64 * self.money_scale).round();
+        if !scaled.is_finite() || scaled < 0.0 {
+            return format!("{} raw", group_thousands(raw));
+        }
+        let units = group_thousands(scaled as i64);
+        if code.chars().count() == 1 {
+            format!("{code}{units}")
+        } else {
+            format!("{units} {code}")
+        }
+    }
+
+    /// Format a weekly raw amount as the preferred wage period. This is display-only; the raw
+    /// weekly figure in the save and catalog is never converted.
+    #[allow(dead_code)]
+    pub fn wage(&self, weekly_raw: i64) -> String {
+        if weekly_raw < 0 {
+            return UNAVAILABLE.to_owned();
+        }
+        let raw = match self.wage_period {
+            WagePeriod::Weekly => weekly_raw,
+            WagePeriod::Monthly => (weekly_raw as f64 * 52.0 / 12.0).round() as i64,
+            WagePeriod::Yearly => weekly_raw.saturating_mul(52),
+        };
+        format!("{}{}", self.money(raw), self.wage_period.suffix())
+    }
+
     pub fn game_date(&self, date: Date) -> String {
         NaiveDate::from_ymd_opt(date.year as i32, date.month as u32, date.day as u32)
             .map(|date| date.format(self.date_style.pattern()).to_string())
@@ -164,6 +320,22 @@ impl Preferences {
     }
 }
 
+#[allow(dead_code)]
+fn group_thousands(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if value < 0 {
+        grouped.push('-');
+    }
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 #[cfg_attr(test, allow(dead_code))]
 pub fn config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -176,8 +348,9 @@ pub fn config_path() -> PathBuf {
 pub fn load_from(path: &Path) -> Preferences {
     std::fs::read(path)
         .ok()
-        .and_then(|contents| serde_json::from_slice(&contents).ok())
+        .and_then(|contents| serde_json::from_slice::<Preferences>(&contents).ok())
         .unwrap_or_default()
+        .sanitized()
 }
 
 pub fn save_to(path: &Path, preferences: &Preferences) -> std::io::Result<()> {
@@ -238,22 +411,189 @@ mod tests {
 
     #[test]
     fn preference_file_roundtrips_and_older_versions_get_defaults() {
-        let folder = std::env::temp_dir().join(format!("scoutr-display-{}", std::process::id()));
-        let path = folder.join("prefs.json");
+        let (folder, path) = temp_file("roundtrip");
         let prefs = Preferences {
             date_style: DateStyle::American,
             time_style: TimeStyle::Twelve,
             zone: Zone::Utc,
             seconds: true,
             import_time: ImportTime::Exact,
+            auto_import: true,
+            currency_code: String::from("€"),
+            money_scale: 0.5,
+            wage_period: WagePeriod::Monthly,
+            theme: ThemeChoice::Dark,
+            ui_scale: 1.25,
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
         std::fs::write(&path, br#"{"date_style":"iso"}"#).unwrap();
-        assert_eq!(load_from(&path).date_style, DateStyle::Iso);
-        assert_eq!(load_from(&path).zone, Zone::Local);
+        let older = load_from(&path);
+        assert_eq!(older.date_style, DateStyle::Iso);
+        assert_eq!(older.zone, Zone::Local);
+        assert!(!older.auto_import);
+        assert_eq!(older.currency_code, "");
+        assert_eq!(older.money_scale, DEFAULT_MONEY_SCALE);
+        assert_eq!(older.wage_period, WagePeriod::Weekly);
+        assert_eq!(older.theme, ThemeChoice::System);
+        assert_eq!(older.ui_scale, DEFAULT_UI_SCALE);
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_from(&path), Preferences::default());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let folder =
+            std::env::temp_dir().join(format!("scoutr-display-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("temporary preferences folder");
+        (folder.clone(), folder.join("prefs.json"))
+    }
+
+    #[test]
+    fn display_defaults_keep_raw_units_and_follow_the_system_theme() {
+        let prefs = Preferences::default();
+        assert!(!prefs.auto_import);
+        assert_eq!(prefs.currency_code, "");
+        assert_eq!(prefs.money_scale, 1.0);
+        assert_eq!(prefs.wage_period, WagePeriod::Weekly);
+        assert_eq!(prefs.theme, ThemeChoice::System);
+        assert_eq!(prefs.ui_scale, 1.0);
+        assert_eq!(
+            WagePeriod::ALL.map(WagePeriod::label),
+            ["Weekly", "Monthly", "Yearly"]
+        );
+        assert_eq!(
+            ThemeChoice::ALL.map(ThemeChoice::label),
+            ["Match system", "Light", "Dark"]
+        );
+    }
+
+    #[test]
+    fn money_applies_scale_and_rounds_to_whole_units() {
+        let mut prefs = Preferences {
+            currency_code: String::from("€"),
+            money_scale: 0.5,
+            ..Preferences::default()
+        };
+        // 2,469 raw × 0.5 = 1,234.5, rounded away from zero.
+        assert_eq!(prefs.money(2_469), "€1,235");
+        assert_eq!(prefs.money(0), "€0");
+        prefs.money_scale = 0.01;
+        assert_eq!(prefs.money(123_400), "€1,234");
+        prefs.currency_code = String::from("EUR");
+        prefs.money_scale = 1.0;
+        assert_eq!(prefs.money(1_234_567), "1,234,567 EUR");
+        prefs.currency_code = String::from("  £  ");
+        assert_eq!(prefs.money(999), "£999");
+    }
+
+    #[test]
+    fn wages_convert_from_weekly_and_label_the_period() {
+        // Raw values stay weekly in the save; only the rendered figure changes.
+        let mut prefs = Preferences {
+            currency_code: String::from("€"),
+            ..Preferences::default()
+        };
+        assert_eq!(prefs.wage(1_000), "€1,000/wk");
+        prefs.wage_period = WagePeriod::Monthly;
+        assert_eq!(prefs.wage(1_000), "€4,333/mo");
+        prefs.wage_period = WagePeriod::Yearly;
+        assert_eq!(prefs.wage(1_000), "€52,000/yr");
+        prefs.currency_code.clear();
+        assert_eq!(prefs.wage(1_000), "52,000 raw/yr");
+    }
+
+    #[test]
+    fn empty_currency_keeps_raw_units_with_an_explicit_label() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.money(12_345), "12,345 raw");
+        assert_eq!(prefs.money(0), "0 raw");
+        prefs.wage_period = WagePeriod::Monthly;
+        assert_eq!(prefs.wage(1_000), "4,333 raw/mo");
+    }
+
+    #[test]
+    fn invalid_and_negative_values_are_unavailable_without_panicking() {
+        let prefs = Preferences {
+            currency_code: String::from("€"),
+            ..Preferences::default()
+        };
+        assert_eq!(prefs.money(-1), "unavailable");
+        assert_eq!(prefs.money(i64::MIN), "unavailable");
+        assert_eq!(prefs.wage(-1_000), "unavailable");
+        // Extremely large positive values saturate instead of panicking.
+        let huge = prefs.money(i64::MAX);
+        assert!(huge.starts_with('€'));
+        assert!(huge.contains(','));
+    }
+
+    #[test]
+    fn non_positive_or_non_finite_scales_fall_back_to_one() {
+        for scale in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            let prefs = Preferences {
+                currency_code: String::from("€"),
+                money_scale: scale,
+                ..Preferences::default()
+            };
+            assert_eq!(prefs.clone().sanitized().money_scale, 1.0);
+        }
+        let invalid = Preferences {
+            money_scale: f64::NAN,
+            ..Preferences::default()
+        };
+        // Even an unsanitized struct formats safely.
+        assert_eq!(invalid.money(100), "100 raw");
+        assert_eq!(
+            Preferences {
+                currency_code: String::from("€"),
+                money_scale: 0.0,
+                ..Preferences::default()
+            }
+            .money(100),
+            "100 raw"
+        );
+    }
+
+    #[test]
+    fn ui_scale_is_clamped_and_file_values_are_sanitized_on_load() {
+        assert_eq!(
+            Preferences {
+                ui_scale: 0.1,
+                ..Preferences::default()
+            }
+            .sanitized()
+            .ui_scale,
+            MIN_UI_SCALE
+        );
+        assert_eq!(
+            Preferences {
+                ui_scale: 9.0,
+                ..Preferences::default()
+            }
+            .sanitized()
+            .ui_scale,
+            MAX_UI_SCALE
+        );
+        assert_eq!(
+            Preferences {
+                ui_scale: f64::NEG_INFINITY,
+                ..Preferences::default()
+            }
+            .sanitized()
+            .ui_scale,
+            DEFAULT_UI_SCALE
+        );
+
+        let (folder, path) = temp_file("sanitize");
+        std::fs::write(&path, br#"{"ui_scale":0.2,"money_scale":0.0}"#).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.ui_scale, MIN_UI_SCALE);
+        assert_eq!(loaded.money_scale, DEFAULT_MONEY_SCALE);
+        std::fs::write(&path, br#"{"ui_scale":5.0,"money_scale":0.01}"#).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.ui_scale, MAX_UI_SCALE);
+        assert_eq!(loaded.money_scale, 0.01);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

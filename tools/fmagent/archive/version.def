@@ -1,0 +1,18 @@
+LIBRARY version
+EXPORTS
+GetFileVersionInfoA = "C:\Windows\System32\version.GetFileVersionInfoA" @1
+GetFileVersionInfoExA = "C:\Windows\System32\version.GetFileVersionInfoExA" @2
+GetFileVersionInfoExW = "C:\Windows\System32\version.GetFileVersionInfoExW" @3
+GetFileVersionInfoSizeA = "C:\Windows\System32\version.GetFileVersionInfoSizeA" @4
+GetFileVersionInfoSizeExA = "C:\Windows\System32\version.GetFileVersionInfoSizeExA" @5
+GetFileVersionInfoSizeExW = "C:\Windows\System32\version.GetFileVersionInfoSizeExW" @6
+GetFileVersionInfoSizeW = "C:\Windows\System32\version.GetFileVersionInfoSizeW" @7
+GetFileVersionInfoW = "C:\Windows\System32\version.GetFileVersionInfoW" @8
+VerFindFileA = "C:\Windows\System32\version.VerFindFileA" @9
+VerFindFileW = "C:\Windows\System32\version.VerFindFileW" @10
+VerInstallFileA = "C:\Windows\System32\version.VerInstallFileA" @11
+VerInstallFileW = "C:\Windows\System32\version.VerInstallFileW" @12
+VerLanguageNameA = "C:\Windows\System32\version.VerLanguageNameA" @13
+VerLanguageNameW = "C:\Windows\System32\version.VerLanguageNameW" @14
+VerQueryValueA = "C:\Windows\System32\version.VerQueryValueA" @15
+VerQueryValueW = "C:\Windows\System32\version.VerQueryValueW" @16

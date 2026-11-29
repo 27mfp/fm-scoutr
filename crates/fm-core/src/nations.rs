@@ -32,13 +32,13 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, u16_at, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json;
-use crate::layouts::{fm26, fm27, NationTableLayout};
+use crate::layouts::{NationTableLayout, fm26, fm27};
 use crate::scan::for_each_match;
-use crate::ReadSession;
 
 /// The u32 row count and the zero byte in front of the first record.
 const TABLE_HEAD_BYTES: i64 = 5;
@@ -508,7 +508,8 @@ mod tests {
     #[test]
     fn database_ids_must_be_distinct_and_inside_the_range() {
         let mut repeated = whole_table();
-        let header_at = (TABLE_HEAD_BYTES + 2 * (plain_record_bytes() + CLOSING_HEADER_BYTES)
+        let header_at = (TABLE_HEAD_BYTES
+            + 2 * (plain_record_bytes() + CLOSING_HEADER_BYTES)
             + plain_record_bytes()) as usize;
         // Row 2 stores row 0's id, which makes the second copy of it a repeated nation.
         repeated[header_at + 4..header_at + 8].copy_from_slice(&1000u32.to_le_bytes());

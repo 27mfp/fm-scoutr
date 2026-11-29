@@ -20,13 +20,13 @@
 
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::u32_at;
 use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json;
-use crate::layouts::{fm26, fm27, AffiliateGroupLayout};
-use crate::ReadSession;
+use crate::layouts::{AffiliateGroupLayout, fm26, fm27};
 
 /// The section the groups are stored in.
 const FEEDER_SECTION: &str = "feeder_man";
@@ -277,7 +277,10 @@ mod tests {
     #[test]
     fn the_walk_reads_every_group_and_must_end_on_the_last_byte() {
         let feeder = section(&[&[1, 2], &[3]]);
-        assert_eq!(walk_groups(&feeder, layout()).unwrap(), vec![vec![1, 2], vec![3]]);
+        assert_eq!(
+            walk_groups(&feeder, layout()).unwrap(),
+            vec![vec![1, 2], vec![3]]
+        );
         // One byte too many is a layout that does not fit, never a shorter table.
         let mut longer = feeder.clone();
         longer.push(0);

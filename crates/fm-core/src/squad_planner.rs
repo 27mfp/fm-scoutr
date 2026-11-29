@@ -39,14 +39,14 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, starts_with, u16_at, u32_at};
 use crate::container::{Container, Error, Result};
-use crate::info::{decode_date, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date};
 use crate::json;
-use crate::layouts::{fm27, HumansLayout, SquadPlannerLayout, StaffLayout};
+use crate::layouts::{HumansLayout, SquadPlannerLayout, StaffLayout, fm27};
 use crate::scan::MISSING_REFERENCE;
 use crate::tables::TableRead;
-use crate::ReadSession;
 
 /// The section the planner lives in.
 const HUMANS_SECTION: &str = "humans";

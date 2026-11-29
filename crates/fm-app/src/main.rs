@@ -11,6 +11,8 @@ mod graphics;
 mod icons;
 mod labels;
 mod names;
+mod player_compare;
+mod player_edit;
 mod players_table;
 mod preferences;
 mod saves;

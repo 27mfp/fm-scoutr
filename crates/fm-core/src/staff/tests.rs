@@ -1,5 +1,5 @@
-use super::*;
 use super::export::job_label;
+use super::*;
 use crate::clubs::Club;
 
 /// The fm27 layouts: the ones the saves on this machine are read with.
@@ -11,10 +11,7 @@ fn layouts() -> StaffLayouts {
 fn write_header(buf: &mut [u8], at: usize, uid: u32, kind: u8) {
     let layout = layouts().staff;
     let at = at as i64;
-    for (offset, value) in [
-        (layout.uid_offset, uid),
-        (layout.uid_copy_offset, uid),
-    ] {
+    for (offset, value) in [(layout.uid_offset, uid), (layout.uid_copy_offset, uid)] {
         let start = (at + offset) as usize;
         buf[start..start + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -26,8 +23,7 @@ fn write_ability_block(buf: &mut [u8], at: usize, entry_count: u8, current: u16,
     let layout = layouts().staff;
     let at = at as i64;
     buf[(at + layout.entry_count_offset) as usize] = entry_count;
-    let ability_at =
-        at + layout.ability_base_offset + layout.entry_bytes * entry_count as i64;
+    let ability_at = at + layout.ability_base_offset + layout.entry_bytes * entry_count as i64;
     let put_u16 = |buf: &mut [u8], at: i64, value: u16| {
         let start = at as usize;
         buf[start..start + 2].copy_from_slice(&value.to_le_bytes());
@@ -41,7 +37,12 @@ fn write_ability_block(buf: &mut [u8], at: usize, entry_count: u8, current: u16,
     buf[(ability_at + layout.sentinel_offset) as usize] = layout.sentinel_value as u8;
     buf[(ability_at + layout.r4_offset) as usize] = 16;
     let codes_at = (ability_at + layout.codes_offset) as usize;
-    for (index, &code) in layout.code_set.iter().enumerate().take(layout.code_count as usize) {
+    for (index, &code) in layout
+        .code_set
+        .iter()
+        .enumerate()
+        .take(layout.code_count as usize)
+    {
         buf[codes_at + index] = code as u8;
     }
     let preferences_at = (ability_at + layout.preferences_offset) as usize;
@@ -121,8 +122,7 @@ fn the_ability_block_needs_its_signature_and_ranges() {
     let mut buf = vec![0u8; 4200];
     write_header(&mut buf, 4000, 900, 1);
     write_ability_block(&mut buf, 4000, 0, 140, 160);
-    let (block, slots_ok, codes_ok, further_ok) =
-        read_ability_block(&buf, 4000, layouts.staff);
+    let (block, slots_ok, codes_ok, further_ok) = read_ability_block(&buf, 4000, layouts.staff);
     let block = block.expect("the block reads");
     assert_eq!(block.current, 140);
     assert_eq!(block.potential, 160);
@@ -133,7 +133,11 @@ fn the_ability_block_needs_its_signature_and_ranges() {
     // An entry count moves the block, so a header claiming entries has none here.
     let mut shifted = buf.clone();
     shifted[(4000 + layouts.staff.entry_count_offset) as usize] = 3;
-    assert!(read_ability_block(&shifted, 4000, layouts.staff).0.is_none());
+    assert!(
+        read_ability_block(&shifted, 4000, layouts.staff)
+            .0
+            .is_none()
+    );
 
     // An ability outside the range, or a wrong sentinel, is no block at all.
     let ability_at = 4000 + layouts.staff.ability_base_offset;
@@ -144,14 +148,17 @@ fn the_ability_block_needs_its_signature_and_ranges() {
     assert!(further);
     let mut unsentineled = buf.clone();
     unsentineled[(ability_at + layouts.staff.sentinel_offset) as usize] = 11;
-    assert!(read_ability_block(&unsentineled, 4000, layouts.staff).0.is_none());
+    assert!(
+        read_ability_block(&unsentineled, 4000, layouts.staff)
+            .0
+            .is_none()
+    );
 
     // A preference slot out of range and a code outside the set are reported, not fatal.
     let preferences_at = (ability_at + layouts.staff.preferences_offset) as usize;
     let mut bad_slots = buf.clone();
     bad_slots[preferences_at] = 21;
-    let (block, slots_ok, _codes, _further) =
-        read_ability_block(&bad_slots, 4000, layouts.staff);
+    let (block, slots_ok, _codes, _further) = read_ability_block(&bad_slots, 4000, layouts.staff);
     assert!(block.is_some());
     assert!(!slots_ok);
     let mut bad_codes = buf.clone();
@@ -164,7 +171,11 @@ fn the_ability_block_needs_its_signature_and_ranges() {
     assert!(read_ability_block(&unset_codes, 4000, layouts.staff).2);
 
     // A block running past the section cannot be read.
-    assert!(read_ability_block(&buf[..4010], 4000, layouts.staff).0.is_none());
+    assert!(
+        read_ability_block(&buf[..4010], 4000, layouts.staff)
+            .0
+            .is_none()
+    );
 }
 
 #[test]
@@ -178,15 +189,14 @@ fn staff_lists_parse_only_when_all_of_them_fit_the_record() {
     let mut cursor = team_list_end + 1;
     for value in [11u32, 12, 13] {
         // fm27 stores a two-byte count.
-        buf[cursor as usize..cursor as usize + 2]
-            .copy_from_slice(&(1u16).to_le_bytes());
+        buf[cursor as usize..cursor as usize + 2].copy_from_slice(&(1u16).to_le_bytes());
         cursor += 2;
         buf[cursor as usize..cursor as usize + 4].copy_from_slice(&value.to_le_bytes());
         cursor += 4;
     }
     let record_end = cursor + 8;
-    let lists = parse_staff_lists(&buf, team_list_end, record_end, layout)
-        .expect("three lists fit");
+    let lists =
+        parse_staff_lists(&buf, team_list_end, record_end, layout).expect("three lists fit");
     assert_eq!(lists, vec![vec![11], vec![12], vec![13]]);
 
     // A third list that runs past the record drops the whole club's lists.
@@ -326,12 +336,7 @@ fn a_staff_json_line_matches_the_reference_shape() {
             }
             attributes
         }),
-        preferences: Some(
-            PREFERENCE_NAMES
-                .iter()
-                .map(|&name| (name, 7u32))
-                .collect(),
-        ),
+        preferences: Some(PREFERENCE_NAMES.iter().map(|&name| (name, 7u32)).collect()),
         unknown: {
             let mut values = vec![Some(1); UNKNOWN_KEYS.len()];
             values[22] = Some(0);
@@ -352,9 +357,11 @@ fn a_staff_json_line_matches_the_reference_shape() {
          \"list_indexes\":[1],\"has_contract\":true,\"wage\":2331,\
          \"contract_start\":\"2025-01-21\",\"contract_end\":\"2028-12-31\""
     ));
-    assert!(json.contains(
-        "\"ability\":{\"current\":97,\"potential\":125,\"potential_range_code\":null}"
-    ));
+    assert!(
+        json.contains(
+            "\"ability\":{\"current\":97,\"potential\":125,\"potential_range_code\":null}"
+        )
+    );
     assert!(json.contains(
         "\"personality\":{\"adaptability\":12,\"ambition\":15,\"loyalty\":12,\
          \"pressure\":15,\"professionalism\":14,\"sportsmanship\":11,\"temperament\":10,\
@@ -416,7 +423,9 @@ fn a_row_without_a_block_or_a_record_exports_null_groups() {
         unknown: vec![None; UNKNOWN_KEYS.len()],
     };
     let json = staff.json_line();
-    assert!(json.contains("\"club_name\":\"\",\"team_id\":null,\"team_slot\":null,\"job\":null,\"job_code\":null"));
+    assert!(json.contains(
+        "\"club_name\":\"\",\"team_id\":null,\"team_slot\":null,\"job\":null,\"job_code\":null"
+    ));
     assert!(json.contains("\"list_indexes\":[],\"has_contract\":false,\"wage\":null"));
     assert!(json.contains(
         "\"ability\":{\"current\":null,\"potential\":null,\"potential_range_code\":null}"
@@ -425,12 +434,10 @@ fn a_row_without_a_block_or_a_record_exports_null_groups() {
     assert!(json.contains(
         "\"attributes\":{\"adaptability\":null,\"goalkeeping\":null,\"judging_player_ability\":null"
     ));
-    assert!(json.contains(
-        "\"preferences\":{\"attacking\":null,\"business\":null,\"directness\":null"
-    ));
-    assert!(json.contains(
-        "\"unknown\":{\"entry_count\":null,\"r4\":null,\"r5\":null"
-    ));
+    assert!(
+        json.contains("\"preferences\":{\"attacking\":null,\"business\":null,\"directness\":null")
+    );
+    assert!(json.contains("\"unknown\":{\"entry_count\":null,\"r4\":null,\"r5\":null"));
     assert!(json.contains("\"contract_e39\":null,\"contract_type\":null}}"));
 }
 
@@ -547,12 +554,7 @@ fn a_club_list_row_keeps_its_empty_lists_and_pairs_names_with_uids() {
                 vec![14022241, 2002097796],
                 vec![Some("Javier Vilamitjana".to_string()), None],
             ),
-            (
-                77,
-                1,
-                vec![953921],
-                vec![Some("Mauro Adragna".to_string())],
-            ),
+            (77, 1, vec![953921], vec![Some("Mauro Adragna".to_string())],),
             (
                 77,
                 2,

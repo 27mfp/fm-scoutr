@@ -1,9 +1,9 @@
 //! Filtering the player rows and writing them out as CSV.
 //!
-//! The catalog answers the name search with its FTS5 index; the club, position and ability
-//! bounds are applied here, over rows already decoded, so each keystroke costs one FTS query
-//! and one pass over the rows instead of another catalog round trip. None of this touches the
-//! reader or the store's schema, and none of it needs a window, so the rules are unit-tested.
+//! The catalog answers the name search with its FTS5 index; the club, position, ability and
+//! advanced bounds are applied here, over rows already decoded, so each keystroke costs one FTS
+//! query and one pass over the rows instead of another catalog round trip. None of this touches
+//! the reader or the store's schema, and none of it needs a window, so the rules are unit-tested.
 
 use std::collections::HashSet;
 
@@ -17,6 +17,7 @@ pub struct PlayerView {
     pub row: PlayerRow,
     club_key: String,
     position_keys: Vec<String>,
+    position_ratings: Vec<(String, u8)>,
 }
 
 impl PlayerView {
@@ -27,10 +28,16 @@ impl PlayerView {
             .iter()
             .map(|position| fold(position))
             .collect();
+        let position_ratings = row
+            .position_ratings
+            .iter()
+            .map(|(code, rating)| (fold(code), *rating))
+            .collect();
         Self {
             row,
             club_key,
             position_keys,
+            position_ratings,
         }
     }
 }
@@ -52,6 +59,13 @@ pub struct FilterFields<'a> {
     pub ca_max: &'a str,
     pub pa_min: &'a str,
     pub pa_max: &'a str,
+    pub age_min: &'a str,
+    pub age_max: &'a str,
+    pub wage_max: &'a str,
+    pub contract_before: &'a str,
+    pub value_max: &'a str,
+    pub familiarity_min: &'a str,
+    pub my_club: bool,
 }
 
 /// A parsed filter. The empty filter keeps every row.
@@ -64,6 +78,13 @@ pub struct PlayerFilter {
     pub ca_max: Option<i64>,
     pub pa_min: Option<i64>,
     pub pa_max: Option<i64>,
+    pub age_min: Option<i64>,
+    pub age_max: Option<i64>,
+    pub wage_max: Option<i64>,
+    pub contract_before: Option<String>,
+    pub value_max: Option<i64>,
+    pub familiarity_min: Option<u8>,
+    pub my_club: bool,
 }
 
 impl PlayerFilter {
@@ -73,8 +94,14 @@ impl PlayerFilter {
         let ca_max = bound(fields.ca_max, "CA maximum")?;
         let pa_min = bound(fields.pa_min, "PA minimum")?;
         let pa_max = bound(fields.pa_max, "PA maximum")?;
+        let age_min = bound(fields.age_min, "Age minimum")?;
+        let age_max = bound(fields.age_max, "Age maximum")?;
+        let wage_max = bound(fields.wage_max, "Wage maximum")?;
+        let value_max = bound(fields.value_max, "Value maximum")?;
+        let familiarity_min = familiarity(fields.familiarity_min)?;
         check_range(ca_min, ca_max, "CA")?;
         check_range(pa_min, pa_max, "PA")?;
+        check_range(age_min, age_max, "age")?;
         Ok(Self {
             search: fields.search.trim().to_owned(),
             club: fields.club.trim().to_owned(),
@@ -83,14 +110,28 @@ impl PlayerFilter {
             ca_max,
             pa_min,
             pa_max,
+            age_min,
+            age_max,
+            wage_max,
+            contract_before: contract_date(fields.contract_before)?,
+            value_max,
+            familiarity_min,
+            my_club: fields.my_club,
         })
     }
 
     /// Indices into `players` of the rows the filter keeps, in table order.
     ///
     /// `matched` is the FTS5 answer for [`PlayerFilter::search`]; `Some(empty)` is a search
-    /// that matched no player, which must show no rows rather than every row.
-    pub fn apply(&self, players: &[PlayerView], matched: Option<&HashSet<i64>>) -> Vec<u32> {
+    /// that matched no player, which must show no rows rather than every row. `my_club_uid` is
+    /// the human manager's club for this snapshot, `None` when no club is known; a My club
+    /// filter with no club to match keeps nothing rather than falling back to every row.
+    pub fn apply(
+        &self,
+        players: &[PlayerView],
+        matched: Option<&HashSet<i64>>,
+        my_club_uid: Option<i64>,
+    ) -> Vec<u32> {
         let club = fold(&self.club);
         let position = fold(&self.position);
         let mut visible = Vec::new();
@@ -103,11 +144,24 @@ impl PlayerFilter {
             if !club.is_empty() && !player.club_key.contains(&club) {
                 continue;
             }
+            if self.my_club && player.row.club_uid != my_club_uid {
+                continue;
+            }
             if !position.is_empty()
                 && !player
                     .position_keys
                     .iter()
                     .any(|key| key.starts_with(&position))
+            {
+                continue;
+            }
+            // Familiarity narrows a position filter; on its own it asks nothing.
+            if !position.is_empty()
+                && let Some(minimum) = self.familiarity_min
+                && !player
+                    .position_ratings
+                    .iter()
+                    .any(|(code, rating)| code.starts_with(&position) && *rating >= minimum)
             {
                 continue;
             }
@@ -125,6 +179,42 @@ impl PlayerFilter {
                 if self.pa_min.is_some_and(|minimum| potential < minimum)
                     || self.pa_max.is_some_and(|maximum| potential > maximum)
                 {
+                    continue;
+                }
+            }
+            if self.age_min.is_some() || self.age_max.is_some() {
+                let Some(age) = player.row.age else {
+                    continue;
+                };
+                if self.age_min.is_some_and(|minimum| age < minimum)
+                    || self.age_max.is_some_and(|maximum| age > maximum)
+                {
+                    continue;
+                }
+            }
+            // A row with no wage, value or contract date cannot satisfy a bound on it, the way
+            // an unknown potential cannot satisfy a PA bound.
+            if let Some(maximum) = self.wage_max {
+                let Some(wage) = player.row.wage else {
+                    continue;
+                };
+                if wage > maximum {
+                    continue;
+                }
+            }
+            if let Some(maximum) = self.value_max {
+                let Some(value) = player.row.transfer_value else {
+                    continue;
+                };
+                if value > maximum {
+                    continue;
+                }
+            }
+            if let Some(before) = &self.contract_before {
+                let Some(end) = player.row.contract_end.as_deref() else {
+                    continue;
+                };
+                if end > before.as_str() {
                     continue;
                 }
             }
@@ -146,6 +236,47 @@ fn bound(text: &str, label: &str) -> Result<Option<i64>, String> {
         return Err(format!("{label} cannot be negative"));
     }
     Ok(Some(value))
+}
+
+/// A familiarity bound must be a game rating, 1..=20.
+fn familiarity(text: &str) -> Result<Option<u8>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let value: u8 = text
+        .parse()
+        .map_err(|_| format!("Familiarity minimum must be a whole number, not {text:?}"))?;
+    if !(1..=20).contains(&value) {
+        return Err(format!(
+            "Familiarity minimum must be from 1 to 20, not {value}"
+        ));
+    }
+    Ok(Some(value))
+}
+
+/// A contract cut-off must be an ISO `YYYY-MM-DD` date, which sorts as text.
+fn contract_date(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let bytes = text.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit());
+    let month = shaped.then(|| text[5..7].parse::<u8>().ok()).flatten();
+    let day = shaped.then(|| text[8..10].parse::<u8>().ok()).flatten();
+    if !matches!((month, day), (Some(1..=12), Some(1..=31))) {
+        return Err(format!(
+            "Contract end must be a date like 2028-06-30, not {text:?}"
+        ));
+    }
+    Ok(Some(text.to_owned()))
 }
 
 fn check_range(min: Option<i64>, max: Option<i64>, label: &str) -> Result<(), String> {
@@ -214,15 +345,15 @@ pub fn slug(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn player(
+    fn row(
         uid: i64,
         name: &str,
         club: &str,
         ca: i64,
         pa: Option<i64>,
         positions: &[&str],
-    ) -> PlayerView {
-        PlayerView::new(PlayerRow {
+    ) -> PlayerRow {
+        PlayerRow {
             unique_id: None,
             uid,
             name: name.into(),
@@ -232,14 +363,30 @@ mod tests {
             } else {
                 Some(club.into())
             },
+            nation_id: None,
             age: Some(24),
             current_ability: ca,
             potential_ability: pa,
+            wage: None,
+            contract_end: None,
+            transfer_value: None,
             positions: positions
                 .iter()
                 .map(|position| (*position).to_owned())
                 .collect(),
-        })
+            position_ratings: Vec::new(),
+        }
+    }
+
+    fn player(
+        uid: i64,
+        name: &str,
+        club: &str,
+        ca: i64,
+        pa: Option<i64>,
+        positions: &[&str],
+    ) -> PlayerView {
+        PlayerView::new(row(uid, name, club, ca, pa, positions))
     }
 
     fn fields<'a>(search: &'a str, club: &'a str, position: &'a str) -> FilterFields<'a> {
@@ -251,6 +398,13 @@ mod tests {
             ca_max: "",
             pa_min: "",
             pa_max: "",
+            age_min: "",
+            age_max: "",
+            wage_max: "",
+            contract_before: "",
+            value_max: "",
+            familiarity_min: "",
+            my_club: false,
         }
     }
 
@@ -264,6 +418,7 @@ mod tests {
             ca_max: "180",
             pa_min: "",
             pa_max: "",
+            ..fields("", "", "")
         })
         .unwrap();
         assert_eq!(filter.ca_min, Some(120));
@@ -301,11 +456,11 @@ mod tests {
             player(2, "Paul", "Greytown AFC", 90, Some(140), &["AML", "AMR"]),
         ];
         let filter = PlayerFilter::parse(fields("", "poesevo", "")).unwrap();
-        assert_eq!(filter.apply(&players, None), [0]);
+        assert_eq!(filter.apply(&players, None, None), [0]);
         let filter = PlayerFilter::parse(fields("", "", "st")).unwrap();
-        assert_eq!(filter.apply(&players, None), [0]);
+        assert_eq!(filter.apply(&players, None, None), [0]);
         let filter = PlayerFilter::parse(fields("", "", "am")).unwrap();
-        assert_eq!(filter.apply(&players, None), [1]);
+        assert_eq!(filter.apply(&players, None, None), [1]);
     }
 
     #[test]
@@ -320,20 +475,20 @@ mod tests {
             ..fields("", "", "")
         })
         .unwrap();
-        assert_eq!(filter.apply(&players, None), [0, 1]);
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
         let filter = PlayerFilter::parse(FilterFields {
             ca_max: "120",
             ..fields("", "", "")
         })
         .unwrap();
-        assert_eq!(filter.apply(&players, None), [0]);
+        assert_eq!(filter.apply(&players, None, None), [0]);
         // A PA bound drops the player whose potential is an unknown range.
         let filter = PlayerFilter::parse(FilterFields {
             pa_min: "1",
             ..fields("", "", "")
         })
         .unwrap();
-        assert_eq!(filter.apply(&players, None), [0]);
+        assert_eq!(filter.apply(&players, None, None), [0]);
     }
 
     #[test]
@@ -344,9 +499,186 @@ mod tests {
         ];
         let matched = HashSet::from([2]);
         let filter = PlayerFilter::parse(fields("paul", "", "")).unwrap();
-        assert_eq!(filter.apply(&players, Some(&matched)), [1]);
+        assert_eq!(filter.apply(&players, Some(&matched), None), [1]);
         // An FTS answer with no players must not fall back to every row.
-        assert!(filter.apply(&players, Some(&HashSet::new())).is_empty());
+        assert!(
+            filter
+                .apply(&players, Some(&HashSet::new()), None)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn age_bounds_are_inclusive_and_drop_unknown_ages() {
+        let mut players = [
+            player(1, "Young", "One", 100, Some(150), &["DC"]),
+            player(2, "Old", "Two", 100, Some(150), &["DC"]),
+            player(3, "Unknown", "Two", 100, Some(150), &["DC"]),
+        ];
+        players[0].row.age = Some(18);
+        players[1].row.age = Some(32);
+        players[2].row.age = None;
+        let filter = PlayerFilter::parse(FilterFields {
+            age_min: "18",
+            age_max: "32",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
+        let filter = PlayerFilter::parse(FilterFields {
+            age_min: "19",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [1]);
+        // An age bound cannot be met by a row that has no age.
+        let filter = PlayerFilter::parse(FilterFields {
+            age_max: "99",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
+        assert!(
+            PlayerFilter::parse(FilterFields {
+                age_min: "40",
+                age_max: "30",
+                ..fields("", "", "")
+            })
+            .unwrap_err()
+            .contains("above its maximum")
+        );
+    }
+
+    #[test]
+    fn wage_and_value_max_keep_their_bound_and_drop_unknowns() {
+        let mut players = [
+            player(1, "Cheap", "One", 100, Some(150), &["DC"]),
+            player(2, "Dear", "Two", 100, Some(150), &["DC"]),
+            player(3, "Unknown", "Two", 100, Some(150), &["DC"]),
+        ];
+        players[0].row.wage = Some(2_000);
+        players[1].row.wage = Some(20_000);
+        players[0].row.transfer_value = Some(500_000);
+        players[1].row.transfer_value = Some(50_000_000);
+        let filter = PlayerFilter::parse(FilterFields {
+            wage_max: "2000",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0]);
+        let filter = PlayerFilter::parse(FilterFields {
+            value_max: "500000",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0]);
+        let filter = PlayerFilter::parse(FilterFields {
+            wage_max: "99999999",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
+        assert!(
+            PlayerFilter::parse(FilterFields {
+                wage_max: "a lot",
+                ..fields("", "", "")
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn contract_before_keeps_dates_on_or_before_the_cut_off() {
+        let mut players = [
+            player(1, "Soon", "One", 100, Some(150), &["DC"]),
+            player(2, "Later", "Two", 100, Some(150), &["DC"]),
+            player(3, "Free", "Two", 100, Some(150), &["DC"]),
+        ];
+        players[0].row.contract_end = Some(String::from("2028-06-30"));
+        players[1].row.contract_end = Some(String::from("2030-06-30"));
+        let filter = PlayerFilter::parse(FilterFields {
+            contract_before: "2028-06-30",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0]);
+        // A row with no contract date is not "before" any date.
+        let filter = PlayerFilter::parse(FilterFields {
+            contract_before: "2031-01-01",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
+        for bad in ["30-06-2028", "2028-13-01", "2028-06-32", "soon"] {
+            assert!(
+                PlayerFilter::parse(FilterFields {
+                    contract_before: bad,
+                    ..fields("", "", "")
+                })
+                .is_err(),
+                "{bad} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn my_club_keeps_only_the_managers_club_and_needs_a_known_uid() {
+        let mut players = [
+            player(1, "Mine", "One", 100, Some(150), &["DC"]),
+            player(2, "Other", "Two", 100, Some(150), &["DC"]),
+        ];
+        players[0].row.club_uid = Some(7);
+        players[1].row.club_uid = Some(8);
+        let filter = PlayerFilter::parse(FilterFields {
+            my_club: true,
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, Some(7)), [0]);
+        // Without a club identity, My club cannot match anything; it must not show every row.
+        assert!(filter.apply(&players, None, None).is_empty());
+        let filter = PlayerFilter::parse(fields("", "", "")).unwrap();
+        assert_eq!(filter.apply(&players, None, Some(7)), [0, 1]);
+    }
+
+    #[test]
+    fn familiarity_narrows_a_position_filter_only() {
+        let mut natural = row(1, "Natural", "One", 100, Some(150), &["DC", "DM"]);
+        natural.position_ratings = vec![(String::from("DC"), 18), (String::from("DM"), 12)];
+        let mut accomplished = row(2, "Accomplished", "Two", 100, Some(150), &["DC"]);
+        accomplished.position_ratings = vec![(String::from("DC"), 14)];
+        let players = [PlayerView::new(natural), PlayerView::new(accomplished)];
+        let filter = PlayerFilter::parse(FilterFields {
+            position: "dc",
+            familiarity_min: "15",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0]);
+        let filter = PlayerFilter::parse(FilterFields {
+            position: "dm",
+            familiarity_min: "12",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0]);
+        // On its own, a familiarity bound asks nothing.
+        let filter = PlayerFilter::parse(FilterFields {
+            familiarity_min: "20",
+            ..fields("", "", "")
+        })
+        .unwrap();
+        assert_eq!(filter.apply(&players, None, None), [0, 1]);
+        for bad in ["0", "21", "high"] {
+            assert!(
+                PlayerFilter::parse(FilterFields {
+                    familiarity_min: bad,
+                    ..fields("", "", "")
+                })
+                .is_err(),
+                "{bad} should be refused"
+            );
+        }
     }
 
     #[test]
@@ -370,10 +702,15 @@ mod tests {
             uid: 7,
             name: String::from("Silva, João"),
             club: Some(String::from("Be Quick '28")),
+            nation_id: None,
             age: None,
             current_ability: 120,
             potential_ability: Some(160),
+            wage: None,
+            contract_end: None,
+            transfer_value: None,
             positions: vec![String::from("DC"), String::from("DM")],
+            position_ratings: Vec::new(),
         });
         assert_eq!(line, "7,\"Silva, João\",Be Quick '28,DC|DM,,120,160");
     }
