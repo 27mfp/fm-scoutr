@@ -295,11 +295,38 @@ vocabularies are not observed yet. Property names were discovered live with `ref
  {"field": "mentality", "property": "Mentality", "value": "positive", "written": 5, "readback": 5, "verified": true}]}
 ```
 
+### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
+
+`{"op":"event_log_start"}` applies two Harmony prefixes and starts a 64-entry ring;
+`event_log_read` drains it; `event_log_stop` unhooks and returns what was left. Every prefix
+returns and the game's call proceeds — nothing is altered.
+
+- `GameInteropSubsystem.SendEvent(uint, InteropReference, TypedValue)` — the one path every
+  dispatched event goes through, this plugin's own included. Each entry is
+  `{"context":"SendEvent","event_id":N,"event":"EventFmx…","payload_type":"…","payload":{…}}`:
+  the id names the event through the game's own `InteropEventIDs`, and the payload reference's
+  own properties (up to 24) say what it carries — on the `ID`-bearing references that is the
+  entity (`person:1145176065`, `newsitem:1852404845`, `game:1734438245`). The `TypedValue` struct
+  never appears in a prefix signature: it does not marshal for the Harmony-IL2CPP trampoline, so
+  the prefix takes its two neighbours, and falls back to the id alone if the reference will not
+  bind.
+- The tactics/selection/budget `EventContext` classes' `Serialize` — the screens' write path,
+  where `FillEvent` copies a context's bound values onto a fresh event and every `get_*` property
+  is then read by name, code zero per type.
+
+Live, at the portal after one `continue_game` (2026-11-29):
+
+```json
+{"recording": true, "entries": [
+ {"context": "SendEvent", "event_id": 75, "event": "EventFmxMarkPortalMessageAsRead",
+  "payload_type": "InteropReference", "payload": {"ID": "newsitem:1852404845", "...": "..."}},
+ {"context": "SendEvent", "event_id": 13, "event": "EventFmxContinueGame",
+  "payload_type": "InteropReference", "payload": {"ID": "game:1734438245", "...": "..."}}]}
+```
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
-
-## Attribution
 Inbox reading (`Inbox.cs`) is ported from **MadDogFG/fm27-assistant-mcp**
 (<https://github.com/MadDogFG/fm27-assistant-mcp>), MIT-licensed: the property
 channel/subscription model (`LiveTools.cs`), inbox enumeration and field names
