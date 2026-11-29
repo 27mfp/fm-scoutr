@@ -356,6 +356,16 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["formation"]),
         ),
+        tool(
+            "quick_pick",
+            "Send the game's own quick-pick event (EventFmxQuickPick, id 43) with the tactic the \
+             tactics screen has bound — the same event and reference the screen's \"Escolha \
+             Rápida\" sends — and let the game choose the eleven and the bench. It does not \
+             verify the slots: the reply's verified:false means dispatched, not confirmed, \
+             because the plugin cannot read the slot references back yet. Requires an open \
+             tactics screen to supply the bound tactic.",
+            json!({}),
+        ),
         tool_requiring(
             "lineup_set",
             "Set the starting eleven and bench for one tactic slot, chosen by player UID.",

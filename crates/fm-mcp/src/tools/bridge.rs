@@ -158,6 +158,14 @@ pub fn tactics_set(arguments: &Value) -> Result<String, String> {
     .map(text)
 }
 
+/// The `quick_pick` tool: the game's own quick pick, sent with the bound tactic.
+///
+/// It takes no arguments because the tactic is the one the screen has bound, not a slot number.
+/// The reply is the dispatch itself; it does not verify the slots.
+pub fn quick_pick() -> Result<String, String> {
+    bridge::quick_pick().map(text)
+}
+
 pub fn club_values(arguments: &Value) -> Result<String, String> {
     let properties: Vec<String> = arguments
         .get("properties")
