@@ -10,15 +10,14 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use fm_core::Container;
 use fm_core::SaveInfo;
 use fm_core::patch::{
-    Edit, EditRecord, Field, FieldValue, GameDb, Journal, PresetOp, SECTION, apply_preset,
-    builtin_preset, builtin_presets, undo as core_undo,
+    Edit, Field, GameDb, PresetOp, SECTION, apply_preset, builtin_preset, builtin_presets,
+    undo as core_undo,
 };
-use fm_core::rewrite::{self, EditRange, SectionEdit};
 
 /// One `--set` on the command line, parsed.
 struct Set {
@@ -368,9 +367,84 @@ fn patch(
     allow_borrowed_layout: bool,
 ) -> Result<(), String> {
     let started = Instant::now();
+    if dry_run {
+        return preview(save, sets, journal, allow_borrowed_layout, started);
+    }
+
+    // The preview path owns the message the operator sees when a write would be gated; the
+    // apply below owns the write itself.
     let container = Container::open(save).map_err(|error| error.to_string())?;
     let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
-    let gate = gate(&info, allow_borrowed_layout, dry_run)?;
+    if gate(&info, allow_borrowed_layout, false)?.is_none() {
+        crate::warn_unregistered_build(&info);
+    }
+
+    let edits: Vec<(u32, Field, u32)> = sets
+        .iter()
+        .map(|set| (set.uid, set.field.clone(), set.value))
+        .collect();
+    let report = fm_core::patch::apply(
+        save,
+        out,
+        &edits,
+        force,
+        journal.map(Path::new),
+        allow_borrowed_layout,
+    )
+    .map_err(|error| error.to_string())?;
+
+    for edit in &report.edits {
+        if edit.changed {
+            println!(
+                "uid {}\t{}\t{} -> {}",
+                edit.uid, edit.field, edit.before, edit.after
+            );
+            println!(
+                "\t{} offset {}: {:02x?} -> {:02x?}",
+                edit.section, edit.offset, edit.before_bytes, edit.after_bytes
+            );
+        } else {
+            println!(
+                "uid {}\t{}\talready {} -> {}",
+                edit.uid, edit.field, edit.before, edit.after
+            );
+        }
+    }
+    println!("\tsections other than {SECTION} are byte-identical to the source");
+    println!(
+        "\tread back {} edit(s) through the reader",
+        report.edits.len()
+    );
+    println!(
+        "wrote {} ({} bytes, {} entries) in {:.2} s; verified in {:.2} s; read back in {:.2} s",
+        report.output.display(),
+        report.bytes,
+        report.entries,
+        report.written.as_secs_f64(),
+        report.verified.as_secs_f64(),
+        report.read_back.as_secs_f64(),
+    );
+    if let Some(path) = &report.journal {
+        println!(
+            "journaled {} edit(s) to {}",
+            report.edits.iter().filter(|edit| edit.changed).count(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// `--dry-run`: read and report every edit without writing anything.
+fn preview(
+    save: &Path,
+    sets: &[Set],
+    journal: Option<&str>,
+    allow_borrowed_layout: bool,
+    started: Instant,
+) -> Result<(), String> {
+    let container = Container::open(save).map_err(|error| error.to_string())?;
+    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    let gate = gate(&info, allow_borrowed_layout, true)?;
     if gate.is_none() {
         crate::warn_unregistered_build(&info);
     }
@@ -406,106 +480,20 @@ fn patch(
         }
         edits.push(edit);
     }
-    if dry_run {
-        if unchanged == sets.len() {
-            println!("dry run: nothing to write; every field already holds the value asked for");
-        } else {
-            println!(
-                "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
-                edits.len(),
-                located.as_secs_f64()
-            );
-        }
-        if let Some(message) = gate {
-            println!("dry run: writing would be refused: {message}");
-        }
-        if journal.is_some() {
-            println!("dry run: no journal was written");
-        }
-        return Ok(());
-    }
     if unchanged == sets.len() {
-        return Err(String::from(
-            "nothing to write: every field already holds the value asked for",
-        ));
-    }
-    // One entry per section, not one per edit: a verification names a section once and allows
-    // several ranges inside it, because two fields of one section are one replacement.
-    let mut ranges: Vec<EditRange> = Vec::new();
-    for edit in &edits {
-        match ranges.iter_mut().find(|range| range.name == edit.section) {
-            Some(range) => range.ranges.push(edit.range()),
-            None => ranges.push(EditRange {
-                name: String::from(edit.section),
-                ranges: vec![edit.range()],
-            }),
-        }
-    }
-
-    let section = SectionEdit {
-        name: String::from(SECTION),
-        decompressed: db.into_bytes(),
-    };
-    let rewriting = Instant::now();
-    let existing = if force {
-        rewrite::Existing::Replace
+        println!("dry run: nothing to write; every field already holds the value asked for");
     } else {
-        rewrite::Existing::Refuse
-    };
-    // Both checks run on the staged candidate, before it is published: a save that fails either
-    // is deleted, and the output path keeps whatever it held. Each phase times itself where it
-    // runs, so the time to write is what is left of the call once the checks are taken out.
-    let mut verified = Duration::ZERO;
-    let mut reread_in = Duration::ZERO;
-    let report = rewrite::rewrite_checked(
-        save,
-        out,
-        std::slice::from_ref(&section),
-        existing,
-        |candidate| {
-            let verifying = Instant::now();
-            verify_edited(save, candidate, &ranges).map_err(rewrite::Error::Mismatch)?;
-            verified = verifying.elapsed();
-
-            let rereading = Instant::now();
-            reread(candidate, sets).map_err(rewrite::Error::Mismatch)?;
-            reread_in = rereading.elapsed();
-            Ok(())
-        },
-    )
-    .map_err(|error| error.to_string())?;
-    let rewritten = rewriting.elapsed().saturating_sub(verified + reread_in);
-
-    println!(
-        "wrote {} ({} bytes, {} entries) in {:.2} s; verified in {:.2} s; read back in {:.2} s",
-        out.display(),
-        report.bytes,
-        report.entries,
-        rewritten.as_secs_f64(),
-        verified.as_secs_f64(),
-        reread_in.as_secs_f64(),
-    );
-
-    if let Some(path) = journal {
-        let records: Vec<EditRecord> = sets
-            .iter()
-            .zip(&edits)
-            .map(|(set, edit)| EditRecord::new(set.uid, &set.field.name(), edit))
-            .collect();
-        let journal = Journal::for_patch(save, out, records).map_err(|error| {
-            format!(
-                "{} was written, but its journal could not be prepared: {error}",
-                out.display()
-            )
-        })?;
-        journal.write(Path::new(path)).map_err(|error| {
-            format!(
-                "{} was written, but its journal {} could not be written: {error}",
-                out.display(),
-                path
-            )
-        })?;
-        println!("journaled {} edit(s) to {path}", journal.edits.len());
+        println!(
+            "dry run: {} edit(s) in {SECTION} after {:.2} s of reading; nothing written",
+            edits.len(),
+            located.as_secs_f64()
+        );
+    }
+    if let Some(message) = gate {
+        println!("dry run: writing would be refused: {message}");
+    }
+    if journal.is_some() {
+        println!("dry run: no journal was written");
     }
     Ok(())
 }
@@ -520,40 +508,6 @@ fn render(field: &Field, edit: &Edit) -> String {
         .value_from_bytes(&edit.after)
         .expect("an edit carries its field's own width");
     format!("{before} -> {after}")
-}
-
-/// Verify the written save against its source, allowing only the ranges the edits name.
-fn verify_edited(save: &Path, out: &Path, ranges: &[EditRange]) -> Result<(), String> {
-    rewrite::verify(save, out, ranges).map_err(|error| error.to_string())?;
-    println!("\tsections other than {SECTION} are byte-identical to the source");
-    Ok(())
-}
-
-/// Read the written save back through the same reader that decoded it, so the last word on an
-/// edit is the reader's and not the writer's.
-fn reread(out: &Path, sets: &[Set]) -> Result<(), String> {
-    let container = Container::open(out).map_err(|error| error.to_string())?;
-    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
-    let db = GameDb::read(&container, &info).map_err(|error| error.to_string())?;
-    for set in sets {
-        let read_back = set
-            .field
-            .read(&db, set.uid)
-            .map_err(|error| error.to_string())?;
-        let expected = FieldValue::Number(set.value);
-        if read_back != expected {
-            return Err(format!(
-                "the written save reads {} as {read_back}, not {expected}",
-                set.field.name()
-            ));
-        }
-        println!(
-            "\tread back uid {} {} = {read_back}",
-            set.uid,
-            set.field.name()
-        );
-    }
-    Ok(())
 }
 
 /// `fm undo`: put a journal's before bytes back into a copy of its output.

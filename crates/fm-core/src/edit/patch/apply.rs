@@ -6,6 +6,7 @@
 //! CLI keeps its own presentation.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::container::{Container, Error, Result};
 use crate::info::{FM26_REGISTERED_BUILD, FM27_REGISTERED_BUILD, SaveInfo};
@@ -18,8 +19,12 @@ use super::{EditRecord, Field, FieldValue, GameDb, Journal, SECTION};
 pub struct AppliedEdit {
     pub uid: u32,
     pub field: String,
+    pub section: &'static str,
+    pub offset: u64,
     pub before: FieldValue,
     pub after: FieldValue,
+    pub before_bytes: Vec<u8>,
+    pub after_bytes: Vec<u8>,
     /// Whether the write moved any byte. An edit that asks for the value a field already holds
     /// is reported but is not an error by itself.
     pub changed: bool,
@@ -33,6 +38,12 @@ pub struct ApplyReport {
     pub bytes: u64,
     pub entries: u64,
     pub journal: Option<PathBuf>,
+    /// Time spent rewriting the section and publishing the candidate.
+    pub written: Duration,
+    /// Time spent verifying that only the edited ranges moved.
+    pub verified: Duration,
+    /// Time spent reopening the candidate and reading every field back.
+    pub read_back: Duration,
 }
 
 /// Write `edits` into a copy of `save` at `output`, then verify and read the copy back.
@@ -74,8 +85,12 @@ pub fn apply(
         applied.push(AppliedEdit {
             uid: *uid,
             field: field.name(),
+            section: edit.section,
+            offset: edit.offset,
             before,
             after,
+            before_bytes: edit.before.clone(),
+            after_bytes: edit.after.clone(),
             changed: moved,
         });
         if !moved {
@@ -108,20 +123,29 @@ pub fn apply(
     } else {
         Existing::Refuse
     };
+    let rewriting = Instant::now();
+    let mut verified = Duration::ZERO;
+    let mut read_back = Duration::ZERO;
     let report = rewrite::rewrite_checked(
         save,
         output,
         std::slice::from_ref(&section),
         existing,
         |candidate| {
+            let checking = Instant::now();
             rewrite::verify(save, candidate, &ranges)
                 .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
+            verified = checking.elapsed();
+
+            let rereading = Instant::now();
             reread(candidate, &changed)
                 .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
+            read_back = rereading.elapsed();
             Ok(())
         },
     )
     .map_err(writing)?;
+    let written = rewriting.elapsed().saturating_sub(verified + read_back);
 
     let journal = match journal {
         Some(path) => {
@@ -138,6 +162,9 @@ pub fn apply(
         bytes: report.bytes,
         entries: report.entries as u64,
         journal,
+        written,
+        verified,
+        read_back,
     })
 }
 
