@@ -26,6 +26,14 @@ fn tool_requiring(
     tool
 }
 
+/// The `window` property every screen tool shares.
+fn window_property() -> Value {
+    json!({
+        "type": "string", "default": "Football Manager",
+        "description": "Substring of the window title; it must match exactly one window."
+    })
+}
+
 /// Every tool this server advertises, in the order the catalog groups them.
 ///
 /// Each property names its type, range and meaning; enums list every accepted value,
@@ -94,10 +102,7 @@ pub fn list() -> Vec<Value> {
             "Capture the game window to a PNG and report where the image is and how big the \
              window is. Read-only; the caller reads the image.",
             json!({
-                "window": {
-                    "type": "string", "default": "Football Manager",
-                    "description": "Substring of the window title; it must match exactly one window."
-                },
+                "window": window_property(),
                 "out": {
                     "type": "string",
                     "description": "Where to write the PNG; omit for a path in the temp folder."
@@ -109,10 +114,7 @@ pub fn list() -> Vec<Value> {
             "Click one point of the game window, given in window-local pixels. Refuses when the \
              window is not visible on its monitor or the point is outside it.",
             json!({
-                "window": {
-                    "type": "string", "default": "Football Manager",
-                    "description": "Substring of the window title; it must match exactly one window."
-                },
+                "window": window_property(),
                 "x": {"type": "integer", "minimum": 0, "description": "Pixels from the window's left edge."},
                 "y": {"type": "integer", "minimum": 0, "description": "Pixels from the window's top edge."}
             }),
@@ -121,10 +123,7 @@ pub fn list() -> Vec<Value> {
             "screen_key",
             "Press and release one key in the game window, with optional modifiers.",
             json!({
-                "window": {
-                    "type": "string", "default": "Football Manager",
-                    "description": "Substring of the window title; it must match exactly one window."
-                },
+                "window": window_property(),
                 "key": {
                     "type": "string",
                     "description": "XKB key name, for example Return, Escape, Down, Tab, space, a."
@@ -139,10 +138,7 @@ pub fn list() -> Vec<Value> {
             "screen_type",
             "Type text into the game window, as a keyboard would.",
             json!({
-                "window": {
-                    "type": "string", "default": "Football Manager",
-                    "description": "Substring of the window title; it must match exactly one window."
-                },
+                "window": window_property(),
                 "text": {"type": "string", "description": "The text to type."}
             }),
         ),
@@ -242,18 +238,17 @@ pub fn list() -> Vec<Value> {
             "List the players in one squad of the managed club, with the player UIDs the other \
              tools take.",
             json!({
-                "squad": {
-                    "type": "string", "default": "senior",
-                    "enum": ["senior", "reserve", "youth", "all"],
-                    "description": "Which squad to list: the senior side, the reserve side, the youth side, or every squad at once."
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
                 },
-                "include_loaned_out": {
-                    "type": "boolean", "default": false,
-                    "description": "Include players currently out on loan."
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
                 },
-                "include_injured": {
-                    "type": "boolean", "default": true,
-                    "description": "Include players who are injured or suspended."
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                    "description": "How many players to return, best ability first."
                 }
             }),
         ),
@@ -262,27 +257,29 @@ pub fn list() -> Vec<Value> {
             "Summarise one squad of the managed club by depth, ability, contract situation or \
              development, with the weakest positions named.",
             json!({
-                "squad": {
-                    "type": "string", "default": "senior",
-                    "enum": ["senior", "reserve", "youth", "all"],
-                    "description": "Which squad to analyse: the senior side, the reserve side, the youth side, or every squad at once."
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
                 },
-                "focus": {
-                    "type": "string", "default": "depth",
-                    "enum": ["depth", "ability", "contracts", "development"],
-                    "description": "What to summarise: positional depth, current and potential ability, expiring contracts, or young-player development."
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
                 }
             }),
         ),
         // tactics
         tool(
             "tactics_get",
-            "Read one of the managed club's tactic slots: formation, mentality, team instructions \
-             and the selected lineup.",
+            "Read a club's stored tactics: formation, mentality, team instructions and the \
+             selected lineup for each slot the save holds.",
             json!({
-                "tactic_slot": {
-                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
-                    "description": "Which of the three tactic slots to read, 1 to 3."
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
                 }
             }),
         ),

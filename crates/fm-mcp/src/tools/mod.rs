@@ -6,13 +6,13 @@
 
 use serde_json::{Value, json};
 
-pub mod bridge;
-pub mod game;
-pub mod saves;
+mod bridge;
+mod game;
+mod saves;
 mod schema;
-pub mod screen;
-pub mod squad;
-pub mod status;
+mod screen;
+mod squad;
+mod status;
 pub mod stubs;
 
 /// What the server says about a tool before it is called.
@@ -24,6 +24,9 @@ pub struct Tool {
     pub read_only: bool,
     /// Whether the tool changes something a replay cannot undo.
     pub destructive: bool,
+    /// Whether this build wires the tool to a backend. An unwired tool stays advertised and
+    /// says so when called, rather than disappearing from the catalog.
+    pub wired: bool,
 }
 
 /// Every tool this server advertises, in the order the catalog groups them.
@@ -33,180 +36,210 @@ pub const TOOLS: &[Tool] = &[
         title: "Continue game",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "fm_status",
         title: "Game status",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_bridge_ping",
         title: "Game bridge ping",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_ui_dump",
         title: "Dump game UI",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "saves_list",
         title: "List saves",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "window_list",
         title: "List windows",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "screen_capture",
         title: "Capture screen",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "screen_click",
         title: "Click",
         read_only: false,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "screen_key",
         title: "Press key",
         read_only: false,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "screen_type",
         title: "Type text",
         read_only: false,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_inbox",
         title: "Read inbox",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_inbox_message",
         title: "Read message",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_inbox_options",
         title: "Message responses",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "game_inbox_respond",
         title: "Reply to message",
         read_only: false,
         destructive: true,
+        wired: true,
     },
     Tool {
         name: "game_inbox_fields",
         title: "Inspect inbox fields",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "next_match",
         title: "Next match",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "squad_list",
         title: "List squad",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "squad_analyze",
         title: "Analyse squad",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "tactics_get",
         title: "Read tactics",
         read_only: true,
         destructive: false,
+        wired: true,
     },
     Tool {
         name: "tactics_set",
         title: "Set tactics",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "lineup_set",
         title: "Set lineup",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "transfers_search",
         title: "Search transfers",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "transfer_offer_make",
         title: "Make offer",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "transfer_offer_respond",
         title: "Answer offer",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "contract_renew",
         title: "Renew contract",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "inbox_list",
         title: "List messages",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "inbox_reply",
         title: "Reply to message",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "match_play",
         title: "Play match",
         read_only: false,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "board_requests",
         title: "Board requests",
         read_only: true,
         destructive: false,
+        wired: false,
     },
     Tool {
         name: "finances_get",
         title: "Read finances",
         read_only: true,
         destructive: false,
+        wired: false,
     },
 ];
 
@@ -236,8 +269,8 @@ pub fn describe() -> Vec<Value> {
     tools
 }
 
-/// Run one tool call: the text to return, and whether the call failed.
-pub fn call(name: &str, arguments: &Value) -> (String, bool) {
+/// Run one tool call and return the MCP result object.
+pub fn call(name: &str, arguments: &Value) -> Value {
     let outcome = match name {
         "fm_status" => Ok(status::text()),
         "game_bridge_ping" => bridge::ping(),
@@ -257,17 +290,17 @@ pub fn call(name: &str, arguments: &Value) -> (String, bool) {
         "game_inbox_respond" => bridge::inbox_respond(arguments),
         "game_inbox_fields" => bridge::inbox_fields(),
         "next_match" => game::next_match(arguments),
-        _ if stubs::NAMES.contains(&name) => Err(stubs::not_wired(name)),
+        _ if find(name).is_some_and(|tool| !tool.wired) => Err(stubs::not_wired(name)),
         _ => Err(format!("unknown tool {name:?}")),
     };
     match outcome {
-        Ok(text) => (text, false),
-        Err(text) => (text, true),
+        Ok(text) => result(text, false),
+        Err(text) => result(text, true),
     }
 }
 
 /// One MCP tool result: a single text block and the error flag.
-pub fn result(text: String, is_error: bool) -> Value {
+fn result(text: String, is_error: bool) -> Value {
     json!({
         "content": [{"type": "text", "text": text}],
         "isError": is_error,

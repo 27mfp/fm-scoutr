@@ -154,8 +154,7 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             "tools/call params.arguments must be an object",
         ));
     }
-    let (text, is_error) = tools::call(name, &arguments);
-    Ok(tools::result(text, is_error))
+    Ok(tools::call(name, &arguments))
 }
 
 /// Serve MCP until the input ends. Every response is one compact line, flushed immediately.
