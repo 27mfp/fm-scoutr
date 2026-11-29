@@ -378,3 +378,26 @@ fn a_fixed_field_name_reads_the_same_field_through_its_aliases() {
     assert_eq!(FixedField::named("height_cm"), Some(FixedField::Height));
     assert_eq!(FixedField::named("foot.right"), Some(FixedField::RightFoot));
 }
+
+#[test]
+fn the_field_table_names_every_field_once() {
+    let names: Vec<_> = FIXED_FIELDS.iter().map(|spec| spec.name).collect();
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "two fixed fields share a name");
+
+    for spec in FIXED_FIELDS {
+        assert_eq!(FixedField::named(spec.name), Some(spec.field));
+        assert_eq!(spec.field.name(), spec.name);
+        for alias in spec.aliases {
+            assert_eq!(FixedField::named(alias), Some(spec.field), "{alias}");
+        }
+    }
+
+    let help = field_names();
+    for spec in FIXED_FIELDS {
+        assert!(help.contains(spec.name), "help text omits {}", spec.name);
+    }
+    assert!(help.starts_with("ability.current, ability.potential, attribute.<name>"));
+}
