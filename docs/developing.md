@@ -74,6 +74,13 @@ without that, the two gates would disagree on every run.
 They compare this reader against `fmsave` field by field. Without them the crate is complete, just
 unverified on that machine.
 
+A build `fmsave` has not released yet is measured from a save of it and registered in
+`tools/gen/layouts/`: one module per build, naming its `BUILD`, `KNOWN_BUILDS` and `LAYOUTS` and
+importing its base layouts from the reference module it was fitted against. Both the generator and
+the harness register those modules before opening a save, so the newest build decodes and can be
+compared without patching the virtualenv. `27.1.1+2511875` is registered there; its one measured
+difference from 27.0.0 is the club row's finance block, five bytes longer.
+
 ## The plugin
 
 The C# bridge host needs the .NET SDK and the game install:

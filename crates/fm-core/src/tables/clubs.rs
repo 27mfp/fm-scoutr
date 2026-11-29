@@ -366,7 +366,8 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<ClubTable> {
 
 /// The club layouts of the save's game, or the error `fm` reports when it carries none.
 pub fn club_layouts_for(info: &SaveInfo) -> Result<ClubLayouts> {
-    info.game
+    let mut layouts = info
+        .game
         .strip_prefix("FM")
         .and_then(|major| major.parse::<u16>().ok())
         .and_then(club_layouts)
@@ -375,7 +376,24 @@ pub fn club_layouts_for(info: &SaveInfo) -> Result<ClubLayouts> {
                 "{} is a game this reader carries no club layouts for",
                 info.game
             ))
-        })
+        })?;
+    if let Some(table) = club_table_of_build(&info.build) {
+        layouts.table = table;
+    }
+    Ok(layouts)
+}
+
+/// The club table framing of one build, where it is not the edition's own registration.
+///
+/// 27.1.1 moved five bytes into the opaque finance block that closes a full-finance club row:
+/// walked with 27.0.0's numbers the row lands five bytes short of its footer, which the counted
+/// table reports as framing that does not fit. Everything else in the row, and every other
+/// registration of that build, is 27.0.0's.
+fn club_table_of_build(build: &str) -> Option<&'static ClubTableLayout> {
+    match build {
+        "27.1.1+2511875" => Some(&fm27::CLUB_TABLE_27_1_1),
+        _ => None,
+    }
 }
 
 /// Build the club index of one decompressed `game_db`, timing each stage.
@@ -1560,6 +1578,43 @@ mod tests {
              \"club_uid\":61,\"is_affiliate\":false}],\"parent_club_uid\":null,\
              \"parent_club_name\":null,\"reputation\":4254,\"last_league_position\":6,\
              \"unique_id\":61,\"gender\":\"men\",\"gender_code\":0}"
+        );
+    }
+
+    /// The club layouts a save of this build reads with.
+    fn layouts_for(game: &str, build: &str) -> ClubLayouts {
+        let info = SaveInfo {
+            game: game.to_owned(),
+            build: build.to_owned(),
+            build_number: build.split('+').nth(1).unwrap().parse().unwrap(),
+            known_build: true,
+            db_version: String::new(),
+            game_date: None,
+            time_slot: 0,
+            section_schemas: Vec::new(),
+        };
+        club_layouts_for(&info).expect("the game's club layouts")
+    }
+
+    #[test]
+    fn the_2711_club_table_is_the_2711_save_s_own() {
+        // 27.1.1 moved five bytes into the finance block that closes a full-finance club row;
+        // every other build of the edition still frames it with 27.0.0's numbers.
+        let newest = layouts_for("FM27", "27.1.1+2511875").table;
+        let previous = layouts_for("FM27", "27.0.0+2486695").table;
+        assert_eq!(
+            newest.full_finance.last().map(|step| step.lead_bytes),
+            Some(72)
+        );
+        assert_eq!(
+            previous.full_finance.last().map(|step| step.lead_bytes),
+            Some(67)
+        );
+        // The build is the only thing that selects it: an unregistered build borrows 27.0.0's.
+        let borrowed = layouts_for("FM27", "27.2.0+9999999").table;
+        assert_eq!(
+            borrowed.full_finance.last().map(|step| step.lead_bytes),
+            Some(67)
         );
     }
 }

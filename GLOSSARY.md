@@ -104,7 +104,9 @@ this, not the build string, is how a **borrowed layout** is chosen.
 _Avoid_: version, schema version (that one belongs to the catalog)
 
 **Registered build**:
-A game build with **layout** constants of its own in this reader (`27.0.0+2486695` for FM27).
+A game build with **layout** constants of its own in this reader (`27.0.0+2486695` and
+`27.1.1+2511875` for FM27; the second shares every registration with the first except the club
+table, whose finance block grew five bytes).
 
 **Borrowed layout**:
 The **layout** an unregistered **build** is read with — the nearest registered build's, chosen by

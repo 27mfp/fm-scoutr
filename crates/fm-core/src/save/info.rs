@@ -68,8 +68,16 @@ impl GameInfoLayout {
 }
 
 /// The builds whose layouts this reader carries, per edition.
-pub const FM27_REGISTERED_BUILD: &str = "27.0.0+2486695";
-pub const FM26_REGISTERED_BUILD: &str = "26.3.2+2329565";
+///
+/// An FM27 build shares the 27.0.0 registrations unless a measurement says otherwise: 27.1.1's
+/// club table moved five bytes inside its finance block, and that one table is registered
+/// again. A save of any other build borrows these and says so.
+pub const FM27_REGISTERED_BUILDS: &[&str] = &["27.0.0+2486695", "27.1.1+2511875"];
+pub const FM26_REGISTERED_BUILDS: &[&str] = &["26.3.2+2329565"];
+
+/// The build an unregistered save borrows its layouts from, for the reader's own report.
+pub const FM27_REGISTERED_BUILD: &str = FM27_REGISTERED_BUILDS[0];
+pub const FM26_REGISTERED_BUILD: &str = FM26_REGISTERED_BUILDS[0];
 
 /// A game version as the save writes it: `27.0.0+2493426`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,8 +480,8 @@ impl SaveInfo {
             None => (facts.game_date, facts.time_slot),
         };
         let known_build = match version.major {
-            27 => version.build == FM27_REGISTERED_BUILD,
-            26 => version.build == FM26_REGISTERED_BUILD,
+            27 => FM27_REGISTERED_BUILDS.contains(&version.build.as_str()),
+            26 => FM26_REGISTERED_BUILDS.contains(&version.build.as_str()),
             _ => false,
         };
         let section_schemas = container

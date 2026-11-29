@@ -27,9 +27,13 @@
   is the other direction: a JSONL record of what a patch wrote and the digests of both files, and
   an undo that refuses a save whose digest has moved since.
 - `layouts.rs` — **generated, never hand-edited.** `tools/gen/gen_layouts.py` turns `fmsave`'s layout
-  dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
-  FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen/gen_layouts.py
-  --verify` compiles the generated Rust and asserts all 80 constants — 1,904 fields — equal
+  dataclasses into Rust constants for FM26 (40 constants) and FM27 (41, of which 21 alias the
+  FM26 objects because FM27 re-registers them unchanged). A build `fmsave` does not release yet
+  is measured from a save and registered in `tools/gen/layouts/`; the generator and the
+  differential harness both read it there, so `27.1.1+2511875` decodes without a patched
+  `fmsave`, and its club table is the one registration that differs from 27.0.0's.
+  `python3 tools/gen/gen_layouts.py
+  --verify` compiles the generated Rust and asserts all 81 constants — 1,919 fields — equal
   their Python source, down to the exact 64-bit float pattern. Byte offsets are data, not
   logic, so transcribing them by hand would be a slow way to introduce silent drift.
 
