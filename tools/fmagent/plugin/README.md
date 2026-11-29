@@ -449,14 +449,29 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 
 ### Writing a slot: what is known and what is not
 
-`lineup_set` reads the player (the identity above), finds the selected slot, and then fails at the
-last step: the `TacticsTeamSelectionIndexReference` that `GetInstance()` returns is **not under the
-bindings root**, so a pointer BFS never finds its node — with or without anonymous nodes included
-(live, 2026-11-29, pointer `168622e20`, "has no node in the bindings tree"). The next route is the
-one `slot_set_probe` already uses: keep the key the slot is delivered under (`Inbox.SlotSetNodeKey`,
-captured when a channel delivers the slot) and write with
-`bindings.Set(ref key, Inbox.MakeObjectTypedValue(person), Bindings.SetFlags.Default)` instead of
-searching the tree. That needs one live cycle to prove.
+The pointer walk is gone, and a dump of the tree says why it could never work. The tree holds about
+8,900 nodes (the old walk stopped at 2,048, so it never reached the slots), and the
+`TacticsTeamSelectionIndexReference` that `GetInstance()` returns is **not a value in it**. What the
+tree does hold, one per section that shows a slot, is the slot's *record*: a
+`SI.Bindable.DynamicReference` named `tacticsteamselection`, `TacticsTeamSelectionForIndex` or
+`teamselectionref`, carrying `Index`, `Player`, `Person`, `PlayerIndex` and `Tactic`. So the slot is
+addressed by its own number and written on its `Player` path
+(`bindings.Set(ref key, ref "Player", person, NodeFlags.None, SetFlags.Default)`).
+
+Two things this build cannot do, both proven live (2026-11-29):
+
+* **A property channel on the slot delivers nothing.** Opening `Player` on the slot from
+  `GetInstance()` and waiting 2.5 s produced no value, twice, which is why "the key the slot is
+  delivered under" cannot be learned from a channel — the key has to come from the tree, by name.
+* **The slot reference exposes no readable value.** It is not an `InteropReference`, so there is no
+  `TryGetValue` for its `Index`. The number comes from the pick instead: a pick's record is
+  `{DynamicNumber, DynamicReference}` and the number is the slot index (`EventLog.LastPickSlotIndex`).
+  No pick, no number, and `lineup_set` refuses rather than guessing one.
+
+The remaining unknown is whether the game's selection takes the write: the op reports the `Player`
+entry it reads back out of the slot's record, and the slot table on screen is the visual check. The
+attempts on 2026-11-29 were cut short by the game dying mid-session, so no successful slot change has
+been observed yet.
 
 That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
 needs to write a slot.
