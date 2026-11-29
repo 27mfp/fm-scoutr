@@ -223,7 +223,11 @@ internal static class EventLog
                 try
                 {
                     entry["value_type"] = typedValue.GetType().Name;
-                    entry["value"] = Text(() => Convert.ToString(typedValue));
+                    var properties = PropertiesOf(typedValue);
+                    if (properties.Count > 0)
+                    {
+                        entry["value"] = properties;
+                    }
                 }
                 catch
                 {
@@ -243,6 +247,17 @@ internal static class EventLog
     {
         var type = reference.GetType();
         entry["payload_type"] = type.Name;
+        var properties = PropertiesOf(reference);
+        if (properties.Count > 0)
+        {
+            entry["payload"] = properties;
+        }
+    }
+
+    /// <summary>Up to 24 named properties of one object, each rendered as text or null.</summary>
+    private static Dictionary<string, object> PropertiesOf(object instance)
+    {
+        var type = instance.GetType();
         var properties = new Dictionary<string, object>();
         foreach (var getter in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -256,17 +271,14 @@ internal static class EventLog
             }
             try
             {
-                properties[getter.Name] = Text(() => Convert.ToString(getter.GetValue(reference)));
+                properties[getter.Name] = Text(() => Convert.ToString(getter.GetValue(instance)));
             }
             catch
             {
                 properties[getter.Name] = null;
             }
         }
-        if (properties.Count > 0)
-        {
-            entry["payload"] = properties;
-        }
+        return properties;
     }
 
     /// <summary>The id-to-name map of the game's interop events, read once from its own type.</summary>
