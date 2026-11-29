@@ -340,6 +340,7 @@ internal sealed class Request
     public string Raw;
     public bool Sender;
     public bool Detail;
+    public int Index;
 
     public static Request Parse(string line)
     {
@@ -375,6 +376,10 @@ internal sealed class Request
             // Optional inbox flags: only a JSON true enables the extra work.
             request.Sender = root.TryGetProperty("sender", out var sender) && sender.ValueKind == JsonValueKind.True;
             request.Detail = root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("index", out var index) && index.ValueKind == JsonValueKind.Number)
+            {
+                request.Index = index.GetInt32();
+            }
             return request;
         }
     }
@@ -398,7 +403,7 @@ internal static class Ops
             case "inbox_list":
                 return Inbox.BeginList(request.Sender, request.Detail);
             case "inbox_fields":
-                return Inbox.BeginFields();
+                return Inbox.BeginFields(request.Index);
             case "echo":
                 return Echo(request);
             default:

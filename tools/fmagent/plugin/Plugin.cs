@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -43,6 +44,15 @@ public class Plugin : BasePlugin
         MainThreadId = Environment.CurrentManagedThreadId;
 
         Log.LogInfo($"[FmAgent] loading v{Version}");
+
+        // Safety switch: a file next to the plugin disables it without touching the game.
+        var off = Path.Combine(
+            Path.GetDirectoryName(typeof(Plugin).Assembly.Location) ?? ".", "off");
+        if (File.Exists(off))
+        {
+            Log.LogWarning($"[FmAgent] {off} exists: the bridge stays off");
+            return;
+        }
 
         _bridge = new TcpBridge(Log);
         _bridge.Start();

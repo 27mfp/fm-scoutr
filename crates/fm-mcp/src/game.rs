@@ -215,6 +215,73 @@ pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, St
     }))
 }
 
+/// One inbox message: the clean row from `inbox_list` joined with every property the game
+/// exposes for that index, so the caller sees the offered actions and attachments as raw data.
+pub fn inbox_message(index: i64) -> Result<Value, String> {
+    let list = crate::bridge::inbox_list(true, true)?;
+    let row = list
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| message.get("index").and_then(Value::as_i64) == Some(index))
+                .cloned()
+        })
+        .ok_or_else(|| format!("no message at index {index}; ask for game_inbox first"))?;
+
+    let fields = crate::bridge::inbox_fields_at(index)?;
+    let mut properties: std::collections::BTreeMap<String, Value> =
+        std::collections::BTreeMap::new();
+    if let Some(list) = fields.get("properties").and_then(Value::as_array) {
+        for property in list {
+            if let (Some(name), Some(value)) = (
+                property.get("name").and_then(Value::as_str),
+                property.get("value"),
+            ) {
+                properties.insert(name.to_string(), value.clone());
+            }
+        }
+    }
+    let lookup = |name: &str| properties.get(name).cloned().unwrap_or(Value::Null);
+
+    let attachments = lookup("AttachmentsNewsItem");
+    let has_attachments = attachments.as_str().is_some_and(|text| !text.is_empty());
+    let actions = lookup("NewsActionData");
+    let has_actions = actions.as_str().is_some_and(|text| !text.is_empty());
+    let mut kinds = Vec::new();
+    if has_attachments {
+        kinds.push("attachment");
+    }
+    if has_actions {
+        kinds.push("actions");
+    }
+
+    Ok(json!({
+        "index": index,
+        "id": row.get("id"),
+        "title": row.get("title"),
+        "body": row.get("body"),
+        "sender": row.get("sender"),
+        "time": row.get("time"),
+        "age": row.get("age"),
+        "deadline": row.get("deadline"),
+        "read": row.get("read"),
+        "important": row.get("important"),
+        "priority": row.get("priority"),
+        "can_respond": row.get("can_respond"),
+        "responded": row.get("responded"),
+        "action": row.get("action"),
+        "has_suggestions": has_attachments || has_actions,
+        "suggestion_kinds": kinds,
+        "attachment_reference": attachments,
+        "actions_raw": actions,
+        "properties_count": properties.len(),
+        "properties": properties,
+        "limits": "body is the game's resolved first paragraph; the offered actions are exposed as the raw NewsActionData record because decoding them needs the dispatch chain that is not ported yet",
+    }))
+}
+
 /// The path the tools read: the one asked for, or the newest save on this machine.
 pub fn path_for(requested: Option<&str>) -> Result<std::path::PathBuf, String> {
     squad::pick_save(requested)

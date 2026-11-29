@@ -244,8 +244,7 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             Err(message) => tool_result(message, true),
         },
         "game_inbox_message" => {
-            match bridge::inbox_message(arguments.get("index").and_then(Value::as_i64).unwrap_or(0))
-            {
+            match game::inbox_message(arguments.get("index").and_then(Value::as_i64).unwrap_or(0)) {
                 Ok(value) => tool_result(value.to_string(), false),
                 Err(message) => tool_result(message, true),
             }

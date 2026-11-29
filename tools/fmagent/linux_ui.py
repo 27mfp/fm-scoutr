@@ -89,6 +89,18 @@ def layout_extent() -> tuple[int, int]:
     return width, height
 
 
+GUEST = (1920, 1080)  # the resolution the game renders at
+
+
+def guest_to_window(window: dict, gx: int, gy: int) -> tuple[int, int]:
+    """Map a point of the game's own screen onto the window, honouring the letterbox bars."""
+    width, height = window["size"]
+    scale = min(width / GUEST[0], height / GUEST[1])
+    offset_x = (width - GUEST[0] * scale) / 2
+    offset_y = (height - GUEST[1] * scale) / 2
+    return int(offset_x + gx * scale), int(offset_y + gy * scale)
+
+
 def click(window: dict, x: int, y: int) -> None:
     """Click at window-local coordinates, after proving the point is in that window."""
     ensure_visible(window)
@@ -135,6 +147,8 @@ def main() -> None:
     parser.add_argument("--title", default="Football Manager")
     parser.add_argument("--x", type=int)
     parser.add_argument("--y", type=int)
+    parser.add_argument("--guest-x", type=int, help="x in the game's own 1920x1080 screen")
+    parser.add_argument("--guest-y", type=int, help="y in the game's own 1920x1080 screen")
     parser.add_argument("--key")
     parser.add_argument("--mods", default="")
     parser.add_argument("--text")
@@ -167,9 +181,13 @@ def main() -> None:
             "width": window["size"][0], "height": window["size"][1],
         }))
     elif args.action == "click":
-        if args.x is None or args.y is None:
-            sys.exit("click needs --x and --y")
-        click(window, args.x, args.y)
+        if args.guest_x is not None and args.guest_y is not None:
+            x, y = guest_to_window(window, args.guest_x, args.guest_y)
+        elif args.x is not None and args.y is not None:
+            x, y = args.x, args.y
+        else:
+            sys.exit("click needs --x/--y or --guest-x/--guest-y")
+        click(window, x, y)
         print(json.dumps({"ok": True, "x": args.x, "y": args.y}))
     elif args.action == "key":
         if not args.key:
