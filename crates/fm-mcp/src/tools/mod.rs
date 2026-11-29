@@ -239,7 +239,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Read finances",
         read_only: true,
         destructive: false,
-        wired: false,
+        wired: true,
     },
 ];
 
@@ -291,6 +291,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "game_inbox_fields" => bridge::inbox_fields(),
         "fm_continue" => bridge::fm_continue(arguments),
         "next_match" => game::next_match(arguments),
+        "finances_get" => game::finances(arguments),
         _ if find(name).is_some_and(|tool| !tool.wired) => Err(stubs::not_wired(name)),
         _ => Err(format!("unknown tool {name:?}")),
     };

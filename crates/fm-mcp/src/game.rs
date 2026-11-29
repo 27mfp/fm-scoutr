@@ -206,6 +206,257 @@ pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, St
     }))
 }
 
+/// A club's finances, projected from the save's monthly series per section.
+///
+/// The save holds one row per club per month with aggregate columns only — no sub-category
+/// breakdown (gate receipts, sponsorship, …) — so each section reports the columns it honestly
+/// maps to and the note says what is not here. The season is the save's own football year
+/// (July to June), and an omitted season means the season the save's in-game date is in.
+pub fn finances_json(
+    path: &Path,
+    requested: Option<&str>,
+    section: &str,
+    season: Option<&str>,
+) -> Result<Value, String> {
+    let save = open(path)?;
+    let (club_name, club_uid) = club(&save, requested)?;
+    let game_date = save.info().game_date;
+    let months = rows(&save, "finances")?;
+    let mine: Vec<&Value> = months
+        .iter()
+        .filter(|row| belongs_to(row, "club_name", "club_uid", &club_name, club_uid))
+        .collect();
+    if mine.is_empty() {
+        return Err(format!(
+            "the save's finance series holds no months for {club_name}{}; the table decodes but \
+             this club has no rows in it",
+            club_uid
+                .map(|uid| format!(" (uid {uid})"))
+                .unwrap_or_default(),
+        ));
+    }
+
+    let season = season
+        .map(str::trim)
+        .filter(|season| !season.is_empty())
+        .map(parse_season)
+        .transpose()?
+        .or_else(|| current_season(game_date));
+    let within_season = |month: &Value| {
+        let text = month.get("month").and_then(Value::as_str).unwrap_or("");
+        season
+            .as_ref()
+            .is_none_or(|range| range.contains_text(text))
+    };
+
+    let (columns, pick): (&[&str], fn(&Value) -> Vec<Value>) = match section {
+        "summary" => (
+            &[
+                "month",
+                "balance",
+                "transfer_budget_remaining",
+                "wage_budget_weekly",
+                "wage_payroll_weekly",
+                "net",
+            ],
+            |row| {
+                vec![
+                    row.get("month").cloned().unwrap_or(Value::Null),
+                    row.get("balance").cloned().unwrap_or(Value::Null),
+                    row.get("transfer_budget_remaining")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("wage_budget_weekly")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("wage_payroll_weekly")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("net").cloned().unwrap_or(Value::Null),
+                ]
+            },
+        ),
+        "income" => (
+            &[
+                "month",
+                "total_income",
+                "income_excluding_transfers",
+                "net_transfers",
+            ],
+            |row| {
+                vec![
+                    row.get("month").cloned().unwrap_or(Value::Null),
+                    row.get("total_income").cloned().unwrap_or(Value::Null),
+                    row.get("income_excluding_transfers")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("net_transfers").cloned().unwrap_or(Value::Null),
+                ]
+            },
+        ),
+        "expenses" => (
+            &[
+                "month",
+                "total_expenditure",
+                "expenditure_excluding_transfers",
+            ],
+            |row| {
+                vec![
+                    row.get("month").cloned().unwrap_or(Value::Null),
+                    row.get("total_expenditure").cloned().unwrap_or(Value::Null),
+                    row.get("expenditure_excluding_transfers")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                ]
+            },
+        ),
+        "wages" => (
+            &[
+                "month",
+                "wage_budget_weekly",
+                "wage_payroll_weekly",
+                "wage_bill",
+            ],
+            |row| {
+                vec![
+                    row.get("month").cloned().unwrap_or(Value::Null),
+                    row.get("wage_budget_weekly")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("wage_payroll_weekly")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("wage_bill").cloned().unwrap_or(Value::Null),
+                ]
+            },
+        ),
+        "transfers" => (
+            &[
+                "month",
+                "transfer_budget_allocated",
+                "transfer_budget_remaining",
+                "net_transfers",
+            ],
+            |row| {
+                vec![
+                    row.get("month").cloned().unwrap_or(Value::Null),
+                    row.get("transfer_budget_allocated")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("transfer_budget_remaining")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    row.get("net_transfers").cloned().unwrap_or(Value::Null),
+                ]
+            },
+        ),
+        other => return Err(format!("unknown finances section {other:?}")),
+    };
+
+    let mut kept: Vec<Value> = mine
+        .iter()
+        .filter(|row| within_season(row))
+        .map(|row| {
+            let values = pick(row);
+            let mut out = serde_json::Map::new();
+            for (name, value) in columns.iter().zip(values) {
+                out.insert((*name).to_string(), value);
+            }
+            Value::Object(out)
+        })
+        .collect();
+    kept.sort_by_key(|row| {
+        row.get("month")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    });
+
+    // The whole series' range, whatever the season filter kept: a zero-month answer for the
+    // current season usually means the save sits mid-month before the first row of that season
+    // is booked, and this lets the caller pick the previous season without a second read.
+    let series_months: Vec<&str> = mine
+        .iter()
+        .filter_map(|row| row.get("month").and_then(Value::as_str))
+        .collect();
+    let series_first = series_months.iter().min();
+    let series_last = series_months.iter().max();
+
+    Ok(json!({
+        "save": path.display().to_string(),
+        "club": club_name,
+        "club_uid": club_uid,
+        "game_date": game_date.map(|date| date.to_string()),
+        "section": section,
+        "season": season.as_ref().map(Season::label),
+        "series_first_month": series_first,
+        "series_last_month": series_last,
+        "columns": columns,
+        "count": kept.len(),
+        "months": kept,
+        "note": "the save stores monthly aggregates only: no gate-receipts, sponsorship or \
+                 prize-money breakdown lives in it, so each section is the columns the save \
+                 actually holds",
+    }))
+}
+
+/// A football year: July of the first year to June of the second.
+struct Season {
+    start_year: i32,
+}
+
+impl Season {
+    /// Months this season covers, as the table writes them (`YYYY-MM-01`).
+    fn contains_text(&self, month: &str) -> bool {
+        let Some(year) = month.get(0..4).and_then(|year| year.parse::<i32>().ok()) else {
+            return false;
+        };
+        let Some(month_number) = month.get(5..7).and_then(|month| month.parse::<i32>().ok()) else {
+            return false;
+        };
+        if month_number >= 7 {
+            year == self.start_year
+        } else {
+            year == self.start_year + 1
+        }
+    }
+
+    /// The `YYYY/YY` label the schema promises.
+    fn label(&self) -> String {
+        format!("{}/{}", self.start_year, (self.start_year + 1) % 100)
+    }
+}
+
+/// `2026/27` — July 2026 to June 2027.
+fn parse_season(season: &str) -> Result<Season, String> {
+    let (first, second) = season
+        .split_once('/')
+        .ok_or_else(|| format!("season {season:?} is not YYYY/YY"))?;
+    let start_year: i32 = first
+        .trim()
+        .parse()
+        .map_err(|error| format!("season {season:?} is not YYYY/YY: {error}"))?;
+    let tail = second.trim();
+    let expected = format!("{:02}", (start_year + 1) % 100);
+    if tail.len() != 2 || tail != expected {
+        return Err(format!(
+            "season {season:?} is not a July-to-June year: the second half should be {expected:?}"
+        ));
+    }
+    Ok(Season { start_year })
+}
+
+/// The season the save's in-game date sits in; `None` when the date is unreadable.
+fn current_season(game_date: Option<fm_core::Date>) -> Option<Season> {
+    let date = game_date?;
+    let start_year = if date.month >= 7 {
+        i32::from(date.year)
+    } else {
+        i32::from(date.year) - 1
+    };
+    Some(Season { start_year })
+}
+
 /// One inbox message: the clean row from `inbox_list` joined with every property the game
 /// exposes for that index, so the caller sees the offered actions and attachments as raw data.
 pub fn inbox_message(index: i64) -> Result<Value, String> {
@@ -271,4 +522,51 @@ pub fn inbox_message(index: i64) -> Result<Value, String> {
         "properties": properties,
         "limits": "body is the game's resolved first paragraph; the offered actions are exposed as the raw NewsActionData record because decoding them needs the dispatch chain that is not ported yet",
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_season_spans_july_to_june() {
+        let season = parse_season("2026/27").expect("a well-formed season");
+        assert!(season.contains_text("2026-07-01"), "July opens the season");
+        assert!(season.contains_text("2027-06-01"), "June closes it");
+        assert!(
+            !season.contains_text("2026-06-01"),
+            "June before it belongs to the previous season"
+        );
+        assert!(
+            !season.contains_text("2027-07-01"),
+            "July after it opens the next season"
+        );
+        assert_eq!(season.label(), "2026/27");
+    }
+
+    #[test]
+    fn a_season_refuses_numbers_that_do_not_continue() {
+        assert!(
+            parse_season("2026/28").is_err(),
+            "the second year must follow the first"
+        );
+        assert!(parse_season("2026-27").is_err(), "the separator is a slash");
+        assert!(parse_season("2026").is_err(), "both years are required");
+    }
+
+    #[test]
+    fn the_current_season_starts_in_july() {
+        let july = current_season(Some(fm_core::Date {
+            year: 2028,
+            month: 7,
+            day: 25,
+        }));
+        assert_eq!(july.expect("a date").label(), "2028/29");
+        let june = current_season(Some(fm_core::Date {
+            year: 2028,
+            month: 6,
+            day: 1,
+        }));
+        assert_eq!(june.expect("a date").label(), "2027/28");
+    }
 }

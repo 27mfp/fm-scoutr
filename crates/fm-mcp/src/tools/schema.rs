@@ -533,8 +533,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "finances_get",
-            "Read the managed club's finances: summary, income, expenses, wages or transfer \
-             spending.",
+            "Read a club's finances as the save stores them: one row per month with balances, \
+             budgets and totals, projected by section. The managed club in the newest save when \
+             club and save are omitted.",
             json!({
                 "section": {
                     "type": "string", "default": "summary",
@@ -543,7 +544,15 @@ pub fn list() -> Vec<Value> {
                 },
                 "season": {
                     "type": "string",
-                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the current season."
+                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the season the save's in-game date is in."
+                },
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
                 }
             }),
         ),
