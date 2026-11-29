@@ -36,9 +36,13 @@ pub use preset::{Preset, PresetField, PresetOp, apply_preset, builtin_preset, bu
 pub const SECTION: &str = "game_db";
 
 /// Every field name this build writes, in the order the help text lists them.
-pub const FIELD_NAMES: &str = "ability.current, ability.potential, attribute.<name>, condition, \
-     match_sharpness, transfer_value, height, reputation.home, reputation.current, \
-     reputation.world, left_foot, right_foot";
+///
+/// Built from the one table so the help text cannot drift from what `--set` accepts.
+pub fn field_names() -> String {
+    let mut names = vec!["ability.current", "ability.potential", "attribute.<name>"];
+    names.extend(FIXED_FIELDS.iter().map(|spec| spec.name));
+    names.join(", ")
+}
 
 /// How many displayed levels an attribute has: what a player's profile shows, 1 to 20.
 pub const ATTRIBUTE_DISPLAY_MAX: u32 = 20;
@@ -85,50 +89,85 @@ pub enum FixedField {
     RightFoot,
 }
 
-impl FixedField {
-    /// Every field, in the order the help text and journal examples name them.
-    pub const ALL: [FixedField; 9] = [
-        FixedField::Condition,
-        FixedField::MatchSharpness,
-        FixedField::TransferValue,
-        FixedField::Height,
-        FixedField::ReputationHome,
-        FixedField::ReputationCurrent,
-        FixedField::ReputationWorld,
-        FixedField::LeftFoot,
-        FixedField::RightFoot,
-    ];
+/// One fixed field: the enum value, the name a `--set` uses, and the reader's other spellings.
+///
+/// This is the one list. `name`, `named` and the help text read it, so adding a field is one
+/// entry rather than five.
+pub struct FixedFieldSpec {
+    pub field: FixedField,
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+}
 
+/// Every fixed field this build writes, in the order the help text and journal examples use.
+pub const FIXED_FIELDS: &[FixedFieldSpec] = &[
+    FixedFieldSpec {
+        field: FixedField::Condition,
+        name: "condition",
+        aliases: &["raw_condition"],
+    },
+    FixedFieldSpec {
+        field: FixedField::MatchSharpness,
+        name: "match_sharpness",
+        aliases: &["raw_match_sharpness"],
+    },
+    FixedFieldSpec {
+        field: FixedField::TransferValue,
+        name: "transfer_value",
+        aliases: &[],
+    },
+    FixedFieldSpec {
+        field: FixedField::Height,
+        name: "height",
+        aliases: &["height_cm"],
+    },
+    FixedFieldSpec {
+        field: FixedField::ReputationHome,
+        name: "reputation.home",
+        aliases: &[],
+    },
+    FixedFieldSpec {
+        field: FixedField::ReputationCurrent,
+        name: "reputation.current",
+        aliases: &[],
+    },
+    FixedFieldSpec {
+        field: FixedField::ReputationWorld,
+        name: "reputation.world",
+        aliases: &[],
+    },
+    FixedFieldSpec {
+        field: FixedField::LeftFoot,
+        name: "left_foot",
+        aliases: &["foot.left"],
+    },
+    FixedFieldSpec {
+        field: FixedField::RightFoot,
+        name: "right_foot",
+        aliases: &["foot.right"],
+    },
+];
+
+impl FixedField {
     /// The field's canonical name, which is also how a `--set` names it.
     pub fn name(self) -> &'static str {
-        match self {
-            FixedField::Condition => "condition",
-            FixedField::MatchSharpness => "match_sharpness",
-            FixedField::TransferValue => "transfer_value",
-            FixedField::Height => "height",
-            FixedField::ReputationHome => "reputation.home",
-            FixedField::ReputationCurrent => "reputation.current",
-            FixedField::ReputationWorld => "reputation.world",
-            FixedField::LeftFoot => "left_foot",
-            FixedField::RightFoot => "right_foot",
-        }
+        self.spec().name
     }
 
     /// The field a name means, accepting the reader's JSON spellings as aliases. Aliases
     /// canonicalise, so `raw_condition` and `condition` are the same field for duplicate checks.
     pub fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "condition" | "raw_condition" => FixedField::Condition,
-            "match_sharpness" | "raw_match_sharpness" => FixedField::MatchSharpness,
-            "transfer_value" => FixedField::TransferValue,
-            "height" | "height_cm" => FixedField::Height,
-            "reputation.home" => FixedField::ReputationHome,
-            "reputation.current" => FixedField::ReputationCurrent,
-            "reputation.world" => FixedField::ReputationWorld,
-            "left_foot" | "foot.left" => FixedField::LeftFoot,
-            "right_foot" | "foot.right" => FixedField::RightFoot,
-            _ => return None,
-        })
+        FIXED_FIELDS
+            .iter()
+            .find(|spec| spec.name == name || spec.aliases.contains(&name))
+            .map(|spec| spec.field)
+    }
+
+    fn spec(self) -> &'static FixedFieldSpec {
+        FIXED_FIELDS
+            .iter()
+            .find(|spec| spec.field == self)
+            .expect("every FixedField has a spec in FIXED_FIELDS")
     }
 
     /// The width the player reader decodes this field with.

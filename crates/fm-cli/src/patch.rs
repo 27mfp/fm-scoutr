@@ -327,7 +327,7 @@ fn parse_set(text: &str) -> Result<Set, String> {
     let field = Field::named(field).ok_or_else(|| {
         format!(
             "{field:?} is not a field this build writes; it writes {}",
-            fm_core::patch::FIELD_NAMES
+            fm_core::patch::field_names()
         )
     })?;
     Ok(Set { uid, field, value })
