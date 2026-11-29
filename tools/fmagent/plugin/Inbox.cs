@@ -54,6 +54,29 @@ internal static class Inbox
         "RequiredActions", "OptionalActions", "AdviceActions", "ExitActions",
     };
 
+    // The news-reply chain, opened one link at a time from the row:
+    //   row -> "SpeakTo" -> "Actions" -> "PrimaryNpcWithActions" -> "Actions"
+    //       -> "RequiredActions" (the bucket of offered responses).
+    private static readonly string[] OptionLinks =
+    {
+        "Actions", "PrimaryNpcWithActions", "Actions", "RequiredActions",
+    };
+
+    // The response record's flags/fields, all read through the live property registry.
+    private const string ActionTitleField = "ActionTitle";
+    private const string ActionResponseIdField = "ActionResponseId";
+    private const string ActionResponseValueField = "ActionResponseValue";
+    private const string ActionEventField = "Event";
+    private const string IsDisabledField = "IsDisabled";
+    private const string IsSimpleButtonField = "IsSimpleButton";
+    private const string IsPopupButtonField = "IsPopupButton";
+    private const string IsExitButtonField = "IsExitButton";
+    private const string IsContinueMatchFlowButtonField = "IsContinueMatchFlowButton";
+    private const string IsOpenPanelActionField = "IsOpenPanelAction";
+
+    // A silent news reply is protocol event 27 (upstream NewsCommands.Offered).
+    private const string SilentNewsReplyEvent = "27";
+
     // Property names used for one attachment (same names as the message itself).
     private static readonly string[] AttachmentFields =
     {
@@ -62,6 +85,7 @@ internal static class Inbox
     };
 
     private const int ChunkTimeoutMs = 1500;    // wait for a chunk's callbacks
+    private const int LinkTimeoutMs = 1500;     // wait for one chained reply reference
     private const int ColdGraceMs = 400;        // never-delivered fields get less patience
     private const int TeamTimeoutMs = 1200;
     private const int ListTimeoutMs = 4000;
@@ -98,6 +122,7 @@ internal static class Inbox
     {
         List,
         Fields,
+        Options,
     }
 
     private enum Step
@@ -110,6 +135,12 @@ internal static class Inbox
         Senders,
         Build,
         Cleanup,
+        // inbox_options: resolve the row, read its state, walk the reply chain one link
+        // per budgeted action, then read the offered records.
+        OptionsRow,
+        OptionsMeta,
+        OptionsChain,
+        OptionsBuild,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -193,6 +224,22 @@ internal static class Inbox
         public Row SenderRow;
         public string SenderIdentity;
 
+        // Options phase: the row, the state flags, then one chained reference per link.
+        public InteropReference OptionTarget;
+        public InteropReference OptionSpeakTo;
+        public InteropReference OptionCursor;
+        public Channel OptionPending;
+        public List<Field> OptionMetaFields;
+        public int OptionMetaCursor;
+        public int OptionLink;
+        public long OptionLinkStartedAt;
+        public bool? OptionCanRespond;
+        public bool? OptionResponded;
+        public Il2CppSystem.Collections.Generic.List<TypedValue> OptionRows;
+        public int OptionCursorIndex;
+        public string OptionFailure;
+        public readonly List<object> Options = new();
+
         public long StallSince;
         public bool ForcedPartial;
         public bool LoggedRowShape;
@@ -212,6 +259,20 @@ internal static class Inbox
         Begin(Mode.List, includeSender, includeDetail);
 
     public static Task<object> BeginFields(int index = 0) => Begin(Mode.Fields, false, true, index);
+
+    /// <summary>
+    /// Read-only: the responses a news message currently offers. Reports only; it never
+    /// dispatches an event or writes a property.
+    /// </summary>
+    public static Task<object> BeginOptions(int index)
+    {
+        if (index < 0)
+        {
+            return Task.FromException<object>(
+                new ArgumentException("index must be a non-negative inbox row index"));
+        }
+        return Begin(Mode.Options, false, false, index);
+    }
 
     private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0)
     {
@@ -315,6 +376,10 @@ internal static class Inbox
                 case Step.Rows: progressed = RowsStep(job); break;
                 case Step.Senders: progressed = SendersStep(job); break;
                 case Step.Build: progressed = BuildStep(job); break;
+                case Step.OptionsRow: progressed = OptionsRowStep(job); break;
+                case Step.OptionsMeta: progressed = OptionsMetaStep(job); break;
+                case Step.OptionsChain: progressed = OptionsChainStep(job); break;
+                case Step.OptionsBuild: progressed = OptionsBuildStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -401,7 +466,12 @@ internal static class Inbox
         }
 
         job.Total = CurrentTotal(job);
-        job.Step = job.Mode == Mode.List ? Step.Unread : Step.Rows;
+        job.Step = job.Mode switch
+        {
+            Mode.List => Step.Unread,
+            Mode.Fields => Step.Rows,
+            _ => Step.OptionsRow,
+        };
         return true;
     }
 
@@ -938,6 +1008,317 @@ internal static class Inbox
         }
     }
 
+    // --------------------------------------------------------------- options
+
+    /// <summary>
+    /// Resolves the message row. A row that the game counted but never materialised ends
+    /// the request as a note instead of a guess.
+    /// </summary>
+    private static bool OptionsRowStep(Job job)
+    {
+        job.Budget--;
+
+        var total = CurrentTotal(job);
+        if (job.Index >= total)
+        {
+            return OptionFail(job, "inbox",
+                "message " + job.Index + " is not present (the inbox has " + total + ")");
+        }
+
+        var row = RowAt(job, job.Index);
+        if (row == null)
+        {
+            if (job.StallSince == 0)
+            {
+                job.StallSince = Environment.TickCount64;
+            }
+            if (Environment.TickCount64 - job.StallSince < StallTimeoutMs)
+            {
+                return false;
+            }
+            return OptionFail(job, "inbox",
+                "message " + job.Index + " did not resolve from the complete inbox");
+        }
+
+        job.OptionTarget = row.Reference;
+        job.Step = Step.OptionsMeta;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the row's own state (<c>CanRespond</c>, <c>NewsHasResponded</c>) and the first
+    /// chain link (<c>SpeakTo</c>) in one small chunk. Missing state is null, not an error;
+    /// a missing <c>SpeakTo</c> ends the chain with a note.
+    /// </summary>
+    private static bool OptionsMetaStep(Job job)
+    {
+        if (job.Chunk.Count > 0 && ChunkSettled(job))
+        {
+            CollectOptionMeta(job);
+            return true;
+        }
+
+        if (job.OptionMetaFields == null)
+        {
+            job.Budget--;
+            job.OptionMetaFields = BuildOptionMetaFields();
+            job.OptionMetaCursor = 0;
+            return true;
+        }
+
+        if (job.Chunk.Count < ChunkSize && job.OptionMetaCursor < job.OptionMetaFields.Count)
+        {
+            job.Budget--;
+            var field = job.OptionMetaFields[job.OptionMetaCursor++];
+            var channel = TryOpenChannel(job, job.OptionTarget, field, job.Human, job.Team);
+            if (channel != null)
+            {
+                job.Chunk.Add(channel);
+                if (job.Chunk.Count == 1)
+                {
+                    job.ChunkStartedAt = Environment.TickCount64;
+                }
+            }
+            return true;
+        }
+
+        if (job.OptionMetaCursor >= job.OptionMetaFields.Count && job.Chunk.Count == 0)
+        {
+            // Every candidate failed to open: there is no channel to settle.
+            CollectOptionMeta(job);
+            return true;
+        }
+
+        return false; // waiting for the chunk's callbacks
+    }
+
+    private static List<Field> BuildOptionMetaFields()
+    {
+        var fields = new List<Field>(3);
+        AddField(fields, "CanRespond");
+        AddField(fields, "NewsHasResponded");
+        AddField(fields, "SpeakTo");
+        return fields;
+    }
+
+    private static void CollectOptionMeta(Job job)
+    {
+        var speakToReady = false;
+        foreach (var channel in job.Chunk)
+        {
+            if (!channel.Ready)
+            {
+                continue;
+            }
+            switch (channel.Field.Key)
+            {
+                case "CanRespond":
+                    job.OptionCanRespond = ParseBool(channel.Value);
+                    break;
+                case "NewsHasResponded":
+                    job.OptionResponded = ParseBool(channel.Value);
+                    break;
+                case "SpeakTo":
+                    speakToReady = true;
+                    job.OptionSpeakTo = ReferenceOf(channel);
+                    break;
+            }
+        }
+        job.Sweep.AddRange(job.Chunk);
+        job.Chunk.Clear();
+        job.OptionMetaFields = null;
+        job.OptionMetaCursor = 0;
+
+        if (job.OptionSpeakTo == null)
+        {
+            OptionFail(job, "SpeakTo", speakToReady
+                ? "the value is not a reference"
+                : "the game did not deliver it");
+            return;
+        }
+
+        job.OptionCursor = job.OptionSpeakTo;
+        job.OptionLink = 0;
+        job.Step = Step.OptionsChain;
+    }
+
+    /// <summary>
+    /// Walks one link per budgeted action. Each link is a property channel on the previous
+    /// reference; the next link is opened only after the game has delivered this one.
+    /// </summary>
+    private static bool OptionsChainStep(Job job)
+    {
+        if (job.OptionPending != null)
+        {
+            if (!job.OptionPending.Ready)
+            {
+                if (Environment.TickCount64 - job.OptionLinkStartedAt < LinkTimeoutMs)
+                {
+                    return false;
+                }
+                return OptionFail(job, OptionLinks[job.OptionLink], "the game did not deliver it");
+            }
+
+            var channel = job.OptionPending;
+            job.OptionPending = null;
+            job.OptionLinkStartedAt = 0;
+
+            if (job.OptionLink == OptionLinks.Length - 1)
+            {
+                job.OptionRows = OptionListOf(channel.Value, out var reason);
+                job.Sweep.Add(channel);
+                if (job.OptionRows == null)
+                {
+                    return OptionFail(job, OptionLinks[job.OptionLink], reason);
+                }
+                job.Step = Step.OptionsBuild;
+                job.OptionCursorIndex = 0;
+                return true;
+            }
+
+            var reference = ReferenceOf(channel);
+            job.Sweep.Add(channel);
+            if (reference == null)
+            {
+                return OptionFail(job, OptionLinks[job.OptionLink],
+                    channel.Value == null || channel.Value.IsNull
+                        ? "the game returned no value"
+                        : "the value is not a reference");
+            }
+            job.OptionCursor = reference;
+            job.OptionLink++;
+            return true;
+        }
+
+        // One link, one unit of budget. Budget accounting also covers its contexts.
+        job.Budget--;
+        var name = OptionLinks[job.OptionLink];
+        var field = new Field { Key = name, Kind = FieldKind.Value };
+        if (!TryProperty(field))
+        {
+            return OptionFail(job, name, "the property is not registered");
+        }
+        var opened = TryOpenChannel(job, job.OptionCursor, field, job.Human, job.Team);
+        if (opened == null)
+        {
+            return OptionFail(job, name, "the property channel could not be opened");
+        }
+        job.OptionPending = opened;
+        job.OptionLinkStartedAt = Environment.TickCount64;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads offered records a few per tick. The records themselves are plain property-keyed
+    /// maps: every named field is looked up in the live registry and a missing name is null.
+    /// </summary>
+    private static bool OptionsBuildStep(Job job)
+    {
+        job.Budget--;
+
+        if (job.OptionRows == null)
+        {
+            job.Reply = BuildOptionsReply(job);
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
+            return true;
+        }
+
+        if (job.OptionCursorIndex < job.OptionRows.Count)
+        {
+            var index = job.OptionCursorIndex++;
+            job.Options.Add(ReadOption(index, RecordOf(job.OptionRows[index])));
+            return true;
+        }
+
+        job.Reply = BuildOptionsReply(job);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    private static Dictionary<string, object> ReadOption(int index, SI.Core.Record row)
+    {
+        var label = RecordText(row, ActionTitleField);
+        var actionId = RecordInt(row, ActionIdKey);
+        var responseId = RecordInt(row, ActionResponseIdField);
+        var responseValue = RecordInt(row, ActionResponseValueField);
+
+        var disabled = RecordFlag(row, IsDisabledField);
+        var simple = RecordFlag(row, IsSimpleButtonField);
+        var popup = RecordFlag(row, IsPopupButtonField);
+        var navigation = RecordFlag(row, IsExitButtonField) || RecordFlag(row, IsOpenPanelActionField);
+        var continueFlow = RecordFlag(row, IsContinueMatchFlowButtonField);
+        var silentNewsReply = RecordScalar(row, ActionEventField) == SilentNewsReplyEvent;
+
+        var dispatchable = silentNewsReply && !disabled && simple && !popup && !navigation &&
+            !continueFlow && responseId.HasValue && responseId.Value >= 0 &&
+            responseValue.HasValue && responseValue.Value >= 0;
+
+        return new Dictionary<string, object>
+        {
+            ["index"] = index,
+            ["label"] = label,
+            ["action_id"] = actionId,
+            ["response_id"] = responseId,
+            ["response_value"] = responseValue,
+            ["disabled"] = disabled,
+            ["simple"] = simple,
+            ["needs_popup"] = popup,
+            ["needs_navigation"] = navigation,
+            ["dispatchable"] = dispatchable,
+        };
+    }
+
+    /// <summary>
+    /// Ends an options request with an empty list and a note naming where it stopped.
+    /// The reply is produced immediately; channel cleanup still runs, budgeted.
+    /// </summary>
+    private static bool OptionFail(Job job, string where, string reason)
+    {
+        job.Options.Clear();
+        job.OptionFailure = where + ": " + reason;
+        job.Reply = BuildOptionsReply(job);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    private static Dictionary<string, object> BuildOptionsReply(Job job) =>
+        new()
+        {
+            ["index"] = job.Index,
+            ["can_respond"] = job.OptionCanRespond,
+            ["responded"] = job.OptionResponded,
+            ["options"] = new List<object>(job.Options),
+            ["note"] = job.OptionFailure,
+        };
+
+    private static Il2CppSystem.Collections.Generic.List<TypedValue> OptionListOf(
+        TypedValue value, out string reason)
+    {
+        reason = null;
+        if (value == null || value.IsNull)
+        {
+            reason = "the game returned no value";
+            return null;
+        }
+        try
+        {
+            var list = Raw(value)?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+            if (list == null)
+            {
+                reason = "the value is not a typed-value list";
+            }
+            return list;
+        }
+        catch
+        {
+            reason = "the value could not be read as a list";
+            return null;
+        }
+    }
+
     // --------------------------------------------------------------- results
 
     private static void Finish(Job job, bool partial)
@@ -955,6 +1336,16 @@ internal static class Inbox
             job.ReplyCount = CurrentTotal(job);
             job.Budget = Math.Max(0, job.Budget - 1);
             job.Step = Step.Build;
+            return;
+        }
+
+        if (job.Mode == Mode.Options)
+        {
+            // Watchdog/abort with no exception: report what was read, flagged in the note.
+            job.OptionFailure ??= "watchdog: the game did not answer in time";
+            job.Reply = BuildOptionsReply(job);
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
             return;
         }
 
@@ -1752,6 +2143,124 @@ internal static class Inbox
             }
             job.Fields.Add(new Field { Key = name, Id = property.Key, Kind = FieldKind.Value });
         }
+    }
+
+    // -------------------------------------------------------------- records
+
+    /// <summary>
+    /// A response row is a plain <c>SI.Core.Record</c> keyed by property id. Scalars and
+    /// dates are not records (same guard as the upstream <c>Record(TypedValue)</c>).
+    /// </summary>
+    private static SI.Core.Record RecordOf(TypedValue value)
+    {
+        if (value == null || value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            var type = value.DataType?.FullName ?? string.Empty;
+            if (type == "SI.Core.DynamicNumber" || type == "FM.GamePlugin.GameDate" ||
+                type.StartsWith("System.", StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return value.Get()?.TryCast<SI.Core.Record>();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Name -> id, or null when this build does not register the name.</summary>
+    private static uint? TryPropertyId(string name)
+    {
+        try
+        {
+            return PropertyId(name);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static TypedValue RecordValue(SI.Core.Record record, uint id)
+    {
+        if (record == null)
+        {
+            return null;
+        }
+        try
+        {
+            return record.TryGetValue(id, out var value) ? value : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Raw text of a named record field; null when the name or value is absent.</summary>
+    private static string RecordScalar(SI.Core.Record record, string name)
+    {
+        var id = TryPropertyId(name);
+        if (!id.HasValue)
+        {
+            return null;
+        }
+        var value = RecordValue(record, id.Value);
+        if (value == null || value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            return value.AsString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Display text of a named record field; every label passes StructuredText.</summary>
+    private static string RecordText(SI.Core.Record record, string name)
+    {
+        var raw = RecordScalar(record, name);
+        return raw == null ? null : StructuredText.Unpack(raw);
+    }
+
+    private static int? RecordInt(SI.Core.Record record, string name)
+    {
+        var id = TryPropertyId(name);
+        return id.HasValue ? RecordInt(record, id.Value) : null;
+    }
+
+    private static int? RecordInt(SI.Core.Record record, uint id)
+    {
+        var value = RecordValue(record, id);
+        if (value == null || value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            return int.TryParse(value.AsString(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out var parsed) ? parsed : (int?)null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>An absent or malformed flag is false, never an error.</summary>
+    private static bool RecordFlag(SI.Core.Record record, string name)
+    {
+        var text = RecordScalar(record, name);
+        return text != null && bool.TryParse(text, out var flag) && flag;
     }
 
     // -------------------------------------------------------------- scalars

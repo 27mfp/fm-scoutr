@@ -404,6 +404,8 @@ internal static class Ops
                 return Inbox.BeginList(request.Sender, request.Detail);
             case "inbox_fields":
                 return Inbox.BeginFields(request.Index);
+            case "inbox_options":
+                return Inbox.BeginOptions(request.Index);
             case "echo":
                 return Echo(request);
             default:
