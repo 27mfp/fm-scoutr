@@ -11,8 +11,6 @@ use fm_core::container::Container;
 use fm_core::info::SaveInfo;
 use serde_json::{Value, json};
 
-use crate::squad;
-
 fn open(path: &Path) -> Result<SaveFile, String> {
     SaveFile::open(path).map_err(|error| error.to_string())
 }
@@ -281,9 +279,4 @@ pub fn inbox_message(index: i64) -> Result<Value, String> {
         "properties": properties,
         "limits": "body is the game's resolved first paragraph; the offered actions are exposed as the raw NewsActionData record because decoding them needs the dispatch chain that is not ported yet",
     }))
-}
-
-/// The path the tools read: the one asked for, or the newest save on this machine.
-pub fn path_for(requested: Option<&str>) -> Result<std::path::PathBuf, String> {
-    squad::pick_save(requested)
 }
