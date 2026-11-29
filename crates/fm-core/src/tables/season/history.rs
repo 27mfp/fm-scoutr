@@ -9,9 +9,9 @@ use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonHistoryLayout;
 use crate::players::PlayerWindow;
-use crate::read_session::{ColumnValue, SeasonRow};
 use crate::scan::MISSING_REFERENCE;
 use crate::tables::TableRead;
+use crate::tables::session::{ColumnValue, SeasonRow};
 
 use super::{
     find_frame, layouts,

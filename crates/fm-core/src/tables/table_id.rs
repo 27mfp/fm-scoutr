@@ -10,36 +10,47 @@ use super::{IMPLEMENTED, NOT_PORTED};
 
 /// One of the tables this crate knows by name, ported or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TableId(&'static str);
+pub struct TableId {
+    name: &'static str,
+    ported: bool,
+}
 
 impl TableId {
     /// The table with this name, or `None` when this build has never heard of it.
     pub fn from_name(name: &str) -> Option<Self> {
-        IMPLEMENTED
+        if let Some(&known) = IMPLEMENTED.iter().find(|&&known| known == name) {
+            return Some(Self {
+                name: known,
+                ported: true,
+            });
+        }
+        NOT_PORTED
             .iter()
-            .chain(NOT_PORTED.iter())
             .find(|&&known| known == name)
             .copied()
-            .map(TableId)
+            .map(|known| Self {
+                name: known,
+                ported: false,
+            })
     }
 
     pub fn as_str(self) -> &'static str {
-        self.0
+        self.name
     }
 
     /// Whether this reader decodes the table natively.
     pub fn is_ported(self) -> bool {
-        IMPLEMENTED.contains(&self.0)
+        self.ported
     }
 
     /// Whether the table is the season history, the only one a season narrows.
     pub fn carries_season(self) -> bool {
-        self.0 == "player-season-history"
+        self.name == "player-season-history"
     }
 
     /// Whether the read must turn on the competition-rules decode.
     pub fn needs_rules(self) -> bool {
-        self.0 == "competition-rules"
+        self.name == "competition-rules"
     }
 }
 

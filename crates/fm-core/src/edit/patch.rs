@@ -22,7 +22,7 @@ use crate::bytes::{i16_at, u16_at, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::PlayerRecordLayout;
-use crate::read_session::ReadSession;
+use crate::tables::session::ReadSession;
 
 mod apply;
 mod journal;
