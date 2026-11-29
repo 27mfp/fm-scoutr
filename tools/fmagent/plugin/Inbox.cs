@@ -36,6 +36,9 @@ internal static class Inbox
     // Per-frame and lifetime budgets. These are deliberately small and counted, not timed:
     // a "counted" budget cannot be fooled by a fast or slow frame, and it never sleeps.
     private const int MaxActionsPerTick = 8;    // channel open/close/read units per Update
+    // Hard wall-clock bound. One channel open can cost a few milliseconds, so counting actions
+    // alone let a tick reach 23 ms on a transition; the frame budget is what matters.
+    private const long MaxMillisecondsPerTick = 4;
     private const int MaxOpenChannels = 12;     // hard cap on channels we may hold at once
     private const int ChunkSize = 8;            // fields opened per chunk (keeps the cap)
     private const int MaxMessages = 200;
@@ -357,7 +360,8 @@ internal static class Inbox
 
     private static void Advance(Job job)
     {
-        while (job.Budget > 0 && job.Step != Step.Cleanup)
+        var stopAt = Environment.TickCount64 + MaxMillisecondsPerTick;
+        while (job.Budget > 0 && job.Step != Step.Cleanup && Environment.TickCount64 < stopAt)
         {
             if (job.Sweep.Count > 0)
             {
@@ -1511,7 +1515,8 @@ internal static class Inbox
     private static void ContinueCleanup(Job job)
     {
         var budget = MaxActionsPerTick;
-        while (budget-- > 0 && job.Owned.Count > 0)
+        var stopAt = Environment.TickCount64 + MaxMillisecondsPerTick;
+        while (budget-- > 0 && job.Owned.Count > 0 && Environment.TickCount64 < stopAt)
         {
             CloseOne(job);
         }
