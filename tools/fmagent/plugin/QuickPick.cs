@@ -15,7 +15,7 @@ namespace FmAgent;
 /// suggestion the editor would show. The event carries the tactic reference and an empty
 /// reference <c>TypedValue</c>; the UI's own third argument could not be read (it is the struct
 /// no Harmony signature can declare), so the reply says what it dispatched and never claims the
-/// slots themselves were verified — that needs a slot read the plugin does not have yet.
+/// slots themselves were verified — reading them back is <c>lineup_read</c>'s job.
 /// </summary>
 internal static class QuickPick
 {
@@ -58,7 +58,8 @@ internal static class QuickPick
             ["tactic"] = reference.Pointer.ToString("x"),
             ["verified"] = false,
             ["note"] = "the event and the reference are the screen's own; the slots are references " +
-                       "this plugin cannot read back yet, so the reply does not claim the eleven changed",
+                       "this op does not read back, so the reply does not claim the eleven changed " +
+                       "(lineup_read reports the slots)",
         };
     }
 }
