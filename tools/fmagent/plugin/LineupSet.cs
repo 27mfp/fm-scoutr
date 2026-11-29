@@ -106,7 +106,9 @@ internal static class LineupSet
             }
             string name;
             try { name = node.Name; } catch { continue; }
-            if (string.IsNullOrEmpty(name) || name.StartsWith("FmAgent", StringComparison.Ordinal))
+            // Empty names are kept: a slot node can be anonymous. Only this plugin's own
+            // channels are skipped, because they hold copies, not the game's own values.
+            if (name != null && name.StartsWith("FmAgent", StringComparison.Ordinal))
             {
                 continue;
             }
