@@ -42,6 +42,24 @@ internal static class Inbox
     private const int MaxProperties = 100;
     private const int MaxSenderFields = 12;     // name+job candidates opened per sender
     private const int MaxTextChars = 500;
+    private const int MaxBodyChars = 4000;      // inbox_message body cap
+    private const int MaxAttachments = 5;       // inbox_message attachment cap
+
+    // The action record's numeric identifier key, observed in the upstream client
+    // (NewsCommands.cs). A record is a property-keyed map, so this is just a key.
+    private const uint ActionIdKey = 0x37755247;
+
+    private static readonly string[] ActionBuckets =
+    {
+        "RequiredActions", "OptionalActions", "AdviceActions", "ExitActions",
+    };
+
+    // Property names used for one attachment (same names as the message itself).
+    private static readonly string[] AttachmentFields =
+    {
+        "ManagerTaskTitle", "DynamicTitle", "NewsTitleString",
+        "NewsFirstBubbleSpeechString", "NewsBodyString",
+    };
 
     private const int ChunkTimeoutMs = 1500;    // wait for a chunk's callbacks
     private const int ColdGraceMs = 400;        // never-delivered fields get less patience
@@ -151,6 +169,7 @@ internal static class Inbox
 
         public readonly List<Field> Fields = new();   // row fields (list mode) / enumerated (fields mode)
         public int NextIndex;
+        public int Index;
         public Row CurrentRow;
         public int FieldCursor;
         public long ChunkStartedAt;
@@ -192,9 +211,9 @@ internal static class Inbox
     public static Task<object> BeginList(bool includeSender, bool includeDetail) =>
         Begin(Mode.List, includeSender, includeDetail);
 
-    public static Task<object> BeginFields() => Begin(Mode.Fields, false, true);
+    public static Task<object> BeginFields(int index = 0) => Begin(Mode.Fields, false, true, index);
 
-    private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail)
+    private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0)
     {
         if (_job != null)
         {
@@ -206,6 +225,7 @@ internal static class Inbox
             Mode = mode,
             IncludeSender = includeSender,
             IncludeDetail = includeDetail,
+            Index = index,
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             Deadline = Environment.TickCount64 + JobTimeoutMs,
         };
@@ -227,6 +247,26 @@ internal static class Inbox
     {
         var job = _job;
         if (job == null) return;
+
+        // Any tick that takes longer than a frame is a bug we must see, not guess at.
+        var startedTick = Environment.TickCount64;
+        try
+        {
+            TickJob(job);
+        }
+        finally
+        {
+            var elapsed = Environment.TickCount64 - startedTick;
+            if (elapsed >= 8)
+            {
+                try { Plugin.Instance?.Log.LogWarning($"[FmAgent] inbox tick took {elapsed} ms (step {job.Step})"); }
+                catch { }
+            }
+        }
+    }
+
+    private static void TickJob(Job job)
+    {
 
         if (job.Step == Step.Cleanup)
         {
@@ -429,7 +469,7 @@ internal static class Inbox
 
             if (job.Mode == Mode.Fields && job.Fields.Count == 0)
             {
-                var first = RowAt(job, 0);
+                var first = RowAt(job, job.Index);
                 if (first == null)
                 {
                     return StallOrFinish(job);
@@ -445,7 +485,7 @@ internal static class Inbox
                 return true;
             }
 
-            var row = RowAt(job, job.Mode == Mode.Fields ? 0 : job.NextIndex);
+            var row = RowAt(job, job.Mode == Mode.Fields ? job.Index : job.NextIndex);
             if (row == null)
             {
                 return StallOrFinish(job);
