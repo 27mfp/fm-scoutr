@@ -447,6 +447,17 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 ]
 ```
 
+### Writing a slot: what is known and what is not
+
+`lineup_set` reads the player (the identity above), finds the selected slot, and then fails at the
+last step: the `TacticsTeamSelectionIndexReference` that `GetInstance()` returns is **not under the
+bindings root**, so a pointer BFS never finds its node — with or without anonymous nodes included
+(live, 2026-11-29, pointer `168622e20`, "has no node in the bindings tree"). The next route is the
+one `slot_set_probe` already uses: keep the key the slot is delivered under (`Inbox.SlotSetNodeKey`,
+captured when a channel delivers the slot) and write with
+`bindings.Set(ref key, Inbox.MakeObjectTypedValue(person), Bindings.SetFlags.Default)` instead of
+searching the tree. That needs one live cycle to prove.
+
 That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
 needs to write a slot.
 
