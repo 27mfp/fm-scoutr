@@ -941,6 +941,25 @@ def run_verify(constants, stats: list, rust_source: str) -> int:
     return 0
 
 
+def format_rust(source: str) -> str:
+    """Format the generated file the way `cargo fmt` does.
+
+    The repository gates on `cargo fmt --check`, so the generated file must be formatted. Doing
+    it here keeps `--check` and the format gate in agreement; without it, one of the two fails
+    the moment either runs.
+    """
+    rustfmt = shutil.which("rustfmt")
+    if not rustfmt:
+        raise SystemExit("rustfmt is required to generate layouts.rs (rustup component add rustfmt)")
+    result = subprocess.run(
+        [rustfmt, "--edition", "2024", "--emit", "stdout"],
+        input=source, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"rustfmt failed on the generated file:\n{result.stderr}")
+    return result.stdout
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true",
@@ -950,7 +969,7 @@ def main() -> int:
     args = parser.parse_args()
 
     constants, stats, seen = build_model()
-    rust_source = generate_rust(constants, seen)
+    rust_source = format_rust(generate_rust(constants, seen))
     print("constants per edition:")
     for group in ("fm26", "fm27"):
         aliases = sum(1 for c in constants[group].values() if c.alias_of)
