@@ -228,6 +228,43 @@ internal static class EventLog
                     {
                         entry["value"] = properties;
                     }
+                    // What the value *is*, not just its wrapper: the game's own type name of the
+                    // payload it carries, and the identity when that payload is a reference. On a
+                    // slot pick this is the player, which the payload reference never names.
+                    if (typedValue is TypedValue value)
+                    {
+                        try
+                        {
+                            entry["data_type"] = value.DataType?.FullName;
+                        }
+                        catch
+                        {
+                            entry["data_type"] = null;
+                        }
+                        var raw = Inbox.Raw(value);
+                        if (raw != null)
+                        {
+                            var carried = new Dictionary<string, object>();
+                            try
+                            {
+                                carried["type"] = raw.GetIl2CppType().FullName;
+                            }
+                            catch
+                            {
+                                carried["type"] = raw.GetType().Name;
+                            }
+                            try
+                            {
+                                carried["identity"] = raw.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+                            }
+                            catch
+                            {
+                                carried["identity"] = null;
+                            }
+                            entry["value_object"] = carried;
+                            AddRecordEntries(entry, raw);
+                        }
+                    }
                 }
                 catch
                 {
@@ -242,9 +279,62 @@ internal static class EventLog
         }
     }
 
-    /// <summary>What the payload reference is, and the properties it exposes by name.</summary>
-    private static void AddReference(Dictionary<string, object> entry, object reference)
+    /// <summary>
+    /// When the carried value is one of the game's records (a property-id to TypedValue map, which
+    /// is what a slot pick's DynamicReference is), say what each entry holds: the id, the game's
+    /// own type of the value, and its identity when it is a reference.
+    /// </summary>
+    private static void AddRecordEntries(Dictionary<string, object> entry, Il2CppSystem.Object raw)
     {
+        SI.Core.Record record;
+        try { record = raw.TryCast<SI.Core.Record>(); } catch { return; }
+        if (record == null)
+        {
+            return;
+        }
+        var rows = new List<Dictionary<string, object>>();
+        try
+        {
+            var keys = new List<uint>();
+            var iterator = record.Keys.GetEnumerator();
+            while (iterator.MoveNext() && keys.Count < 8)
+            {
+                keys.Add(iterator.Current);
+            }
+            foreach (var key in keys)
+            {
+                TypedValue value = null;
+                try { record.TryGetValue(key, out value); } catch { }
+                var row = new Dictionary<string, object> { ["key"] = key };
+                try { row["data_type"] = value?.DataType?.FullName; } catch { }
+                try
+                {
+                    var item = value == null ? null : Inbox.Raw(value);
+                    if (item != null)
+                    {
+                        row["type"] = item.GetIl2CppType().FullName;
+                        row["identity"] = item.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+                    }
+                }
+                catch
+                {
+                    row["identity"] = null;
+                }
+                rows.Add(row);
+            }
+        }
+        catch
+        {
+            // A record that will not enumerate is still a record that was seen.
+        }
+        if (rows.Count > 0)
+        {
+            entry["record_entries"] = rows;
+        }
+    }
+
+    /// <summary>What the payload reference is, and the properties it exposes by name.</summary>
+    private static void AddReference(Dictionary<string, object> entry, object reference)    {
         var type = reference.GetType();
         entry["payload_type"] = type.Name;
         var properties = PropertiesOf(reference);
