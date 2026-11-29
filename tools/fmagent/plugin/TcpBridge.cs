@@ -345,6 +345,8 @@ internal sealed class Request
     public bool AcceptConfirmation;
     public int Index;
     public int OptionIndex;
+    public int Times = 1;
+    public bool StopOnMatchDay = true;
 
     public static Request Parse(string line)
     {
@@ -391,6 +393,14 @@ internal sealed class Request
             {
                 request.OptionIndex = optionIndex.GetInt32();
             }
+            if (root.TryGetProperty("times", out var times) && times.ValueKind == JsonValueKind.Number
+                && times.TryGetInt32(out var parsedTimes))
+            {
+                request.Times = Math.Clamp(parsedTimes, 1, 20);
+            }
+            // Explicitly false disables; the schema's default (true) stands otherwise.
+            request.StopOnMatchDay = !(root.TryGetProperty("stop_on_match_day", out var stopOnMatchDay)
+                && stopOnMatchDay.ValueKind == JsonValueKind.False);
             return request;
         }
     }
@@ -427,6 +437,13 @@ internal static class Ops
                 return Inbox.BeginRespond(request.Index, request.OptionIndex, request.AcceptConfirmation);
             case "inbox_fields":
                 return Inbox.BeginFields(request.Index);
+            case "continue_game":
+                if (!request.StopOnMatchDay)
+                {
+                    throw new InvalidOperationException(
+                        "continue_game refuses stop_on_match_day=false: continuing past a match day (instant result, confirm team selection) is a different surface and is not wired yet");
+                }
+                return Continue.Begin(request.Times);
             case "echo":
                 return Echo(request);
             default:

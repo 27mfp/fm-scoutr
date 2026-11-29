@@ -59,3 +59,12 @@ pub fn inbox_respond(arguments: &Value) -> Result<String, String> {
 pub fn inbox_fields() -> Result<String, String> {
     bridge::inbox_fields().map(text)
 }
+
+pub fn fm_continue(arguments: &Value) -> Result<String, String> {
+    let times = arguments.get("times").and_then(Value::as_i64).unwrap_or(1);
+    let stop_on_match_day = arguments
+        .get("stop_on_match_day")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    bridge::continue_game(times, stop_on_match_day).map(text)
+}

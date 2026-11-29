@@ -120,12 +120,40 @@ Suggested call path: `GameModules.Get()` → `ContinueManagerModule.ContinueGame
 then poll `get_IsProcessing (0)`; `GlobalGameModule.get_State (0)` for the
 app-level state machine.
 
+Types the TSVs cannot carry, resolved from this install's IL2CPP metadata with
+REA `inspect-il2cpp-metadata` (`global-metadata.dat` v39 linked to
+`GameAssembly.dll`, 2026-11-29):
+
+| Member | Real signature |
+|---|---|
+| `FM.UI.ContinueManagerModule.ContinueGame (1)` | `(TimerType timerType) -> void`; nested enum `TimerType { None, Soft, Forced }` |
+| `FM.UI.ContinueManagerModule.get_IsProcessing (0)` | `() -> bool` |
+| `FM.UI.ContinueManagerModule.ProcessCurrentContinueFlowState (1)` | two overloads: `(ContinueGameEvent)` and `(SI.Bindable.DynamicReference)` |
+| `FM.UI.ContinueManagerModule.SetContinueState (1)` | `(ContinueFlowState newState)` |
+| `FM.UI.ContinueManagerModule.IsGameStateSet (1)` | `(ContinueFlowFlags flag) -> bool` |
+| `FM.UI.ContinueManagerModule.SendEvent (1)` | `(FM.GamePlugin.InteropEventIDs eventId)` |
+| `SI.Core.GameModules.Get (0)` | `<T>() -> T` (generic, zero-arg, returns the module instance) |
+| `FM.UI.GlobalGameModule.get_State (0)` | `() -> SI.Core.InitialisationStepState` |
+| `FM.UI.IdleTimeoutModule.ContinueGameOnIdle (0)` | `() -> void` |
+
+The continue state the module holds is the field `m_continueState @256` (a
+nested `ContinueFlowState`); `m_gameStateFlags @160` carries the
+`ContinueFlowFlags` mask. The stoppage vocabulary is the enum's names:
+`CanContinue`, `NeedAction`, `Processing`, `Match`, `SubmitTeam`, `Messages`,
+`NextUnreadMessage`, …. `InteropEventIDs` has `EventFmxContinueGame`,
+`EventFmxContinueGameForced`, `EventFmxContinueGameOnIdle`,
+`EventFmxContinueGameFromTimer` (constant values are not exported; read them
+from the interop proxy at compile time).
+
 Missing: no `AdvanceTime` in `FM.UI`/`FM.Match` (the only `AdvanceTime` in the
 dump is `FM.Graphics.Lighting.PresetBlendingController.AdvanceTime (1)` — lighting,
 unrelated); no `SetGameDate`, no `GoOnHoliday` (only `ReturnFromHoliday`); no
 method returning the new date after a continue; no non-UI `ContinueMatch`
 (`FM.Match.MatchPlaybackController.ContinueMatch` is the 3D-match "continue"
-button). The single parameter of `ContinueGame` cannot be typed from this dump.
+button). The earlier `Missing` on `ContinueGame`'s parameter type is resolved by
+the REA table above. Note the fmapi6 TSV does not list
+`IdleTimeoutModule.ContinueGameOnIdle` even though the build has it — the TSV
+dump is incomplete, so absence from a TSV is not absence from the game.
 
 ---
 

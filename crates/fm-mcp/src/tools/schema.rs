@@ -47,8 +47,8 @@ pub fn list() -> Vec<Value> {
              itself does. Returns the stoppage that ended the advance.",
             json!({
                 "times": {
-                    "type": "integer", "minimum": 1, "maximum": 100, "default": 1,
-                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event."
+                    "type": "integer", "minimum": 1, "maximum": 20, "default": 1,
+                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event. The run stops earlier wherever the game's own flow stops, and a repeat only starts from a CanContinue state."
                 },
                 "stop_on_match_day": {
                     "type": "boolean", "default": true,

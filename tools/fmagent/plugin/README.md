@@ -186,6 +186,37 @@ inbox op that writes to the game.
   when the game now reports `responded:true`; otherwise the note says the dispatch was
   sent but is unverified. It never claims causality, and it never sends a second reply.
 
+### `continue_game` (write, budgeted)
+
+`{"op":"continue_game","times":1}` presses the game's own Continue button: it calls
+`ContinueManagerModule.ContinueGame(TimerType.None)`, then polls `IsProcessing` once per tick
+until the game's flow settles, and reports the `ContinueFlowState` it stopped in (`NeedAction`,
+`Messages`, `SubmitTeam`, `Match`, … — the enum is the stoppage vocabulary).
+
+- The module is found as the single active, in-main-game-scene `ContinueManagerModule`
+  (`Resources.FindObjectsOfTypeAll`, the same resolution the upstream client uses); zero or more
+  than one fails closed.
+- Preflight refuses to dispatch when `IsProcessing` is already true or the flow state is not
+  `CanContinue`: the game is saying continue is unavailable, and the reply names what it says.
+- `times` repeats only from a settled `CanContinue` state, so the game's own flow ends the run at
+  the next event or match day and the op never crosses one. The bridge clamps `times` to 1-20.
+- `stop_on_match_day=false` is refused before touching the game: continuing past a match day
+  (instant result, confirm team selection) is a different surface and is not wired yet.
+- One counted action per tick (the dispatch, or one property read), a 10 s / 600-frame watchdog,
+  no property channels opened, so teardown is empty by construction. A timeout after a dispatch
+  fails with what was observed (cycles, flow state, `is_processing`) — never a silent success.
+- Signatures came from this install's IL2CPP metadata read with REA
+  (`inspect-il2cpp-metadata`, 2026-11-29); the TSV dumps carry no parameter types.
+
+Reply shape (`flow_state` values from a live call; until that proof lands on issue #14 the
+example numbers are illustrative, not captured):
+
+```json
+{"dispatched": true, "requested": 1, "cycles": 1, "flow_state_before": "CanContinue",
+ "flow_state": "NeedAction", "flow_state_value": 1, "is_processing": false,
+ "frames": 41, "elapsed_ms": 2941, "stopped_reason": "flow_state"}
+```
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
