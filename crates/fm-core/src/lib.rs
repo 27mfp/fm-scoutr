@@ -24,7 +24,7 @@ pub use tables::{
     season, sponsorships, squad_planner, stadiums, staff, suspensions, tactics, training,
     transfer_windows,
 };
-pub(crate) use tables::{competitions, persons, session as read_session, stages};
+pub(crate) use tables::{competitions, persons, stages};
 
 pub use save::container::{Container, DirectoryEntry, Error, Result};
 pub use save::file::SaveFile;

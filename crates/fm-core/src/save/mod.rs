@@ -1,6 +1,7 @@
 //! Opening a save: the container, its directory, its metadata and where records begin.
 //!
-//! Nothing here knows what a table means. Layouts decide that, and they are read while a save is
+//! Nothing else here knows what a table means. `file` is the one place that pairs an open
+//! container with a table read; layouts say what the bytes mean and are read while a save is
 //! opened, so they live beside the container rather than beside the decoders in `crate::tables`.
 
 pub(crate) mod bytes;
