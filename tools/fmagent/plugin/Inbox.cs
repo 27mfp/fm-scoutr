@@ -155,6 +155,7 @@ internal static class Inbox
         Values,
         Tactics,
         SlotSet,
+        Lineup,
     }
 
     private enum Step

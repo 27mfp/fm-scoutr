@@ -90,6 +90,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "squad_analyze",
             "tactics_get",
             "tactics_set",
+            "quick_pick",
             "lineup_set",
             "transfers_search",
             "transfer_offer_make",
@@ -337,6 +338,20 @@ fn inbox_options_defaults_to_failing_closed() {
     assert_eq!(request["op"], json!("inbox_options"));
     assert_eq!(request["index"], json!(0));
     assert_eq!(request["chain"], json!(false));
+}
+
+#[test]
+fn quick_pick_fails_honestly_without_a_bridge() {
+    // Binding and releasing a port leaves a loopback address that refuses connections.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = closed.local_addr().expect("the bound address").to_string();
+    drop(closed);
+    let _env = BridgeEnv::set(&addr);
+    let response = tools_call("quick_pick");
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&addr), "{text}");
+    assert!(text.contains("probably not running"), "{text}");
 }
 
 #[test]

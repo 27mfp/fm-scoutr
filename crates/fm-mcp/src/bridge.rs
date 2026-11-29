@@ -276,6 +276,16 @@ pub fn tactics_set(
     request("tactics_set", fields)
 }
 
+/// Dispatch the game's own quick pick with the tactic the tactics screen has bound.
+///
+/// This writes to the game: the plugin sends `EventFmxQuickPick` (protocol event 43) with the
+/// bound `TacticReference`, the same event and reference the screen's "Escolha Rápida" sends,
+/// and the game chooses the eleven and the bench itself. The reply says what was dispatched, not
+/// what the slots now hold: `verified` is false because the plugin cannot read them back yet.
+pub fn quick_pick() -> Result<Value, String> {
+    request("quick_pick", Map::new())
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -480,6 +490,7 @@ pub(crate) mod tests {
                 (|| tactics_set(Some("4-3-3"), Some("positive"), None, None, None))
                     as fn() -> Result<Value, String>,
             ),
+            ("quick_pick", quick_pick as fn() -> Result<Value, String>),
         ] {
             let server = TestServer::start(|line| {
                 format!(r#"{{"id":{},"ok":true,"result":{{}}}}"#, id_of(line))

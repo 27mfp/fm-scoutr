@@ -194,6 +194,13 @@ pub const TOOLS: &[Tool] = &[
         wired: true,
     },
     Tool {
+        name: "quick_pick",
+        title: "Quick pick",
+        read_only: false,
+        destructive: false,
+        wired: true,
+    },
+    Tool {
         name: "lineup_set",
         title: "Set lineup",
         read_only: false,
@@ -310,6 +317,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "screen_type" => screen::type_text(arguments),
         "tactics_get" => game::tactics(arguments),
         "tactics_set" => bridge::tactics_set(arguments),
+        "quick_pick" => bridge::quick_pick(),
         "transfers_search" => transfers::search(arguments),
         "game_inbox" => bridge::inbox_list(arguments),
         "game_inbox_message" => game::inbox_message(arguments),
