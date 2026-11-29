@@ -1065,7 +1065,7 @@ internal static class Inbox
         if (job.OptionMetaFields == null)
         {
             job.Budget--;
-            job.OptionMetaFields = BuildOptionMetaFields();
+            job.OptionMetaFields = BuildOptionMetaFields(job.OptionTarget);
             job.OptionMetaCursor = 0;
             return true;
         }
@@ -1096,12 +1096,33 @@ internal static class Inbox
         return false; // waiting for the chunk's callbacks
     }
 
-    private static List<Field> BuildOptionMetaFields()
+    /// <summary>
+    /// The three state fields, taken from the row's *own* property list rather than resolved by
+    /// name through the global registry: the fields reader, which uses this list, delivers
+    /// SpeakTo, while the name lookup did not.
+    /// </summary>
+    private static List<Field> BuildOptionMetaFields(InteropReference row)
     {
+        var wanted = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "CanRespond", "NewsHasResponded", "SpeakTo",
+        };
         var fields = new List<Field>(3);
-        AddField(fields, "CanRespond");
-        AddField(fields, "NewsHasResponded");
-        AddField(fields, "SpeakTo");
+        foreach (var property in EnumerateProperties(row, 256))
+        {
+            if (!wanted.Contains(property.Value))
+            {
+                continue;
+            }
+            fields.Add(new Field { Key = property.Value, Id = property.Key, Kind = FieldKind.Value });
+        }
+        if (fields.Count == 0)
+        {
+            // The row did not list them: fall back to the global registry.
+            AddField(fields, "CanRespond");
+            AddField(fields, "NewsHasResponded");
+            AddField(fields, "SpeakTo");
+        }
         return fields;
     }
 
