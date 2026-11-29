@@ -3032,7 +3032,7 @@ internal static class Inbox
         return _bindings;
     }
 
-    private static Bindings BindingsInstance() => GetBindings();
+    internal static Bindings BindingsInstance() => GetBindings();
 
     private static Bindings.ValueChangedCallback Callback()
     {
@@ -3729,7 +3729,7 @@ internal static class Inbox
         return new Il2CppSystem.ReadOnlySpan<char>(array);
     }
 
-    private static TypedValue MakeObjectTypedValue(object value)
+    internal static TypedValue MakeObjectTypedValue(object value)
     {
         var baseValue = (Il2CppObjectBase)value;
         try

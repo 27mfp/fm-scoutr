@@ -237,6 +237,15 @@ pub fn club_values(properties: &[String]) -> Result<Value, String> {
     request("club_values", fields)
 }
 
+/// Load the career the main menu offers as the most recent one.
+///
+/// This is the click the restarts needed: the op refuses while a career is loaded, otherwise it
+/// dispatches the game's own last-save load and reports it. The load runs in the game over tens
+/// of seconds, so the caller polls `fm_continue` to see when the world opens.
+pub fn load_career() -> Result<Value, String> {
+    request("load_last_save", Map::new())
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -431,6 +440,10 @@ pub(crate) mod tests {
                 "club_values",
                 (|| club_values(&["ActiveBoardRequestsCount".to_string()]))
                     as fn() -> Result<Value, String>,
+            ),
+            (
+                "load_last_save",
+                load_career as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {

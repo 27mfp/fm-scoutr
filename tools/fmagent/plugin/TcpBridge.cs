@@ -466,6 +466,8 @@ internal static class Ops
                 return Inbox.BeginBoard();
             case "club_values":
                 return Inbox.BeginValues(request.Properties);
+            case "load_last_save":
+                return LoadCareer.Begin();
             case "echo":
                 return Echo(request);
             default:

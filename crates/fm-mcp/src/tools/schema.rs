@@ -57,6 +57,14 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "fm_load_career",
+            "Load the career the game's main menu offers as the most recent one — the act the \
+             restarts needed a click for. Refuses while a career is already loaded. Still being \
+             built: the call reports exactly what blocked (the module instance and the last-save \
+             record are not reachable at the menu yet), and never claims a load it did not start.",
+            json!({}),
+        ),
+        tool(
             "fm_status",
             "Report the server build and which backends (live game bridge, save files, SQLite \
              catalog) are configured. Diagnostic only; changes nothing.",
