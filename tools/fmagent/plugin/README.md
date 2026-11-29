@@ -324,6 +324,19 @@ Live, at the portal after one `continue_game` (2026-11-29):
   "payload_type": "InteropReference", "payload": {"ID": "game:1734438245", "...": "..."}}]}
 ```
 
+The ids the tactic screen dispatches, read the same way (2026-11-29):
+
+| id | event | what sent it | payload `ID` |
+|---|---|---|---|
+| 43 | `EventFmxQuickPick` | "Escolha Rápida" — fills the eleven and the bench | `TeamTactic:2003981123` |
+| 826434931 | `EventFmxTeamSelectionPickPlayer` | a player chosen in a slot's dropdown | `TeamTactic:2003981123` |
+| 879515246 | `EventFmxConfirmedCreateNewTactic` | the creator's Confirmar | `TeamTactic:2003981123` |
+| 1515149153 | `EventFmxTacticCreatorIncrementStage` | each creator step | `TeamTactic:2003981123` |
+
+The reference names the tactic, not the player: a slot pick carries the player in the `TypedValue`
+third argument, which no prefix signature can declare. Reading it is the remaining step before
+`lineup_set` can write a chosen player.
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
