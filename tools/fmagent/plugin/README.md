@@ -132,6 +132,41 @@ Values are rendered as strings: scalars verbatim, references as `Type@identity`,
 as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is how the field mapping
 above was found; use it again after a game update before trusting the row fields.
 
+### `inbox_options` (read-only)
+
+`{"op":"inbox_options","index":8}` reports the responses that message currently offers,
+so a reply can be chosen without reading the screen. It walks the game's own reply chain,
+one link per budgeted action, and closes every channel as usual:
+
+```
+row (NewsItemReference)
+  → "SpeakTo"                  → FM.UI.SpeakToReference
+    → "Actions"                → reference
+      → "PrimaryNpcWithActions" → reference
+        → "Actions"            → reference
+          → "RequiredActions"  → list of offered response records
+```
+
+Every link is a property channel on the previous reference. If any link yields no value,
+`options` is empty and `note` names the link that failed; `can_respond` and `responded`
+are read from the row first and keep whatever the game reported.
+
+```json
+{"index":8,"can_respond":true,"responded":false,
+ "options":[{"index":0,"label":"Aceitar Visão Actual","action_id":117,"response_id":5,
+             "response_value":1,"disabled":false,"simple":true,"needs_popup":false,
+             "needs_navigation":false,"dispatchable":true}],
+ "note":null}
+```
+
+Record fields are read by name through the live property registry (a name this build does
+not register is `null`, never an error), and every label passes `StructuredText.Unpack`.
+`action_id` is the record's action identifier (`0x37755247`); `disabled`, `simple`,
+`needs_popup` and `needs_navigation` (`IsExitButton` or `IsOpenPanelAction`) map the row
+flags. `dispatchable` is true only for a silent news reply (`Event == "27"`) that is
+enabled, a simple button, needs no popup/navigation/continue-match-flow, and has
+non-negative `response_id` and `response_value`. **Nothing is dispatched**: the op only
+reports; it never sends an event or writes a property.
 
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
