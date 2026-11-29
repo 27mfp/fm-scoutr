@@ -19,9 +19,9 @@ use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, pre
 use gpui_component::ActiveTheme as _;
 use gpui_component::table::{Column, TableDelegate, TableState};
 
-use crate::app::Sort;
 use crate::graphics::{self, Graphics};
 use crate::labels;
+use crate::panes::Sort;
 use crate::table_width;
 
 /// How wide one column is, and whether its values line up on the right. The match is on the

@@ -3,5 +3,8 @@
 pub mod compare_view;
 pub mod saves_list;
 pub mod saves_view;
+pub mod sort;
+
+pub use sort::Sort;
 pub mod squad_view;
 pub mod tables_view;

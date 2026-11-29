@@ -14,9 +14,9 @@ use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, pre
 use gpui_component::ActiveTheme as _;
 use gpui_component::table::{Column, TableDelegate, TableState};
 
-use crate::app::Sort;
 use crate::filters::PlayerView;
 use crate::graphics::{self, Graphics};
+use crate::panes::Sort;
 use crate::table_width;
 
 pub struct PlayerTable {
