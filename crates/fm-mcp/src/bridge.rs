@@ -154,6 +154,13 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
     request("inbox_list", fields)
 }
 
+/// One inbox message in full: body, offered actions and attachments.
+pub fn inbox_message(index: i64) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("index".into(), json!(index));
+    request("inbox_message", fields)
+}
+
 /// Every property the game exposes for the first inbox message, for discovering the rest.
 pub fn inbox_fields() -> Result<Value, String> {
     request("inbox_fields", Map::new())
