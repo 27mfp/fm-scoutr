@@ -60,7 +60,9 @@ mentality onto the live tactic, verified by the game's own read-back; `quick_pic
 tactics screen's own quick-pick event with the bound tactic and says in its reply that the slots
 are dispatched, not verified. `lineup_read` reads the bound tactic's player slots through its
 property channels, and reports `filled: null` with `verified: false` rather than an empty lineup
-when the slots are not readable.
+when the slots are not readable. `save_game` (`fm_save`) is the game's own save; `event_log_start`,
+`event_log_read` and `event_log_stop` are one MCP surface (`game_events`) that starts, drains and
+stops the passive observer of every event the game dispatches.
 
 The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
 point: the plugin already lives in the game's managed runtime, so it runs requests on the game's

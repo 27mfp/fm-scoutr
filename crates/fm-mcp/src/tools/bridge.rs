@@ -147,6 +147,27 @@ pub fn load_career() -> Result<String, String> {
     bridge::load_career().map(text)
 }
 
+/// The `fm_save` tool: save the open career to its own file, without a click or a shortcut.
+///
+/// The reply is the dispatch, not the bytes: the game writes the save after the call returns, so
+/// the tool points at `saves_list` for the file it will have written.
+pub fn save_game() -> Result<String, String> {
+    bridge::save_game().map(text)
+}
+
+/// The `game_events` tool: start, drain or stop the game's passive event log.
+///
+/// One tool rather than three because the ring is one: `start` installs the hooks and clears it,
+/// `read` drains it, `stop` unhooks and returns the remainder. An action outside those three is
+/// refused before anything reaches the game.
+pub fn event_log(arguments: &Value) -> Result<String, String> {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("read");
+    bridge::event_log(action).map(text)
+}
+
 pub fn tactics_set(arguments: &Value) -> Result<String, String> {
     bridge::tactics_set(
         arguments.get("formation").and_then(Value::as_str),

@@ -65,6 +65,14 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "fm_save",
+            "Save the career that is open to its own file — the game's \"Guardar\" action without a \
+             click or a keyboard shortcut. It refuses at the main menu, where there is no career to \
+             save, and reports what the game's save module was asked to do; the write itself happens \
+             in the game over a few seconds. Use saves_list afterwards to see the file it wrote.",
+            json!({}),
+        ),
+        tool(
             "fm_status",
             "Report the server build and which backends (live game bridge, save files, SQLite \
              catalog) are configured. Diagnostic only; changes nothing.",
@@ -95,6 +103,23 @@ pub fn list() -> Vec<Value> {
                 }
             }),
             json!(["type"]),
+        ),
+        tool_requiring(
+            "game_events",
+            "Observe the events the game dispatches — the instrument that says which action a \
+             screen, a button or the game itself sends, and what it carries. \"start\" installs \
+             the passive hooks and empties the ring, \"read\" drains what was recorded since, \
+             \"stop\" unhooks and returns what was left. Nothing is altered: every hook returns \
+             and the game's own call proceeds.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "read", "stop"],
+                    "default": "read",
+                    "description": "start installs the hooks and clears the ring; read drains the ring; stop unhooks and returns what was left."
+                }
+            }),
+            json!(["action"]),
         ),
         tool_requiring(
             "game_club_values",

@@ -69,10 +69,12 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
         [
             "fm_continue",
             "fm_load_career",
+            "fm_save",
             "fm_status",
             "game_bridge_ping",
             "game_ui_dump",
             "game_reference_fields",
+            "game_events",
             "game_club_values",
             "saves_list",
             "window_list",
@@ -349,6 +351,53 @@ fn quick_pick_fails_honestly_without_a_bridge() {
     drop(closed);
     let _env = BridgeEnv::set(&addr);
     let response = tools_call("quick_pick");
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&addr), "{text}");
+    assert!(text.contains("probably not running"), "{text}");
+}
+
+#[test]
+fn game_events_maps_each_action_to_its_op() {
+    for (action, op) in [
+        ("start", "event_log_start"),
+        ("read", "event_log_read"),
+        ("stop", "event_log_stop"),
+    ] {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"recording":true,"entries":[]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let response = respond(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"game_events","arguments":{{"action":"{action}"}}}}}}"#
+        ));
+        assert_eq!(response["result"]["isError"], json!(false), "{action}");
+        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+        assert_eq!(request["op"], json!(op), "{action}");
+    }
+}
+
+#[test]
+fn game_events_refuses_an_unknown_action_without_a_bridge() {
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_events","arguments":{"action":"clear"}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("start, read or stop"), "{text}");
+}
+
+#[test]
+fn save_game_fails_honestly_without_a_bridge() {
+    // Binding and releasing a port leaves a loopback address that refuses connections.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = closed.local_addr().expect("the bound address").to_string();
+    drop(closed);
+    let _env = BridgeEnv::set(&addr);
+    let response = tools_call("fm_save");
     assert_eq!(response["result"]["isError"], json!(true));
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains(&addr), "{text}");

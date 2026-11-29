@@ -295,6 +295,22 @@ vocabularies are not observed yet. Property names were discovered live with `ref
  {"field": "mentality", "property": "Mentality", "value": "positive", "written": 5, "readback": 5, "verified": true}]}
 ```
 
+### `save_game` (write, verified against the file)
+
+`{"op":"save_game"}` is the game's "Guardar", without a click or Ctrl+S. It refuses at the main
+menu (the continue module is not active, so there is no career to save) and when the save module
+reports `m_canSave=false`. The write path in this build is narrow: `SaveGameHandlerModule.DoSaveGame`
+is `static void DoSaveGame(SI.Core.Record)` — the record is the save descriptor only the game's own
+save event carries — and `GlobalGameModule.SaveBeforeQuitting()` is the one trigger that needs no
+record. The op asks for the zero-argument path first and falls back to `DoSaveGame(null)`, naming
+which one ran in `via`.
+
+Live (2026-11-29, Inter Miami career): the fallback ran and the game wrote the save —
+`Carlos Silva - Inter Miami.fm` went from 19:15:50 to 20:33:40 and 26,030,575 → 26,030,900 bytes,
+with the previous file moved to `last save overwrite backup.fm`. The reply still says
+`verified:false`, because the bytes land after the call returns; `saves_list` or the file's mtime
+is the confirmation.
+
 ### `lineup_read` (read-only)
 
 `{"op":"lineup_read"}` reports how many of the bound team selection's player slots the game
