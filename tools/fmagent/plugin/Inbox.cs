@@ -156,6 +156,7 @@ internal static class Inbox
         Tactics,
         SlotSet,
         Lineup,
+        LineupSet,
     }
 
     private enum Step
@@ -197,6 +198,12 @@ internal static class Inbox
         LineupSource,
         LineupLists,
         LineupScalars,
+        // lineup_set: the picked player and the selected slot, the channel the slot's Player
+        // is delivered on (its key is the write's key), then the write and its read-back.
+        LineupSetSlot,
+        LineupSetChannel,
+        LineupSetWrite,
+        LineupSetVerify,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -300,7 +307,9 @@ internal static class Inbox
         public readonly List<object> Options = new();
 
         // Slot set probe: the slot's identity to match, the walk queue state, the player to
-        // write back, and the walk's own accounting.
+        // write back, and the walk's own accounting. SlotSetNodeKey is the slot's bindings key
+        // however it was learned: lineup_set stores the key its Player channel delivers under
+        // (the slot object has no node under the bindings root, so no walk can find one).
         public IntPtr SlotSetPointer;
         public FM.UI.PersonReference SlotSetPlayer;
         public Bindings.Key SlotSetNodeKey;
@@ -339,6 +348,19 @@ internal static class Inbox
         public readonly List<object> LineupSlots = new();
         public readonly List<object> LineupReads = new();
         public readonly Dictionary<string, object> LineupScalars = new(StringComparer.Ordinal);
+
+        // lineup_set: the pick's player, the selected slot, the channel whose key the slot's
+        // Player is delivered under, and the read-back of the write.
+        public string LineupSetIdentity;
+        public Il2CppSystem.Object LineupSetPerson;
+        public Il2CppSystem.Object LineupSetSlot;
+        public IntPtr LineupSetSlotPointer;
+        public Channel LineupSetChannel;
+        public long LineupSetChannelStartedAt;
+        public string LineupSetBefore;
+        public bool LineupSetSetRan;
+        public Channel LineupSetVerifyChannel;
+        public long LineupSetVerifyStartedAt;
 
         // Club values: the club cursor, the caller's property names, one channel per name
         // opened one action at a time, and each settled value rendered as it arrives.
@@ -522,6 +544,28 @@ internal static class Inbox
     /// shape this build cannot count is reported as unverified instead of guessed.
     /// </summary>
     public static Task<object> BeginLineup() => BeginJob(Mode.Lineup, false, false).Completion.Task;
+
+    /// <summary>
+    /// Writes a picked player into the slot the tactics screen has selected. The player is the
+    /// identity a pick delivered (the reference itself comes from <see cref="EventLog"/>), and
+    /// the write goes through the bindings key the slot's own <c>Player</c> is delivered under.
+    /// No key, no write: the slot object is not a node of the bindings tree, so a pointer walk
+    /// cannot find one, and guessing a key is what this op refuses to do.
+    /// </summary>
+    public static Task<object> BeginLineupSet(string identity)
+    {
+        var trimmed = (identity ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return Task.FromException<object>(new ArgumentException(
+                "lineup_set needs the player's identity string, the one game_events reports as " +
+                "value_object.record_entries[…].entries[…].identity"));
+        }
+        var job = BeginJob(Mode.LineupSet, false, false);
+        // The job's first slice runs in the next Inbox.Tick, after this assignment.
+        job.LineupSetIdentity = trimmed;
+        return job.Completion.Task;
+    }
 
     private static bool SlotSetIdentityStep(Job job)
     {
@@ -898,6 +942,10 @@ internal static class Inbox
                 case Step.LineupSource: progressed = LineupSourceStep(job); break;
                 case Step.LineupLists: progressed = LineupListsStep(job); break;
                 case Step.LineupScalars: progressed = LineupScalarsStep(job); break;
+                case Step.LineupSetSlot: progressed = LineupSetSlotStep(job); break;
+                case Step.LineupSetChannel: progressed = LineupSetChannelStep(job); break;
+                case Step.LineupSetWrite: progressed = LineupSetWriteStep(job); break;
+                case Step.LineupSetVerify: progressed = LineupSetVerifyStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -923,6 +971,13 @@ internal static class Inbox
         {
             // Same source, same reason: the bound TacticReference is the read's only anchor.
             job.Step = Step.LineupSource;
+            return true;
+        }
+        if (job.Mode == Mode.LineupSet)
+        {
+            // The slot and the picked player both come from the game's own registry, so no
+            // manager/team context is resolved before them.
+            job.Step = Step.LineupSetSlot;
             return true;
         }
         job.Human = FindHuman();
@@ -3080,11 +3135,15 @@ internal static class Inbox
         }
 
         var field = new Field { Key = property, Id = id.Value, Kind = FieldKind.Value };
-        var opened = TryOpenChannel(job, job.LineupCursor, field, null, null);
-        if (opened == null)
+        Channel opened;
+        try
+        {
+            opened = OpenChannel(job, job.LineupCursor, field, null, null);
+        }
+        catch (Exception error)
         {
             RecordLineupRead(job, property, false, null, null,
-                "the property channel could not be opened on the tactic reference");
+                "the property channel could not be opened: " + Plugin.Describe(error));
             job.LineupListCursor++;
             return true;
         }
@@ -3453,6 +3512,243 @@ internal static class Inbox
         return names.ToArray();
     }
 
+    // ------------------------------------------------------------ lineup set
+
+    private const int LineupSetDeliverTimeoutMs = 2500;   // the slot's Player must be delivered
+    private const int LineupSetVerifyTimeoutMs = 2000;    // the read-back after the write
+
+    private static void LogLineupSet(string message)
+    {
+        try { Plugin.Instance?.Log.LogInfo("[FmAgent] lineup_set: " + message); } catch { }
+    }
+
+    /// <summary>
+    /// The picked player and the selected slot, both the game's own objects: the person from
+    /// the event log's cache (the exact reference a pick delivered), the slot from the screen's
+    /// bound <c>TacticsTeamSelectionIndexReference</c>.
+    /// </summary>
+    private static bool LineupSetSlotStep(Job job)
+    {
+        job.Budget--;
+        job.LineupSetPerson = EventLog.FindPerson(job.LineupSetIdentity);
+        if (job.LineupSetPerson == null)
+        {
+            return LineupSetFail(job,
+                "the game has not delivered a reference for " + job.LineupSetIdentity + " yet: pick that " +
+                "player once on the tactics screen (right-click a slot) while game_events is recording, then retry");
+        }
+        try
+        {
+            var slot = FM.UI.TacticsTeamSelectionIndexReference.GetInstance();
+            if (slot == null)
+            {
+                return LineupSetFail(job,
+                    "no slot is selected: click the position's row on the tactics screen first");
+            }
+            job.LineupSetSlot = slot.TryCast<Il2CppSystem.Object>();
+            job.LineupSetSlotPointer = slot.Pointer;
+        }
+        catch (Exception error)
+        {
+            return LineupSetFail(job, "resolving the selected slot failed: " + Plugin.Describe(error));
+        }
+        job.Step = Step.LineupSetChannel;
+        return true;
+    }
+
+    /// <summary>
+    /// Opens the slot's own <c>Player</c> as a property channel and waits for the game to deliver
+    /// it. The delivery is the instrument: the key the value arrives under is the key the write
+    /// uses. The slot object is not a node of the bindings tree — a pointer walk never finds one
+    /// (proven live) — so this key is the only honest address the op has.
+    /// </summary>
+    private static bool LineupSetChannelStep(Job job)
+    {
+        if (job.LineupSetChannel == null)
+        {
+            job.Budget--;
+            var field = new Field { Key = "Player", Kind = FieldKind.Value };
+            var id = SourcePropertyId(job.LineupSetSlot, field.Key) ?? TryPropertyId(field.Key);
+            if (id == null)
+            {
+                return LineupSetFail(job,
+                    "the game registry has no 'Player' property, so the selected slot cannot be addressed");
+            }
+            field.Id = id.Value;
+            // The selection index declares no contexts today; the manager is passed anyway so a
+            // build that asks for one is not refused for a context this op could have supplied.
+            InteropReference human = null;
+            try { human = FindHuman(); } catch { }
+            try
+            {
+                job.LineupSetChannel = OpenChannel(job, job.LineupSetSlot, field, human, null);
+            }
+            catch (Exception error)
+            {
+                return LineupSetFail(job,
+                    "the slot's Player property could not be opened as a channel: " + Plugin.Describe(error));
+            }
+            job.LineupSetChannelStartedAt = Environment.TickCount64;
+            LogLineupSet("slot " + job.LineupSetSlotPointer.ToString("x") + ": Player channel opened");
+            return true;
+        }
+
+        if (!job.LineupSetChannel.Ready)
+        {
+            if (Environment.TickCount64 - job.LineupSetChannelStartedAt < LineupSetDeliverTimeoutMs)
+            {
+                return false; // the game delivers on its own update, not on Bind
+            }
+            job.Sweep.Add(job.LineupSetChannel);
+            job.LineupSetChannel = null;
+            return LineupSetFail(job,
+                "the game did not deliver the selected slot's Player within " + LineupSetDeliverTimeoutMs +
+                " ms, so no bindings key for this slot is known and nothing was written");
+        }
+
+        job.SlotSetNodeKey = job.LineupSetChannel.Key;
+        job.SlotSetNodeFound = true;
+        job.LineupSetBefore = IdentityText(job.LineupSetChannel.Value);
+        LogLineupSet("slot Player delivered under key 0x" + job.SlotSetNodeKey.m_key.ToString("x") +
+                     " (" + (job.LineupSetBefore ?? "empty") + ")");
+        job.Step = Step.LineupSetWrite;
+        return true;
+    }
+
+    /// <summary>
+    /// The write: one <c>bindings.Set</c> of the picked player's own reference on the delivered
+    /// key. <c>SetFlags.Default</c> is <c>UpdateHandler</c> (1), so the node's handler chain is
+    /// told about the value instead of only caching it locally.
+    /// </summary>
+    private static bool LineupSetWriteStep(Job job)
+    {
+        job.Budget--;
+        if (!job.SlotSetNodeFound)
+        {
+            // Unreachable through the steps above; kept so a future edit cannot turn "no key"
+            // into a write on whatever key happens to be zero.
+            return LineupSetFail(job, "no bindings key for the selected slot is known, so nothing was written");
+        }
+        var key = job.SlotSetNodeKey;
+        try
+        {
+            var bindings = BindingsInstance();
+            bindings.Set(ref key, MakeObjectTypedValue(job.LineupSetPerson), Bindings.SetFlags.Default);
+            job.LineupSetSetRan = true;
+        }
+        catch (Exception error)
+        {
+            return LineupSetFail(job, "the slot write failed: " + Plugin.Describe(error));
+        }
+        job.Step = Step.LineupSetVerify;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the slot's Player back on a fresh channel. The game's next delivery is the only
+    /// claim this op makes about the slot's state; if it never arrives, the reply says the write
+    /// ran but is unconfirmed instead of calling it a success.
+    /// </summary>
+    private static bool LineupSetVerifyStep(Job job)
+    {
+        if (job.LineupSetVerifyChannel == null)
+        {
+            job.Budget--;
+            var field = new Field { Key = "Player", Kind = FieldKind.Value };
+            var id = SourcePropertyId(job.LineupSetSlot, field.Key) ?? TryPropertyId(field.Key);
+            if (id == null)
+            {
+                return FinishLineupSet(job, null);
+            }
+            field.Id = id.Value;
+            InteropReference human = null;
+            try { human = FindHuman(); } catch { }
+            try
+            {
+                job.LineupSetVerifyChannel = OpenChannel(job, job.LineupSetSlot, field, human, null);
+            }
+            catch
+            {
+                return FinishLineupSet(job, null);
+            }
+            job.LineupSetVerifyStartedAt = Environment.TickCount64;
+            return true;
+        }
+
+        if (!job.LineupSetVerifyChannel.Ready)
+        {
+            if (Environment.TickCount64 - job.LineupSetVerifyStartedAt < LineupSetVerifyTimeoutMs)
+            {
+                return false;
+            }
+            job.Sweep.Add(job.LineupSetVerifyChannel);
+            job.LineupSetVerifyChannel = null;
+            return FinishLineupSet(job, null);
+        }
+
+        var after = IdentityText(job.LineupSetVerifyChannel.Value);
+        job.Sweep.Add(job.LineupSetVerifyChannel);
+        job.LineupSetVerifyChannel = null;
+        return FinishLineupSet(job, after);
+    }
+
+    private static bool FinishLineupSet(Job job, string after)
+    {
+        var verified = after != null && string.Equals(after, job.LineupSetIdentity, StringComparison.Ordinal);
+        LogLineupSet("write " + (job.LineupSetSetRan ? "ran" : "did not run") + ", read back " +
+                     (after ?? "nothing") + ", verified " + verified);
+        job.Reply = new Dictionary<string, object>
+        {
+            ["set"] = job.LineupSetSetRan,
+            ["slot_pointer"] = job.LineupSetSlotPointer.ToString("x"),
+            ["key"] = job.SlotSetNodeFound ? "0x" + job.SlotSetNodeKey.m_key.ToString("x") : null,
+            ["player"] = job.LineupSetIdentity,
+            ["slot_player_before"] = job.LineupSetBefore,
+            ["slot_player_after"] = after,
+            ["verified"] = verified,
+            ["note"] = verified
+                ? "the slot's Player property was delivered as " + after + " after the write: the game " +
+                  "took the reference, and the slot table on screen is the visual check"
+                : "the write went to the key the slot's Player is delivered under; the read-back " +
+                  (after == null
+                      ? "did not arrive through a fresh channel"
+                      : "still delivered " + (job.LineupSetBefore ?? "another value")) +
+                  ", so the lineup change is not confirmed here — read the slot table on screen",
+        };
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    /// <summary>The identity a delivered value names, or its game type when it names none.</summary>
+    private static string IdentityText(TypedValue value)
+    {
+        try
+        {
+            var raw = Raw(value);
+            if (raw == null)
+            {
+                return null;
+            }
+            var identity = raw.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+            return string.IsNullOrEmpty(identity) ? TypeName(raw) : identity;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Fails the write closed: no reply body, one clear reason, and no Set attempt.</summary>
+    private static bool LineupSetFail(Job job, string reason)
+    {
+        LogLineupSet("refused: " + reason);
+        job.Reply = null;
+        job.ReplyError = new InvalidOperationException(reason);
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
     /// <summary>Fails the read closed: no reply body, one clear reason.</summary>
     private static bool LineupFail(Job job, string reason)
     {
@@ -3534,6 +3830,19 @@ internal static class Inbox
                       (Environment.TickCount64 - job.StartedAt) + " ms, step " + job.Step);
             job.Reply = null;
             job.ReplyError = new TimeoutException("the lineup read did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
+        if (job.Mode == Mode.LineupSet)
+        {
+            // Fail closed: a write that ran out of time may or may not have reached the game, so
+            // it is never reported as a success. Cleanup still runs before the task ends.
+            LogLineupSet("watchdog: frames " + job.Frames + ", wall " +
+                         (Environment.TickCount64 - job.StartedAt) + " ms, step " + job.Step +
+                         ", write " + (job.LineupSetSetRan ? "ran" : "did not run"));
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the lineup write did not finish in time");
             job.Step = Step.Cleanup;
             return;
         }

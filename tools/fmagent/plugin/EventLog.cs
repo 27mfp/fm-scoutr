@@ -263,6 +263,7 @@ internal static class EventLog
                             }
                             entry["value_object"] = carried;
                             AddRecordEntries(entry, raw);
+                            RememberPickSlot(raw);
                         }
                     }
                 }
@@ -302,6 +303,62 @@ internal static class EventLog
             {
                 Persons[identity] = person;
             }
+        }
+    }
+
+    /// <summary>
+    /// The slot index the last pick carried, as the game wrote it. A pick's record is
+    /// <c>{DynamicNumber, DynamicReference}</c>: the number is the selection slot the pick was
+    /// for, and it is the only name a slot has that this plugin can read — the slot reference
+    /// exposes no readable value and its property channels never deliver (proven live).
+    /// </summary>
+    internal static string LastPickSlotIndex { get; private set; }
+
+    private static void RememberPickSlot(Il2CppSystem.Object raw)
+    {
+        SI.Core.Record record;
+        try { record = raw?.TryCast<SI.Core.Record>(); } catch { return; }
+        if (record == null)
+        {
+            return;
+        }
+        try
+        {
+            string index = null;
+            var bag = false;
+            var keys = new List<uint>();
+            var iterator = record.Keys.GetEnumerator();
+            while (iterator.MoveNext() && keys.Count < 4)
+            {
+                keys.Add(iterator.Current);
+            }
+            if (keys.Count != 2)
+            {
+                return; // a pick's record is exactly the slot number and the slot bag
+            }
+            foreach (var key in keys)
+            {
+                TypedValue value = null;
+                try { record.TryGetValue(key, out value); } catch { }
+                string type = null;
+                try { type = value == null || value.IsNull ? null : value.DataType?.FullName; } catch { }
+                if (type == "SI.Core.DynamicNumber")
+                {
+                    try { index = value.AsString(); } catch { }
+                }
+                else if (type == "SI.Bindable.DynamicReference")
+                {
+                    bag = true;
+                }
+            }
+            if (bag && !string.IsNullOrEmpty(index))
+            {
+                LastPickSlotIndex = index;
+            }
+        }
+        catch
+        {
+            // a record that will not read leaves the previous pick's slot in place
         }
     }
 
