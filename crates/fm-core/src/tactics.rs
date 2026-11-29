@@ -68,16 +68,16 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, slice, starts_with, u16_at, u32_at};
 use crate::clubs::ClubIndex;
 use crate::container::{Error, Result};
 use crate::info::SaveInfo;
 use crate::json::{self, JsonObject};
-use crate::layouts::{fm26, fm27, TacticsLayout};
+use crate::layouts::{TacticsLayout, fm26, fm27};
 use crate::players::PlayerTable;
-use crate::scan::{PlayerRecords, MISSING_REFERENCE};
+use crate::scan::{MISSING_REFERENCE, PlayerRecords};
 use crate::tables::TableRead;
-use crate::ReadSession;
 
 /// The section the manager's team blocks live in.
 const SECTION: &str = "tactics_man";
@@ -156,7 +156,11 @@ impl TacticSlot {
     fn push_json(&self, out: &mut String) {
         json::object(out, |out| {
             out.number("number", u64::from(self.number));
-            push_positions(out, "in_possession_positions", &self.in_possession_positions);
+            push_positions(
+                out,
+                "in_possession_positions",
+                &self.in_possession_positions,
+            );
             out.number("in_possession_mask", u64::from(self.in_possession_mask));
             out.number(
                 "in_possession_setting_count",
@@ -172,7 +176,10 @@ impl TacticSlot {
                 "out_of_possession_positions",
                 &self.out_of_possession_positions,
             );
-            out.number("out_of_possession_mask", u64::from(self.out_of_possession_mask));
+            out.number(
+                "out_of_possession_mask",
+                u64::from(self.out_of_possession_mask),
+            );
             out.number(
                 "out_of_possession_setting_count",
                 u64::from(self.out_of_possession_setting_count),
@@ -213,9 +220,13 @@ fn push_positions(out: &mut JsonObject<'_>, name: &str, positions: &[u8]) {
     out.array(name, positions.iter().copied(), |out, bit| {
         json::push_json_string(out, position_label(bit));
     });
-    out.array(&format!("{name}_code"), positions.iter().copied(), |out, bit| {
-        out.push_str(&bit.to_string());
-    });
+    out.array(
+        &format!("{name}_code"),
+        positions.iter().copied(),
+        |out, bit| {
+            out.push_str(&bit.to_string());
+        },
+    );
 }
 
 /// The label an FM27 tactics screen showed for a position bit, or `unknown`.
@@ -456,7 +467,10 @@ impl TacticsTables {
 
     /// Every set-piece routine row's JSON line, team by team and slot by slot.
     pub fn set_pieces_json_lines(&self) -> Vec<String> {
-        self.set_pieces.iter().map(SetPieceRoutine::json_line).collect()
+        self.set_pieces
+            .iter()
+            .map(SetPieceRoutine::json_line)
+            .collect()
     }
 
     /// Every selection row's JSON line: starters first, then substitutes, by team.
@@ -762,7 +776,12 @@ fn read_selection_part(
         selectors.extend(list);
         cursor = next;
     }
-    cursor = expect_bytes(section, cursor, layout.order_marker, "a block's order marker")?;
+    cursor = expect_bytes(
+        section,
+        cursor,
+        layout.order_marker,
+        "a block's order marker",
+    )?;
     for _ in 0..layout.order_list_count {
         let (list, next) = read_selector_list(section, cursor, block_end, layout, "an order list")?;
         selectors.extend(list);
@@ -777,13 +796,11 @@ fn read_selection_part(
         ));
     }
     cursor += 1;
-    let tactics_value = i64::from(
-        u32_at(section, cursor).ok_or_else(|| too_short("a block's tactic count"))?,
-    );
+    let tactics_value =
+        i64::from(u32_at(section, cursor).ok_or_else(|| too_short("a block's tactic count"))?);
     cursor += WORD_BYTES;
-    let stored_count = i64::from(
-        u16_at(section, cursor).ok_or_else(|| too_short("a block's tactic count"))?,
-    );
+    let stored_count =
+        i64::from(u16_at(section, cursor).ok_or_else(|| too_short("a block's tactic count"))?);
     // The word in front of the count is the layout's no-tactics value on exactly the blocks
     // whose count is zero, so it is read as the flag it is: a block that carries it holds no
     // record whatever the count says.
@@ -1137,13 +1154,9 @@ fn read_tactic_record(
     if cursor + layout.team_instruction_bytes > record_end {
         return Err(too_short("a tactic's team instructions"));
     }
-    let team_instructions = slice(
-        section,
-        cursor,
-        cursor + layout.team_instruction_bytes,
-    )
-    .ok_or_else(|| too_short("a tactic's team instructions"))?
-    .to_vec();
+    let team_instructions = slice(section, cursor, cursor + layout.team_instruction_bytes)
+        .ok_or_else(|| too_short("a tactic's team instructions"))?
+        .to_vec();
     cursor += layout.team_instruction_bytes;
     let (style_name, next) =
         read_text(section, cursor, record_end, layout, "a tactic style label")?;
@@ -1312,19 +1325,10 @@ fn lenient_records(
     let mut records = Vec::with_capacity(candidates.len());
     let mut presets = 0;
     for (position, &start) in candidates.iter().enumerate() {
-        let end = candidates
-            .get(position + 1)
-            .copied()
-            .unwrap_or(records_end);
+        let end = candidates.get(position + 1).copied().unwrap_or(records_end);
         let signature = signatures[position];
-        let record = read_tactic_record(
-            section,
-            start,
-            end,
-            layout,
-            !known.contains(&signature),
-        )
-        .ok()?;
+        let record =
+            read_tactic_record(section, start, end, layout, !known.contains(&signature)).ok()?;
         if !record.walk_complete || !record.oop_index_permutation {
             return None;
         }
@@ -1531,7 +1535,8 @@ fn walk_tactic_blocks(
             read_routines(section, selection.end, block_end, layout);
         let (mut tactics, mut block_presets) =
             strict_records(section, &selection, records_end, layout)?;
-        if (tactics.len() as i64) < selection.tactic_count && routines_complete
+        if (tactics.len() as i64) < selection.tactic_count
+            && routines_complete
             && let Some(lenient) = lenient_records(section, &selection, records_end, layout)
         {
             tactics = lenient.records;
@@ -1588,10 +1593,7 @@ fn walk_tactic_blocks(
 ///
 /// A team another club fields for the club that controls it belongs to the controlling club, the
 /// same rule players follow, so the affiliate map is tried before the club's own teams.
-fn team_fields(
-    team_id: u32,
-    clubs: &ClubIndex,
-) -> (Option<u32>, Option<String>, Option<u32>) {
+fn team_fields(team_id: u32, clubs: &ClubIndex) -> (Option<u32>, Option<String>, Option<u32>) {
     let found = clubs
         .affiliate_team_to_club
         .get(&team_id)
@@ -1627,7 +1629,12 @@ fn build_tables(
     managed_club_uid: u32,
     layout: &TacticsLayout,
     counts: WalkCounts,
-) -> (Vec<Tactic>, Vec<SetPieceRoutine>, Vec<Selection>, TacticStats) {
+) -> (
+    Vec<Tactic>,
+    Vec<SetPieceRoutine>,
+    Vec<Selection>,
+    TacticStats,
+) {
     let position_by_pindex: HashMap<u32, usize> = player_records
         .pindexes
         .iter()
@@ -1641,11 +1648,8 @@ fn build_tables(
         .map(|(position, player)| (player.uid, position))
         .collect();
     let club_of_selector = |selector: u32| -> Option<u32> {
-        let (uid, _position) = resolve_selector(
-            selector,
-            &position_by_pindex,
-            &player_records.uids,
-        )?;
+        let (uid, _position) =
+            resolve_selector(selector, &position_by_pindex, &player_records.uids)?;
         position_by_uid
             .get(&uid)
             .and_then(|&at| players.players.get(at))

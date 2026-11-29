@@ -57,4 +57,3 @@ pub(crate) fn rfind_bytes(buf: &[u8], needle: &[u8], from: i64, end: i64) -> Opt
     });
     found
 }
-

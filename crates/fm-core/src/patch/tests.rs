@@ -225,7 +225,10 @@ fn fixed_fields_read_the_values_the_synthetic_record_holds() {
     let db = one_record(4096);
     assert_eq!(db.fixed(1000, FixedField::Condition).unwrap(), 9900);
     assert_eq!(db.fixed(1000, FixedField::MatchSharpness).unwrap(), 9800);
-    assert_eq!(db.fixed(1000, FixedField::TransferValue).unwrap(), 1_500_000);
+    assert_eq!(
+        db.fixed(1000, FixedField::TransferValue).unwrap(),
+        1_500_000
+    );
     assert_eq!(db.fixed(1000, FixedField::Height).unwrap(), 181);
     assert_eq!(db.fixed(1000, FixedField::ReputationHome).unwrap(), 8000);
     assert_eq!(db.fixed(1000, FixedField::ReputationCurrent).unwrap(), 9000);
@@ -276,7 +279,10 @@ fn fixed_fields_write_little_endian_at_the_layout_offset_and_width() {
 
     for (field, offset) in [
         (FixedField::ReputationHome, layout.home_reputation_offset),
-        (FixedField::ReputationCurrent, layout.current_reputation_offset),
+        (
+            FixedField::ReputationCurrent,
+            layout.current_reputation_offset,
+        ),
         (FixedField::ReputationWorld, layout.world_reputation_offset),
     ] {
         let edit = db.set_fixed(1000, field, 9100).unwrap();
@@ -346,12 +352,13 @@ fn a_field_name_reads_back_through_the_same_encoding_the_writer_uses() {
     );
     let foot = Field::named("foot.left").unwrap();
     assert_eq!(foot.name(), "left_foot");
-    assert_eq!(foot.value_from_bytes(&[88]).unwrap(), FieldValue::Number(18));
+    assert_eq!(
+        foot.value_from_bytes(&[88]).unwrap(),
+        FieldValue::Number(18)
+    );
     let value = Field::named("transfer_value").unwrap();
     assert_eq!(
-        value
-            .value_from_bytes(&2_500_000u32.to_le_bytes())
-            .unwrap(),
+        value.value_from_bytes(&2_500_000u32.to_le_bytes()).unwrap(),
         FieldValue::Number(2_500_000)
     );
     assert!(Field::named("attribute.").is_none());
@@ -369,8 +376,5 @@ fn a_fixed_field_name_reads_the_same_field_through_its_aliases() {
         Some(FixedField::MatchSharpness)
     );
     assert_eq!(FixedField::named("height_cm"), Some(FixedField::Height));
-    assert_eq!(
-        FixedField::named("foot.right"),
-        Some(FixedField::RightFoot)
-    );
+    assert_eq!(FixedField::named("foot.right"), Some(FixedField::RightFoot));
 }

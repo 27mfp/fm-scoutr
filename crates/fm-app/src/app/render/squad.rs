@@ -266,26 +266,23 @@ impl FmScoutr {
             card = card.child(match outcome {
                 Ok(report) => v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().success)
-                            .child(if report.journal.is_some() {
-                                format!(
-                                    "Wrote {} field(s) for {} player(s) to {} in {:.0} ms",
-                                    report.edits,
-                                    report.players,
-                                    report.output.display(),
-                                    report.ms
-                                )
-                            } else {
-                                format!(
-                                    "Restored {} field(s) into {}",
-                                    report.edits,
-                                    report.output.display()
-                                )
-                            }),
-                    )
+                    .child(div().text_xs().text_color(cx.theme().success).child(
+                        if report.journal.is_some() {
+                            format!(
+                                "Wrote {} field(s) for {} player(s) to {} in {:.0} ms",
+                                report.edits,
+                                report.players,
+                                report.output.display(),
+                                report.ms
+                            )
+                        } else {
+                            format!(
+                                "Restored {} field(s) into {}",
+                                report.edits,
+                                report.output.display()
+                            )
+                        },
+                    ))
                     .when_some(report.journal.as_ref(), |status, journal| {
                         status.child(
                             div()
@@ -304,11 +301,9 @@ impl FmScoutr {
                                         .outline()
                                         .label("Undo this bulk edit")
                                         .disabled(self.bulk_running)
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, _, cx| {
-                                                this.start_bulk_undo(cx);
-                                            },
-                                        )),
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.start_bulk_undo(cx);
+                                        })),
                                 ),
                         )
                     }),

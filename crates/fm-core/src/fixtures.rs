@@ -50,8 +50,8 @@ use crate::container::{Container, Error, Result};
 use crate::info::{Date, SaveInfo};
 use crate::json::{self, JsonObject};
 use crate::layouts::{
-    FixtureCalendarLayout, LeagueTableLayout, MatchSummaryLayout, RulesPreambleLayout, StageResultLayout,
-    StageTableLayout, fm26, fm27,
+    FixtureCalendarLayout, LeagueTableLayout, MatchSummaryLayout, RulesPreambleLayout,
+    StageResultLayout, StageTableLayout, fm26, fm27,
 };
 use crate::league_tables::blocks::Block;
 use crate::stages::{StageIndex, round_label};
@@ -61,7 +61,10 @@ mod results;
 mod span;
 
 use calendar::RawFixture;
-use results::{RawStageResult, ScorePair, SummaryKey, SummaryScores, locate_match_summary_scores, locate_stage_results, result_in_scope};
+use results::{
+    RawStageResult, ScorePair, SummaryKey, SummaryScores, locate_match_summary_scores,
+    locate_stage_results, result_in_scope,
+};
 use span::{SpanRecords, scan_span};
 
 /// The unnamed region of frames the fixture calendar, the league-table blocks and the result
@@ -299,7 +302,6 @@ impl Fixture {
     }
 }
 
-
 impl Fixture {
     /// One JSON object, the shape `fmsave.export.record_to_dict` gives a `Fixture`.
     ///
@@ -330,10 +332,7 @@ impl Fixture {
                     .map(|minutes| format!("{:02}:{:02}:00", minutes / 60, minutes % 60))
                     .as_deref(),
             );
-            out.optional_number(
-                "season_start_year",
-                self.season_start_year.map(u64::from),
-            );
+            out.optional_number("season_start_year", self.season_start_year.map(u64::from));
             out.number("home_team_id", u64::from(self.home_team_id));
             self.push_club(out, "home");
             out.number("away_team_id", u64::from(self.away_team_id));
@@ -345,9 +344,13 @@ impl Fixture {
             out.optional_number("stadium_uid", self.stadium_uid.map(u64::from));
             out.optional_text("stadium_name", self.stadium_name.as_deref());
             out.optional_number("referee_id", self.referee_id.map(u64::from));
-            out.array("match_rules_template", self.match_rules_template, |json, value| {
-                json.push_str(&value.to_string());
-            });
+            out.array(
+                "match_rules_template",
+                self.match_rules_template,
+                |json, value| {
+                    json.push_str(&value.to_string());
+                },
+            );
             out.object("unknown", |out| {
                 out.number("date2", u64::from(self.date2));
                 out.number("phase", u64::from(self.phase));
@@ -383,7 +386,6 @@ impl Fixture {
         out.optional_number(&format!("{side}_team_slot"), slot.map(u64::from));
     }
 }
-
 
 /// One kept record with the values decoding and joining it produced.
 struct DecodedFixture {
@@ -866,9 +868,11 @@ fn apply_results(
     let mut contradicted: HashSet<usize> = HashSet::new();
     for result in results {
         counts.accepted += 1;
-        let Some(positions) =
-            positions_by_key.get(&(date_key(result.date), result.home_team_id, result.away_team_id))
-        else {
+        let Some(positions) = positions_by_key.get(&(
+            date_key(result.date),
+            result.home_team_id,
+            result.away_team_id,
+        )) else {
             counts.unjoined += 1;
             continue;
         };
@@ -887,10 +891,8 @@ fn apply_results(
         }
         match scores_by_position.get(&position) {
             None => {
-                scores_by_position.insert(
-                    position,
-                    (result.home_goals, result.away_goals, result.r22),
-                );
+                scores_by_position
+                    .insert(position, (result.home_goals, result.away_goals, result.r22));
             }
             // The contradiction test is on the goals alone: two copies agreeing on the score
             // and differing in `r22` are not disagreeing, and the first copy's byte is kept.
@@ -905,15 +907,17 @@ fn apply_results(
     let mut scored: Vec<Fixture> = fixtures
         .iter()
         .enumerate()
-        .map(|(position, fixture)| match scores_by_position.get(&position) {
-            None => fixture.clone(),
-            Some((home_goals, away_goals, r22)) => Fixture {
-                home_goals: Some(*home_goals),
-                away_goals: Some(*away_goals),
-                result_r22: Some(*r22),
-                ..fixture.clone()
+        .map(
+            |(position, fixture)| match scores_by_position.get(&position) {
+                None => fixture.clone(),
+                Some((home_goals, away_goals, r22)) => Fixture {
+                    home_goals: Some(*home_goals),
+                    away_goals: Some(*away_goals),
+                    result_r22: Some(*r22),
+                    ..fixture.clone()
+                },
             },
-        })
+        )
         .collect();
 
     let mut summary_positions: HashMap<SummaryKey, Vec<usize>> = HashMap::new();
@@ -1024,7 +1028,11 @@ impl FixtureTable {
     pub fn summary(&self) -> String {
         let counts = &self.build_counts;
         let scored = &self.score_counts;
-        let dated = self.fixtures.iter().filter(|row| row.date.is_some()).count();
+        let dated = self
+            .fixtures
+            .iter()
+            .filter(|row| row.date.is_some())
+            .count();
         let played = self.fixtures.iter().filter(|row| row.played).count();
         let total_ms = self.span_ms
             + self.stage_ms
@@ -1197,9 +1205,7 @@ pub(crate) fn read_from(
         .iter()
         .enumerate()
         .filter_map(|(position, offset)| {
-            scores_by_offset
-                .get(offset)
-                .map(|score| (position, *score))
+            scores_by_offset.get(offset).map(|score| (position, *score))
         })
         .collect();
     let mut score_counts = ScoreCounts::default();
@@ -1235,7 +1241,11 @@ pub(crate) fn read_from(
             invalid_scores: summaries.invalid_scores,
         },
     };
-    Ok(CalendarRead { table, table_blocks: span.table_blocks, rules_blocks: span.rules_blocks })
+    Ok(CalendarRead {
+        table,
+        table_blocks: span.table_blocks,
+        rules_blocks: span.rules_blocks,
+    })
 }
 
 #[cfg(test)]

@@ -48,7 +48,12 @@ pub(crate) fn accepts(command: &str) -> &'static [&'static str] {
 /// The same goes for a flag that parses but means nothing to this command.
 pub(crate) fn options(command: &str, rest: &[String]) -> Result<Options, String> {
     let accepted = accepts(command);
-    let mut parsed = Options { json: false, all: false, limit: None, season: None };
+    let mut parsed = Options {
+        json: false,
+        all: false,
+        limit: None,
+        season: None,
+    };
     let mut index = 0;
     while index < rest.len() {
         let flag = rest[index].as_str();
@@ -85,7 +90,7 @@ pub(crate) fn options(command: &str, rest: &[String]) -> Result<Options, String>
                 }
             }
             other if other.starts_with("--") => {
-                return Err(format!("{other} is not an option here"))
+                return Err(format!("{other} is not an option here"));
             }
             _ => {}
         }

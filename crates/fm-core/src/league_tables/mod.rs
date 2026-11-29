@@ -2,11 +2,11 @@
 
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::container::{Container, Result};
 use crate::fixtures;
 use crate::info::SaveInfo;
 use crate::tables::TableRead;
-use crate::ReadSession;
 
 pub(crate) mod blocks;
 mod export;

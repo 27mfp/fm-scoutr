@@ -29,13 +29,13 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, u32_at};
 use crate::clubs::ClubSpan;
 use crate::container::{Container, Error, Result};
 use crate::info::{Date, SaveInfo};
 use crate::json;
-use crate::layouts::{fm26, fm27, FinanceChainLayout, SponsorChainLayout};
-use crate::ReadSession;
+use crate::layouts::{FinanceChainLayout, SponsorChainLayout, fm26, fm27};
 
 /// The months in a year, for the label a row's month is worked out from.
 const MONTHS_PER_YEAR: i64 = 12;
@@ -518,8 +518,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<FinanceTable> {
         let mut previous_net = 0i32;
         for (step, (month, ordinary)) in labels.into_iter().zip(0..chain.row_count).enumerate() {
             let at = chain.head + layout.row_bytes * i64::from(ordinary);
-            let row = chain_row(game_db, at, layout)
-                .expect("a located chain's rows read whole");
+            let row = chain_row(game_db, at, layout).expect("a located chain's rows read whole");
             let income = i64::from(row.total_income);
             let expenditure = i64::from(row.total_expenditure);
             if i64::from(row.net) == income - expenditure {
@@ -603,7 +602,10 @@ mod tests {
         put(layout.wage_budget_offset, 100);
         put(layout.wage_payroll_offset, 50);
         put(layout.income_excluding_transfers_offset, income / 2);
-        put(layout.expenditure_excluding_transfers_offset, expenditure / 2);
+        put(
+            layout.expenditure_excluding_transfers_offset,
+            expenditure / 2,
+        );
         put(layout.net_offset, income - expenditure);
         put(layout.total_income_offset, income);
         put(layout.total_expenditure_offset, expenditure);
@@ -618,7 +620,12 @@ mod tests {
         let count_at = (head + layout.count_offset) as usize;
         buf[count_at..count_at + 4].copy_from_slice(&months.to_le_bytes());
         for month in 0..i64::from(months) {
-            write_row(&mut buf, head + layout.row_bytes * month, income, expenditure);
+            write_row(
+                &mut buf,
+                head + layout.row_bytes * month,
+                income,
+                expenditure,
+            );
         }
         buf
     }
@@ -731,11 +738,7 @@ mod tests {
         // A lag of one puts the last row on the month before the clock's.
         assert_eq!(
             month_labels(date(2026, 6, 15), 3, 1),
-            [
-                date(2026, 3, 1),
-                date(2026, 4, 1),
-                date(2026, 5, 1)
-            ]
+            [date(2026, 3, 1), date(2026, 4, 1), date(2026, 5, 1)]
         );
         // A clock on a month's last day already holds that month's row, so it counts as the day
         // after: the last row is that same month.

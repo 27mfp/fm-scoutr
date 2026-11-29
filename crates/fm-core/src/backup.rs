@@ -137,8 +137,12 @@ fn store(
     let mut kept = folder_backups(&folder)?;
     kept.retain(|backup| {
         backup.path != path
-            && backup.path.file_stem().and_then(|stem| stem.to_str())
-                .and_then(|stem| split_career_tag(stem).1) == Some(tag.as_str())
+            && backup
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| split_career_tag(stem).1)
+                == Some(tag.as_str())
             && Container::open(&backup.path).is_ok_and(|copy| copy.save_name == source.save_name)
     });
     kept.insert(0, made.clone());

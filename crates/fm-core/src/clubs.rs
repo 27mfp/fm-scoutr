@@ -26,13 +26,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::json::push_json_string;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
+use crate::json::push_json_string;
 use crate::layouts::{
-    fm26, fm27, ClubRecordLayout, ClubStatusLayout, ClubTableLayout, RecordStep, TeamListLayout,
+    ClubRecordLayout, ClubStatusLayout, ClubTableLayout, RecordStep, TeamListLayout, fm26, fm27,
 };
-use crate::scan::{for_each_match, MISSING_REFERENCE};
+use crate::scan::{MISSING_REFERENCE, for_each_match};
 
 /// A small save is a fragment: it may legitimately have no counted club table, and its club
 /// records are then whatever the anchor scan finds. At this size and above, a missing table
@@ -43,10 +43,7 @@ const FULL_SAVE_MINIMUM_GAME_DB_BYTES: usize = 16 * 1024 * 1024;
 const TABLE_FOOTER_BYTES: i64 = 12;
 
 fn byte_at(buf: &[u8], at: i64) -> Option<u8> {
-    usize::try_from(at)
-        .ok()
-        .and_then(|at| buf.get(at))
-        .copied()
+    usize::try_from(at).ok().and_then(|at| buf.get(at)).copied()
 }
 
 fn u16_at(buf: &[u8], at: i64) -> Option<u16> {
@@ -159,7 +156,11 @@ impl Club {
             out.push('}');
         }
         out.push(']');
-        push_option_number(&mut out, "parent_club_uid", self.parent_club_uid.map(u32::from));
+        push_option_number(
+            &mut out,
+            "parent_club_uid",
+            self.parent_club_uid.map(u32::from),
+        );
         out.push_str(",\"parent_club_name\":");
         match &self.parent_club_name {
             Some(name) => push_json_string(&mut out, name),
@@ -334,7 +335,10 @@ impl IndexRead {
     pub(crate) fn summary(&self, section_ms: f64) -> String {
         let clubs = &self.index.clubs;
         let teams: usize = clubs.iter().map(|club| club.teams.len()).sum();
-        let reputations = clubs.iter().filter(|club| club.reputation.is_some()).count();
+        let reputations = clubs
+            .iter()
+            .filter(|club| club.reputation.is_some())
+            .count();
         format!(
             "{} clubs ({} teams, {} with reputation) in {:.1} ms: records {:.1} ms, \
              counted table {:.1} ms, statuses {:.1} ms (game_db section {:.1} ms)",
@@ -543,7 +547,8 @@ fn scan_club_records(game_db: &[u8], layout: &ClubRecordLayout) -> (Vec<ClubReco
         let zero_at = record_start + layout.zero_byte_offset;
         if record_start + header_bytes <= buffer_length
             && byte_at(game_db, zero_at) == Some(0)
-            && let Some(record) = accepted_record(game_db, record_start, layout, buffer_length, None, false)
+            && let Some(record) =
+                accepted_record(game_db, record_start, layout, buffer_length, None, false)
         {
             records.push(record);
             last_accepted_start = record_start;
@@ -600,7 +605,10 @@ fn accepted_record(
         }
         if identity.is_none() {
             let stored_club_index = u32_at(game_db, record_start + layout.club_index_offset)?;
-            identity = Some((stored_club_index.wrapping_add(1), stored_uid.wrapping_add(1)));
+            identity = Some((
+                stored_club_index.wrapping_add(1),
+                stored_uid.wrapping_add(1),
+            ));
         }
     }
     let (club_index, uid) = identity?;
@@ -831,8 +839,8 @@ fn bind_club_table(
                 continue;
             };
             let count = count as i64;
-            let plausible_count = table_layout.count_range.0 <= count
-                && count <= table_layout.count_range.1;
+            let plausible_count =
+                table_layout.count_range.0 <= count && count <= table_layout.count_range.1;
             let closes_at_first_header = records
                 .first()
                 .is_some_and(|first| row.footer_start == first.record_start);
@@ -843,7 +851,12 @@ fn bind_club_table(
                 headers.push(head);
             }
         }
-        hit = find_bytes(game_db, record_layout.anchor, anchor_hit + 1, prefix_end as usize);
+        hit = find_bytes(
+            game_db,
+            record_layout.anchor,
+            anchor_hit + 1,
+            prefix_end as usize,
+        );
     }
     headers.sort_unstable();
     headers.dedup();
@@ -869,7 +882,9 @@ fn bind_club_table(
         }
     }
     if tables.len() != 1 {
-        return Err(layout_mismatch("club table framing is invalid or ambiguous"));
+        return Err(layout_mismatch(
+            "club table framing is invalid or ambiguous",
+        ));
     }
     let rows = tables.pop().expect("exactly one table");
 
@@ -973,8 +988,7 @@ fn footer_unique_ids(
 ) -> Vec<Option<u32>> {
     let buffer_length = game_db.len() as i64;
     let accepted_starts: HashSet<i64> = records.iter().map(|record| record.record_start).collect();
-    let accepted_indexes: HashSet<u32> =
-        records.iter().map(|record| record.club_index).collect();
+    let accepted_indexes: HashSet<u32> = records.iter().map(|record| record.club_index).collect();
     let mut unique_ids = Vec::with_capacity(records.len());
     for (position, (record, &record_end)) in records.iter().zip(record_ends.iter()).enumerate() {
         let mut closing_at = Some(record_end);
@@ -1052,8 +1066,7 @@ fn unaccepted_record_starts(
             at += 1;
             continue;
         }
-        if let Some((name, short_name)) =
-            record_names(game_db, record_start, layout, buffer_length)
+        if let Some((name, short_name)) = record_names(game_db, record_start, layout, buffer_length)
             && is_printable(&name)
             && is_printable(&short_name)
         {
@@ -1072,8 +1085,9 @@ fn unaccepted_record_starts(
 /// accepted here where the reference rejects it, which can only ever add a candidate header,
 /// never change an accepted club.
 fn is_printable(text: &str) -> bool {
-    text.chars()
-        .all(|character| !character.is_control() && (!character.is_whitespace() || character == ' '))
+    text.chars().all(|character| {
+        !character.is_control() && (!character.is_whitespace() || character == ' ')
+    })
 }
 
 /// Parse the record's team list from the date anchor, then from each float anchor.
@@ -1100,8 +1114,7 @@ fn read_team_list(
     let search_start = usize::try_from(record_start).unwrap_or(usize::MAX);
     let search_end = usize::try_from(record_end).unwrap_or(usize::MAX);
     if let Some(triple_at) = find_bytes(game_db, layout.null_date_triple, search_start, search_end)
-        && let Some(team_list) =
-            parse_team_list(game_db, triple_at as i64, record_end, layout)
+        && let Some(team_list) = parse_team_list(game_db, triple_at as i64, record_end, layout)
     {
         return team_list;
     }
@@ -1198,8 +1211,7 @@ fn read_team_ids(
     let mut team_ids = Vec::with_capacity(count as usize);
     for index in 0..count {
         let team_id = u32_at(game_db, start + index * 4)?;
-        if !(layout.team_id_range.0 <= team_id as i64
-            && (team_id as i64) <= layout.team_id_range.1)
+        if !(layout.team_id_range.0 <= team_id as i64 && (team_id as i64) <= layout.team_id_range.1)
         {
             return None;
         }
@@ -1300,8 +1312,10 @@ fn link_affiliate_teams(
     let mut teams_by_affiliate_record: Vec<Vec<Team>> = Vec::with_capacity(records.len());
     let mut affiliate_team_to_club: HashMap<u32, (u32, u32)> = HashMap::new();
     let mut parent_by_club_uid: HashMap<u32, u32> = HashMap::new();
-    for ((record, team_list), own_teams) in
-        records.iter().zip(team_lists.iter()).zip(teams_by_record.iter())
+    for ((record, team_list), own_teams) in records
+        .iter()
+        .zip(team_lists.iter())
+        .zip(teams_by_record.iter())
     {
         let mut affiliate_teams: Vec<Team> = Vec::new();
         for &team_id in &team_list.affiliate_team_ids {
@@ -1323,7 +1337,9 @@ fn link_affiliate_teams(
         }
         for team in &affiliate_teams {
             affiliate_team_to_club.insert(team.team_id, (record.uid, team.slot));
-            parent_by_club_uid.entry(team.club_uid).or_insert(record.uid);
+            parent_by_club_uid
+                .entry(team.club_uid)
+                .or_insert(record.uid);
         }
         teams_by_affiliate_record.push(affiliate_teams);
     }
@@ -1346,9 +1362,8 @@ fn read_statuses(
     layout: &ClubStatusLayout,
 ) -> Vec<(Option<u32>, Option<u32>)> {
     let buffer_length = game_db.len() as i64;
-    let mut statuses: Vec<(Option<u32>, Option<u32>)> = Vec::with_capacity(
-        records_in_index_order.len(),
-    );
+    let mut statuses: Vec<(Option<u32>, Option<u32>)> =
+        Vec::with_capacity(records_in_index_order.len());
     let mut cursor = 0i64;
     let mut previous_ordinal = -1i64;
     let mut found_first_status = false;

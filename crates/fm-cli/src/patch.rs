@@ -567,9 +567,7 @@ fn undo(journal: &Path, out: &Path, force: bool) -> Result<(), String> {
         report.edits,
         started.elapsed().as_secs_f64(),
     );
-    println!(
-        "\tsections other than {SECTION} are byte-identical to the journaled output"
-    );
+    println!("\tsections other than {SECTION} are byte-identical to the journaled output");
     for restored in &report.restored {
         println!(
             "\tread back uid {} {} = {}",

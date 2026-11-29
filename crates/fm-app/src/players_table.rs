@@ -256,10 +256,7 @@ impl TableDelegate for PlayerTable {
         };
         let portrait = match column {
             0 => Some(graphics::picture(
-                player
-                    .row
-                    .unique_id
-                    .and_then(|uid| self.graphics.face(uid)),
+                player.row.unique_id.and_then(|uid| self.graphics.face(uid)),
                 &player.row.name,
                 26.,
                 cx.theme().muted,

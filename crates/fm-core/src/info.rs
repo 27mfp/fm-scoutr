@@ -239,7 +239,13 @@ fn parse_version_string(buf: &[u8], start: usize) -> Option<(&str, GameVersion)>
             at += 1;
         }
         let count = at - digits_start;
-        let max_digits = if part == 2 { 4 } else if part == 3 { 10 } else { 3 };
+        let max_digits = if part == 2 {
+            4
+        } else if part == 3 {
+            10
+        } else {
+            3
+        };
         if count == 0 || count > max_digits {
             return None;
         }
@@ -300,7 +306,12 @@ impl SummaryClockLayout {
     /// The summary's own clock: a setup string, the build string, counted division names, an
     /// eight-byte manager header, manager and club names, a club uid, then the date.
     fn read(&self, summary: &[u8], version: &GameVersion) -> Option<(Date, u16)> {
-        let (_, mut at) = length_prefixed(summary, self.structured_strings_offset, self.max_setup_string_bytes).ok()?;
+        let (_, mut at) = length_prefixed(
+            summary,
+            self.structured_strings_offset,
+            self.max_setup_string_bytes,
+        )
+        .ok()?;
         let (stored, next) = length_prefixed(summary, at, self.max_version_bytes).ok()?;
         if stored != version.build {
             return None;
@@ -328,7 +339,11 @@ impl SummaryClockLayout {
     }
 }
 
-fn decode_game_info(game_info: &[u8], layout: &GameInfoLayout, version: &GameVersion) -> Result<GameInfoFacts> {
+fn decode_game_info(
+    game_info: &[u8],
+    layout: &GameInfoLayout,
+    version: &GameVersion,
+) -> Result<GameInfoFacts> {
     let (db_version, version_end) = length_prefixed(
         game_info,
         layout.db_version_length_offset,
@@ -465,7 +480,10 @@ impl SaveInfo {
             .sections()
             .filter_map(|entry| {
                 let head = container.section_head(&entry.name, 8).ok()?;
-                Some((entry.name.clone(), section_schema(&head, &entry.extension).ok()?))
+                Some((
+                    entry.name.clone(),
+                    section_schema(&head, &entry.extension).ok()?,
+                ))
             })
             .collect();
         Ok(SaveInfo {

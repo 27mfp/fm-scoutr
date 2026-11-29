@@ -206,7 +206,13 @@ fn earlier_backups(folder: &Path, source: &Path, count: usize) -> Vec<PathBuf> {
 fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)
         .expect("the folder reads")
-        .map(|entry| entry.expect("an entry reads").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("an entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     names.sort();
     names
@@ -218,7 +224,10 @@ fn assert_no_staging(folder: &Path) {
         .into_iter()
         .filter(|name| name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX))
         .collect();
-    assert!(staged.is_empty(), "staged copies left in {folder:?}: {staged:?}");
+    assert!(
+        staged.is_empty(),
+        "staged copies left in {folder:?}: {staged:?}"
+    );
 }
 
 /// What a backup of `save` finds in it, as `backup` would read it.
@@ -228,7 +237,9 @@ fn source_of(save: &Path) -> Source<'_> {
         path: save,
         bytes: container.file_size(),
         save_name: container.save_name.clone(),
-        game_date: SaveInfo::read(&container).ok().and_then(|info| info.game_date),
+        game_date: SaveInfo::read(&container)
+            .ok()
+            .and_then(|info| info.game_date),
     }
 }
 
@@ -609,7 +620,11 @@ fn a_copy_that_fails_its_check_is_never_listed_and_leaves_no_staging() {
             "{case}: a failed copy was listed"
         );
         assert_no_staging(&folder);
-        assert_eq!(fs::read(&earlier[0]).expect("the earlier backup reads"), good, "{case}");
+        assert_eq!(
+            fs::read(&earlier[0]).expect("the earlier backup reads"),
+            good,
+            "{case}"
+        );
         let files: Vec<String> = names(&folder)
             .into_iter()
             .filter(|name| name != BACKUP_LOCK)
@@ -629,7 +644,12 @@ fn a_taken_name_moves_the_stamp_on_instead_of_replacing_the_file() {
     let tag = career_tag(SAVE_NAME);
     let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
     let first = folder.join(file_name("Benfica", None, at, &tag));
-    let second = folder.join(file_name("Benfica", None, at + Duration::from_millis(1), &tag));
+    let second = folder.join(file_name(
+        "Benfica",
+        None,
+        at + Duration::from_millis(1),
+        &tag,
+    ));
     fs::write(&first, b"a backup that was already here").expect("the first name is taken");
     fs::write(&second, b"another one").expect("the second name is taken");
 
@@ -637,19 +657,36 @@ fn a_taken_name_moves_the_stamp_on_instead_of_replacing_the_file() {
 
     let expected = at + Duration::from_millis(2);
     assert_eq!(made.created, expected);
-    assert_eq!(made.path, folder.join(file_name("Benfica", None, expected, &tag)));
-    assert_eq!(fs::read(&first).expect("the first reads"), b"a backup that was already here");
+    assert_eq!(
+        made.path,
+        folder.join(file_name("Benfica", None, expected, &tag))
+    );
+    assert_eq!(
+        fs::read(&first).expect("the first reads"),
+        b"a backup that was already here"
+    );
     assert_eq!(fs::read(&second).expect("the second reads"), b"another one");
     assert_eq!(
         fs::read(&made.path).expect("the new copy reads"),
         fs::read(&save).expect("the save reads")
     );
-    assert!(evicted.is_empty(), "the files that were not backups were evicted: {evicted:?}");
-    let name = made.path.file_name().and_then(|name| name.to_str()).expect("a name reads");
+    assert!(
+        evicted.is_empty(),
+        "the files that were not backups were evicted: {evicted:?}"
+    );
+    let name = made
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name reads");
     assert_eq!(parse_name(name).expect("the name parses").2, made.created);
     assert_eq!(timestamp(made.created), "20231114T221320125Z");
     let listed = list_save(&save, &root).expect("the folder lists");
-    assert!(listed.iter().any(|copy| copy.path == made.path && copy.created == made.created));
+    assert!(
+        listed
+            .iter()
+            .any(|copy| copy.path == made.path && copy.created == made.created)
+    );
     assert_no_staging(&folder);
 }
 
@@ -663,13 +700,27 @@ fn a_staged_copy_is_never_read_as_a_backup() {
 
     let staged = staged_copy(&save, &folder, source.bytes, SAVE_NAME).expect("the copy stages");
 
-    let name = staged.path().file_name().and_then(|name| name.to_str()).expect("a name reads");
-    assert!(name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX), "{name}");
-    assert!(name.len() < 40, "the staging name grew with the save's: {name}");
+    let name = staged
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name reads");
+    assert!(
+        name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX),
+        "{name}"
+    );
+    assert!(
+        name.len() < 40,
+        "the staging name grew with the save's: {name}"
+    );
     assert_eq!(parse_name(name), None);
     assert_eq!(parse_name(BACKUP_LOCK), None);
     assert_eq!(parse_name(RESTORE_LOCK), None);
-    assert!(folder_backups(&folder).expect("the folder lists").is_empty());
+    assert!(
+        folder_backups(&folder)
+            .expect("the folder lists")
+            .is_empty()
+    );
     assert_eq!(
         fs::read(staged.path()).expect("the staged copy reads"),
         fs::read(&save).expect("the save reads")
@@ -690,7 +741,10 @@ fn a_copy_keeps_the_permissions_of_the_file_it_came_from() {
 
     let (made, _) = backup(&save, &root, DEFAULT_KEEP).expect("the save backs up");
 
-    let mode = fs::metadata(&made.path).expect("the copy has metadata").permissions().mode();
+    let mode = fs::metadata(&made.path)
+        .expect("the copy has metadata")
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o640);
 }
 
@@ -707,13 +761,17 @@ fn a_restore_that_fails_leaves_the_target_and_no_staging_behind() {
     let blocked = scratch.path().join("not-a-folder");
     fs::write(&blocked, b"a file where the backups should go").expect("the blocker writes");
 
-    let error = restore(&made.path, &target, &blocked, true).expect_err("no safety copy, no restore");
+    let error =
+        restore(&made.path, &target, &blocked, true).expect_err("no safety copy, no restore");
 
     assert!(!error.to_string().is_empty());
     assert_eq!(fs::read(&target).expect("the target reads"), before);
     assert_eq!(fs::read(&made.path).expect("the backup reads"), kept);
     assert_no_staging(target.parent().expect("the target has a folder"));
-    assert_eq!(fs::read(&blocked).expect("the blocker reads"), b"a file where the backups should go");
+    assert_eq!(
+        fs::read(&blocked).expect("the blocker reads"),
+        b"a file where the backups should go"
+    );
 }
 
 #[test]
@@ -734,13 +792,25 @@ fn the_restore_lock_is_not_the_backup_lock() {
 
     let held = lock(&folder.join(RESTORE_LOCK)).expect("the restore lock is taken");
 
-    assert!(matches!(probe(RESTORE_LOCK).try_lock(), Err(TryLockError::WouldBlock)));
+    assert!(matches!(
+        probe(RESTORE_LOCK).try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
     let backup_lock = probe(BACKUP_LOCK);
-    assert!(backup_lock.try_lock().is_ok(), "a restore holding its lock blocks its own backup");
+    assert!(
+        backup_lock.try_lock().is_ok(),
+        "a restore holding its lock blocks its own backup"
+    );
     drop(backup_lock);
     drop(held);
-    assert!(probe(RESTORE_LOCK).try_lock().is_ok(), "the lock outlived its holder");
-    assert!(folder.join(RESTORE_LOCK).exists(), "the lock file stays for the next run");
+    assert!(
+        probe(RESTORE_LOCK).try_lock().is_ok(),
+        "the lock outlived its holder"
+    );
+    assert!(
+        folder.join(RESTORE_LOCK).exists(),
+        "the lock file stays for the next run"
+    );
 }
 
 #[test]
@@ -750,13 +820,20 @@ fn a_restore_waits_for_the_one_ahead_and_keeps_the_save_it_actually_replaces() {
     let root = scratch.root();
     let (made, _) = backup(&earlier, &root, DEFAULT_KEEP).expect("the save backs up");
     let target = scratch.save("live/Benfica.fm", SAVE_NAME, Some(date(2026, 12, 1)));
-    let held = lock(&target.parent().expect("the target has a folder").join(RESTORE_LOCK))
-        .expect("the restore lock is taken");
+    let held = lock(
+        &target
+            .parent()
+            .expect("the target has a folder")
+            .join(RESTORE_LOCK),
+    )
+    .expect("the restore lock is taken");
     let (finished, outcome) = std::sync::mpsc::channel();
 
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            finished.send(restore(&made.path, &target, &root, true)).expect("the test is listening");
+            finished
+                .send(restore(&made.path, &target, &root, true))
+                .expect("the test is listening");
         });
         // The restore has a long head start on this check, so one that does not wait for the
         // lock would be done by now; a waiting one is still blocked, whatever the scheduler does.
@@ -773,7 +850,10 @@ fn a_restore_waits_for_the_one_ahead_and_keeps_the_save_it_actually_replaces() {
         let left = fs::read(&target).expect("the target reads");
         drop(held);
 
-        let report = outcome.recv().expect("the restore reports").expect("it restores");
+        let report = outcome
+            .recv()
+            .expect("the restore reports")
+            .expect("it restores");
 
         let copy = report.copy.expect("the save it replaced is kept");
         assert_eq!(
@@ -813,7 +893,10 @@ fn overlapping_restores_each_keep_the_state_they_replace() {
     let copies: Vec<Vec<u8>> = [one, two]
         .into_iter()
         .map(|report| {
-            let copy = report.expect("both restores complete").copy.expect("both replace a save");
+            let copy = report
+                .expect("both restores complete")
+                .copy
+                .expect("both replace a save");
             fs::read(copy.path).expect("a kept copy reads")
         })
         .collect();
@@ -821,7 +904,10 @@ fn overlapping_restores_each_keep_the_state_they_replace() {
     let loser = if finished == first_bytes {
         &second_bytes
     } else {
-        assert_eq!(finished, second_bytes, "the target holds neither restored save");
+        assert_eq!(
+            finished, second_bytes,
+            "the target holds neither restored save"
+        );
         &first_bytes
     };
     // Whichever went first replaced the original; the other replaced what the first put there.

@@ -56,25 +56,25 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, i16_at, slice, starts_with, u16_at, u32_at};
 use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::contracts::chain::{ChainRecord, ContractDecoder};
 use crate::info::{Date, SaveInfo};
 use crate::layouts::{
-    fm26, fm27, ContractLayout, HumansLayout, PersonBlockLayout, StaffLayout, TeamListLayout,
+    ContractLayout, HumansLayout, PersonBlockLayout, StaffLayout, TeamListLayout, fm26, fm27,
 };
 use crate::persons::{PersonBlock, PersonDecoder, Personality};
 use crate::players::Ability;
-use crate::scan::{closing_person_header, MISSING_REFERENCE};
-use crate::ReadSession;
+use crate::scan::{MISSING_REFERENCE, closing_person_header};
 
 mod discovery;
 mod export;
 
 use discovery::{
-    NoContractRole, discover_contracts, discover_no_contract_roles,
-    job_code, locate_human_header, locate_listed_header,
+    NoContractRole, discover_contracts, discover_no_contract_roles, job_code, locate_human_header,
+    locate_listed_header,
 };
 
 /// A list value and a chain selector are a person id plus one; zero names no person.
@@ -210,9 +210,8 @@ pub fn staff_layouts_for(info: &SaveInfo) -> Result<StaffLayouts> {
 ///
 /// None means the save lists no human manager, or stores no person id for him.
 fn first_human_selector(humans: &[u8], layout: &HumansLayout) -> Result<Option<u32>> {
-    let count = u16_at(humans, layout.human_count_offset).ok_or_else(|| {
-        Error::Corrupt("humans: the section ends before the human count".into())
-    })?;
+    let count = u16_at(humans, layout.human_count_offset)
+        .ok_or_else(|| Error::Corrupt("humans: the section ends before the human count".into()))?;
     if count == 0 {
         return Ok(None);
     }
@@ -253,11 +252,7 @@ fn header_values(
     let uid = u32_at(game_db, header + layout.uid_offset)?;
     let uid_copy = u32_at(game_db, header + layout.uid_copy_offset)?;
     let kind = byte_at(game_db, header + layout.kind_offset)?;
-    if uid == 0
-        || uid == MISSING_REFERENCE
-        || uid_copy == 0
-        || uid_copy == MISSING_REFERENCE
-    {
+    if uid == 0 || uid == MISSING_REFERENCE || uid_copy == 0 || uid_copy == MISSING_REFERENCE {
         return None;
     }
     if uid != uid_copy {
@@ -462,8 +457,7 @@ fn parse_staff_lists(
         return None;
     }
     if stored.iter().flatten().any(|&value| {
-        value != 0
-            && !(lowest_value <= value as i64 && (value as i64) <= highest_value)
+        value != 0 && !(lowest_value <= value as i64 && (value as i64) <= highest_value)
     }) {
         return None;
     }
@@ -576,7 +570,12 @@ fn build_list_rows(
                     continue;
                 };
                 staff_uids.push(object.uid);
-                staff_names.push(object.person.as_ref().and_then(|person| person.name.clone()));
+                staff_names.push(
+                    object
+                        .person
+                        .as_ref()
+                        .and_then(|person| person.name.clone()),
+                );
             }
             rows.push(StaffList {
                 club_uid: club.uid,
@@ -660,7 +659,10 @@ fn merge_membership(
                 counts.unresolved_contract_teams += 1;
                 continue;
             };
-            records_by_club.entry(club_uid).or_default().push(entry.clone());
+            records_by_club
+                .entry(club_uid)
+                .or_default()
+                .push(entry.clone());
         }
         for (club_uid, club_records) in records_by_club {
             if club_records.len() > 1 {
@@ -1050,7 +1052,11 @@ impl StaffTable {
             self.staff.len(),
             counts.persons,
             counts.persons_with_block,
-            if counts.human_found { "found" } else { "absent" },
+            if counts.human_found {
+                "found"
+            } else {
+                "absent"
+            },
             self.rows_ms
                 + self.objects_ms
                 + self.roles_ms
@@ -1338,24 +1344,15 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         let tag_offset = records_by_person
             .get(&person_id)
             .map(|own_records| latest_started(own_records).0);
-        let (window_start, window_end) = person_block_window(
-            game_db,
-            header,
-            tag_offset,
-            person_boundary,
-            layouts.staff,
-        );
+        let (window_start, window_end) =
+            person_block_window(game_db, header, tag_offset, person_boundary, layouts.staff);
         let mut person = decoder.decode_person(game_db, window_start, window_end)?;
         if person.is_none()
             && is_human_manager
             && let Some(floor) = human_floor
         {
-            person = decoder.decode_person_with_floor(
-                game_db,
-                window_start,
-                window_end,
-                floor as u8,
-            )?;
+            person =
+                decoder.decode_person_with_floor(game_db, window_start, window_end, floor as u8)?;
         }
         if person.is_some() {
             counts.persons_with_block += 1;
@@ -1376,9 +1373,9 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
     counts.listed_persons_staff = listed_persons
         .iter()
         .filter(|&&person_id| {
-            objects.get(&person_id).is_some_and(|object| {
-                !object.is_human_manager && object.person.is_some()
-            })
+            objects
+                .get(&person_id)
+                .is_some_and(|object| !object.is_human_manager && object.person.is_some())
         })
         .count() as u64;
 
@@ -1413,7 +1410,10 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
         let listed_club = source
             .listed_club_uid
             .and_then(|listed_club_uid| club_index.club(listed_club_uid));
-        let personality = person_object.person.as_ref().map(|person| person.personality);
+        let personality = person_object
+            .person
+            .as_ref()
+            .map(|person| person.personality);
         staff.push(Staff {
             uid: person_object.uid,
             unique_id: person_object.unique_id,
@@ -1441,10 +1441,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
                 .and_then(|p| p.legal_name.clone()),
             birth_date: person_object.person.as_ref().and_then(|p| p.birth_date),
             age: person_object.person.as_ref().and_then(|p| p.age),
-            nation_id: person_object
-                .person
-                .as_ref()
-                .and_then(|p| p.nation_id),
+            nation_id: person_object.person.as_ref().and_then(|p| p.nation_id),
             club_uid,
             club_name: club.map(|club| club.name.clone()).unwrap_or_default(),
             team_id,
@@ -1473,11 +1470,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StaffTable> {
                 .block
                 .as_ref()
                 .map(|block| named_preferences(block, layouts.staff)),
-            unknown: unknown_values(
-                person_object.block.as_ref(),
-                record,
-                layouts.staff,
-            ),
+            unknown: unknown_values(person_object.block.as_ref(), record, layouts.staff),
         });
     }
     let rows_ms = rows_started.elapsed().as_secs_f64() * 1000.0;
@@ -1512,11 +1505,17 @@ fn staff_attributes(
         let (lowest, highest) = layout.block_40_range;
         for &(name, slot) in layout.rated_block_slots {
             let value = block.further[slot as usize] as i64;
-            ratings.push((name, (lowest <= value && value <= highest).then_some(value as u32)));
+            ratings.push((
+                name,
+                (lowest <= value && value <= highest).then_some(value as u32),
+            ));
         }
         for &(name, slot, maximum) in layout.rated_preference_slots {
             let value = block.preferences[slot as usize] as i64;
-            ratings.push((name, (1 <= value && value <= maximum).then_some(value as u32)));
+            ratings.push((
+                name,
+                (1 <= value && value <= maximum).then_some(value as u32),
+            ));
         }
     }
     let mut attributes = Vec::with_capacity(ATTRIBUTE_NAMES.len() + 1);

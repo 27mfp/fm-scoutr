@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::clubs::ClubIndex;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json::{self, JsonObject};
 use crate::layouts::{fm26, fm27};
 use crate::tables::TableRead;
-use crate::ReadSession;
 
 mod section;
 mod types;

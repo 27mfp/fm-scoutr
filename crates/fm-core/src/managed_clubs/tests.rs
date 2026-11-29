@@ -57,7 +57,13 @@ fn summary_section(strings: &[&str], uid: u32, layout: &SummaryStringsLayout) ->
 }
 
 /// The contract record tag, its selector at the layout's distance, a team id and a wage.
-fn write_chain_record(buf: &mut [u8], at: i64, selector: u32, team_id: u32, layout: &ContractLayout) {
+fn write_chain_record(
+    buf: &mut [u8],
+    at: i64,
+    selector: u32,
+    team_id: u32,
+    layout: &ContractLayout,
+) {
     buf[at as usize..at as usize + layout.tag.len()].copy_from_slice(layout.tag);
     let selector_at = (at + layout.selector_offset) as usize;
     buf[selector_at..selector_at + 4].copy_from_slice(&selector.to_le_bytes());
@@ -68,14 +74,21 @@ fn write_chain_record(buf: &mut [u8], at: i64, selector: u32, team_id: u32, layo
 }
 
 /// A parsed tail for the record at `at`, ending on `end`, and the tag offset it belongs to.
-fn write_tail(buf: &mut [u8], tag_at: i64, event_count: u32, end: [u8; 4], layout: &ContractLayout) {
+fn write_tail(
+    buf: &mut [u8],
+    tag_at: i64,
+    event_count: u32,
+    end: [u8; 4],
+    layout: &ContractLayout,
+) {
     let tail_at = tag_at - layout.tail_base_offset;
     buf[tail_at as usize] = 0;
     buf[tail_at as usize + 1] = 0;
     buf[(tail_at + layout.tail_sentinel_byte_offset) as usize] =
         layout.tail_sentinel_byte_value as u8;
     let word_at = (tail_at + layout.tail_sentinel_word_offset) as usize;
-    buf[word_at..word_at + 4].copy_from_slice(&(layout.tail_sentinel_word_value as u32).to_le_bytes());
+    buf[word_at..word_at + 4]
+        .copy_from_slice(&(layout.tail_sentinel_word_value as u32).to_le_bytes());
     let count_at = (tail_at + layout.tail_event_count_offset) as usize;
     buf[count_at..count_at + 4].copy_from_slice(&event_count.to_le_bytes());
     let end_at = (tail_at + layout.tail_end_offset) as usize;
@@ -164,14 +177,20 @@ fn the_best_chain_record_wins_by_tail_then_end_then_file_order() {
     let untailed = 20_000i64;
     write_chain_record(&mut buf, untailed, selector, 600, contract);
 
-    let found = chain_record_club(&buf, selector, &clubs, clock, contract).expect("the buffer fits");
-    assert_eq!(found.map(|found| found.uid), Some(10), "a tailed record wins");
+    let found =
+        chain_record_club(&buf, selector, &clubs, clock, contract).expect("the buffer fits");
+    assert_eq!(
+        found.map(|found| found.uid),
+        Some(10),
+        "a tailed record wins"
+    );
 
     // A later end beats an earlier one among tailed records.
     let later = 9_000i64;
     write_chain_record(&mut buf, later, selector, 600, contract);
     write_tail(&mut buf, later, 0, date_word(60, 2032), contract);
-    let found = chain_record_club(&buf, selector, &clubs, clock, contract).expect("the buffer fits");
+    let found =
+        chain_record_club(&buf, selector, &clubs, clock, contract).expect("the buffer fits");
     assert_eq!(found.map(|found| found.uid), Some(20));
 
     // An end before the in-game date removes the record from the running, so the untailed one
@@ -244,7 +263,8 @@ fn the_manager_header_is_the_doubled_uid_or_else_the_only_human_one() {
     buf[at..at + 4].copy_from_slice(&76u32.to_le_bytes());
     buf[at + humans.person_uid_offset as usize..at + humans.person_uid_offset as usize + 4]
         .copy_from_slice(&2_002_089_550u32.to_le_bytes());
-    buf[at + humans.person_uid_copy_offset as usize..at + humans.person_uid_copy_offset as usize + 4]
+    buf[at + humans.person_uid_copy_offset as usize
+        ..at + humans.person_uid_copy_offset as usize + 4]
         .copy_from_slice(&2_002_089_550u32.to_le_bytes());
     buf[at + staff.kind_offset as usize] = staff.human_kind as u8;
     assert_eq!(
@@ -258,7 +278,8 @@ fn the_manager_header_is_the_doubled_uid_or_else_the_only_human_one() {
     two[other..other + 4].copy_from_slice(&76u32.to_le_bytes());
     two[other + humans.person_uid_offset as usize..other + humans.person_uid_offset as usize + 4]
         .copy_from_slice(&11u32.to_le_bytes());
-    two[other + humans.person_uid_copy_offset as usize..other + humans.person_uid_copy_offset as usize + 4]
+    two[other + humans.person_uid_copy_offset as usize
+        ..other + humans.person_uid_copy_offset as usize + 4]
         .copy_from_slice(&11u32.to_le_bytes());
     assert_eq!(
         manager_staff_uid(&two, selector, humans, staff),
@@ -282,7 +303,10 @@ fn the_first_human_names_the_selector_and_nothing_when_there_is_none() {
     let layouts = layouts();
     let humans = layouts.humans;
     let mut buf = vec![0u8; 64];
-    assert_eq!(first_human(&buf, humans).expect("the section is long enough"), None);
+    assert_eq!(
+        first_human(&buf, humans).expect("the section is long enough"),
+        None
+    );
     buf[humans.human_count_offset as usize..humans.human_count_offset as usize + 2]
         .copy_from_slice(&1u16.to_le_bytes());
     buf[humans.first_selector_offset as usize..humans.first_selector_offset as usize + 4]
@@ -301,7 +325,13 @@ fn the_scouting_budget_is_the_one_candidate_that_passes_its_bounds() {
     let humans = layouts.humans;
     assert!(!humans.scouting_budget_marker.is_empty(), "FM27 places one");
     /// Write one candidate marker, its date and its pair of budgets at `at`.
-    fn write_candidate(buf: &mut [u8], at: i64, layout: &HumansLayout, budget: u32, remaining: u32) {
+    fn write_candidate(
+        buf: &mut [u8],
+        at: i64,
+        layout: &HumansLayout,
+        budget: u32,
+        remaining: u32,
+    ) {
         let date = date_word(60, 2030);
         let date_at = (at + layout.scouting_date_offset) as usize;
         buf[date_at..date_at + 4].copy_from_slice(&date);
@@ -331,7 +361,13 @@ fn the_scouting_budget_is_the_one_candidate_that_passes_its_bounds() {
     let mut cut = vec![0u8; 512];
     let last = 420i64;
     write_candidate(&mut cut, last, humans, 1_000_000, 1);
-    assert_eq!(scouting_budget(&cut[..(last + humans.scouting_remaining_offset) as usize], humans), None);
+    assert_eq!(
+        scouting_budget(
+            &cut[..(last + humans.scouting_remaining_offset) as usize],
+            humans
+        ),
+        None
+    );
     // A build whose layout places no marker reads no budget.
     let no_marker = &fm26::HUMANS;
     assert!(no_marker.scouting_budget_marker.is_empty());
