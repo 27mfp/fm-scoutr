@@ -62,10 +62,29 @@ def active_workspace(monitor_id: int) -> int:
     return -1
 
 
+def focus_window(address: str) -> None:
+    """Focus a window by address under either config manager.
+
+    The compositor this runs against may be the session's own (a Lua config, where
+    `hyprctl eval` is the way to reach `hl.dsp.focus`) or a plain nested one started
+    with a `.conf` (no Lua config manager, so `eval` is refused and only the legacy
+    `focuswindow` dispatcher exists). Each refuses the other's form, so both are
+    sent and whatever applies answers; the caller waits for `activewindow`.
+    """
+    subprocess.run(
+        ["hyprctl", "dispatch", f"focuswindow address:{address}"],
+        capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["hyprctl", "eval", f'hl.dispatch(hl.dsp.focus({{window="address:{address}"}}))'],
+        capture_output=True, text=True,
+    )
+
+
 def ensure_visible(window: dict) -> None:
     """Bring the window's workspace to its monitor and focus the window."""
     address = window["address"]
-    eval_lua(f'hl.dispatch(hl.dsp.focus({{window="address:{address}"}}))')
+    focus_window(address)
     for _ in range(20):
         if active_workspace(window["monitor"]) == window["workspace"]["id"]:
             current = json.loads(hyprctl("-j", "activewindow"))
