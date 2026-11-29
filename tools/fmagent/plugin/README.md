@@ -13,6 +13,12 @@ Requires the .NET 6 SDK and an installed FM27 with BepInEx in `BepInEx/core/`.
 Set `FM_GAME_DIR` (or `-p:FmGameDir=...`) if the game lives elsewhere; all
 references are `HintPath`s with `<Private>false</Private>`, no NuGet packages.
 
+The structured-string helper has a dependency-free unit test suite:
+
+```sh
+dotnet run -c Release --project tests/StructuredTextTests
+```
+
 ## Install
 Copy `dist/FmAgent.dll` to `<Football Manager 27>/BepInEx/plugins/`.
 On Linux/Proton, Wine must prefer the local proxy DLL:
@@ -27,13 +33,58 @@ object per line, one client at a time.
 
 The bridge can read the live manager inbox without sending a native event, writing a
 property or touching the UI. Both ops open a property channel on the active `human`
-reference (found by walking the game's Bindings tree for a `Human` node), open
+reference (found from the game's Bindings tree: cached node key, then the `Human` path,
+then a one-time bounded walk), open
 `HumanPortalFilteredMessages` with the same contexts the upstream client uses
 (`human`/`Human`, `team`/`Team`, `StringType: ""`, `PortalMessagesTab: 0`), and then read
-each row's fields by name through `PropertyIdentifierSet` (never a hardcoded id).
-Property values arrive on later game frames and the streamed list materialises rows
-progressively, so a request is completed by the main-thread driver (batching a few rows per
-frame) while the socket waits. A field the game does not expose is `null`, never guessed.
+each row's fields by name through the game's property registry (never a hardcoded id).
+
+Rows are resolved from the subscription's **live value** (re-read from the binding node as
+each row starts, the way upstream's `NewsCommands.Target(inbox, path)` does), with the
+snapshot the callback kept as fallback — the streamed list fills entries progressively, so
+a row without a UI element still resolves once the game reports it.
+
+### Flags (all optional, default `false`)
+
+| request | effect |
+|---|---|
+| `{"op":"inbox_list"}` | cheap triage set: `title`, `body`, `read`, `can_respond`, `responded` |
+| `{"op":"inbox_list","detail":true}` | also `important`, `priority`, `time`, `age`, `deadline`, `action`, `has_attachments`, `speak_to` |
+| `{"op":"inbox_list","sender":true}` | also `sender` (`identity`, `name`, `job`), resolved once per distinct person |
+| `{"op":"inbox_list","detail":true,"sender":true}` | everything above |
+
+Fields that were not requested are present in every row as `null`, so the reply shape is
+stable. Sender resolution enumerates the person's own properties and opens the best
+name-/job-looking candidates; it is opt-in because it is the expensive part (a channel set
+per distinct sender), and the settled property names are logged to the BepInEx log per
+distinct sender. `sender` is `null` when the row has no sender reference or the flag is off.
+
+### Never stall the game
+
+The reader is a budgeted state machine, not a loop:
+
+- `Inbox.Tick()` does **nothing but a null check** when no request is pending (~90 ns
+  measured; no native calls).
+- While a job runs, a tick performs at most 8 counted operations (a channel open, close or
+  list read); it never loops over rows or messages. A 200-row page advances over many
+  frames, and the reply itself is assembled a few messages per tick.
+- At most 12 channels exist at once; every chunk of 8 fields is unbound and removed as
+  soon as it is read.
+- Every channel a job opened is closed (Unbind + Remove of its private root) before the
+  reply is produced, on success, deadline, cancellation or exception. Channel teardown is
+  itself budgeted, and nothing of ours runs after the client's answer.
+- A watchdog aborts at 10 s or 600 frames and returns the completed page with
+  `"partial": true`.
+- The game's own `Bindings.Update()` is never called; values arrive through the game's
+  update loop.
+
+FM27 text properties return "structured strings" — a marker, a base64-of-UTF-16 blob and
+the plain text, e.g. `"\u0001BAAAAC…\u0002Ricardo De Alberto"`. `StructuredText.Unpack`
+(see `tests/StructuredTextTests`) cleans every string we return: the segment after the
+last control marker, falling back to the decoded blob when that segment is empty, and to
+the raw value when neither is readable. `inbox_fields` deliberately shows the raw values,
+because discovering them is its purpose.
+
 A request that cannot even open the inbox (no save loaded, unknown property, no manager)
 fails as `{"ok":false,"error":"<Type>: <message>"}`; an interrupted page is a success with
 `"partial": true`.
@@ -44,27 +95,32 @@ fails as `{"ok":false,"error":"<Type>: <message>"}`; an interrupted page is a su
 {"count": 12, "returned": 12, "unread": 9, "partial": false, "messages": [
   {"index": 0, "id": "1970170212:451", "title": "Regras de Selecção do Plantel",
    "body": "Estão aqui as regras em vigor para a MLS desta época.",
-   "read": false, "important": false, "priority": false,
-   "can_respond": false, "responded": false,
-   "time": "08:53", "age": "Agora mesmo", "deadline": "Agora", "action": 117,
-   "has_attachments": false, "speak_to": null,
-   "sender": {"identity": "1970170212:123", "name": "…", "job": "…"}}
+   "read": false, "can_respond": false, "responded": false,
+   "important": null, "priority": null, "time": null, "age": null,
+   "deadline": null, "action": null, "has_attachments": null, "speak_to": null,
+   "sender": null}
 ]}
 ```
 
 - `count` is the real total (re-read from the live list at the end); `messages` holds at
   most the first 200 rows and `returned` says how many came back.
-- `partial` is true when the page ended early: the 15 s deadline expired, or rows the game
-  had counted never materialised (a streamed list) within ~3 s. It is never a failure.
+- `partial` is true when the page ended early: the 10 s / 600-frame watchdog fired, or rows
+  the game had counted never resolved from the value within ~6 s. It is never a failure.
 - `title` is `ManagerTaskTitle`, falling back to `DynamicTitle`, then `NewsTitleString`
   (the `News*String` properties return templates with embedded serialized arguments).
 - `body` is `NewsFirstBubbleSpeechString`, falling back to `NewsBodyString`.
 - `action` is `NewsItemAction` as an int; `has_attachments` is `AttachmentsNewsItem`
   non-empty; `speak_to` is the identity of the `SpeakTo` reference or null.
-- `sender` is the `NewsPersonSender` person: its persistent identity plus `name`/`job`,
-  which are discovered at runtime by enumerating the sender's own properties and opening
-  the best name-/job-looking candidates (the settled property names are logged to the
-  BepInEx log per distinct sender). `sender` is null when the row has no sender reference.
+
+`inbox_fields` (discovery: every property the first message exposes, capped at 100):
+
+```json
+{"count": 50, "partial": false, "properties": [{"name": "NewsTitleString", "value": "…"}, …]}
+```
+
+Values are rendered as strings: scalars verbatim, references as `Type@identity`, records
+as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is how the field mapping
+above was found; use it again after a game update before trusting the row fields.
 
 `inbox_fields` (discovery: every property the first message exposes, capped at 100):
 

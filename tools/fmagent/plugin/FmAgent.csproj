@@ -68,6 +68,11 @@
     </Reference>
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- tests/ is a standalone test project (StructuredText has no game dependencies). -->
+    <Compile Remove="tests/**/*.cs" />
+  </ItemGroup>
+
   <Target Name="ValidateFmGameDir" BeforeTargets="ResolveReferences">
     <Error Condition="'$(FmGameDir)' == ''" Text="Set FmGameDir (-p:FmGameDir=...) or FM_GAME_DIR to your Football Manager 27 installation with BepInEx installed." />
     <Error Condition="!Exists('$(FmGameDir)/BepInEx/core/BepInEx.Core.dll')" Text="No BepInEx.Core.dll under '$(FmGameDir)/BepInEx/core'. Set FmGameDir or FM_GAME_DIR." />
