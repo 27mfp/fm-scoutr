@@ -2,6 +2,7 @@
 
 use serde_json::json;
 
+use crate::bridge;
 use crate::saves;
 
 pub fn text() -> String {
@@ -10,10 +11,11 @@ pub fn text() -> String {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "backends": {
-            "game_bridge": false,
+            "game_bridge": true,
             "save_files": true,
             "catalog": false,
         },
+        "game_bridge_addr": bridge::addr(),
         "save_roots": roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>(),
         "saves": found.len(),
         "newest_save": found.first().map(|save| save.name.clone()),

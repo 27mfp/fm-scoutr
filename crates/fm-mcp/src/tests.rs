@@ -193,7 +193,7 @@ fn fm_status_returns_parseable_json() {
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
     let backends = status["backends"].as_object().unwrap();
     assert_eq!(backends["save_files"], json!(true));
-    assert_eq!(backends["game_bridge"], json!(false));
+    assert_eq!(backends["game_bridge"], json!(true));
     assert!(status["saves"].is_u64());
     assert!(status["save_roots"].is_array());
 }

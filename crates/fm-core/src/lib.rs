@@ -30,5 +30,5 @@ pub use save::container::{Container, DirectoryEntry, Error, Result};
 pub use save::file::SaveFile;
 pub use save::info::{Date, SaveInfo};
 pub use save::json_string;
-pub use tables::TableId;
 pub use tables::session::{ColumnValue, ReadSession, RowBatch};
+pub use tables::{Projection, TableId};

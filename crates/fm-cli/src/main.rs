@@ -403,7 +403,9 @@ fn table(
     let (container, info) = open_save(path)?;
     // A season narrows the one table that carries seasons; asking for it anywhere else is a
     // mistake the command refuses instead of quietly returning every row.
-    if season.is_some() && name != "player-season-history" {
+    if season.is_some()
+        && !fm_core::TableId::from_name(name).is_some_and(fm_core::TableId::carries_season)
+    {
         return Err(fm_core::Error::Corrupt(format!(
             "--season applies to player-season-history, the only table that carries a season; \
              {name} has none (player-season-stats is the current season by construction)"

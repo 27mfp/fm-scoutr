@@ -8,6 +8,16 @@
 
 use super::{IMPLEMENTED, NOT_PORTED};
 
+/// How a table's rows are shaped for the catalog: whole JSON rows, or the projected player and
+/// season batches that carry their columns instead of asking SQLite to parse JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Players,
+    SeasonHistory,
+    SeasonStats,
+    Rows,
+}
+
 /// One of the tables this crate knows by name, ported or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableId {
@@ -52,6 +62,16 @@ impl TableId {
     pub fn needs_rules(self) -> bool {
         self.name == "competition-rules"
     }
+
+    /// How this table's rows are projected for the catalog.
+    pub fn projection(self) -> Projection {
+        match self.name {
+            "players" => Projection::Players,
+            "player-season-history" => Projection::SeasonHistory,
+            "player-season-stats" => Projection::SeasonStats,
+            _ => Projection::Rows,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +95,22 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(seasons, ["player-season-history"]);
+    }
+
+    #[test]
+    fn the_projection_says_which_tables_are_special() {
+        let projection = |name: &str| TableId::from_name(name).map(TableId::projection);
+        assert_eq!(projection("players"), Some(Projection::Players));
+        assert_eq!(
+            projection("player-season-history"),
+            Some(Projection::SeasonHistory)
+        );
+        assert_eq!(
+            projection("player-season-stats"),
+            Some(Projection::SeasonStats)
+        );
+        assert_eq!(projection("clubs"), Some(Projection::Rows));
+        assert_eq!(projection("no-such-table"), None);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::scan::{self, NamePools};
 use crate::stadiums::{self, GroundIndex};
 use crate::staff::{self, StaffTable};
 use crate::stages::{self, StageIndex};
-use crate::tables::TableRead;
+use crate::tables::{Projection, TableId, TableRead};
 use crate::tactics::TacticsTables;
 use crate::training::{self, TrainingTables};
 
@@ -157,17 +157,20 @@ impl<'a> ReadSession<'a> {
         limit: Option<usize>,
         mut write: impl FnMut(RowBatch<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
-        match name {
-            "player-season-history" | "player-season-stats" => {
+        let projection = TableId::from_name(name)
+            .map(TableId::projection)
+            .unwrap_or(Projection::Rows);
+        match projection {
+            Projection::SeasonHistory | Projection::SeasonStats => {
                 let mut rows = SeasonBatch::new(&mut write);
-                if name == "player-season-history" {
+                if projection == Projection::SeasonHistory {
                     crate::season::visit_history_rows(self, season, limit, |row| rows.push(row))?;
                 } else {
                     crate::season::visit_current_rows(self, limit, |row| rows.push(row))?;
                 }
                 rows.finish()?;
             }
-            "players" => {
+            Projection::Players => {
                 let table = &self.players()?.table;
                 let mut json = Vec::with_capacity(table.players.len());
                 let mut columns = Vec::with_capacity(table.players.len() * players::PLAYER_COLUMNS);
@@ -181,7 +184,7 @@ impl<'a> ReadSession<'a> {
                     columns: &columns,
                 })?;
             }
-            _ => {
+            Projection::Rows => {
                 let Some(table) = self.read(name)? else {
                     return Ok(false);
                 };
