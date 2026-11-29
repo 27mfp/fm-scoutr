@@ -47,7 +47,7 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     automatic imports, and the Wave 2 write foundation: a borrowed-layout write gate, more
     fixed-width fields (`condition`, `match_sharpness`, `transfer_value`, `height`,
     `reputation.*`, feet) and a JSONL patch journal with `fm undo`. See
-    [`plans/004-wave-1.md`](plans/004-wave-1.md). Wave 2 added the window's editor; variable-length
+    [`plans/archive/004-wave-1.md`](plans/archive/004-wave-1.md). Wave 2 added the window's editor; variable-length
     edits (names, contracts, transfers) remain open.
 
 19. **Wave 2 — staged editing, bulk presets and undo.** The profile drawer stages fixed-width
@@ -55,4 +55,4 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     (`Match fit`, `Potential at least 170`, `Physical +1`, `Technical +1`) to the first team or the
     whole club. `fm_core::patch::apply`/`apply_preset` provide the reusable writer, `fm bulk` and
     `fm presets` expose it on the CLI, and every applied edit keeps an undo path. Variable-length
-    edits remain out of scope. See [`plans/005-wave-2.md`](plans/005-wave-2.md).
+    edits remain out of scope. See [`plans/archive/005-wave-2.md`](plans/archive/005-wave-2.md).

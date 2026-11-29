@@ -38,18 +38,19 @@ Use GitHub sub-issues and native issue dependencies when available.
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.**
-
-If enabled, external PRs use the same labels and states as issues. Use `gh pr view`,
-`gh pr list`, `gh pr diff`, `gh pr comment`, `gh pr edit` and `gh pr close` or the
-corresponding GitHub integration. Identify external authors by association with the repository.
+**Issues are the request surface; PRs are triage-only.** An external PR is a work product, not a
+request: it gets labels and states only when a maintainer decides to adopt it. Use `gh pr view`,
+`gh pr list`, `gh pr diff`, `gh pr comment`, `gh pr edit` and `gh pr close` or the corresponding
+GitHub integration. Identify external authors by association with the repository.
 GitHub shares issue and PR numbers. Resolve a bare number by checking both surfaces.
 
 ## Wayfinding
 
 A wayfinding map is a GitHub issue with the `wayfinder:map` label and sections for notes,
 decisions and open questions. Use sub-issues for its tickets and label each
-`wayfinder:<type>` with `research`, `prototype`, `grilling` or `task` as the type.
+`wayfinder:<type>` with `research`, `prototype`, `grilling` or `task` as the type. These labels are
+additive: they say what kind of work a child is, while
+[`triage-labels.md`](triage-labels.md) says what it needs next.
 
 Take the first open child in map order with zero open blockers and no assignee. Claim it with
 `gh issue edit <n> --add-assignee @me`. Resolve it by posting the outcome and closing the issue,

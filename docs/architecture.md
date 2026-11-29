@@ -1,6 +1,8 @@
 # Architecture
 
-One page: the current stack, the rules for choosing a backend, and the failure modes that shaped it.
+One page: the stack, the rules for choosing a backend, and the failure modes that shaped it. The
+diagram is the MCP stack; the window and the CLI sit on the same readers, and the table below
+places them.
 
 ```
                         ┌───────────────────────────┐
@@ -31,6 +33,9 @@ One page: the current stack, the rules for choosing a backend, and the failure m
 
 | Piece | Where | Role |
 |---|---|---|
+| Desktop window | `crates/fm-app` | GPUI window over the readers and the catalog; the `fm-scoutr` binary |
+| Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
+| Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
 | MCP server | `crates/fm-mcp` | stdio JSON-RPC; validates tool calls and picks a backend |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
 | Game bridge client | `crates/fm-mcp/src/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
@@ -82,9 +87,6 @@ device, which is why typing worked while clicks did not.
 
 ## Configuration
 
-| Variable | Effect |
-|---|---|
-| `FM_SCOUTR_SAVES` | replace the save search with a `PATH`-separated list of directories |
-| `FM_BRIDGE_ADDR` | replace `127.0.0.1:27127` with another `host:port` |
-| `FM_UI_DRIVER` | path to `linux_ui.py` when it is not in the checkout |
-| `FM_UI_PYTHON` | interpreter that runs the driver (default `/usr/bin/python3`) |
+Every variable this workspace reads, with its default, is in
+[`developing.md`](developing.md#environment-variables). The two that change which backend answers
+are `FM_SCOUTR_SAVES` (the save search) and `FM_BRIDGE_ADDR` (the bridge address).

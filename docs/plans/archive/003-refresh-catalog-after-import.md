@@ -1,6 +1,6 @@
 # Plan 003 — Refresh catalog tabs after import
 
-> Run each verification gate in order and update plan 003 in `plans/README.md` when done. Before editing, run `git diff --stat a5a6ec8..HEAD -- crates/fm-app/src/app/mod.rs crates/fm-app/src/app/ui_tests.rs`. Compare the excerpts below if the implementation has drifted.
+> Run each verification gate in order and update plan 003 in `docs/plans/README.md` when done. Before editing, run `git diff --stat a5a6ec8..HEAD -- crates/fm-app/src/app/mod.rs crates/fm-app/src/app/ui_tests.rs`. Compare the excerpts below if the implementation has drifted.
 
 - Priority P2 · Effort S · Fix risk low · Confidence high
 - Category correctness and regression coverage · Dependencies none

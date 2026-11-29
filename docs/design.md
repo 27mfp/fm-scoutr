@@ -1,14 +1,18 @@
 # Design record
 
-This file is the project's engineering record: what was measured, what those
-measurements decided, and the one known platform workaround. It is the source of truth for *why*
-the code looks the way it does.
+This file holds the measurements behind the design and the one known platform workaround. The
+decisions those measurements produced live in [`adr/`](adr/README.md), one file each, with their
+consequences. When the two disagree, the ADR is the decision and this file is the evidence.
 
 ## What was measured, and what it decided
 
 The existing app (`~/Games/FM27-test/scout`, Python + a browser frontend on `fmsave 0.11.0`)
 takes about **five to six minutes** per save before new data appears. Its SQLite queries are
 already fast (0.01–1.4 s), so the wait is entirely ingest.
+
+The save's directory lists about 1,384 **entries**; 80 of them are **sections** (the `.dat` and
+`.cmt` entries the readers decode), and decompressing all of those produces 451 MB. The two numbers
+measure different layers and are not in conflict.
 
 | Step | Time |
 |---|---|
@@ -40,17 +44,17 @@ decoders, while the cheap ones (`competition_rules`, `squad_planner`, `tactics`,
 
 ## Decisions
 
-- **Parser: native Rust, ported in tiers.** `fmsave` is used for differential validation.
-  The CLI lists native and pending tables separately.
-- **UI: GPUI + `gpui-component`.** `gpui 0.2.2` and `gpui-component 0.10` are on crates.io, and
-  `gpui-component` ships the virtualized `Table` this data-dense app needs. Rune was the other
-  candidate; it has the better renderer and headless verification story but no virtualized
-  data table, and at `0.0.1` with no releases it would mean writing that component first.
-- **Unregistered builds stay visible.** `current.fm` is FM27 build `27.0.0+2493426`; `fmsave`
-  has no layout registered for it and borrows `27.0.0+2486695` by section schema. Anything
-  that differs is reported per table, never guessed at.
-- **The displayed clock is the save summary's, not `game_info`'s.** `game_info` can retain the
-  previous simulation day. Using it alone put four of the eight saves one day out.
+Each one has its own file; this list is only the index.
+
+- [ADR 0001](adr/0001-native-rust-save-reader.md) — native Rust readers, ported in tiers, with
+  `fmsave` as the differential reference.
+- [ADR 0002](adr/0002-gpui-desktop-window.md) — GPUI `0.2.2` + `gpui-component 0.5.1` for the
+  window. (Not 0.10: that line resolves `gpui-pre 0.3.12` and cannot compile alongside `gpui
+  0.2.2`.)
+- [ADR 0003](adr/0003-open-unregistered-builds-on-a-borrowed-layout.md) — unregistered builds open
+  on a layout borrowed by section schema, and writes refuse it until acknowledged.
+- [ADR 0004](adr/0004-clock-from-the-save-summary.md) — the displayed clock comes from
+  `save_game_summary`, not `game_info`.
 
 ## Known workaround
 

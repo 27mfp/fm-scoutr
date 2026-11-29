@@ -1,0 +1,98 @@
+# Developing
+
+## What the repository carries
+
+The repository contains everything that is not machine-specific: the vendored `xattr` patch
+(`vendor/xattr`, wired by `[patch.crates-io]` in the workspace `Cargo.toml`), the generated
+`layouts.rs`, and every test. The two things that live outside it — the `fmsave` virtualenv and
+the real saves — each have an override, and `cargo build`/`cargo test` need neither.
+
+## Environment variables
+
+One table, one owner. Anything that starts with `FM_SCOUT_` is accepted as a fallback for the
+corresponding `FM_SCOUTR_` name.
+
+| Variable | What it changes | Default |
+|---|---|---|
+| `FM27_SCOUT` | the scout folder: test saves and the `fmsave` venv | `~/Games/FM27-test/scout` |
+| `FM27_SCOUT_VENV` | that venv's Python | `$FM27_SCOUT/.venv/bin/python` |
+| `FM_SCOUTR_CATALOG` | the app's catalog | `$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3` |
+| `FM_SCOUTR_SAVES` | replace the save search with a `PATH`-separated list of directories | the probed roots below |
+| `FM_SCOUTR_GRAPHICS` | graphics folders, separated by `:` | the game's and the user's graphics folders |
+| `FM_SCOUTR_NAMES` | a `database_id,name` CSV for competition names | `names.csv` in the app's data folder |
+| `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
+| `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
+| `FM_UI_DRIVER` | path to `tools/fmagent/linux_ui.py` | the checkout's copy |
+| `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
+| `FM_GAME_DIR` | the game install, for the plugin build | the Steam `common` folder |
+
+`XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `HOME` are honoured as usual: data goes to
+`fm-scoutr/` under the first, settings to `fm-scoutr/` under the second.
+
+## Save roots
+
+The app and both harnesses share one search order (`tools/save_search.py`): the folder holding the
+**live save** (`<scout>/state/current.fm`), `<scout>/../saves`, and the Proton prefix's `games`
+folder, four folders deep. The game defaults to Steam Cloud, so a save may be under `cloud/games`
+inside the prefix rather than under `Documents/`.
+
+## Build, test and lint
+
+`.github/workflows/ci.yml` is the source of truth for what runs and which crates it covers. The
+local equivalent is:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets
+cargo test --locked --workspace
+```
+
+The suite needs no game, no save and no display. Building `fm-app` needs the X11 development
+headers (`libxcb*`, `libxkbcommon*`, `libXau`, `libXdmcp`, `libx11-xcb`); its own tests mount a
+`test-support` window with nothing behind it, so they run headlessly. `gpui` in release with LTO is
+the heaviest build in the workspace: on a small machine, `CARGO_BUILD_JOBS=3` trades time for
+headroom.
+
+`target/release/fm` links only libc, libm and libgcc; `target/release/fm-scoutr` additionally
+links `libxcb`, `libxcb-xkb`, `libxkbcommon`, `libxkbcommon-x11`, `libXau` and `libXdmcp`. This
+build's Linux backend is X11, so it runs under XWayland where a Wayland session is all that is
+installed.
+
+## The differential harnesses
+
+These need the `fmsave` virtualenv and the real saves:
+
+```sh
+python3 tools/differential_tables.py --table clubs <save>
+python3 tools/gen_layouts.py --verify
+```
+
+They compare this reader against `fmsave` field by field. Without them the crate is complete, just
+unverified on that machine.
+
+## The plugin
+
+The C# bridge host needs the .NET SDK and the game install:
+
+```sh
+cd tools/fmagent/plugin
+PATH=/tmp/opencode/dotnet:$PATH \
+FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" \
+  dotnet build -c Release -o dist
+```
+
+`tools/fmagent/README.md` covers deploying it and the game's launch options.
+
+## On this machine
+
+Host state, not part of the build and not expected to be true elsewhere:
+
+- **Steam app 4530370**, "Football Manager 27".
+- The install folder is a **stub** (584 KB: `shared/data/database/db/2700/lnc` and
+  `baselib_orig.dll`). The game itself runs inside the QEMU lab at
+  `~/Games/FM27-test/lab/game-root.ext4`.
+- Player data, graphics and editor data:
+  `~/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/`
+- Saves found here: two in the Proton prefix `games/`, five in `~/Games/FM27-test/saves/`, the
+  live save at `~/Games/FM27-test/scout/state/current.fm`, and the game's own
+  `last save overwrite backup.fm`.
