@@ -404,24 +404,19 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "lineup_set",
-            "Set the starting eleven and bench for one tactic slot, chosen by player UID.",
+            "Put a chosen player into the slot the tactics screen has selected, through the \
+             game's own bindings — a write, not a replay of the screen's click. The player is \
+             named by the identity game_events reports for a pick (the FM.UI.PersonReference \
+             inside the event's record), which means the game must have delivered that reference \
+             already: pick the player once while game_events is recording. The reply is the set \
+             itself; read the lineup back to see whether the game took it.",
             json!({
-                "tactic_slot": {
-                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
-                    "description": "Which of the three tactic slots the lineup belongs to, 1 to 3."
-                },
-                "starters": {
-                    "type": "array", "minItems": 11, "maxItems": 11,
-                    "items": {"type": "integer", "minimum": 1},
-                    "description": "Exactly eleven player UIDs, in the order they take the pitch."
-                },
-                "bench": {
-                    "type": "array", "maxItems": 12,
-                    "items": {"type": "integer", "minimum": 1},
-                    "description": "Up to twelve substitute player UIDs; omit to keep the current bench."
+                "player": {
+                    "type": "string",
+                    "description": "The FM.UI.PersonReference identity from a recorded pick, for example 825307168:28,1198877028:28268,1685218662:16783888."
                 }
             }),
-            json!(["starters"]),
+            json!(["player"]),
         ),
         // transfers
         tool(

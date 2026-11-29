@@ -348,6 +348,7 @@ internal sealed class Request
     public int Times = 1;
     public bool StopOnMatchDay = true;
     public string TypeName;
+    public string Player;
     public readonly List<string> Properties = new();
     public string Formation;
     public string Mentality;
@@ -424,7 +425,7 @@ internal sealed class Request
             }
             foreach (var (key, target) in new[] { ("formation", "Formation"), ("mentality", "Mentality"),
                  ("pressing_intensity", "PressingIntensity"), ("passing_directness", "PassingDirectness"),
-                 ("tempo", "Tempo") })
+                 ("tempo", "Tempo"), ("player", "Player") })
             {
                 if (root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
                 {
@@ -484,6 +485,8 @@ internal static class Ops
                 return LoadCareer.Begin();
             case "save_game":
                 return SaveGame.Run();
+            case "lineup_set":
+                return LineupSet.Run(request.Player);
             case "tactics_set":
                 return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
                     request.PassingDirectness, request.Tempo);
