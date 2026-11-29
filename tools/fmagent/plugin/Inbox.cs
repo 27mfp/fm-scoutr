@@ -2707,7 +2707,7 @@ internal static class Inbox
         return null;
     }
 
-    private static List<KeyValuePair<uint, string>> EnumerateProperties(InteropReference reference, int cap)
+    internal static List<KeyValuePair<uint, string>> EnumerateProperties(InteropReference reference, int cap)
     {
         var result = new List<KeyValuePair<uint, string>>();
         var properties = new Il2CppSystem.Collections.Generic.List<PropertyID>();
@@ -3277,7 +3277,7 @@ internal static class Inbox
         throw new ArgumentException("unknown game property: " + name);
     }
 
-    private static string PropertyName(uint id)
+    internal static string PropertyName(uint id)
     {
         try
         {

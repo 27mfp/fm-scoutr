@@ -216,6 +216,22 @@ Captured live (Inter Miami career, 2026-11-29; the proof is on issue #14):
  "is_processing": false, "requested": 1, "stopped_reason": "flow_state"}
 ```
 
+### `reference_fields` (read-only discovery)
+
+`{"op":"reference_fields","type":"BoardRequestReference"}` lists the property NAMES one
+`FM.UI` reference type exposes in the running game: it resolves the type's live instance
+(`GetInstance()`), enumerates `GetProperties` and returns the names — `inbox_fields` for any
+reference. This is how the property vocabulary for a new surface (board, finances, transfers)
+is found before a named tool can read it; the names are runtime strings no dump carries.
+
+- Synchronous and bounded like the UI dump: one instance fetch plus at most 200 name
+  resolutions in one tick. No property channels are opened, so there is nothing to sweep.
+- Not every bag subclasses `SI.Interop.InteropReference`; when the cast fails the enumeration
+  goes through the object's own `GetPropertyCountInternal`/`GetProperties(List<PropertyID>)`.
+- Values are not read here: they need the channels, which is a named tool's work once the
+  names are known. An instance-shaped `GetInstance()` (needing a live receiver) fails closed
+  rather than being invoked on an empty pointer.
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.

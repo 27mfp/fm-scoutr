@@ -75,6 +75,19 @@ pub fn list() -> Vec<Value> {
              in-process bridge sees it. Read-only.",
             json!({}),
         ),
+        tool_requiring(
+            "game_reference_fields",
+            "List the property names one FM.UI reference type exposes in the running game — the \
+             discovery instrument for everything the named tools do not cover yet. Read-only: \
+             names only, no values, no channels opened.",
+            json!({
+                "type": {
+                    "type": "string",
+                    "description": "The FM.UI reference type's name, for example BoardRequestReference; the FM.UI. prefix is optional."
+                }
+            }),
+            json!(["type"]),
+        ),
         tool(
             "saves_list",
             "List the Football Manager saves found on this machine, newest first, with the build \

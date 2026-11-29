@@ -446,6 +446,18 @@ Missing: no `BoardReference`, `FinanceReference`, `BudgetReference`,
 dropdown handler, not a setter. All budget/finance/training edits are
 `InteropReference.SetValue (2)` + native.
 
+What the IL2CPP metadata adds to this section (REA, `inspect-il2cpp-metadata`,
+2026-11-29): `BoardRequestReference`, `BoardRequestsByYear`,
+`ClubVisionObjectiveReference` and `ClubVisionMeetingEditSessionReference` are
+the standard 13/16-method property bags with zero data fields — every fact they
+carry is a runtime property id, so the names must come from the game
+(`game_reference_fields`). The write vocabulary exists as interop event ids:
+`EventFmxBudgetAdjustmentAdjust` / `EventFmxBudgetAdjustmentConfirm`,
+`EventFmxAddClubVisionObjective` / `EventFmxRemoveClubVisionObjective`,
+`EventFmxProposeAffiliateLink` / `EventFmxAffiliateCancelLink`,
+`EventFmxRequestImmediateTransfer`. Their payload shapes are runtime-unknown:
+no dispatch before they are observed in the game.
+
 ---
 
 ## 10. new career — manager creation and club selection

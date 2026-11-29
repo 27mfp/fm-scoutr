@@ -52,8 +52,9 @@ The bridge is a TCP listener on `127.0.0.1:27127`, one JSON object per line:
 A failure replies `{"id":7,"ok":false,"error":"..."}`. `id` and `op` are required; the rest of the
 request is op-specific. The client in `crates/fm-mcp/src/bridge.rs` is generic: a new op needs no
 change on the Rust side. Today it exposes `ping` (`game_bridge_ping`), `dump_ui`
-(`game_ui_dump`), the inbox reader (`game_inbox*`) and `continue_game` (`fm_continue`, the game's
-own Continue button).
+(`game_ui_dump`), `reference_fields` (`game_reference_fields`, the property-vocabulary
+discovery instrument), the inbox reader (`game_inbox*`) and `continue_game` (`fm_continue`, the
+game's own Continue button).
 
 The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
 point: the plugin already lives in the game's managed runtime, so it runs requests on the game's

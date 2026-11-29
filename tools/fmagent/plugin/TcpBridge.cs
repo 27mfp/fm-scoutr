@@ -347,6 +347,7 @@ internal sealed class Request
     public int OptionIndex;
     public int Times = 1;
     public bool StopOnMatchDay = true;
+    public string TypeName;
 
     public static Request Parse(string line)
     {
@@ -401,6 +402,10 @@ internal sealed class Request
             // Explicitly false disables; the schema's default (true) stands otherwise.
             request.StopOnMatchDay = !(root.TryGetProperty("stop_on_match_day", out var stopOnMatchDay)
                 && stopOnMatchDay.ValueKind == JsonValueKind.False);
+            if (root.TryGetProperty("type", out var typeName) && typeName.ValueKind == JsonValueKind.String)
+            {
+                request.TypeName = typeName.GetString();
+            }
             return request;
         }
     }
@@ -444,6 +449,8 @@ internal static class Ops
                         "continue_game refuses stop_on_match_day=false: continuing past a match day (instant result, confirm team selection) is a different surface and is not wired yet");
                 }
                 return Continue.Begin(request.Times);
+            case "reference_fields":
+                return ReferenceFields.Capture(request.TypeName);
             case "echo":
                 return Echo(request);
             default:
