@@ -215,6 +215,15 @@ pub fn reference_fields(reference_type: &str) -> Result<Value, String> {
     request("reference_fields", fields)
 }
 
+/// Read the board requests the managed club currently carries, through the club chain.
+///
+/// The chain is the options walk's shape: one channel per link (manager → club → requests),
+/// every link budgeted, every channel closed before the reply. An empty list with a note
+/// naming the link that failed is the read's honest failure; a watchdog abort is an error.
+pub fn board_requests() -> Result<Value, String> {
+    request("board_requests", Map::new())
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -400,6 +409,10 @@ pub(crate) mod tests {
             (
                 "reference_fields",
                 (|| reference_fields("BoardRequestReference")) as fn() -> Result<Value, String>,
+            ),
+            (
+                "board_requests",
+                board_requests as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {

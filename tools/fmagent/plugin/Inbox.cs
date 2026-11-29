@@ -65,6 +65,20 @@ internal static class Inbox
         "Actions", "PrimaryNpcWithActions", "Actions", "RequiredActions",
     };
 
+    // The board chain, opened one link at a time from the manager:
+    //   human -> "Club" -> FM.UI.ClubReference -> "BoardRequests" (the list of offered requests).
+    // The names come from the game itself (reference_fields, issue #17); nothing is guessed.
+    private static readonly string[] BoardLinks =
+    {
+        "Club", "BoardRequests",
+    };
+
+    // The fields a board request carries (reference_fields, issue #17), read as record keys.
+    private static readonly string[] BoardEntryFields =
+    {
+        "Name", "StartDate", "EndDate", "Status", "Outcome",
+    };
+
     // The response record's flags/fields, all read through the live property registry.
     private const string ActionTitleField = "ActionTitle";
     private const string ActionResponseIdField = "ActionResponseId";
@@ -135,6 +149,7 @@ internal static class Inbox
         Fields,
         Options,
         Respond,
+        Board,
     }
 
     private enum Step
@@ -155,6 +170,10 @@ internal static class Inbox
         OptionsBuild,
         // inbox_respond: the chosen option was sent; re-read the row's state on fresh channels.
         OptionsVerify,
+        // board_requests: the club chain, one channel per link, then the entries read a few
+        // per tick as records.
+        BoardChain,
+        BoardBuild,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -257,6 +276,17 @@ internal static class Inbox
         public string OptionFailure;
         public readonly List<object> Options = new();
 
+        // Board walk: one pending channel per link, the settled cursor between links, and the
+        // final list of entries (records or references) read a few per tick.
+        public Channel BoardPending;
+        public long BoardLinkStartedAt;
+        public Il2CppSystem.Object BoardCursor;
+        public int BoardLink;
+        public Il2CppSystem.Collections.Generic.List<TypedValue> BoardRows;
+        public int BoardCursorIndex;
+        public string BoardFailure;
+        public readonly List<object> BoardEntries = new();
+
         // inbox_respond only: which offered option to dispatch, and the post-dispatch re-read.
         public int OptionPick;
         public bool AcceptConfirmation;
@@ -319,6 +349,12 @@ internal static class Inbox
         }
         return Begin(Mode.Respond, false, false, index, optionIndex, acceptConfirmation);
     }
+
+    /// <summary>
+    /// Read-only: the board requests the manager's club currently carries, reached through the
+    /// club chain. Reports only; it never sends an event or writes a property.
+    /// </summary>
+    public static Task<object> BeginBoard() => Begin(Mode.Board, false, false);
 
     private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0,
         int optionPick = 0, bool acceptConfirmation = false)
@@ -501,6 +537,8 @@ internal static class Inbox
                 case Step.OptionsChain: progressed = OptionsChainStep(job); break;
                 case Step.OptionsBuild: progressed = OptionsBuildStep(job); break;
                 case Step.OptionsVerify: progressed = OptionsVerifyStep(job); break;
+                case Step.BoardChain: progressed = BoardChainStep(job); break;
+                case Step.BoardBuild: progressed = BoardBuildStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -516,7 +554,7 @@ internal static class Inbox
     {
         job.Budget--;
         job.Human = FindHuman();
-        job.Step = Step.Team;
+        job.Step = job.Mode == Mode.Board ? Step.BoardChain : Step.Team;
         return true;
     }
 
@@ -1841,6 +1879,165 @@ internal static class Inbox
         }
     }
 
+    // ------------------------------------------------------------ board walk
+
+    /// <summary>
+    /// Walks one board link per budgeted action, the way the options chain does. Link 0 opens
+    /// on the manager (the "Club" property); later links open on the previous link's reference;
+    /// the last link delivers the entries list.
+    /// </summary>
+    private static bool BoardChainStep(Job job)
+    {
+        if (job.BoardPending != null)
+        {
+            if (!job.BoardPending.Ready)
+            {
+                if (Environment.TickCount64 - job.BoardLinkStartedAt < LinkTimeoutMs)
+                {
+                    return false;
+                }
+                return BoardFail(job, BoardLinks[job.BoardLink], "the game did not deliver it");
+            }
+
+            var channel = job.BoardPending;
+            job.BoardPending = null;
+            job.BoardLinkStartedAt = 0;
+
+            if (job.BoardLink == BoardLinks.Length - 1)
+            {
+                job.BoardRows = OptionListOf(channel.Value, out var reason);
+                job.Sweep.Add(channel);
+                if (job.BoardRows == null)
+                {
+                    return BoardFail(job, BoardLinks[job.BoardLink], reason);
+                }
+                job.Step = Step.BoardBuild;
+                job.BoardCursorIndex = 0;
+                return true;
+            }
+
+            var reference = ReferenceOf(channel);
+            job.Sweep.Add(channel);
+            if (reference == null)
+            {
+                return BoardFail(job, BoardLinks[job.BoardLink],
+                    channel.Value == null || channel.Value.IsNull
+                        ? "the game returned no value"
+                        : "the value is not a club reference");
+            }
+            job.BoardCursor = reference.TryCast<Il2CppSystem.Object>();
+            job.BoardLink++;
+            return true;
+        }
+
+        // One link, one unit of budget. The source's own property list wins, as in the options
+        // chain, because a DynamicReference accepts only its actual keys.
+        job.Budget--;
+        var name = BoardLinks[job.BoardLink];
+        var field = new Field { Key = name, Kind = FieldKind.Value };
+        var ownId = job.BoardLink == 0
+            ? SourcePropertyId(job.Human?.TryCast<Il2CppSystem.Object>(), name)
+            : SourcePropertyId(job.BoardCursor, name);
+        if (ownId.HasValue)
+        {
+            field.Id = ownId.Value;
+        }
+        else if (!TryProperty(field))
+        {
+            return BoardFail(job, name, "the property is not registered");
+        }
+        var opened = job.BoardLink == 0
+            ? TryOpenChannel(job, job.Human, field, job.Human, null)
+            : TryOpenChannel(job, job.BoardCursor, field, job.Human, job.Team);
+        if (opened == null)
+        {
+            return BoardFail(job, name, "the property channel could not be opened");
+        }
+        job.BoardPending = opened;
+        job.BoardLinkStartedAt = Environment.TickCount64;
+        return true;
+    }
+
+    /// <summary>Reads board entries a few per tick; records read their named fields directly.</summary>
+    private static bool BoardBuildStep(Job job)
+    {
+        job.Budget--;
+
+        if (job.BoardCursorIndex < job.BoardRows.Count)
+        {
+            var index = job.BoardCursorIndex++;
+            job.BoardEntries.Add(ReadBoardEntry(index, job.BoardRows[index]));
+            return true;
+        }
+
+        job.Reply = BuildBoardReply(job);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    /// <summary>
+    /// One entry as the game delivered it. A record reads its named fields directly through the
+    /// live registry (a name this build does not register is null, never an error); anything
+    /// else is reported as its shape rather than invented into empty fields.
+    /// </summary>
+    private static object ReadBoardEntry(int index, TypedValue row)
+    {
+        var record = RecordOf(row);
+        if (record == null)
+        {
+            var shape = row == null || row.IsNull
+                ? "null"
+                : row.DataType?.FullName ?? "?";
+            return new Dictionary<string, object>
+            {
+                ["index"] = index,
+                ["shape"] = shape,
+                ["name"] = null,
+                ["start_date"] = null,
+                ["end_date"] = null,
+                ["status"] = null,
+                ["status_value"] = null,
+                ["outcome"] = null,
+            };
+        }
+
+        var status = RecordInt(record, BoardEntryFields[3]);
+        return new Dictionary<string, object>
+        {
+            ["index"] = index,
+            ["shape"] = "record",
+            ["name"] = RecordText(record, BoardEntryFields[0]),
+            ["start_date"] = RecordText(record, BoardEntryFields[1]),
+            ["end_date"] = RecordText(record, BoardEntryFields[2]),
+            ["status"] = RecordText(record, BoardEntryFields[3]),
+            ["status_value"] = status,
+            ["outcome"] = RecordText(record, BoardEntryFields[4]),
+        };
+    }
+
+    /// <summary>
+    /// Ends a board read with an empty list and a note naming where the chain stopped. The
+    /// reply is produced immediately; channel cleanup still runs, budgeted.
+    /// </summary>
+    private static bool BoardFail(Job job, string where, string reason)
+    {
+        job.BoardEntries.Clear();
+        job.BoardFailure = where + ": " + reason;
+        job.Reply = BuildBoardReply(job);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    private static Dictionary<string, object> BuildBoardReply(Job job) =>
+        new()
+        {
+            ["count"] = job.BoardEntries.Count,
+            ["requests"] = new List<object>(job.BoardEntries),
+            ["note"] = job.BoardFailure,
+        };
+
     // --------------------------------------------------------------- results
 
     private static void Finish(Job job, bool partial)
@@ -1869,6 +2066,16 @@ internal static class Inbox
             // like a successful empty result. Cleanup still runs normally before the task ends.
             job.Reply = null;
             job.ReplyError = new TimeoutException("the message options chain did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
+        if (job.Mode == Mode.Board)
+        {
+            // Same fail-closed contract: the club chain never delivered a reply, so an empty
+            // board list would be a lie. Cleanup still runs normally before the task ends.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the board request chain did not finish in time");
             job.Step = Step.Cleanup;
             return;
         }

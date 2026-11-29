@@ -528,21 +528,13 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         // club
-        tool_requiring(
+        tool(
             "board_requests",
-            "Ask the club's board for a budget, facility, affiliate or staffing change.",
-            json!({
-                "request": {
-                    "type": "string",
-                    "enum": ["transfer_budget", "wage_budget", "training_facilities", "youth_facilities", "youth_recruitment", "affiliate_club", "extra_staff", "stadium_expansion"],
-                    "description": "The change to ask the board for."
-                },
-                "note": {
-                    "type": "string",
-                    "description": "A short justification the board sees, for example the squad's weakest position."
-                }
-            }),
-            json!(["request"]),
+            "Read the board requests the managed club currently carries, through the live club \
+             chain: each request's name, dates, status and outcome as the game reports them. \
+             Read-only: it opens property channels and never sends an event. Asking the board \
+             for a change is a write and is not wired yet.",
+            json!({}),
         ),
         tool(
             "finances_get",
