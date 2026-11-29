@@ -209,9 +209,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "inbox_list",
         title: "List messages",
-        read_only: false,
+        read_only: true,
         destructive: false,
-        wired: false,
+        wired: true,
     },
     Tool {
         name: "inbox_reply",
@@ -289,6 +289,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "game_inbox_options" => bridge::inbox_options(arguments),
         "game_inbox_respond" => bridge::inbox_respond(arguments),
         "game_inbox_fields" => bridge::inbox_fields(),
+        "inbox_list" => bridge::inbox_triage(arguments),
         "fm_continue" => bridge::fm_continue(arguments),
         "next_match" => game::next_match(arguments),
         "finances_get" => game::finances(arguments),

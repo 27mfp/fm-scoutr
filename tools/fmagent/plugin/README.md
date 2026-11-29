@@ -208,13 +208,12 @@ until the game's flow settles, and reports the `ContinueFlowState` it stopped in
 - Signatures came from this install's IL2CPP metadata read with REA
   (`inspect-il2cpp-metadata`, 2026-11-29); the TSV dumps carry no parameter types.
 
-Reply shape (`flow_state` values from a live call; until that proof lands on issue #14 the
-example numbers are illustrative, not captured):
+Captured live (Inter Miami career, 2026-11-29; the proof is on issue #14):
 
 ```json
-{"dispatched": true, "requested": 1, "cycles": 1, "flow_state_before": "CanContinue",
- "flow_state": "NeedAction", "flow_state_value": 1, "is_processing": false,
- "frames": 41, "elapsed_ms": 2941, "stopped_reason": "flow_state"}
+{"cycles": 1, "dispatched": true, "elapsed_ms": 232, "flow_state": "NeedAction",
+ "flow_state_before": "CanContinue", "flow_state_value": 1, "frames": 4,
+ "is_processing": false, "requested": 1, "stopped_reason": "flow_state"}
 ```
 
 ## Note

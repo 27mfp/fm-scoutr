@@ -335,3 +335,70 @@ fn inbox_options_defaults_to_failing_closed() {
     assert_eq!(request["index"], json!(0));
     assert_eq!(request["chain"], json!(false));
 }
+
+#[test]
+fn the_inbox_reply_stub_points_at_the_wired_reply() {
+    let response = tools_call("inbox_reply");
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("game_inbox_respond"), "{text}");
+}
+
+#[test]
+fn inbox_list_keeps_only_unread_rows_and_reports_the_counts() {
+    let server = TestServer::start(|line| {
+        assert!(line.contains(r#""op":"inbox_list""#), "{line}");
+        assert!(line.contains(r#""detail":true"#), "{line}");
+        assert!(
+            !line.contains(r#""sender":true"#),
+            "triage skips sender resolution: {line}"
+        );
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"count":3,"messages":[{{"index":0,"id":"a","read":true}},{{"index":1,"id":"b","read":false}},{{"index":2,"id":"c","read":false}}]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inbox_list","arguments":{"unread_only":true,"limit":1}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(false));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(reply["count"], json!(3));
+    assert_eq!(reply["unread"], json!(2));
+    assert_eq!(reply["returned"], json!(1));
+    assert_eq!(reply["unread_only"], json!(true));
+    let messages = reply["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], json!("b"));
+}
+
+#[test]
+fn inbox_list_without_the_unread_filter_keeps_every_row_up_to_the_limit() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"count":2,"messages":[{{"index":0,"id":"a","read":true}},{{"index":1,"id":"b","read":false}}]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inbox_list","arguments":{"unread_only":false}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(false));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(reply["returned"], json!(2));
+    assert_eq!(reply["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn inbox_list_refuses_a_category_it_cannot_know() {
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inbox_list","arguments":{"category":"transfer"}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("game_inbox_fields"), "{text}");
+}

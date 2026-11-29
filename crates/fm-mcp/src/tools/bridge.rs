@@ -2,7 +2,7 @@
 //!
 //! Arguments are unpacked here so the dispatch in [`super::call`] stays a table.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::bridge;
 
@@ -28,6 +28,68 @@ pub fn inbox_list(arguments: &Value) -> Result<String, String> {
         .and_then(Value::as_bool)
         .unwrap_or(true);
     bridge::inbox_list(detail, sender).map(text)
+}
+
+/// The `inbox_list` tool: the same live inbox as `game_inbox`, triaged.
+///
+/// `unread_only` keeps only rows the game still reports as unread and `limit` truncates after
+/// the filter; both are answered from the one `inbox_list` op the bridge already serves. There
+/// is no category in what the op reads, so a category other than `all` is refused rather than
+/// guessed — `game_inbox_fields` is where a caller discovers what a row does expose.
+pub fn inbox_triage(arguments: &Value) -> Result<String, String> {
+    let unread_only = arguments
+        .get("unread_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("all");
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+    if category != "all" {
+        return Err(
+            "inbox_list cannot filter by category: the live inbox row carries no category the \
+             bridge reads, and guessing one from the title would invent answers; \
+             game_inbox_fields lists the properties a row does expose"
+                .into(),
+        );
+    }
+    let mut reply = crate::bridge::inbox_list(true, false)?;
+    let unread = reply
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.get("read").and_then(Value::as_bool) == Some(false))
+                .count()
+        })
+        .unwrap_or(0);
+    let kept: Vec<Value> = reply
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| {
+                    !unread_only || message.get("read").and_then(Value::as_bool) == Some(false)
+                })
+                .take(limit)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("unread".into(), json!(unread));
+        object.insert("returned".into(), json!(kept.len()));
+        object.insert("unread_only".into(), json!(unread_only));
+        object["messages"] = Value::Array(kept);
+    }
+    Ok(reply.to_string())
 }
 
 pub fn inbox_options(arguments: &Value) -> Result<String, String> {
