@@ -277,6 +277,24 @@ Captured live (Inter Miami, 2026-11-29; issue #18):
    "note":"a DynamicReference carrying: ProjectionEndOfSeasonOne, ProjectionEndOfSeasonThree, ProjectionEndOfSeasonTwo, ProjectionGraphValues, Title"}]}
 ```
 
+### `tactics_set` (write, verified)
+
+`{"op":"tactics_set","formation":"4-3-3","mentality":"positive"}` writes the mapped fields onto
+the bound `TacticReference` (`GetInstance`) with `SetValue(uint, int)` and verifies each one with
+`TryGetValue(uint, out int)` — the reference's own direct read, no channels and no timing: the
+reply's `verified` is true only when the game gave the value back. `formation` maps the schema's
+12 names onto this build's `Formation` members (the build qualifies its shapes: 4-2-3-1 is
+`Formation4231Wide`, 5-3-2 is `Formation532WB`); `mentality` maps onto `TacticMentalities`.
+`pressing_intensity`, `passing_directness` and `tempo` are refused with the reason — their value
+vocabularies are not observed yet. Property names were discovered live with `reference_fields`
+(issue #20).
+
+```json
+{"verified": true, "writes": [
+ {"field": "formation", "property": "Formation", "value": "4-3-3", "written": 4, "readback": 4, "verified": true},
+ {"field": "mentality", "property": "Mentality", "value": "positive", "written": 5, "readback": 5, "verified": true}]}
+```
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
