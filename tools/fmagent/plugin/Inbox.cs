@@ -19,19 +19,29 @@ namespace FmAgent;
 /// active <c>human</c> reference, and each row is a <c>FM.UI.NewsItemReference</c> whose
 /// fields are further property channels keyed by row index.
 ///
+/// Field names come from a live run of <c>inbox_fields</c>: the clean title/body are
+/// <c>ManagerTaskTitle</c>/<c>NewsFirstBubbleSpeechString</c> (the News*String properties
+/// return templates with serialized arguments), and the sender is <c>NewsPersonSender</c>.
+///
 /// Nothing here writes a property, sends a native event or drives UI input. A request is
 /// handed to the main thread, split into frames (a property value arrives through a native
-/// callback on a later tick) and completed through a <see cref="Task"/>; the socket thread
-/// keeps waiting while the game keeps running.
+/// callback on a later tick, and the streamed list materialises rows progressively) and
+/// completed through a <see cref="Task"/>; the socket thread keeps waiting while the game
+/// keeps running. When the deadline expires the page is returned with
+/// <c>"partial": true</c> instead of failing.
 /// </summary>
 internal static class Inbox
 {
     private const int MaxMessages = 200;
     private const int MaxProperties = 100;
-    private const int RowsPerBatch = 8;      // 6 fields per row => 48 channels in flight
+    private const int RowsPerBatch = 4;       // 17 fields per row => 68 channels in flight
     private const int PropertiesPerBatch = 16;
+    private const int MaxSenderNameFields = 8;
+    private const int MaxSenderJobFields = 8;
     private const int BatchTimeoutMs = 2000;
+    private const int ColdGraceMs = 400;       // never-delivered fields get a short grace
     private const int TeamTimeoutMs = 1200;
+    private const int StallTimeoutMs = 3000;   // unmaterialised rows end the page as partial
     private const int JobTimeoutMs = 15000;
     private const int MaxTextChars = 500;
 
@@ -45,6 +55,13 @@ internal static class Inbox
 
     private static readonly Dictionary<ulong, Channel> Channels = new();
     private static Job _job;
+
+    private enum FieldKind
+    {
+        Value,       // a row field, reported in the message object
+        SenderName,  // candidate property for the sender's display name
+        SenderJob,   // candidate property for the sender's job
+    }
 
     /// <summary>Opened property channel: a private root node plus the bound property leaf.</summary>
     private sealed class Channel
@@ -61,6 +78,9 @@ internal static class Inbox
     {
         public string Key;
         public uint Id;
+        public FieldKind Kind;
+        public int Priority;      // sender candidates: lower wins
+        public bool Delivered;    // has ever returned a value in this request
     }
 
     private sealed class Row
@@ -68,8 +88,10 @@ internal static class Inbox
         public int Index;
         public InteropReference Reference;
         public string Identity;
+        public string SenderIdentity;
         public readonly List<Channel> Channels = new();
         public readonly Dictionary<string, Channel> ByKey = new(StringComparer.Ordinal);
+        public Dictionary<string, object> Data;
     }
 
     private sealed class Batch
@@ -116,10 +138,21 @@ internal static class Inbox
 
         public Batch Batch;
         public int NextIndex;
-
+        public long StallSince;
+        public bool ForcedPartial;
         public readonly List<Field> Fields = new();
-        public readonly List<object> Messages = new();
+
+        public readonly List<Row> Rows = new();
         public readonly List<object> Properties = new();
+
+        // Sender resolution: one distinct sender at a time, cached by identity.
+        public readonly List<string> PendingSenders = new();
+        public readonly HashSet<string> SenderQueued = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, InteropReference> SenderRefs = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, TypedValue> SenderValues = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, Dictionary<string, object>> SenderCache = new(StringComparer.Ordinal);
+        public Batch SenderBatch;
+        public string SenderIdentity;
     }
 
     // ------------------------------------------------------------------ ops
@@ -141,6 +174,10 @@ internal static class Inbox
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             Deadline = Environment.TickCount64 + JobTimeoutMs,
         };
+        if (mode == Mode.List)
+        {
+            ListFields(job.Fields);
+        }
         _job = job;
         try
         {
@@ -170,6 +207,21 @@ internal static class Inbox
             }
             if (Environment.TickCount64 > job.Deadline)
             {
+                // A page already in progress is returned as-is, flagged partial; only a
+                // request that never got the list at all is a failure.
+                if (job.ListChannel != null && job.ListChannel.Ready)
+                {
+                    try
+                    {
+                        FinishSuccess(job, true);
+                        return;
+                    }
+                    catch (Exception error)
+                    {
+                        FinishError(job, error);
+                        return;
+                    }
+                }
                 FinishError(job, new TimeoutException("the inbox did not answer within " + (JobTimeoutMs / 1000) + "s"));
                 return;
             }
@@ -208,7 +260,7 @@ internal static class Inbox
                     job.Step = Step.Done;
                     break;
                 case Step.Done:
-                    FinishSuccess(job);
+                    FinishSuccess(job, false);
                     return;
             }
         }
@@ -434,14 +486,52 @@ internal static class Inbox
         }
     }
 
+    /// <summary>The list total right now: the streamed list grows as the game materialises rows.</summary>
+    private static int CurrentTotal(Job job)
+    {
+        try
+        {
+            if (job.ListChannel != null && job.ListChannel.Ready &&
+                job.ListChannel.Value != null && !job.ListChannel.Value.IsNull)
+            {
+                return CountOf(job.ListChannel.Value);
+            }
+        }
+        catch
+        {
+            // Fall back to the total seen when the list arrived.
+        }
+        return job.Total;
+    }
+
+    // ---------------------------------------------------------------- rows
+
     private static bool Advance(Job job)
     {
-        var limit = Math.Min(job.Total, MaxMessages);
         if (job.Mode == Mode.Fields)
         {
             return AdvanceFields(job);
         }
 
+        // Senders discovered by the previous row batch are resolved first, one distinct
+        // sender at a time, so the channel budget stays bounded.
+        while (job.SenderBatch != null || job.PendingSenders.Count > 0)
+        {
+            if (job.SenderBatch == null)
+            {
+                StartSenderBatch(job);
+                if (job.SenderBatch == null)
+                {
+                    continue; // identity skipped (no reference / no candidates)
+                }
+            }
+            if (!PumpSenderBatch(job))
+            {
+                return false;
+            }
+        }
+
+        var limit = Math.Min(CurrentTotal(job), MaxMessages);
         if (job.NextIndex >= limit)
         {
             return true;
@@ -452,9 +542,17 @@ internal static class Inbox
             job.Batch = BuildBatch(job, Math.Min(RowsPerBatch, limit - job.NextIndex));
             if (job.Batch.Rows.Count == 0)
             {
-                job.NextIndex = limit;
-                return true;
-            }
+                // The streamed list has not materialised this row yet; retry next frame.
+                // If it never does, end the page as partial instead of spinning to the
+                // deadline: the count is re-read from the live value every frame.
+                job.Batch = null;
+                if (Stall(job))
+                {
+                    job.ForcedPartial = true;
+                    return true;
+                }
+                return false;            }
+            job.StallSince = 0;
             SafeUpdate();
             RefreshChannels();
         }
@@ -462,34 +560,30 @@ internal static class Inbox
         if (!AllReady(job.Batch))
         {
             RefreshChannels();
-            if (!AllReady(job.Batch))
+            if (!AllReady(job.Batch) &&
+                WaitMore(job, job.Batch, Environment.TickCount64 - job.Batch.StartedAt))
             {
-                if (Environment.TickCount64 - job.Batch.StartedAt < BatchTimeoutMs)
-                {
-                    return false;
-                }
-                // Slow/unavailable fields degrade to null; never a fabricated value.
+                return false;
             }
+            // Slow/unavailable fields degrade to null; never a fabricated value.
         }
 
         foreach (var row in job.Batch.Rows)
         {
-            job.Messages.Add(BuildMessage(row));
+            CollectRow(job, row);
         }
+        LearnDelivered(job, job.Batch);
         job.NextIndex = job.Batch.Cursor;
         CloseBatch(job.Batch);
         job.Batch = null;
 
-        if (job.NextIndex >= limit)
-        {
-            return true;
-        }
-        return false; // next batch on the next frame keeps per-frame work bounded
+        var done = job.NextIndex >= Math.Min(CurrentTotal(job), MaxMessages);
+        return done && job.PendingSenders.Count == 0 && job.SenderBatch == null;
     }
 
     private static bool AdvanceFields(Job job)
     {
-        if (job.Total == 0)
+        if (CurrentTotal(job) == 0)
         {
             return true;
         }
@@ -499,8 +593,9 @@ internal static class Inbox
             var row = RowAt(job, 0);
             if (row == null)
             {
-                throw new InvalidOperationException("the inbox returned no first message");
+                return StallDone(job);
             }
+            job.StallSince = 0;
             EnumerateFields(job, row.Reference);
             if (job.Fields.Count == 0)
             {
@@ -518,8 +613,9 @@ internal static class Inbox
             var row = RowAt(job, 0);
             if (row == null)
             {
-                throw new InvalidOperationException("the inbox returned no first message");
+                return StallDone(job);
             }
+            job.StallSince = 0;
             var batch = new Batch { StartedAt = Environment.TickCount64, Cursor = job.NextIndex };
             var slice = new List<Field>();
             for (var i = job.NextIndex; i < job.Fields.Count && slice.Count < PropertiesPerBatch; i++)
@@ -537,12 +633,10 @@ internal static class Inbox
         if (!AllReady(job.Batch))
         {
             RefreshChannels();
-            if (!AllReady(job.Batch))
+            if (!AllReady(job.Batch) &&
+                WaitMore(job, job.Batch, Environment.TickCount64 - job.Batch.StartedAt))
             {
-                if (Environment.TickCount64 - job.Batch.StartedAt < BatchTimeoutMs)
-                {
-                    return false;
-                }
+                return false;
             }
         }
 
@@ -556,6 +650,7 @@ internal static class Inbox
                 ["value"] = DescribeValue(channel?.Value),
             });
         }
+        LearnDelivered(job, job.Batch);
         job.NextIndex = job.Batch.Cursor + job.Batch.Fields.Count;
         CloseBatch(job.Batch);
         job.Batch = null;
@@ -563,18 +658,40 @@ internal static class Inbox
         return job.NextIndex >= job.Fields.Count;
     }
 
+    /// <summary>
+    /// True once a row has been unavailable for <see cref="StallTimeoutMs"/>: the page ends
+    /// as partial instead of spinning until the deadline.
+    /// </summary>
+    private static bool Stall(Job job)
+    {
+        if (job.StallSince == 0)
+        {
+            job.StallSince = Environment.TickCount64;
+        }
+        return Environment.TickCount64 - job.StallSince >= StallTimeoutMs;
+    }
+
+    private static bool StallDone(Job job)
+    {
+        if (!Stall(job))
+        {
+            return false;
+        }
+        job.ForcedPartial = true;
+        return true;
+    }
+
     private static Batch BuildBatch(Job job, int requested)
     {
         var batch = new Batch { StartedAt = Environment.TickCount64, Cursor = job.NextIndex };
-        var fields = ListFields();
         for (var i = 0; i < requested; i++)
         {
             var row = RowAt(job, job.NextIndex);
             if (row == null)
             {
-                break;
+                break; // not materialised yet; the next frame retries from here
             }
-            OpenRow(job, row, fields);
+            OpenRow(job, row, job.Fields);
             batch.Rows.Add(row);
             job.NextIndex++;
             batch.Cursor = job.NextIndex;
@@ -582,23 +699,33 @@ internal static class Inbox
         return batch;
     }
 
-    private static List<Field> ListFields()
+    /// <summary>The row fields of an inbox message, in output order.</summary>
+    private static void ListFields(List<Field> fields)
     {
-        var fields = new List<Field>();
-        AddField(fields, "title", "NewsTitleString");
-        AddField(fields, "body", "NewsBodyString");
-        AddField(fields, "read", "NewsItemHasBeenRead");
-        AddField(fields, "important", "NewsItemIsImportant");
-        AddField(fields, "can_respond", "CanRespond");
-        AddField(fields, "responded", "NewsHasResponded");
-        return fields;
+        AddField(fields, "ManagerTaskTitle", FieldKind.Value);              // clean title
+        AddField(fields, "DynamicTitle", FieldKind.Value);                  // title fallback
+        AddField(fields, "NewsTitleString", FieldKind.Value);               // title fallback (template)
+        AddField(fields, "NewsFirstBubbleSpeechString", FieldKind.Value);   // clean body
+        AddField(fields, "NewsBodyString", FieldKind.Value);                // body fallback (template)
+        AddField(fields, "NewsItemHasBeenRead", FieldKind.Value);
+        AddField(fields, "NewsItemIsImportant", FieldKind.Value);
+        AddField(fields, "NewsItemIsPriority", FieldKind.Value);
+        AddField(fields, "CanRespond", FieldKind.Value);
+        AddField(fields, "NewsHasResponded", FieldKind.Value);
+        AddField(fields, "NewsItemTimeSent", FieldKind.Value);
+        AddField(fields, "NewsItemAgeString", FieldKind.Value);
+        AddField(fields, "ManagerTaskDeadlineDateText", FieldKind.Value);
+        AddField(fields, "NewsItemAction", FieldKind.Value);
+        AddField(fields, "AttachmentsNewsItem", FieldKind.Value);
+        AddField(fields, "SpeakTo", FieldKind.Value);
+        AddField(fields, "NewsPersonSender", FieldKind.Value);
     }
 
-    private static void AddField(List<Field> fields, string key, string name)
+    private static void AddField(List<Field> fields, string name, FieldKind kind)
     {
         try
         {
-            fields.Add(new Field { Key = key, Id = PropertyId(name) });
+            fields.Add(new Field { Key = name, Id = PropertyId(name), Kind = kind });
         }
         catch
         {
@@ -606,12 +733,12 @@ internal static class Inbox
         }
     }
 
-    private static void EnumerateFields(Job job, InteropReference row)
+    private static List<KeyValuePair<uint, string>> EnumerateProperties(InteropReference reference, int cap)
     {
+        var result = new List<KeyValuePair<uint, string>>();
         var properties = new Il2CppSystem.Collections.Generic.List<PropertyID>();
-        row.GetProperties(properties);
-        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var i = 0; i < properties.Count && job.Fields.Count < MaxProperties; i++)
+        reference.GetProperties(properties);
+        for (var i = 0; i < properties.Count && result.Count < cap; i++)
         {
             var id = properties[i].id;
             var name = PropertyName(id);
@@ -619,6 +746,21 @@ internal static class Inbox
             {
                 continue;
             }
+            result.Add(new KeyValuePair<uint, string>(id, name));
+        }
+        return result;
+    }
+
+    private static void EnumerateFields(Job job, InteropReference row)
+    {
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var property in EnumerateProperties(row, 256))
+        {
+            if (job.Fields.Count >= MaxProperties)
+            {
+                break;
+            }
+            var name = property.Value;
             if (seen.TryGetValue(name, out var count))
             {
                 seen[name] = count + 1;
@@ -628,26 +770,36 @@ internal static class Inbox
             {
                 seen[name] = 1;
             }
-            job.Fields.Add(new Field { Key = name, Id = id });
+            job.Fields.Add(new Field { Key = name, Id = property.Key, Kind = FieldKind.Value });
         }
     }
 
+    /// <summary>
+    /// A row of the streamed list, or null when the game has not materialised it yet (or
+    /// it is not a reference). Never throws: a missing row is a fact, not a failure.
+    /// </summary>
     private static Row RowAt(Job job, int index)
     {
         if (job.ListChannel == null || !job.ListChannel.Ready)
         {
-            throw new InvalidOperationException("the complete inbox is not ready");
+            return null;
         }
-        var rowValue = ResolveRow(job.ListChannel.Value, index);
-        var raw = Raw(rowValue);
-        var reference = raw?.TryCast<InteropReference>();
-        if (reference == null)
+        try
         {
-            throw new InvalidOperationException("inbox row " + index + " is not an interoperability reference");
+            var rowValue = ResolveRow(job.ListChannel.Value, index);
+            var reference = Raw(rowValue)?.TryCast<InteropReference>();
+            if (reference == null)
+            {
+                return null;
+            }
+            var row = new Row { Index = index, Reference = reference };
+            try { row.Identity = reference.GetPersistentIdentity(); } catch { row.Identity = null; }
+            return row;
         }
-        var row = new Row { Index = index, Reference = reference };
-        try { row.Identity = reference.GetPersistentIdentity(); } catch { row.Identity = null; }
-        return row;
+        catch
+        {
+            return null;
+        }
     }
 
     private static void OpenRow(Job job, Row row, List<Field> fields)
@@ -675,6 +827,523 @@ internal static class Inbox
     {
         try { return reference.AcceptsProperty(property); } catch { return true; }
     }
+
+    /// <summary>
+    /// Decides whether a batch is worth another frame. Fields that have delivered before
+    /// get the full timeout (a slow frame is normal); fields that have never delivered get
+    /// a short grace, so one dead property cannot stall every batch of a long page.
+    /// </summary>
+    private static bool WaitMore(Job job, Batch batch, long elapsed)
+    {
+        var warm = false;
+        var cold = false;
+        foreach (var row in batch.Rows)
+        {
+            foreach (var pair in row.ByKey)
+            {
+                var channel = pair.Value;
+                if (channel == null || channel.Ready)
+                {
+                    continue;
+                }
+                var field = FindField(job, pair.Key);
+                if (field != null && field.Delivered)
+                {
+                    warm = true;
+                }
+                else
+                {
+                    cold = true;
+                }
+            }
+        }
+        if (warm)
+        {
+            return elapsed < BatchTimeoutMs;
+        }
+        if (cold)
+        {
+            return elapsed < ColdGraceMs;
+        }
+        return false;
+    }
+
+    private static Field FindField(Job job, string key)
+    {
+        foreach (var field in job.Fields)
+        {
+            if (string.Equals(field.Key, key, StringComparison.Ordinal))
+            {
+                return field;
+            }
+        }
+        return null;
+    }
+
+    private static void LearnDelivered(Job job, Batch batch)
+    {
+        foreach (var row in batch.Rows)
+        {
+            foreach (var pair in row.ByKey)
+            {
+                if (pair.Value != null && pair.Value.Ready)
+                {
+                    var field = FindField(job, pair.Key);
+                    if (field != null)
+                    {
+                        field.Delivered = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- sender
+
+    private static void StartSenderBatch(Job job)
+    {
+        var identity = job.PendingSenders[0];
+        job.PendingSenders.RemoveAt(0);
+        job.SenderIdentity = identity;
+
+        if (!job.SenderRefs.TryGetValue(identity, out var reference) || reference == null)
+        {
+            job.SenderCache[identity] = null;
+            job.SenderIdentity = null;
+            return;
+        }
+
+        var fields = SenderFields(reference);
+        if (fields.Count == 0)
+        {
+            job.SenderCache[identity] = SenderResult(null, null);
+            LogSender(identity, null, null, null, null);
+            job.SenderIdentity = null;
+            return;
+        }
+
+        var batch = new Batch { StartedAt = Environment.TickCount64, Cursor = 0, Fields = fields };
+        var row = new Row { Index = -1, Reference = reference };
+        OpenRow(job, row, fields);
+        batch.Rows.Add(row);
+        job.SenderBatch = batch;
+        SafeUpdate();
+        RefreshChannels();
+    }
+
+    private static bool PumpSenderBatch(Job job)
+    {
+        var batch = job.SenderBatch;
+        if (!AllReady(batch))
+        {
+            RefreshChannels();
+            if (!AllReady(batch) &&
+                WaitMore(job, batch, Environment.TickCount64 - batch.StartedAt))
+            {
+                return false;
+            }
+        }
+
+        string name = null, jobText = null, nameProperty = null, jobProperty = null;
+        var row = batch.Rows[0];
+        foreach (var field in batch.Fields) // name candidates first, then job candidates
+        {
+            if (!row.ByKey.TryGetValue(field.Key, out var channel) || channel == null || !channel.Ready)
+            {
+                continue;
+            }
+            var value = channel.Value;
+            if (value == null || value.IsNull)
+            {
+                continue;
+            }
+            string text;
+            try { text = value.AsString(); } catch { continue; }
+            var type = value.DataType?.FullName ?? "";
+            // A person's name/job is text: accept real strings and any non-boolean scalar
+            // whose text contains a letter, so a rendered name value is not missed.
+            if (type != "System.String" && (type == "System.Boolean" || !IsScalar(type)))
+            {
+                continue;
+            }
+            if (string.IsNullOrEmpty(text) || !HasLetter(text))
+            {
+                continue;
+            }
+            if (field.Kind == FieldKind.SenderName && name == null)
+            {
+                name = text;
+                nameProperty = field.Key;
+            }
+            else if (field.Kind == FieldKind.SenderJob && jobText == null)
+            {
+                jobText = text;
+                jobProperty = field.Key;
+            }
+        }
+
+        CloseBatch(batch);
+        job.SenderBatch = null;
+        var identity = job.SenderIdentity;
+        job.SenderIdentity = null;
+        if (identity != null)
+        {
+            job.SenderCache[identity] = SenderResult(name, jobText);
+            LogSender(identity, name, nameProperty, jobText, jobProperty);
+        }
+        return true;
+    }
+
+    private static Dictionary<string, object> SenderResult(string name, string job) =>
+        new()
+        {
+            ["name"] = name,
+            ["job"] = job,
+        };
+
+    /// <summary>
+    /// Sender name/job discovery: the sender is a PersonReference property bag with no
+    /// known field names, so its properties are enumerated and the best name-/job-looking
+    /// candidates are opened (bounded), the first delivered string wins.
+    /// </summary>
+    private static List<Field> SenderFields(InteropReference sender)
+    {
+        var names = new List<Field>();
+        var jobs = new List<Field>();
+        foreach (var property in EnumerateProperties(sender, 256))
+        {
+            var lower = property.Value.ToLowerInvariant();
+            var namePriority = NamePriority(lower);
+            if (namePriority >= 0 && names.Count < MaxSenderNameFields)
+            {
+                names.Add(new Field { Key = property.Value, Id = property.Key, Kind = FieldKind.SenderName, Priority = namePriority });
+            }
+            var jobPriority = JobPriority(lower);
+            if (jobPriority >= 0 && jobs.Count < MaxSenderJobFields)
+            {
+                jobs.Add(new Field { Key = property.Value, Id = property.Key, Kind = FieldKind.SenderJob, Priority = jobPriority });
+            }
+        }
+        Order(names);
+        Order(jobs);
+        var fields = names;
+        fields.AddRange(jobs);
+        return fields;
+    }
+
+    private static void Order(List<Field> fields) =>
+        fields.Sort((a, b) => a.Priority != b.Priority
+            ? a.Priority.CompareTo(b.Priority)
+            : string.CompareOrdinal(a.Key, b.Key));
+
+    private static readonly string[] NotPersonNames =
+    {
+        "team", "club", "media", "source", "stadium", "city", "nation", "league",
+        "competition", "shortlist", "group", "company", "urname",
+    };
+
+    private static int NamePriority(string lower)
+    {
+        if (lower == "name") return 0;
+        if (lower == "personname") return 1;
+        if (lower == "fullname" || lower == "displayname" || lower == "commonname" || lower == "knownname") return 2;
+        if (lower.EndsWith("name", StringComparison.Ordinal) && !ContainsAny(lower, NotPersonNames)) return 3;
+        return -1;
+    }
+
+    private static int JobPriority(string lower)
+    {
+        if (lower == "job") return 0;
+        if (lower == "jobtitle" || lower == "jobname") return 1;
+        if (lower == "jobstring" || lower == "currentjob" || lower == "personjob" || lower == "jobrole") return 2;
+        if (lower.IndexOf("job", StringComparison.Ordinal) >= 0) return 3;
+        return -1;
+    }
+
+    private static bool ContainsAny(string text, string[] parts)
+    {
+        foreach (var part in parts)
+        {
+            if (text.IndexOf(part, StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasLetter(string text)
+    {
+        foreach (var character in text)
+        {
+            if (char.IsLetter(character))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void LogSender(string identity, string name, string nameProperty, string job, string jobProperty)
+    {
+        try
+        {
+            Plugin.Instance?.Log.LogInfo("[FmAgent] inbox sender " + identity + ": name" +
+                (nameProperty == null ? "=none" : "='" + name + "' via " + nameProperty) +
+                ", job" + (jobProperty == null ? "=none" : "='" + job + "' via " + jobProperty));
+        }
+        catch
+        {
+            // Logging is best effort.
+        }
+    }
+
+    // -------------------------------------------------------------- collect
+
+    private static void CollectRow(Job job, Row row)
+    {
+        var data = new Dictionary<string, object>
+        {
+            ["title"] = FirstText(row, "ManagerTaskTitle", "DynamicTitle", "NewsTitleString"),
+            ["body"] = FirstText(row, "NewsFirstBubbleSpeechString", "NewsBodyString"),
+            ["read"] = BoolAt(row, "NewsItemHasBeenRead"),
+            ["important"] = BoolAt(row, "NewsItemIsImportant"),
+            ["priority"] = BoolAt(row, "NewsItemIsPriority"),
+            ["can_respond"] = BoolAt(row, "CanRespond"),
+            ["responded"] = BoolAt(row, "NewsHasResponded"),
+            ["time"] = TextAt(row, "NewsItemTimeSent"),
+            ["age"] = TextAt(row, "NewsItemAgeString"),
+            ["deadline"] = TextAt(row, "ManagerTaskDeadlineDateText"),
+            ["action"] = IntAt(row, "NewsItemAction"),
+            ["has_attachments"] = AttachmentsAt(row),
+            ["speak_to"] = IdentityAt(row, "SpeakTo"),
+        };
+
+        var senderChannel = ChannelAt(row, "NewsPersonSender");
+        var sender = ReferenceOf(senderChannel);
+        if (sender != null)
+        {
+            var identity = null as string;
+            try { identity = sender.GetPersistentIdentity(); } catch { }
+            if (!string.IsNullOrEmpty(identity))
+            {
+                row.SenderIdentity = identity;
+                if (!job.SenderQueued.Contains(identity))
+                {
+                    job.SenderQueued.Add(identity);
+                    job.SenderRefs[identity] = sender;
+                    if (senderChannel != null)
+                    {
+                        try { job.SenderValues[identity] = TypedValue.CreateCopyFrom(senderChannel.Value); } catch { }
+                    }
+                    job.PendingSenders.Add(identity);
+                }
+            }
+        }
+
+        row.Data = data;
+        job.Rows.Add(row);
+    }
+
+    private static Channel ChannelAt(Row row, string key) =>
+        row.ByKey.TryGetValue(key, out var channel) ? channel : null;
+
+    private static string TextAt(Row row, string key)
+    {
+        var channel = ChannelAt(row, key);
+        if (channel == null || !channel.Ready || channel.Value == null || channel.Value.IsNull)
+        {
+            return null;
+        }
+        try { return channel.Value.AsString(); } catch { return null; }
+    }
+
+    private static string FirstText(Row row, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            var text = TextAt(row, key);
+            if (!string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+        }
+        return null;
+    }
+
+    private static bool? BoolAt(Row row, string key)
+    {
+        var channel = ChannelAt(row, key);
+        if (channel == null || !channel.Ready || channel.Value == null || channel.Value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            return bool.TryParse(channel.Value.AsString(), out var value) ? value : (bool?)null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int? IntAt(Row row, string key)
+    {
+        var channel = ChannelAt(row, key);
+        if (channel == null || !channel.Ready || channel.Value == null || channel.Value.IsNull)
+        {
+            return null;
+        }
+        return ParseInt(channel.Value);
+    }
+
+    private static string IdentityAt(Row row, string key)
+    {
+        var channel = ChannelAt(row, key);
+        if (channel == null || !channel.Ready || channel.Value == null || channel.Value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            return ReferenceOf(channel)?.GetPersistentIdentity();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool? AttachmentsAt(Row row)
+    {
+        var channel = ChannelAt(row, "AttachmentsNewsItem");
+        if (channel == null || !channel.Ready)
+        {
+            return null;
+        }
+        var value = channel.Value;
+        if (value == null || value.IsNull)
+        {
+            return false;
+        }
+        try
+        {
+            var raw = Raw(value);
+            var list = raw?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+            if (list != null)
+            {
+                return list.Count > 0;
+            }
+            var record = raw?.TryCast<SI.Core.Record>();
+            if (record != null)
+            {
+                return record.Count > 0;
+            }
+        }
+        catch
+        {
+            // Fall through: a non-container value still means "present".
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------- results
+
+    private static Dictionary<string, object> BuildMessage(Job job, Row row)
+    {
+        var message = new Dictionary<string, object>
+        {
+            ["index"] = row.Index,
+            ["id"] = row.Identity,
+        };
+        if (row.Data != null)
+        {
+            foreach (var pair in row.Data)
+            {
+                message[pair.Key] = pair.Value;
+            }
+        }
+
+        object sender = null;
+        if (!string.IsNullOrEmpty(row.SenderIdentity))
+        {
+            job.SenderCache.TryGetValue(row.SenderIdentity, out var info);
+            sender = new Dictionary<string, object>
+            {
+                ["identity"] = row.SenderIdentity,
+                ["name"] = InfoValue(info, "name"),
+                ["job"] = InfoValue(info, "job"),
+            };
+        }
+        message["sender"] = sender;
+        return message;
+    }
+
+    private static object InfoValue(Dictionary<string, object> info, string key) =>
+        info != null && info.TryGetValue(key, out var value) ? value : null;
+
+    private static void FinishSuccess(Job job, bool forcedPartial)
+    {
+        SafeUpdate();
+        RefreshChannels();
+
+        object result;
+        if (job.Mode == Mode.List)
+        {
+            EnsureUnread(job);
+            var count = CurrentTotal(job);
+            var returned = job.Rows.Count;
+            var expected = Math.Min(count, MaxMessages);
+            var partial = forcedPartial || job.ForcedPartial || returned < expected;
+            var messages = new List<object>(job.Rows.Count);
+            foreach (var row in job.Rows)
+            {
+                messages.Add(BuildMessage(job, row));
+            }
+            result = new Dictionary<string, object>
+            {
+                ["count"] = count,
+                ["returned"] = returned,
+                ["unread"] = job.Unread,
+                ["partial"] = partial,
+                ["messages"] = messages,
+            };
+        }
+        else
+        {
+            var partial = forcedPartial || job.ForcedPartial || job.NextIndex < job.Fields.Count;
+            result = new Dictionary<string, object>
+            {
+                ["count"] = job.Properties.Count,
+                ["partial"] = partial,
+                ["properties"] = job.Properties,
+            };
+        }
+
+        CloseAll();
+        foreach (var value in job.SenderValues.Values)
+        {
+            try { value?.Dispose(); } catch { }
+        }
+        job.SenderValues.Clear();
+        _job = null;
+        job.Completion.TrySetResult(result);
+    }
+
+    private static void FinishError(Job job, Exception error)
+    {
+        CloseAll();
+        foreach (var value in job.SenderValues.Values)
+        {
+            try { value?.Dispose(); } catch { }
+        }
+        job.SenderValues.Clear();
+        _job = null;
+        job.Completion.TrySetException(error);
+    }
+
+    // ------------------------------------------------------------- channels
 
     private static Channel Open(InteropReference reference, uint property, InteropReference human, InteropReference team)
     {
@@ -920,48 +1589,7 @@ internal static class Inbox
         Channels.Clear();
     }
 
-    // -------------------------------------------------------------- results
-
-    private static Dictionary<string, object> BuildMessage(Row row)
-    {
-        var message = new Dictionary<string, object>
-        {
-            ["index"] = row.Index,
-            ["id"] = row.Identity,
-            ["title"] = TextOf(row, "title"),
-            ["body"] = TextOf(row, "body"),
-            ["read"] = BoolOf(row, "read"),
-            ["important"] = BoolOf(row, "important"),
-            ["can_respond"] = BoolOf(row, "can_respond"),
-            ["responded"] = BoolOf(row, "responded"),
-        };
-        return message;
-    }
-
-    private static string TextOf(Row row, string key)
-    {
-        if (!row.ByKey.TryGetValue(key, out var channel) || channel?.Value == null || channel.Value.IsNull)
-        {
-            return null;
-        }
-        try { return channel.Value.AsString(); } catch { return null; }
-    }
-
-    private static bool? BoolOf(Row row, string key)
-    {
-        if (!row.ByKey.TryGetValue(key, out var channel) || channel?.Value == null || channel.Value.IsNull)
-        {
-            return null;
-        }
-        try
-        {
-            return bool.TryParse(channel.Value.AsString(), out var value) ? value : (bool?)null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    // -------------------------------------------------------------- scalars
 
     private static int? ParseInt(TypedValue value)
     {
@@ -1122,42 +1750,6 @@ internal static class Inbox
 
     // ------------------------------------------------------------ plumbing
 
-    private static void FinishSuccess(Job job)
-    {
-        object result;
-        if (job.Mode == Mode.List)
-        {
-            SafeUpdate();
-            RefreshChannels();
-            EnsureUnread(job);
-            result = new Dictionary<string, object>
-            {
-                ["count"] = job.Total,
-                ["unread"] = job.Unread,
-                ["messages"] = job.Messages,
-            };
-        }
-        else
-        {
-            result = new Dictionary<string, object>
-            {
-                ["count"] = job.Properties.Count,
-                ["properties"] = job.Properties,
-            };
-        }
-
-        CloseAll();
-        _job = null;
-        job.Completion.TrySetResult(result);
-    }
-
-    private static void FinishError(Job job, Exception error)
-    {
-        CloseAll();
-        _job = null;
-        job.Completion.TrySetException(error);
-    }
-
     public static Il2CppSystem.ReadOnlySpan<char> MakeSpan(string text)
     {
         text ??= string.Empty;
@@ -1201,7 +1793,18 @@ internal static class Inbox
 
     private static InteropReference ReferenceOf(Channel channel)
     {
-        return Raw(channel?.Value)?.TryCast<InteropReference>();
+        if (channel == null || !channel.Ready || channel.Value == null || channel.Value.IsNull)
+        {
+            return null;
+        }
+        try
+        {
+            return Raw(channel.Value)?.TryCast<InteropReference>();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // ---------------------------------------------------- property registry
