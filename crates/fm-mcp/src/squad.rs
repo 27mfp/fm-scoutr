@@ -89,8 +89,8 @@ pub fn pick_save(requested: Option<&str>) -> Result<PathBuf, String> {
 
 /// Open a save and resolve one club. Without a club, the managed club from the save summary.
 pub fn read(path: &Path, club: Option<&str>) -> Result<Squad, String> {
-    let container = Container::open(path).map_err(|error| error.to_string())?;
-    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
+    let save = fm_core::SaveFile::open(path).map_err(|error| error.to_string())?;
+    let (container, info) = (save.container(), save.info());
     let table =
         fm_core::players::read_table(&container, &info).map_err(|error| error.to_string())?;
 

@@ -6,16 +6,15 @@
 
 use std::path::Path;
 
+use fm_core::SaveFile;
 use fm_core::container::Container;
 use fm_core::info::SaveInfo;
 use serde_json::{Value, json};
 
 use crate::squad;
 
-fn open(path: &Path) -> Result<(Container, SaveInfo), String> {
-    let container = Container::open(path).map_err(|error| error.to_string())?;
-    let info = SaveInfo::read(&container).map_err(|error| error.to_string())?;
-    Ok((container, info))
+fn open(path: &Path) -> Result<SaveFile, String> {
+    SaveFile::open(path).map_err(|error| error.to_string())
 }
 
 /// Rows of one table as JSON values, or an empty list when the table is empty.
@@ -56,7 +55,8 @@ fn club(
 
 /// The stored tactics for one club, as the save holds them.
 pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
-    let (container, info) = open(path)?;
+    let save = open(path)?;
+    let (container, info) = (save.container(), save.info());
     let (club_name, club_uid) = club(&container, &info, requested)?;
     let all = rows(&container, &info, "tactics")?;
     let mine: Vec<&Value> = all
@@ -131,7 +131,8 @@ fn belongs_to(row: &Value, name_key: &str, uid_key: &str, name: &str, uid: Optio
 
 /// The club's next match, and the one after it, with the competition named where the save knows it.
 pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
-    let (container, info) = open(path)?;
+    let save = open(path)?;
+    let (container, info) = (save.container(), save.info());
     let (club_name, club_uid) = club(&container, &info, requested)?;
     let game_date = info.game_date.map(|date| date.to_string());
 
