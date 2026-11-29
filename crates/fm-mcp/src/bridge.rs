@@ -1,8 +1,9 @@
 //! The in-process bridge to the running game.
 //!
-//! A DLL injected into the game listens on the loopback interface. The transport is TCP rather than
+//! A BepInEx plugin inside the game listens on the loopback interface. The transport is TCP rather than
 //! a Unix socket because Wine's `AF_UNIX` support is unreliable and the same client works unchanged
-//! against a real Windows machine. The exchange is one JSON object per line: a request
+//! against a real Windows machine. Nothing here injects a DLL: the plugin runs in the game's own
+//! managed runtime (ADR 0008). The exchange is one JSON object per line: a request
 //! `{"id": 7, "op": "ping", ...}` and a reply `{"id": 7, "ok": true, "result": ...}` or
 //! `{"id": 7, "ok": false, "error": "..."}`.
 //!

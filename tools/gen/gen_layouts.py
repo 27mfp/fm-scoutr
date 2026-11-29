@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crates/fm-core/src/layouts.rs from the fmsave layout tables.
+"""Generate crates/fm-core/src/save/layouts.rs from the fmsave layout tables.
 
 fmsave (MIT) is the reference decoder: its layout tables hold every byte offset, marker,
 count and range its readers use, declared per game build. This script imports those tables
@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-OUT = ROOT / "crates" / "fm-core" / "src" / "layouts.rs"
+OUT = ROOT / "crates" / "fm-core" / "src" / "save" / "layouts.rs"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games" / "FM27-test" / "scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv" / "bin" / "python"))
 

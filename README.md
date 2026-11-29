@@ -91,7 +91,8 @@ install -m0644 fm-scoutr.svg ~/.local/share/icons/hicolor/scalable/apps/
 install -m0644 LICENSE.lucide ~/.local/share/licenses/fm-scoutr/
 ```
 
-`fm-scoutr` opens the window; `fm` is the CLI. Both are the same build of the same readers. The
+`fm-scoutr` opens the window; `fm` is the CLI; `fm-mcp` is the stdio server. All three are the
+same build of the same readers. The
 release includes `LICENSE.lucide` for the embedded UI icons.
 
 `fm-mcp` is the stdio MCP server: point an MCP client at it and it exposes the same readers, the

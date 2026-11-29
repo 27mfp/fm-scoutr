@@ -63,7 +63,7 @@ desktop somebody is using.
 
 ### Table registry
 
-`crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
+`crates/fm-core/src/tables/mod.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status: **all 32 that
 `fmsave` exports are decoded natively**, and `NOT_PORTED` is empty rather than deleted, so a
 future reference table that gains a reader has a list to leave. Each reader also has a table

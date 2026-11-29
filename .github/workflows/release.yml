@@ -43,7 +43,7 @@ jobs:
           key: ubuntu-22.04-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ubuntu-22.04-cargo-release-
 
-      # Both binaries come from one build of one set of readers. `--locked` is what makes the
+      # The binaries come from one build of one set of readers. `--locked` is what makes the
       # build reproducible from the tag.
       - name: Build
         env:
