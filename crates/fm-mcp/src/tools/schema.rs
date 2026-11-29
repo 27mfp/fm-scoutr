@@ -1,0 +1,554 @@
+//! The tool schemas: the contract a client reads instead of the source.
+
+use serde_json::{Value, json};
+
+fn tool(name: &'static str, description: &'static str, properties: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": [],
+            "additionalProperties": false,
+        },
+    })
+}
+
+fn tool_requiring(
+    name: &'static str,
+    description: &'static str,
+    properties: Value,
+    required: Value,
+) -> Value {
+    let mut tool = tool(name, description, properties);
+    tool["inputSchema"]["required"] = required;
+    tool
+}
+
+/// Every tool this server advertises, in the order the catalog groups them.
+///
+/// Each property names its type, range and meaning; enums list every accepted value,
+/// and `required` holds only what a call cannot omit.
+pub fn list() -> Vec<Value> {
+    vec![
+        // cycle
+        tool(
+            "fm_continue",
+            "Advance the running game by pressing Continue, stopping at the next event as the game \
+             itself does. Returns the stoppage that ended the advance.",
+            json!({
+                "times": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 1,
+                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event."
+                },
+                "stop_on_match_day": {
+                    "type": "boolean", "default": true,
+                    "description": "Stop when a match involving the managed club is due instead of continuing past it."
+                }
+            }),
+        ),
+        tool(
+            "fm_status",
+            "Report the server build and which backends (live game bridge, save files, SQLite \
+             catalog) are configured. Diagnostic only; changes nothing.",
+            json!({}),
+        ),
+        // bridge
+        tool(
+            "game_bridge_ping",
+            "Ping the in-process bridge inside the running game and return its answer. Read-only: \
+             the bridge only reports its own state.",
+            json!({}),
+        ),
+        tool(
+            "game_ui_dump",
+            "Dump the running game's UI as a JSON tree of windows, panels and controls, as the \
+             in-process bridge sees it. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "saves_list",
+            "List the Football Manager saves found on this machine, newest first, with the build \
+             and in-game date each one carries. Read-only: it opens every save it reports.",
+            json!({
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 20,
+                    "description": "How many saves to describe, newest first; the total found is always reported."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "A directory to scan instead of the default Sports Interactive and Steam Proton locations."
+                }
+            }),
+        ),
+        // screen
+        tool(
+            "window_list",
+            "List the windows the desktop compositor knows, with their monitor, workspace, \
+             position and size. Read-only: the starting point before capturing or clicking.",
+            json!({}),
+        ),
+        tool(
+            "screen_capture",
+            "Capture the game window to a PNG and report where the image is and how big the \
+             window is. Read-only; the caller reads the image.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "out": {
+                    "type": "string",
+                    "description": "Where to write the PNG; omit for a path in the temp folder."
+                }
+            }),
+        ),
+        tool(
+            "screen_click",
+            "Click one point of the game window, given in window-local pixels. Refuses when the \
+             window is not visible on its monitor or the point is outside it.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "x": {"type": "integer", "minimum": 0, "description": "Pixels from the window's left edge."},
+                "y": {"type": "integer", "minimum": 0, "description": "Pixels from the window's top edge."}
+            }),
+        ),
+        tool(
+            "screen_key",
+            "Press and release one key in the game window, with optional modifiers.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "key": {
+                    "type": "string",
+                    "description": "XKB key name, for example Return, Escape, Down, Tab, space, a."
+                },
+                "mods": {
+                    "type": "string", "default": "",
+                    "description": "Modifier names separated by +, for example SUPER or SHIFT+CTRL; empty for none."
+                }
+            }),
+        ),
+        tool(
+            "screen_type",
+            "Type text into the game window, as a keyboard would.",
+            json!({
+                "window": {
+                    "type": "string", "default": "Football Manager",
+                    "description": "Substring of the window title; it must match exactly one window."
+                },
+                "text": {"type": "string", "description": "The text to type."}
+            }),
+        ),
+        tool(
+            "game_inbox",
+            "Read the manager's inbox from the running game: every message with its title, body, \
+             read state and whether it can be answered, plus the sender and its job. Read-only.",
+            json!({
+                "detail": {
+                    "type": "boolean", "default": true,
+                    "description": "Include importance, priority, time, age, deadline, action and attachments. Costs extra reads in the game."
+                },
+                "sender": {
+                    "type": "boolean", "default": true,
+                    "description": "Resolve who sent each message and their club job. The most expensive part of the read."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_message",
+            "Read one inbox message in full: the whole body, the actions the game offers, its \
+             attachments and whether it carries a suggestion. Read-only.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list, which is the order the game shows."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_options",
+            "Read the responses a news message offers: the label the game shows, the action id and \
+             whether the agent could dispatch it silently. Read-only: it does not dispatch a reply. \
+             chain=true is required because walking the native chain is still experimental; the \
+             default false fails closed without touching the game.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list."
+                },
+                "chain": {
+                    "type": "boolean", "default": false,
+                    "description": "Must be true to walk the native response chain, which is still experimental; the default false fails closed without touching the game."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_respond",
+            "Reply to one news message by dispatching an offered silent response (native event 27). \
+             This is the only inbox tool that writes to the game. It refuses options that need a \
+             popup, navigation, a match workflow or a confirmation unless accept_confirmation=true, \
+             and it re-reads the message afterwards; verified=false means the game does not yet \
+             report responded=true, not that nothing was sent. Requires confirm=true.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list."
+                },
+                "option_index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The option's index in game_inbox_options' options list."
+                },
+                "confirm": {
+                    "type": "boolean", "default": false,
+                    "description": "Must be true; the plugin rejects false before touching the game."
+                },
+                "accept_confirmation": {
+                    "type": "boolean", "default": false,
+                    "description": "Allow an option that carries a confirmation dialog; false refuses it."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_fields",
+            "List every property the game exposes for the first inbox message, with its value. \
+             Use it to discover fields the named tools do not cover. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "next_match",
+            "Report the club's next match and the one after it: date, kick-off, competition id, \
+             opponent, venue and stadium, from the save's fixture list. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to a save; omit to use the newest save on this machine."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or club uid; omit for the club the save says you manage."
+                }
+            }),
+        ),
+        // squad
+        tool(
+            "squad_list",
+            "List the players in one squad of the managed club, with the player UIDs the other \
+             tools take.",
+            json!({
+                "squad": {
+                    "type": "string", "default": "senior",
+                    "enum": ["senior", "reserve", "youth", "all"],
+                    "description": "Which squad to list: the senior side, the reserve side, the youth side, or every squad at once."
+                },
+                "include_loaned_out": {
+                    "type": "boolean", "default": false,
+                    "description": "Include players currently out on loan."
+                },
+                "include_injured": {
+                    "type": "boolean", "default": true,
+                    "description": "Include players who are injured or suspended."
+                }
+            }),
+        ),
+        tool(
+            "squad_analyze",
+            "Summarise one squad of the managed club by depth, ability, contract situation or \
+             development, with the weakest positions named.",
+            json!({
+                "squad": {
+                    "type": "string", "default": "senior",
+                    "enum": ["senior", "reserve", "youth", "all"],
+                    "description": "Which squad to analyse: the senior side, the reserve side, the youth side, or every squad at once."
+                },
+                "focus": {
+                    "type": "string", "default": "depth",
+                    "enum": ["depth", "ability", "contracts", "development"],
+                    "description": "What to summarise: positional depth, current and potential ability, expiring contracts, or young-player development."
+                }
+            }),
+        ),
+        // tactics
+        tool(
+            "tactics_get",
+            "Read one of the managed club's tactic slots: formation, mentality, team instructions \
+             and the selected lineup.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots to read, 1 to 3."
+                }
+            }),
+        ),
+        tool_requiring(
+            "tactics_set",
+            "Change one of the managed club's tactic slots. Fields that are omitted keep their \
+             current value.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots to change, 1 to 3."
+                },
+                "formation": {
+                    "type": "string",
+                    "enum": ["4-4-2", "4-4-1-1", "4-2-3-1", "4-3-3", "4-1-4-1", "4-1-2-1-2", "4-3-1-2", "3-5-2", "3-4-3", "3-1-4-2", "5-3-2", "5-2-1-2"],
+                    "description": "The shape to play, written as defence-midfield-attack lines."
+                },
+                "mentality": {
+                    "type": "string",
+                    "enum": ["very_defensive", "defensive", "cautious", "balanced", "positive", "attacking", "very_attacking"],
+                    "description": "The overall risk the team takes, from very defensive to very attacking."
+                },
+                "pressing_intensity": {
+                    "type": "string",
+                    "enum": ["much_lower", "lower", "standard", "higher", "much_higher"],
+                    "description": "How hard the team closes down opponents, relative to standard."
+                },
+                "passing_directness": {
+                    "type": "string",
+                    "enum": ["much_shorter", "shorter", "standard", "longer", "much_longer"],
+                    "description": "How direct the team passes, from much shorter to much longer."
+                },
+                "tempo": {
+                    "type": "string",
+                    "enum": ["much_lower", "lower", "standard", "higher", "much_higher"],
+                    "description": "How quickly the team moves the ball, relative to standard."
+                }
+            }),
+            json!(["formation"]),
+        ),
+        tool_requiring(
+            "lineup_set",
+            "Set the starting eleven and bench for one tactic slot, chosen by player UID.",
+            json!({
+                "tactic_slot": {
+                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                    "description": "Which of the three tactic slots the lineup belongs to, 1 to 3."
+                },
+                "starters": {
+                    "type": "array", "minItems": 11, "maxItems": 11,
+                    "items": {"type": "integer", "minimum": 1},
+                    "description": "Exactly eleven player UIDs, in the order they take the pitch."
+                },
+                "bench": {
+                    "type": "array", "maxItems": 12,
+                    "items": {"type": "integer", "minimum": 1},
+                    "description": "Up to twelve substitute player UIDs; omit to keep the current bench."
+                }
+            }),
+            json!(["starters"]),
+        ),
+        // transfers
+        tool(
+            "transfers_search",
+            "Search for players the club could sign, filtered by name, position, age, fee and \
+             current ability. Every filter is optional and combines with the others.",
+            json!({
+                "name": {
+                    "type": "string",
+                    "description": "Full or partial player name; omit to search by the other filters."
+                },
+                "position": {
+                    "type": "string",
+                    "enum": ["goalkeeper", "centre_back", "left_back", "right_back", "defensive_midfielder", "central_midfielder", "attacking_midfielder", "left_winger", "right_winger", "striker"],
+                    "description": "The player's preferred position."
+                },
+                "max_age": {
+                    "type": "integer", "minimum": 15, "maximum": 50,
+                    "description": "Oldest age to include, in years."
+                },
+                "max_fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Highest transfer fee to include, in whole currency units; 0 limits the search to free transfers."
+                },
+                "min_ability": {
+                    "type": "integer", "minimum": 1, "maximum": 200,
+                    "description": "Lowest current ability to include, on Football Manager's 1-200 scale."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+                    "description": "Maximum number of players to return."
+                }
+            }),
+        ),
+        tool_requiring(
+            "transfer_offer_make",
+            "Make a transfer offer for a player, with the fee, wage and contract terms.",
+            json!({
+                "player_uid": {
+                    "type": "integer", "minimum": 1,
+                    "description": "The UID of the player to bid for, as returned by transfers_search or squad_list."
+                },
+                "fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Transfer fee in whole currency units; 0 makes a free-transfer offer."
+                },
+                "wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Weekly wage offered, in whole currency units."
+                },
+                "contract_years": {
+                    "type": "integer", "minimum": 1, "maximum": 5,
+                    "description": "Length of the contract offered, in years."
+                },
+                "squad_status": {
+                    "type": "string",
+                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
+                    "description": "The role promised to the player in the squad."
+                },
+                "sell_on_percentage": {
+                    "type": "integer", "minimum": 0, "maximum": 50,
+                    "description": "Percentage of a future sale to give the selling club, from 0 to 50."
+                }
+            }),
+            json!(["player_uid", "fee"]),
+        ),
+        tool_requiring(
+            "transfer_offer_respond",
+            "Accept, reject or counter a transfer offer the club has received for one of its \
+             players.",
+            json!({
+                "offer_id": {
+                    "type": "string", "minLength": 1,
+                    "description": "Identifier of the offer, as reported by inbox_list."
+                },
+                "response": {
+                    "type": "string",
+                    "enum": ["accept", "reject", "counter"],
+                    "description": "What to do with the offer."
+                },
+                "counter_fee": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Fee to ask for when response is counter, in whole currency units; ignored otherwise."
+                }
+            }),
+            json!(["offer_id", "response"]),
+        ),
+        // contracts
+        tool_requiring(
+            "contract_renew",
+            "Offer a new contract to a player already at the club, with wage, length, squad role \
+             and release clause.",
+            json!({
+                "player_uid": {
+                    "type": "integer", "minimum": 1,
+                    "description": "The UID of the player to renew, as returned by squad_list."
+                },
+                "wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Weekly wage offered, in whole currency units."
+                },
+                "contract_years": {
+                    "type": "integer", "minimum": 1, "maximum": 5,
+                    "description": "Length of the new contract, in years."
+                },
+                "squad_status": {
+                    "type": "string",
+                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
+                    "description": "The role promised to the player in the squad."
+                },
+                "release_clause": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Release clause in whole currency units; 0 means no clause."
+                }
+            }),
+            json!(["player_uid"]),
+        ),
+        // inbox
+        tool(
+            "inbox_list",
+            "List inbox messages newest first, with the message identifiers inbox_reply takes.",
+            json!({
+                "unread_only": {
+                    "type": "boolean", "default": true,
+                    "description": "Return only unread messages."
+                },
+                "category": {
+                    "type": "string", "default": "all",
+                    "enum": ["all", "transfer", "contract", "board", "match", "news"],
+                    "description": "Only return messages in this category, or every category."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+                    "description": "Maximum number of messages to return."
+                }
+            }),
+        ),
+        tool_requiring(
+            "inbox_reply",
+            "Answer an inbox message with text or by choosing one of the responses it offers.",
+            json!({
+                "message_id": {
+                    "type": "string", "minLength": 1,
+                    "description": "Identifier of the message, as returned by inbox_list."
+                },
+                "action": {
+                    "type": "string", "default": "reply",
+                    "enum": ["reply", "accept", "decline", "dismiss"],
+                    "description": "Reply with text, accept the offer, decline it, or dismiss the message."
+                },
+                "body": {
+                    "type": "string",
+                    "description": "The reply text; required when action is reply, ignored for the other actions."
+                }
+            }),
+            json!(["message_id"]),
+        ),
+        // match
+        tool(
+            "match_play",
+            "Play the managed club's next match, either instantly or in a chosen highlight mode.",
+            json!({
+                "mode": {
+                    "type": "string", "default": "instant",
+                    "enum": ["instant", "key_highlights", "extended_highlights", "comprehensive"],
+                    "description": "How much of the match to watch: the result only, key highlights, extended highlights, or the full ninety minutes."
+                },
+                "approach": {
+                    "type": "string", "default": "keep_current",
+                    "enum": ["keep_current", "attacking", "balanced", "defensive"],
+                    "description": "Touchline instructions for this match, or keep the tactic's own approach."
+                }
+            }),
+        ),
+        // club
+        tool_requiring(
+            "board_requests",
+            "Ask the club's board for a budget, facility, affiliate or staffing change.",
+            json!({
+                "request": {
+                    "type": "string",
+                    "enum": ["transfer_budget", "wage_budget", "training_facilities", "youth_facilities", "youth_recruitment", "affiliate_club", "extra_staff", "stadium_expansion"],
+                    "description": "The change to ask the board for."
+                },
+                "note": {
+                    "type": "string",
+                    "description": "A short justification the board sees, for example the squad's weakest position."
+                }
+            }),
+            json!(["request"]),
+        ),
+        tool(
+            "finances_get",
+            "Read the managed club's finances: summary, income, expenses, wages or transfer \
+             spending.",
+            json!({
+                "section": {
+                    "type": "string", "default": "summary",
+                    "enum": ["summary", "income", "expenses", "wages", "transfers"],
+                    "description": "Which part of the finances to report."
+                },
+                "season": {
+                    "type": "string",
+                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the current season."
+                }
+            }),
+        ),
+    ]
+}
