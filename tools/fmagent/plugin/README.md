@@ -31,31 +31,51 @@ reference (found by walking the game's Bindings tree for a `Human` node), open
 `HumanPortalFilteredMessages` with the same contexts the upstream client uses
 (`human`/`Human`, `team`/`Team`, `StringType: ""`, `PortalMessagesTab: 0`), and then read
 each row's fields by name through `PropertyIdentifierSet` (never a hardcoded id).
-Property values arrive on later game frames, so a request is completed by the main-thread
-driver while the socket waits; a failure is answered as `{"ok":false,"error":"<Type>: <message>"}`.
+Property values arrive on later game frames and the streamed list materialises rows
+progressively, so a request is completed by the main-thread driver (batching a few rows per
+frame) while the socket waits. A field the game does not expose is `null`, never guessed.
+A request that cannot even open the inbox (no save loaded, unknown property, no manager)
+fails as `{"ok":false,"error":"<Type>: <message>"}`; an interrupted page is a success with
+`"partial": true`.
 
 `inbox_list` (complete inbox; index 0 is the list's head row):
 
 ```json
-{"count": 37, "unread": 4, "messages": [
-  {"index": 0, "id": "1970170212:12345", "title": "…", "body": "…",
-   "read": false, "important": false, "can_respond": true, "responded": false}
+{"count": 12, "returned": 12, "unread": 9, "partial": false, "messages": [
+  {"index": 0, "id": "1970170212:451", "title": "Regras de Selecção do Plantel",
+   "body": "Estão aqui as regras em vigor para a MLS desta época.",
+   "read": false, "important": false, "priority": false,
+   "can_respond": false, "responded": false,
+   "time": "08:53", "age": "Agora mesmo", "deadline": "Agora", "action": 117,
+   "has_attachments": false, "speak_to": null,
+   "sender": {"identity": "1970170212:123", "name": "…", "job": "…"}}
 ]}
 ```
 
-`count` is the real total; `messages` is capped at the first 200 rows. `id` is the item's
-`GetPersistentIdentity()`. Any field the game does not expose is `null` (including
-`unread` and `id`); booleans are only reported when the game returns a real boolean.
+- `count` is the real total (re-read from the live list at the end); `messages` holds at
+  most the first 200 rows and `returned` says how many came back.
+- `partial` is true when the page ended early: the 15 s deadline expired, or rows the game
+  had counted never materialised (a streamed list) within ~3 s. It is never a failure.
+- `title` is `ManagerTaskTitle`, falling back to `DynamicTitle`, then `NewsTitleString`
+  (the `News*String` properties return templates with embedded serialized arguments).
+- `body` is `NewsFirstBubbleSpeechString`, falling back to `NewsBodyString`.
+- `action` is `NewsItemAction` as an int; `has_attachments` is `AttachmentsNewsItem`
+  non-empty; `speak_to` is the identity of the `SpeakTo` reference or null.
+- `sender` is the `NewsPersonSender` person: its persistent identity plus `name`/`job`,
+  which are discovered at runtime by enumerating the sender's own properties and opening
+  the best name-/job-looking candidates (the settled property names are logged to the
+  BepInEx log per distinct sender). `sender` is null when the row has no sender reference.
 
 `inbox_fields` (discovery: every property the first message exposes, capped at 100):
 
 ```json
-{"count": 42, "properties": [{"name": "NewsTitleString", "value": "…"}, …]}
+{"count": 50, "partial": false, "properties": [{"name": "NewsTitleString", "value": "…"}, …]}
 ```
 
 Values are rendered as strings: scalars verbatim, references as `Type@identity`, records
-as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is for finding the
-remaining fields (sender, tags, deadline) before promoting them into `inbox_list`.
+as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is how the field mapping
+above was found; use it again after a game update before trusting the row fields.
+
 
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
