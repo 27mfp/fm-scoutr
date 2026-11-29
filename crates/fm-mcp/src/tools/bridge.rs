@@ -166,6 +166,15 @@ pub fn quick_pick() -> Result<String, String> {
     bridge::quick_pick().map(text)
 }
 
+/// The `lineup_read` tool: the bound tactic's player slots as the property channels deliver them.
+///
+/// It takes no arguments because the tactic is the one the screen has bound. The reply is the
+/// bridge's own, unchanged: the per-property `reads` say what each channel delivered, and
+/// `verified: false` with `filled: null` is that read's honest failure, not an empty lineup.
+pub fn lineup_read() -> Result<String, String> {
+    bridge::lineup_read().map(text)
+}
+
 pub fn club_values(arguments: &Value) -> Result<String, String> {
     let properties: Vec<String> = arguments
         .get("properties")
