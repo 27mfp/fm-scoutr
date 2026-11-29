@@ -117,7 +117,7 @@ If you use `XDG_DATA_HOME`, look there for both directories.
 
 ## Quick start
 
-1. Launch **Scoutr**. It scans the usual save folders — the live snapshot folder, the
+1. Launch **Scoutr**. It scans the usual save folders — the folder holding the live save, the
    `Sports Interactive` folder in a Proton prefix, and `<scout>/../saves` — and lists what it
    finds, grouped by the career named inside the save.
 2. Select a save and press **Import save**. This appends a snapshot to the catalog and reports each of
@@ -268,28 +268,21 @@ fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
 - **Unregistered builds borrow a layout.** A save from a game build this version has no layout for
   still opens; every command says so on stderr, and tables that decode differently are reported
   rather than guessed at. Writes are refused on a borrowed layout unless
-  `--allow-borrowed-layout` is passed explicitly. On this author's machine all saves are in that
-  state (`27.0.0+2493426` against a registered `27.0.0+2486695`).
+  `--allow-borrowed-layout` is passed explicitly.
 - **No save is a supported input format for anything else.** Nothing here is official, and a save
   written by this tool is written by an unofficial editor.
 
 ## Documentation
 
-| File | What is in it |
-|---|---|
-| [`docs/TABLES.md`](docs/TABLES.md) | Every table, its key, and what is decoded from it |
-| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | How the readers are checked against the reference, table by table |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | The measurements that decided the design, and the platform workaround |
-| [`docs/APP.md`](docs/APP.md) | The window in detail: state, workers, filtering, rendering |
-| [`docs/DEVELOPING.md`](docs/DEVELOPING.md) | Building, testing, the environment variables, where saves live |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is done and what is next |
+[`docs/README.md`](docs/README.md) is the map: every document in the repository, grouped by the job
+it does — understanding the system, verifying the readers, building and running, naming and
+deciding, and the work in flight.
 
 ## Development
 
-```sh
-cargo test --release            # 571 tests: the window, the CLI, the readers, the store
-cargo clippy --all-targets -p fm-core -p fm-store -p fm-cli
-```
+Build, test and lint commands, the environment variables, the save roots and the plugin build are
+in [`docs/developing.md`](docs/developing.md). `.github/workflows/ci.yml` is the source of truth for
+what runs on a change.
 
 The full suite needs no game and no save. The differential harnesses do:
 
@@ -298,7 +291,7 @@ python3 tools/differential_tables.py --table clubs <save>
 ```
 
 They compare this reader against `fmsave`, field by field, and need a Python virtualenv with
-`fmsave` installed (`FM27_SCOUT_VENV`). See [`docs/DEVELOPING.md`](docs/DEVELOPING.md).
+`fmsave` installed (`FM27_SCOUT_VENV`).
 
 ## License
 
