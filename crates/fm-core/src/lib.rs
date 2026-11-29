@@ -1,52 +1,32 @@
 //! Read Football Manager save containers and records natively.
 //!
-//! The container layer is layout-free: it maps a save, parses the trailer directory and
-//! decompresses named sections. Layouts decide what the bytes mean, and they differ per
-//! build, so they live beside the decoders rather than in the container.
+//! The modules are grouped by layer. `save` opens a file and reads its bytes, `tables` decodes
+//! the records inside it, and `edit` writes a verified copy. The root re-exports keep the flat
+//! paths (`fm_core::players`, `fm_core::container`) that the other crates import, so the grouping
+//! is a navigation aid rather than a second public surface.
+//!
+//! Layouts decide what bytes mean, and they differ per build; they are read while a save is
+//! opened, so they live in `save` rather than in the container.
 
-pub mod affiliates;
 pub mod backup;
-mod bytes;
-pub mod clubs;
-pub mod competition_rules;
-mod competitions;
-pub mod container;
-pub mod contracts;
-pub mod facilities;
-pub mod finances;
-pub mod fixtures;
-pub mod info;
-pub mod injuries;
-pub mod job_vacancies;
-mod json;
-pub use json::json_string;
-pub mod layouts;
-pub mod league_tables;
-pub mod managed_clubs;
+pub mod edit;
 pub mod names;
-pub mod nations;
-pub mod officials;
-pub mod patch;
 pub mod paths;
-mod persons;
-pub mod player_matches;
-pub mod players;
-mod read_session;
-pub mod rewrite;
-pub mod scan;
-pub mod season;
-pub mod sponsorships;
-pub mod squad_planner;
-pub mod stadiums;
-pub mod staff;
-mod stages;
-pub mod suspensions;
+pub mod save;
 pub mod tables;
-pub mod tactics;
-mod tagged;
-pub mod training;
-pub mod transfer_windows;
 
-pub use container::{Container, DirectoryEntry, Error, Result};
-pub use info::{Date, SaveInfo};
-pub use read_session::{ColumnValue, ReadSession, RowBatch};
+pub use edit::{patch, rewrite};
+pub use save::{container, info, layouts, scan};
+pub(crate) use save::{bytes, json, tagged};
+pub use tables::{
+    affiliates, clubs, competition_rules, contracts, facilities, finances, fixtures, injuries,
+    job_vacancies, league_tables, managed_clubs, nations, officials, player_matches, players,
+    season, sponsorships, squad_planner, staff, stadiums, suspensions, tactics, training,
+    transfer_windows,
+};
+pub(crate) use tables::{competitions, persons, session as read_session, stages};
+
+pub use save::container::{Container, DirectoryEntry, Error, Result};
+pub use save::info::{Date, SaveInfo};
+pub use save::json_string;
+pub use tables::session::{ColumnValue, ReadSession, RowBatch};
