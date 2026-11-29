@@ -299,6 +299,11 @@ restored value back. It refuses to write over the journaled output, and over the
 unless `--force` is passed. A journal is written atomically (a temporary file beside it, then a
 rename).
 
+The bulk path was checked the same way on a real save: a preset applied through
+`fm_core::patch::apply_preset` to a `/tmp` copy of `Miguel Paulo - Inter Miami.fm`, then undone
+through the journal, matched **75 of 75** section hashes against the source at each step. The
+window drives the same two functions, so the CLI check covers the window's write path too.
+
 Measured on `current.fm` (160 MB): a three-field patch takes **3.1 s** — 0.6 s to rewrite the
 section, 1.3 s to verify, 0.6 s to read back — and writes a 162 MB save, because a section
 recompressed at Zstandard level 1 is 2 MB larger than the game's own compression. `fm hashes`

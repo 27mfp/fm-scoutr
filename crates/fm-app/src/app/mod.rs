@@ -1965,6 +1965,9 @@ impl FmScoutr {
             return;
         };
         let allow = info.known_build || self.bulk_confirm_borrowed;
+        // The acknowledgement covers this action, not the session: the next preset asks again,
+        // even on the same selection.
+        self.bulk_confirm_borrowed = false;
         if !allow {
             self.bulk_outcome = Some(Err(String::from(
                 "This build has no registered layout. Confirm the borrowed-layout warning first.",
