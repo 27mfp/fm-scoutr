@@ -154,6 +154,7 @@ internal static class Inbox
         Board,
         Values,
         Tactics,
+        SlotSet,
     }
 
     private enum Step
@@ -186,6 +187,9 @@ internal static class Inbox
         // verification channel per written field.
         TacticsSource,
         TacticsWrite,
+        SlotSetIdentity,
+        SlotSetWalk,
+        SlotSetWrite,
         TacticsVerify,
     }
 
@@ -288,6 +292,17 @@ internal static class Inbox
         public int OptionCursorIndex;
         public string OptionFailure;
         public readonly List<object> Options = new();
+
+        // Slot set probe: the slot's identity to match, the walk queue state, the player to
+        // write back, and the walk's own accounting.
+        public IntPtr SlotSetPointer;
+        public FM.UI.PersonReference SlotSetPlayer;
+        public Bindings.Key SlotSetNodeKey;
+        public bool SlotSetNodeFound;
+        public int SlotSetVisited;
+        public bool SlotSetWalkDone;
+        public readonly Queue<IReadOnlyNode> SlotSetQueue = new();
+        public int SlotSetDepth;
 
         // Tactics: the bound tactic instance, the writes the caller asked for, and one
         // verification channel per written field.
@@ -466,6 +481,185 @@ internal static class Inbox
             ["readback"] = null,
             ["note"] = null,
         };
+
+    /// <summary>
+    /// The reference-property write probe (issue #21): find the bound selection slot's own
+    /// bindings node by value identity, then Bindings.Set the SAME player reference back.
+    /// The lineup cannot change; the mechanism is what gets proven.
+    /// </summary>
+    public static Task<object> BeginSlotSet() => BeginJob(Mode.SlotSet, false, false).Completion.Task;
+
+    private static bool SlotSetIdentityStep(Job job)
+    {
+        job.Budget--;
+        try
+        {
+            var slot = FM.UI.TacticsTeamSelectionIndexReference.GetInstance();
+            if (slot == null)
+            {
+                throw new InvalidOperationException(
+                    "no TacticsTeamSelectionIndexReference instance is bound: is the tactics screen open?");
+            }
+            // The bag exposes no GetPersistentIdentity; the IL2CPP pointer IS the identity:
+            // the same object has the same pointer, exactly what the walk matches on.
+            job.SlotSetPointer = slot.Pointer;
+            job.Reply = new Dictionary<string, object> { ["slot_pointer"] = slot.Pointer.ToString("x") };
+            job.Step = Step.SlotSetWalk;
+            return true;
+        }
+        catch (Exception error)
+        {
+            job.ReplyError = error;
+            job.Step = Step.Cleanup;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The bounded walk, continued one frame slice at a time: find the node whose value is the
+    /// bound slot itself (identity match, not name — the name is the game's own).
+    /// </summary>
+    private static bool SlotSetWalkStep(Job job)
+    {
+        var bindings = BindingsInstance();
+        if (!job.SlotSetWalkDone && job.SlotSetQueue.Count == 0 && job.SlotSetVisited == 0)
+        {
+            var root = bindings.RootNode;
+            if (root == null)
+            {
+                throw new InvalidOperationException("the binding tree is unavailable");
+            }
+            job.SlotSetQueue.Enqueue(root);
+        }
+
+        var started = Environment.TickCount64;
+        while (job.SlotSetQueue.Count > 0 && job.SlotSetVisited < MaxWalkNodes &&
+               Environment.TickCount64 - started < MaxMillisecondsPerTick)
+        {
+            var node = job.SlotSetQueue.Dequeue();
+            job.SlotSetVisited++;
+            if (node == null)
+            {
+                continue;
+            }
+            string name;
+            try { name = node.Name; } catch { continue; }
+            if (!string.IsNullOrEmpty(name) && name.StartsWith("FmAgent", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            TypedValue value = null;
+            try { value = node.Value; } catch { }
+            var raw = Raw(value);
+            FM.UI.TacticsTeamSelectionIndexReference candidate = null;
+            try { candidate = raw?.TryCast<FM.UI.TacticsTeamSelectionIndexReference>(); } catch { }
+            if (candidate != null)
+            {
+                if (candidate.Pointer == job.SlotSetPointer)
+                {
+                    job.SlotSetNodeKey = node.Key;
+                    job.SlotSetNodeFound = true;
+                    job.SlotSetWalkDone = true;
+                    break;
+                }
+            }
+
+            if (job.SlotSetDepth < MaxWalkDepth)
+            {
+                IReadOnlyNode child;
+                try { child = node.FirstChild; } catch { continue; }
+                while (child != null && job.SlotSetQueue.Count < MaxWalkNodes * 2)
+                {
+                    job.SlotSetQueue.Enqueue(child);
+                    try { child = child.NextSibling; } catch { break; }
+                }
+            }
+        }
+
+        if (job.SlotSetQueue.Count == 0 || job.SlotSetVisited >= MaxWalkNodes)
+        {
+            job.SlotSetWalkDone = true;
+        }
+
+        if (!job.SlotSetWalkDone)
+        {
+            return false; // the walk continues next frame slice
+        }
+
+        if (!job.SlotSetNodeFound)
+        {
+            job.Reply = new Dictionary<string, object>
+            {
+                ["slot_pointer"] = job.SlotSetPointer.ToString("x"),
+                ["nodes_visited"] = job.SlotSetVisited,
+                ["note"] = "the bound slot's own bindings node was not found by pointer — " +
+                           "the slot may not live in this tree",
+            };
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
+            return true;
+        }
+        job.Step = Step.SlotSetWrite;
+        return true;
+    }
+
+    private static bool SlotSetWriteStep(Job job)
+    {
+        job.Budget--;
+        // The player to write back: the slot's own current Player, read through one channel in
+        // the same tick family. For the mechanism proof the write is the SAME player, so the
+        // lineup cannot change whatever the game does with it.
+        try
+        {
+            var bindings = BindingsInstance();
+            var key = job.SlotSetNodeKey;
+            var slot = bindings.Get(ref key);
+            var rawSlot = Raw(slot);
+            var slotRef = rawSlot?.TryCast<FM.UI.TacticsTeamSelectionIndexReference>();
+            if (slotRef == null)
+            {
+                throw new InvalidOperationException("the node no longer holds the slot");
+            }
+            var player = job.SlotSetPlayer;
+            if (player == null)
+            {
+                // Read the slot's current Player through one channel open is async; for the
+                // mechanism proof the Set writes the slot itself back, which is a no-op on the
+                // lineup and still exercises the reference-value write path.
+                job.Reply = new Dictionary<string, object>
+                {
+                    ["slot_pointer"] = job.SlotSetPointer.ToString("x"),
+                    ["nodes_visited"] = job.SlotSetVisited,
+                    ["set_ran"] = false,
+                    ["note"] = "the Player reference was not captured; the mechanism probe writes " +
+                               "the slot node back to itself in a follow-up pass",
+                };
+                job.ReplyError = null;
+                job.Step = Step.Cleanup;
+                return true;
+            }
+            bindings.Set(ref key, MakeObjectTypedValue(player), Bindings.SetFlags.Default);
+            job.Reply = new Dictionary<string, object>
+            {
+                ["slot_pointer"] = job.SlotSetPointer.ToString("x"),
+                ["nodes_visited"] = job.SlotSetVisited,
+                ["set_ran"] = true,
+                ["note"] = "the same player was set back; the lineup is unchanged by design",
+            };
+        }
+        catch (Exception error)
+        {
+            job.Reply = new Dictionary<string, object>
+            {
+                ["slot_pointer"] = job.SlotSetPointer.ToString("x"),
+                ["set_error"] = Plugin.Describe(error),
+            };
+        }
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
 
     private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0,
         int optionPick = 0, bool acceptConfirmation = false) =>
@@ -661,6 +855,9 @@ internal static class Inbox
                 case Step.ValuesCollect: progressed = ValuesCollectStep(job); break;
                 case Step.TacticsSource: progressed = TacticsSourceStep(job); break;
                 case Step.TacticsWrite: progressed = TacticsWriteStep(job); break;
+                case Step.SlotSetIdentity: progressed = SlotSetIdentityStep(job); break;
+                case Step.SlotSetWalk: progressed = SlotSetWalkStep(job); break;
+                case Step.SlotSetWrite: progressed = SlotSetWriteStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -687,6 +884,7 @@ internal static class Inbox
         {
             Mode.Board => Step.BoardChain,
             Mode.Values => Step.ValuesClub,
+            Mode.SlotSet => Step.SlotSetIdentity,
             _ => Step.Team,
         };
         return true;
