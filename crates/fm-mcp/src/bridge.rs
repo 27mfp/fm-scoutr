@@ -246,6 +246,36 @@ pub fn load_career() -> Result<Value, String> {
     request("load_last_save", Map::new())
 }
 
+/// Write the tactic fields the schema names onto the live tactic, and verify by reading back.
+///
+/// Only `formation` and `mentality` are mapped to the game's own enum members; the other fields
+/// go through so the plugin can refuse them with the reason instead of the client guessing.
+pub fn tactics_set(
+    formation: Option<&str>,
+    mentality: Option<&str>,
+    pressing_intensity: Option<&str>,
+    passing_directness: Option<&str>,
+    tempo: Option<&str>,
+) -> Result<Value, String> {
+    let mut fields = Map::new();
+    if let Some(value) = formation {
+        fields.insert("formation".into(), json!(value));
+    }
+    if let Some(value) = mentality {
+        fields.insert("mentality".into(), json!(value));
+    }
+    if let Some(value) = pressing_intensity {
+        fields.insert("pressing_intensity".into(), json!(value));
+    }
+    if let Some(value) = passing_directness {
+        fields.insert("passing_directness".into(), json!(value));
+    }
+    if let Some(value) = tempo {
+        fields.insert("tempo".into(), json!(value));
+    }
+    request("tactics_set", fields)
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -444,6 +474,11 @@ pub(crate) mod tests {
             (
                 "load_last_save",
                 load_career as fn() -> Result<Value, String>,
+            ),
+            (
+                "tactics_set",
+                (|| tactics_set(Some("4-3-3"), Some("positive"), None, None, None))
+                    as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {

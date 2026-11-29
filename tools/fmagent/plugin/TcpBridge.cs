@@ -349,6 +349,11 @@ internal sealed class Request
     public bool StopOnMatchDay = true;
     public string TypeName;
     public readonly List<string> Properties = new();
+    public string Formation;
+    public string Mentality;
+    public string PressingIntensity;
+    public string PassingDirectness;
+    public string Tempo;
 
     public static Request Parse(string line)
     {
@@ -417,6 +422,15 @@ internal sealed class Request
                     }
                 }
             }
+            foreach (var (key, target) in new[] { ("formation", "Formation"), ("mentality", "Mentality"),
+                 ("pressing_intensity", "PressingIntensity"), ("passing_directness", "PassingDirectness"),
+                 ("tempo", "Tempo") })
+            {
+                if (root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
+                {
+                    typeof(Request).GetField(target)?.SetValue(request, value.GetString());
+                }
+            }
             return request;
         }
     }
@@ -468,6 +482,9 @@ internal static class Ops
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
                 return LoadCareer.Begin();
+            case "tactics_set":
+                return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
+                    request.PassingDirectness, request.Tempo);
             case "echo":
                 return Echo(request);
             default:

@@ -147,6 +147,17 @@ pub fn load_career() -> Result<String, String> {
     bridge::load_career().map(text)
 }
 
+pub fn tactics_set(arguments: &Value) -> Result<String, String> {
+    bridge::tactics_set(
+        arguments.get("formation").and_then(Value::as_str),
+        arguments.get("mentality").and_then(Value::as_str),
+        arguments.get("pressing_intensity").and_then(Value::as_str),
+        arguments.get("passing_directness").and_then(Value::as_str),
+        arguments.get("tempo").and_then(Value::as_str),
+    )
+    .map(text)
+}
+
 pub fn club_values(arguments: &Value) -> Result<String, String> {
     let properties: Vec<String> = arguments
         .get("properties")
