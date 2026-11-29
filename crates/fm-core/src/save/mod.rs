@@ -5,6 +5,7 @@
 
 pub(crate) mod bytes;
 pub mod container;
+pub mod file;
 pub mod info;
 pub(crate) mod json;
 pub mod layouts;
