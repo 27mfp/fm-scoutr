@@ -13,6 +13,7 @@ pub mod edit;
 pub mod names;
 pub mod paths;
 pub mod save;
+pub mod saves;
 pub mod tables;
 
 pub use edit::{patch, rewrite};

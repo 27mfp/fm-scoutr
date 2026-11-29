@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use fm_core::backup;
-use fm_core::paths;
 use fm_core::{Container, SaveInfo};
 
 /// How deep below a save root to look. Saves are copied one or two folders deep by the game
@@ -111,176 +110,9 @@ pub fn last_saved_label(modified: Option<SystemTime>) -> String {
 
 /// The folders the walk searches, in the order it searches them, read from this machine.
 ///
-/// Only the reading of the environment is here; the decision is `roots_from`.
+/// The save folders this machine's game writes to.
 pub fn roots() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let userprofile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let scout = std::env::var_os("FM27_SCOUT").map(PathBuf::from);
-    let extra = paths::env_override("FM_SCOUTR_SAVES", "FM_SCOUT_SAVES");
-    roots_from(
-        home.as_deref(),
-        xdg.as_deref(),
-        userprofile.as_deref(),
-        scout.as_deref(),
-        extra.as_deref(),
-    )
-}
-
-/// The save folders the game writes to on this machine, in search order: what a reader named,
-/// then the lab folders, then the places an install actually lives.
-///
-/// The saving rule is that the game writes into `Documents/Sports Interactive/<version>/games`,
-/// under whichever `Documents` the platform gives it: inside a Wine prefix when it runs under
-/// Proton — one prefix per Steam app id, and the ids change with every version, so no id is
-/// written down here — in the home `Documents` for a native Linux or macOS install, in
-/// `Library/Application Support` beside the game on macOS, and in `$USERPROFILE/Documents` or a
-/// redirected `OneDrive/Documents` on Windows.
-///
-/// A reader's own folders come first and are taken as given, even where they name nothing yet: an
-/// explicit path is a request, and one that silently drops out leaves the reader looking at an
-/// empty list with no line saying why. The discovered candidates are the opposite — each is
-/// probed with `is_dir()` and only the ones that are there are kept, so a `compatdata` folder of
-/// a game that never ran, or a Windows path on Linux, costs one failed `is_dir` and no walk.
-/// `compatdata` is listed once per Steam library rather than searched, which is what keeps a
-/// machine with hundreds of prefixes cheap.
-///
-/// Every candidate appears once, and the order is fixed, so the live snapshot is the first row of
-/// the list whatever else the machine holds.
-fn roots_from(
-    home: Option<&Path>,
-    xdg: Option<&Path>,
-    userprofile: Option<&Path>,
-    scout: Option<&Path>,
-    extra: Option<&OsStr>,
-) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    // `FM27_SCOUT` replaces the lab folder it otherwise points at; both name the same folder, so
-    // the live snapshot and the test saves beside it are reached the same way.
-    match scout {
-        // A folder a reader names is taken as it stands, there or not: it is a request, and one
-        // that silently dropped out would leave the reader with an empty list and no line saying
-        // why.
-        Some(scout) => {
-            roots.push(scout.join("state"));
-            if let Some(parent) = scout.parent() {
-                roots.push(parent.join("saves"));
-            }
-        }
-        // The lab folder is this machine's default rather than a request, so it counts only where
-        // it is there.
-        None => {
-            if let Some(lab) = home.map(|home| home.join("Games/FM27-test/scout")) {
-                push_existing(&mut roots, lab.join("state"));
-                if let Some(parent) = lab.parent() {
-                    push_existing(&mut roots, parent.join("saves"));
-                }
-            }
-        }
-    }
-    if let Some(extra) = extra {
-        // `FM_SCOUTR_SAVES` is a path list, split at the platform's separator.
-        roots.extend(std::env::split_paths(extra).filter(|path| !path.as_os_str().is_empty()));
-    }
-
-    let mut steam = Vec::new();
-    if let Some(xdg) = xdg {
-        steam.push(xdg.join("Steam"));
-    }
-    if let Some(home) = home {
-        // `~/.local/share` always, even where `$XDG_DATA_HOME` already names it: the two are the
-        // same folder on most desktops and different on some, and the list is deduplicated below.
-        steam.push(home.join(".local/share/Steam"));
-        steam.push(home.join(".steam/steam"));
-        // Flatpak Steam keeps its own library inside the sandbox's app folder.
-        steam.push(home.join(".var/app/com.valvesoftware.Steam"));
-    }
-    // Two names for one library — `~/.steam/steam` is a symlink to it on a Steam install — are
-    // listed once, so a library's `compatdata` is read once.
-    let mut libraries: HashSet<PathBuf> = HashSet::new();
-    for library in steam {
-        let key = library.canonicalize().unwrap_or_else(|_| library.clone());
-        if libraries.insert(key) {
-            roots.extend(proton_games(&library));
-        }
-    }
-
-    if let Some(home) = home {
-        roots.extend(wine_games(&home.join(".wine/drive_c/users")));
-        roots.extend(games_roots(&home.join("Documents/Sports Interactive")));
-        roots.extend(games_roots(
-            &home.join("Library/Application Support/Sports Interactive"),
-        ));
-    }
-    if let Some(userprofile) = userprofile {
-        roots.extend(games_roots(
-            &userprofile.join("Documents/Sports Interactive"),
-        ));
-        roots.extend(games_roots(
-            &userprofile.join("OneDrive/Documents/Sports Interactive"),
-        ));
-    }
-
-    let mut seen = HashSet::new();
-    roots.retain(|path| {
-        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-        seen.insert(key)
-    });
-    roots
-}
-
-/// Keep `path` where it is a folder that is there.
-fn push_existing(roots: &mut Vec<PathBuf>, path: PathBuf) {
-    if path.is_dir() {
-        roots.push(path);
-    }
-}
-
-/// The `games` folders below one `Sports Interactive` folder that exist, in version-name order.
-///
-/// Every version keeps its saves under its own folder, so the version is whatever is there rather
-/// than a name this crate would have to be taught.
-fn games_roots(sports: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(sports) else {
-        return Vec::new();
-    };
-    let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    versions.sort();
-    versions
-        .into_iter()
-        .map(|version| version.join("games"))
-        .filter(|games| games.is_dir())
-        .collect()
-}
-
-/// The save folders of a Wine `users` folder: `<users>/<name>/Documents/Sports Interactive/*/games`.
-fn wine_games(users: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(users) else {
-        return Vec::new();
-    };
-    let mut names: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    names.sort();
-    names
-        .into_iter()
-        .flat_map(|user| games_roots(&user.join("Documents/Sports Interactive")))
-        .collect()
-}
-
-/// The save folders of every Proton prefix in one Steam library.
-///
-/// `steamapps/compatdata` is listed once — one `read_dir` per library, never a search — and each
-/// prefix id is then read only as far as `pfx/drive_c/users`, which a prefix that never ran does
-/// not have.
-fn proton_games(library: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(library.join("steamapps/compatdata")) else {
-        return Vec::new();
-    };
-    let mut prefixes: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    prefixes.sort();
-    prefixes
-        .into_iter()
-        .flat_map(|prefix| wine_games(&prefix.join("pfx/drive_c/users")))
-        .collect()
+    fm_core::saves::roots()
 }
 
 /// Write the folders a scan will search, one per line, or say that there are none.
@@ -467,8 +299,8 @@ pub fn describe(entry: &SaveEntry) -> String {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod root_tests {
-    use std::ffi::OsString;
     use std::fs;
 
     use super::*;
@@ -525,100 +357,6 @@ mod root_tests {
     }
 
     #[test]
-    fn the_roots_are_every_place_the_game_writes_saves_in_search_order() {
-        let scratch = TempDir::new();
-        let home = scratch.dir("home");
-        let xdg = scratch.dir("xdg");
-        let userprofile = scratch.dir("profile");
-
-        let lab_state = scratch.dir("home/Games/FM27-test/scout/state");
-        let lab_saves = scratch.dir("home/Games/FM27-test/saves");
-        // Two Proton prefixes in the data home, one per game version, and two that hold no saves.
-        scratch.dir("xdg/Steam/steamapps/compatdata/0");
-        let fm26 = scratch.dir(&proton("xdg/Steam", "2242570", "Football Manager 26"));
-        let fm27 = scratch.dir(&proton("xdg/Steam", "4530370", "Football Manager 27"));
-        scratch.dir("xdg/Steam/steamapps/compatdata/730/pfx/drive_c/users/steamuser");
-        // Flatpak Steam's own library, and a plain Wine prefix.
-        let flatpak = scratch.dir(&proton(
-            "home/.var/app/com.valvesoftware.Steam",
-            "4530370",
-            "Football Manager 27",
-        ));
-        let wine = scratch.dir(
-            "home/.wine/drive_c/users/miguel/Documents/Sports Interactive/Football Manager 27/games",
-        );
-        // A native install, and Windows' two `Documents`.
-        let native = scratch.dir("home/Documents/Sports Interactive/Football Manager 27/games");
-        let macos = scratch
-            .dir("home/Library/Application Support/Sports Interactive/Football Manager 27/games");
-        let windows = scratch.dir("profile/Documents/Sports Interactive/Football Manager 27/games");
-        let onedrive =
-            scratch.dir("profile/OneDrive/Documents/Sports Interactive/Football Manager 27/games");
-
-        assert_eq!(
-            roots_from(Some(&home), Some(&xdg), Some(&userprofile), None, None),
-            vec![
-                lab_state, lab_saves, fm26, fm27, flatpak, wine, native, macos, windows, onedrive
-            ]
-        );
-    }
-
-    #[test]
-    fn a_candidate_that_is_not_there_is_not_a_root() {
-        let scratch = TempDir::new();
-        let home = scratch.dir("home");
-        // A prefix that ran, whose user has no documents folder yet.
-        scratch.dir(
-            "home/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser",
-        );
-        // A `Sports Interactive` folder with no game version in it.
-        scratch.dir("home/Documents/Sports Interactive");
-        assert_eq!(
-            roots_from(Some(&home), None, None, None, None),
-            Vec::<PathBuf>::new()
-        );
-    }
-
-    #[test]
-    fn a_reader_s_named_folders_come_first_whole_and_once() {
-        let scratch = TempDir::new();
-        let home = scratch.dir("home");
-        // A folder the reader named that is not there yet: a NAS mount, say.
-        let scout = scratch.0.join("nas/scout");
-        let older = scratch.0.join("nas/older saves");
-        let extra = OsString::from(format!(
-            "{}::{}",
-            older.display(),
-            scout.join("state").display()
-        ));
-        assert_eq!(
-            roots_from(Some(&home), None, None, Some(&scout), Some(&extra)),
-            vec![scout.join("state"), scratch.0.join("nas/saves"), older]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn one_library_reached_by_two_paths_is_searched_once() {
-        let scratch = TempDir::new();
-        let home = scratch.dir("home");
-        let xdg = scratch.dir("xdg");
-        let games = scratch.dir(&proton("xdg/Steam", "4530370", "Football Manager 27"));
-        // `~/.steam/steam` is a symlink to the library on a Steam install, which is two names for
-        // one folder.
-        scratch.dir("home/.steam");
-        std::os::unix::fs::symlink(
-            scratch.0.join("xdg/Steam"),
-            scratch.0.join("home/.steam/steam"),
-        )
-        .expect("link the library");
-        assert_eq!(
-            roots_from(Some(&home), Some(&xdg), None, None, None),
-            vec![games]
-        );
-    }
-
-    #[test]
     fn a_save_in_a_root_the_resolver_found_is_discovered() {
         let scratch = TempDir::new();
         let home = scratch.dir("home");
@@ -633,7 +371,7 @@ mod root_tests {
         scratch.write(
             "xdg/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/notes.txt",
         );
-        let roots = roots_from(Some(&home), Some(&xdg), None, None, None);
+        let roots = fm_core::saves::roots_from(Some(&home), Some(&xdg), None, None, None, None);
         assert!(roots.contains(&games));
         assert_eq!(walk_roots(&roots), vec![save]);
     }
