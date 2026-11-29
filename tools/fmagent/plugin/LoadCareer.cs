@@ -152,7 +152,7 @@ internal static class LoadCareer
             throw new InvalidOperationException(
                 "no last-save record was found in the bindings tree" +
                 (seen.Count > 0 ? "; save-related nodes seen: " + string.Join("; ", seen) : "") +
-                " — the menu's panel holds it some other way, and finding that is the next pass");
+                "; " + DiagnosticMap());
         }
 
         try
@@ -176,6 +176,57 @@ internal static class LoadCareer
     }
 
     /// <summary>
+    /// The menu map: which save-related Unity objects exist right now and what their fields
+    /// hold, so the next pass starts from observations instead of ladders.
+    /// </summary>
+    private static string DiagnosticMap()
+    {
+        var map = new List<string>();
+        try
+        {
+            var handlers = Resources.FindObjectsOfTypeAll<FileBrowserHandler>();
+            map.Add("FileBrowserHandler x" + handlers.Length);
+            foreach (var handler in handlers)
+            {
+                if (handler == null) continue;
+                try
+                {
+                    map.Add("FileBrowserHandler(path=" + (handler.LastSavePath ?? "null") +
+                            ", state=" + handler.State + ")");
+                }
+                catch (Exception error)
+                {
+                    map.Add("FileBrowserHandler read failed: " + error.GetType().Name);
+                }
+                break;
+            }
+        }
+        catch (Exception error)
+        {
+            map.Add("FileBrowserHandler search threw: " + error.GetType().Name);
+        }
+        try
+        {
+            var modules = Resources.FindObjectsOfTypeAll<GameModules>();
+            map.Add("GameModules x" + modules.Length);
+        }
+        catch (Exception error)
+        {
+            map.Add("GameModules search threw: " + error.GetType().Name);
+        }
+        try
+        {
+            var panels = Resources.FindObjectsOfTypeAll<FM.UI.GameWorldPanel>();
+            map.Add("GameWorldPanel x" + panels.Length);
+        }
+        catch (Exception error)
+        {
+            map.Add("GameWorldPanel search threw: " + error.GetType().Name);
+        }
+        return "menu map: " + string.Join(", ", map);
+    }
+
+    /// <summary>
     /// A bounded walk of the bindings tree for the last-save record: the node the module's
     /// OnLastSave subscribes to. Every save-related node name is collected either way, so a
     /// miss reports the map instead of a bare null.
@@ -190,7 +241,8 @@ internal static class LoadCareer
         }
         catch (Exception error)
         {
-            throw new InvalidOperationException("the bindings tree is unavailable: " + error.Message);
+            throw new InvalidOperationException(
+                "the bindings tree is unavailable: " + error.Message + "; " + DiagnosticMap());
         }
 
         var root = bindings.RootNode;
