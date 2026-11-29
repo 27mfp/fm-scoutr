@@ -280,6 +280,32 @@ internal static class EventLog
     }
 
     /// <summary>
+    /// The person references the game has delivered, by identity. A pick carries its player as a
+    /// live reference; remembering it is what lets <c>lineup_set</c> write that exact object
+    /// instead of fabricating one from an id.
+    /// </summary>
+    private static readonly Dictionary<string, Il2CppSystem.Object> Persons = new(StringComparer.Ordinal);
+
+    internal static Il2CppSystem.Object FindPerson(string identity)
+    {
+        lock (Persons)
+        {
+            return Persons.TryGetValue(identity, out var person) ? person : null;
+        }
+    }
+
+    private static void RememberPerson(string identity, Il2CppSystem.Object person)
+    {
+        lock (Persons)
+        {
+            if (Persons.Count < 64)
+            {
+                Persons[identity] = person;
+            }
+        }
+    }
+
+    /// <summary>
     /// When the carried value is one of the game's records (a property-id to TypedValue map, which
     /// is what a slot pick's DynamicReference is), say what each entry holds: the id, the game's
     /// own type of the value, and its identity when it is a reference.
@@ -327,7 +353,12 @@ internal static class EventLog
                     if (item != null)
                     {
                         row["type"] = item.GetIl2CppType().FullName;
-                        row["identity"] = item.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+                        var identity = item.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+                        row["identity"] = identity;
+                        if (identity != null && item.TryCast<FM.UI.PersonReference>() != null)
+                        {
+                            RememberPerson(identity, item);
+                        }
                         var nested = ReadRecord(item, depth + 1);
                         if (nested.Count > 0)
                         {

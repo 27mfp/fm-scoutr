@@ -155,6 +155,15 @@ pub fn save_game() -> Result<String, String> {
     bridge::save_game().map(text)
 }
 
+/// The `lineup_set` tool: write a chosen player into the selected slot by his identity.
+pub fn lineup_set(arguments: &Value) -> Result<String, String> {
+    let identity = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    bridge::lineup_set(identity).map(text)
+}
+
 /// The `game_events` tool: start, drain or stop the game's passive event log.
 ///
 /// One tool rather than three because the ring is one: `start` installs the hooks and clears it,

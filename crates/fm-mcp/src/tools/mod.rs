@@ -226,7 +226,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Set lineup",
         read_only: false,
         destructive: false,
-        wired: false,
+        wired: true,
     },
     Tool {
         name: "transfers_search",
@@ -341,6 +341,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "tactics_set" => bridge::tactics_set(arguments),
         "quick_pick" => bridge::quick_pick(),
         "lineup_read" => bridge::lineup_read(),
+        "lineup_set" => bridge::lineup_set(arguments),
         "transfers_search" => transfers::search(arguments),
         "game_inbox" => bridge::inbox_list(arguments),
         "game_inbox_message" => game::inbox_message(arguments),

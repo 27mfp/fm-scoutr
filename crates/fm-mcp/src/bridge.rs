@@ -256,6 +256,19 @@ pub fn save_game() -> Result<Value, String> {
     request("save_game", Map::new())
 }
 
+/// Put a chosen player into the slot the tactics screen has selected, by the identity the event
+/// log reports for a pick.
+///
+/// This writes to the game. The plugin resolves the identity to the live reference the game itself
+/// delivered (a pick has to have happened while `game_events` was recording), finds the selected
+/// slot's node in the bindings tree and sets the reference there. The reply is the set, not the
+/// result: read the lineup back to see whether the game took it.
+pub fn lineup_set(identity: &str) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("player".into(), json!(identity));
+    request("lineup_set", fields)
+}
+
 /// The game's passive event log, one action per call: start, read or stop.
 ///
 /// The three plugin ops are one surface because they share the same ring: `start` installs the
