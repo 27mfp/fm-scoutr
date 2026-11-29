@@ -1,4 +1,4 @@
-//! The tool catalog: one entry per tool, and the one place that says what it is, whether it only
+//! The tool registry: one entry per tool, and the one place that says what it is, whether it only
 //! reads, and how to run it.
 //!
 //! The schemas are in [`schema`]; the work is in the per-domain modules beside this one. A tool
@@ -25,11 +25,11 @@ pub struct Tool {
     /// Whether the tool changes something a replay cannot undo.
     pub destructive: bool,
     /// Whether this build wires the tool to a backend. An unwired tool stays advertised and
-    /// says so when called, rather than disappearing from the catalog.
+    /// says so when called, rather than disappearing from the registry.
     pub wired: bool,
 }
 
-/// Every tool this server advertises, in the order the catalog groups them.
+/// Every tool this server advertises, in the order the registry lists them.
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "fm_continue",
@@ -248,7 +248,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The catalog, each schema stamped with its title and hints.
+/// The registry, each schema stamped with its title and hints.
 pub fn describe() -> Vec<Value> {
     let mut tools = schema::list();
     for tool in &mut tools {
@@ -312,26 +312,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_advertised_tool_has_a_catalog_entry_and_a_schema() {
+    fn every_advertised_tool_has_a_registry_entry_and_a_schema() {
         let schemas = schema::list();
         let names: Vec<&str> = schemas
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         for name in &names {
-            assert!(find(name).is_some(), "{name} has no catalog entry");
+            assert!(find(name).is_some(), "{name} has no registry entry");
         }
         for tool in TOOLS {
             assert!(
                 names.contains(&tool.name),
-                "{} has no schema in the catalog",
+                "{} has no schema in the registry",
                 tool.name
             );
         }
         assert_eq!(
             names.len(),
             TOOLS.len(),
-            "the catalog and the schemas disagree"
+            "the registry and the schemas disagree"
         );
     }
 }

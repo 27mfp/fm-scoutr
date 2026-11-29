@@ -34,7 +34,7 @@ fn window_property() -> Value {
     })
 }
 
-/// Every tool this server advertises, in the order the catalog groups them.
+/// Every tool this server advertises, in the order the registry lists them.
 ///
 /// Each property names its type, range and meaning; enums list every accepted value,
 /// and `required` holds only what a call cannot omit.

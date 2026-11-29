@@ -305,6 +305,13 @@ _Avoid_: internal value, base value
 
 ## The agent surface
 
+**Tool registry**:
+The list of tools `fm-mcp` advertises — each tool's schema, title, hints and whether this build
+wires it to a backend — with one entry per tool in `crates/fm-mcp/src/tools/`. Not the SQLite
+**catalog**.
+_Avoid_: tool catalog (it reads as the catalog), tool list (when the registry is meant)
+_(`TOOLS`, `crates/fm-mcp/src/tools/mod.rs`)_
+
 **Backend**:
 One of the three ways `fm-mcp` can answer a tool call — **save reader**, **game bridge**, **desktop
 fallback** — chosen per tool by the boundary rules.

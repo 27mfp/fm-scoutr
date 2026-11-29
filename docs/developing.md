@@ -64,8 +64,12 @@ These need the `fmsave` virtualenv and the real saves:
 
 ```sh
 python3 tools/harness/differential_tables.py --table clubs <save>
-python3 tools/gen/gen_layouts.py --verify
+python3 tools/gen/gen_layouts.py --check    # the committed layouts.rs matches its generator
+python3 tools/gen/gen_layouts.py --verify   # and every constant matches its fmsave object
 ```
+
+`--check` needs `rustfmt`, because the generated file is formatted the same way `cargo fmt` does;
+without that, the two gates would disagree on every run.
 
 They compare this reader against `fmsave` field by field. Without them the crate is complete, just
 unverified on that machine.
