@@ -295,6 +295,24 @@ vocabularies are not observed yet. Property names were discovered live with `ref
  {"field": "mentality", "property": "Mentality", "value": "positive", "written": 5, "readback": 5, "verified": true}]}
 ```
 
+### `load_last_save` (write, verified live)
+
+`{"op":"load_last_save"}` is the main menu's "Carregar Carreira Mais Recente" without a click. It
+refuses while a career is already open (the continue module is the game's own "a career is
+running" flag). The record the load needs is a `SI.Core.Record`, and at the menu the module has
+not received it yet (`m_loadGameDataRecord` is null, `m_bindingKey` resolves to nothing), so the
+op pairs the two halves: the module instance from the Unity object search, and the record from the
+bindings tree. The reply names the route that supplied it.
+
+Live (2026-11-29, Steam signed in, Inter Miami career):
+
+```
+{"dispatched": true, "via": "StartLoadingSave with the record from the bindings tree"}
+```
+
+and the game left the menu on its own: the inbox op then answered with the career's 12 messages
+(8 unread) without a click anywhere.
+
 ### `save_game` (write, verified against the file)
 
 `{"op":"save_game"}` is the game's "Guardar", without a click or Ctrl+S. It refuses at the main
