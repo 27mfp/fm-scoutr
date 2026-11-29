@@ -485,6 +485,8 @@ internal static class Ops
             case "tactics_set":
                 return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
                     request.PassingDirectness, request.Tempo);
+            case "quick_pick":
+                return QuickPick.Run();
             case "slot_set_probe":
                 return Inbox.BeginSlotSet();
             case "event_log_start":
