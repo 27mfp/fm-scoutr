@@ -69,7 +69,7 @@ internal static class LoadCareer
         try
         {
             job.Frames++;
-            if (job.Frames > MaxFrames || Environment.TickCount64 - job.StartedAt > JobTimeoutMs)
+            if (Environment.TickCount64 - job.StartedAt > JobTimeoutMs)
             {
                 Fail(job, new TimeoutException("the career-load request did not finish in time"));
                 return;

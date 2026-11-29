@@ -487,6 +487,12 @@ internal static class Ops
                     request.PassingDirectness, request.Tempo);
             case "slot_set_probe":
                 return Inbox.BeginSlotSet();
+            case "event_log_start":
+                return EventLog.Start();
+            case "event_log_read":
+                return EventLog.Read();
+            case "event_log_stop":
+                return EventLog.Stop();
             case "echo":
                 return Echo(request);
             default:
