@@ -25,6 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))
+# A build measured here but not released in fmsave is registered from `tools/gen/layouts/`
+# before fmsave opens a save, so a save of that build can be compared too.
+MEASURED_LAYOUTS_DIRECTORY = ROOT / "tools" / "gen" / "layouts"
 
 # The one walk both the harnesses and the window use, so a save in a sub-folder is checked.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,6 +63,13 @@ from pathlib import Path
 from fmsave import _container as C
 import fmsave
 
+include_path, measured_path = sys.argv[2], sys.argv[3]
+if include_path:
+    sys.path.insert(0, include_path)
+if measured_path:
+    import measured_layouts
+    measured_layouts.install(fmsave._layouts, Path(measured_path))
+
 path = Path(sys.argv[1])
 warnings.simplefilter("ignore")
 from fmsave import _version as V
@@ -91,7 +101,14 @@ print(json.dumps({
 }))
 """
     result = subprocess.run(
-        [str(VENV_PYTHON), "-c", script, str(save)],
+        [
+            str(VENV_PYTHON),
+            "-c",
+            script,
+            str(save),
+            str(MEASURED_LAYOUTS_DIRECTORY.parent),
+            str(MEASURED_LAYOUTS_DIRECTORY),
+        ],
         capture_output=True,
         text=True,
     )

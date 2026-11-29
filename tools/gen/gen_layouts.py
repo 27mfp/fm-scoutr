@@ -30,6 +30,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import measured_layouts
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 OUT = ROOT / "crates" / "fm-core" / "src" / "save" / "layouts.rs"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games" / "FM27-test" / "scout"))
@@ -64,7 +66,11 @@ def load_fmsave():
     return layouts
 
 
+# The builds measured here but not released in `fmsave`, one module each, beside this script.
+# `measured_layouts` is the one code path that installs them, here and in the harnesses.
+LOCAL_LAYOUTS_DIRECTORY = Path(__file__).resolve().parent / "layouts"
 LAYOUTS = load_fmsave()
+MEASURED_BUILDS = measured_layouts.install(LAYOUTS, LOCAL_LAYOUTS_DIRECTORY)
 
 # Every field annotation the layout dataclasses use, mapped to the Rust type it becomes,
 # whether that type is Copy, and the kind tag shared by the Rust literal renderer and the
@@ -203,6 +209,12 @@ def collect(obj, group: str, entry, mod_names: dict, constants: dict, seen: dict
             constants[owner_name].registrations.append(entry)
             return
         # An instance shared across editions, e.g. the FM27 module importing FM26 tables.
+        # A second build of the same edition registering it again joins the alias the first
+        # build's module already made, so one instance stays one constant per edition.
+        for constant in constants.values():
+            if constant.alias_of == f"{owner_group}::{owner_name}":
+                constant.registrations.append(entry)
+                return
         names = mod_names.get(id(obj), [])
         if not names:
             raise SystemExit(f"{path}: instance shared across builds has no name here")
@@ -581,11 +593,13 @@ def generate_rust(constants, seen) -> str:
             lines.append(f"    {line}" if line else "")
     lines.append("}")
     lines.append("")
-    lines.append("/// Layouts for FM27 build 27.0.0+2486695.")
+    lines.append("/// Layouts for FM27 builds 27.0.0+2486695 and 27.1.1+2511875.")
     lines.append("///")
     lines.append("/// These registrations establish structural compatibility, not in-game")
-    lines.append("/// verification: the values that differ from FM26 were observed on this one")
-    lines.append("/// build. Unregistered layouts must not fall back to another game edition.")
+    lines.append("/// verification: the values that differ from FM26 were observed on these two")
+    lines.append("/// builds, and 27.1.1 shares every layout with 27.0.0 except the club table, whose")
+    lines.append("/// finance block moved five bytes. Unregistered layouts must not fall back to")
+    lines.append("/// another game edition.")
     lines.append("pub mod fm27 {")
     lines.append("    use super::*;")
     for name in sorted(constants["fm27"]):
@@ -931,7 +945,8 @@ def run_verify(constants, stats: list, rust_source: str) -> int:
           f"{sum(len(dataclasses.fields(type(c.obj))) for cs in constants.values() for c in cs.values())} fields")
     print("  registered entries per build:")
     for build, group, count in stats:
-        print(f"    {build}: {count}")
+        measured = " (measured here)" if build in MEASURED_BUILDS else ""
+        print(f"    {build}: {count}{measured}")
     if mismatches:
         print("VERIFY FAILED:")
         for message in mismatches[:20]:

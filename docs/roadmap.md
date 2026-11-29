@@ -70,9 +70,11 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     spending come back as the game's own numbers (#18) — and `tactics_set` writes formation and
     mentality onto the live tactic, verified by the game's own read-back (#20), and
     `transfers_search` scans the save's players for transfer targets — 77 205 rows, the club's
-    own excluded, strongest first. **Still open:** the
+    own excluded, strongest first. The second FM27 build, `27.1.1+2511875`, is registered too: the
+    club row's finance block moved five bytes between the builds, and that one registration is
+    what lets the newest career's club-dependent tables — finances included — decode; the whole
+    32-table registry then agrees with `fmsave` on that save (284 of 284 comparisons).
+    **Still open:** the
     other action buckets (the pick/clear event payloads of the lineup and the board writes are
-    unobserved — #21 and #17); the 27.1.1
-    club-table framing that keeps the newest save's club-dependent tables (finances included)
-    from decoding under the borrowed layout; asking the board for a change (the BudgetAdjustment
+    unobserved — #21 and #17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.
