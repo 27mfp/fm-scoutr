@@ -211,12 +211,55 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
 14052`.
 
+**Advanced filters** extend the Players bar without a new catalog query. `Ability filters` holds
+CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
+value and minimum position familiarity, which applies with the position filter. `My club only`
+uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
+The values are read from the archived player JSON at import time (`wage`, `contract.end`,
+`positions`) and from the existing projection (`nation_id`, `transfer_value`), so no schema
+migration is involved. Invalid text refuses the filter and leaves the previous row set in place;
+a bound on a field drops rows that do not carry it.
+
+**Player comparison** is a read-only overlay inside the Players pane. The profile drawer's
+**Compare** button stores the decoded profile; opening another player and pressing **Compare
+with …** builds the pair. The overlay shows identity, age, CA/PA, position, contract, height,
+preferred foot and all five visible attribute groups, with the higher value marked on each row.
+**Swap** and **Close** are in the header. No worker, catalog query or save read is involved: both
+profiles were already decoded for their drawers.
+
+**Player editing** keeps the same rule as the CLI: the source save is never replaced. The profile
+drawer's **Edit** button builds a local `PlayerEdit` from the archived JSON; only fields the
+snapshot actually carries become rows, and a potential ability stored as a negative range code is
+omitted. Arrows nudge inside each field's range, Reset restores one row, Preview lists
+original → staged, and Apply sends the changed `(uid, Field, value)` triples to
+`fm_core::patch::apply` on a worker. The worker writes a new `.fm` beside the source and a JSONL
+journal under the catalog's `edits/` folder, verifies every unedited section, and reads every
+field back before the window shows the result. The drawer then offers **Undo this edit**, which
+calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
+than the imported snapshot, and a borrowed layout needs an explicit acknowledgement.
+
+**Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
+(condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
+scope is first team only by default; the toggle includes every team the club runs. A preset is
+staged behind a confirmation that names the preset and the player count, then runs on a worker
+with the same gate, verification and journal as a player edit. The result keeps its journal and
+offers the same undo.
+
+**Settings** now carries appearance, money and automatic imports beside dates and time. Theme
+(match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
+the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
+a currency code and a units-per-raw-unit factor format profile and comparison values, while CSV,
+backups and the catalog keep raw numbers. Automatic import is opt-in and off by default; when on,
+a save the game has written since its snapshot is imported by the existing worker, and the
+revision it tried is remembered so a failed import does not loop.
+
 The window also names competitions, from the same two-column map `fm import --names` takes:
 `$FM_SCOUTR_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
 looked for when an import starts, not when the window opened, so a file dropped in place is used
 by the next import; a map that is there but does not read stops the import with its path in the
-error, because an import that quietly leaves every competition unnamed is the worse trap. What
-the window still does not do is edit a save — that is the next section.
+error, because an import that quietly leaves every competition unnamed is the worse trap. The
+window's editor writes only fixed-width fields to a new copy; variable-length edits remain the
+next boundary.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

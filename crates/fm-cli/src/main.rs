@@ -52,19 +52,39 @@ Usage:
   fm restore <backup.fm> <save.fm> [--force]
                                   put a backup back over a save; a save the game has
                                   played past is only replaced with --force
-  fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...] [--dry-run] [--force]
+  fm patch <save.fm> --out <new.fm> --set UID.FIELD=VALUE [--set ...]
+           [--dry-run] [--force] [--journal <journal.jsonl>]
+           [--allow-borrowed-layout]
                                   write a player's numbers into a copy: FIELD is
-                                  ability.current, ability.potential or
-                                  attribute.<name>; the copy is verified against
-                                  the source and read back before fm exits;
-                                  --out must not already exist unless --force
-                                  is passed
+                                  ability.current, ability.potential, attribute.<name>,
+                                  condition, match_sharpness, transfer_value, height,
+                                  reputation.home/current/world, left_foot or right_foot;
+                                  the copy is verified against the source and read back
+                                  before fm exits; --out must not already exist unless
+                                  --force is passed; --journal records every edit and both
+                                  files' SHA-256 digests as JSONL; a save whose build has
+                                  no registered layout is refused unless
+                                  --allow-borrowed-layout is passed
+  fm undo <journal.jsonl> --out <new.fm> [--force]
+                                  put a patch's before bytes back into a copy of the save
+                                  it wrote; the journaled output's SHA-256 must still
+                                  match the journal, and --out must not already exist
+                                  unless --force is passed
+  fm presets                      list the built-in preset names and the fields each
+                                  one writes
+  fm bulk <save.fm> --out <new.fm> --preset <name> --uid <uid> [--uid ...]
+          [--force] [--journal <journal.jsonl>] [--allow-borrowed-layout]
+                                  apply a built-in preset to several players in a copy:
+                                  the copy is verified against the source and read back
+                                  before fm exits, exactly as fm patch proves one edit;
+                                  --out, --force, --journal and --allow-borrowed-layout
+                                  mean what they mean for fm patch
 
 Any ported table name also works as a command, so `fm clubs <save.fm> --json` is
 `fm table <save.fm> clubs --json`.
 
-fm writes a save only with `fm restore` and `fm patch`, and both write to a
-file you name: no command here edits a save in place.";
+fm writes a save only with `fm restore`, `fm patch`, `fm undo` and `fm bulk`, and each
+writes to a file you name: no command here edits a save in place.";
 
 fn main() -> ExitCode {
     // A piped reader that exits early must not turn into a panic.
@@ -315,7 +335,7 @@ fn hashes(path: &str) -> fm_core::Result<()> {
 }
 
 /// The registered build a run borrows layouts for, used only to say so on stderr.
-fn registered_build(major: u16) -> &'static str {
+pub(crate) fn registered_build(major: u16) -> &'static str {
     match major {
         26 => fm_core::info::FM26_REGISTERED_BUILD,
         _ => fm_core::info::FM27_REGISTERED_BUILD,

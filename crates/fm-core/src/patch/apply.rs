@@ -1,0 +1,192 @@
+//! One reusable path from a save and a list of edits to a verified, journalled copy.
+//!
+//! The CLI has always done this work inline: write each field, rewrite the section, verify only
+//! the bytes that were meant to move, reopen the candidate and read every field back. A desktop
+//! app needs the same proof without shelling out to the CLI, so the sequence lives here and the
+//! CLI keeps its own presentation.
+
+use std::path::{Path, PathBuf};
+
+use crate::container::{Container, Error, Result};
+use crate::info::{FM26_REGISTERED_BUILD, FM27_REGISTERED_BUILD, SaveInfo};
+use crate::rewrite::{self, EditRange, Existing, SectionEdit};
+
+use super::{EditRecord, Field, FieldValue, GameDb, Journal, SECTION};
+
+/// One field as an apply wrote it, with the values the reader would show either side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEdit {
+    pub uid: u32,
+    pub field: String,
+    pub before: FieldValue,
+    pub after: FieldValue,
+    /// Whether the write moved any byte. An edit that asks for the value a field already holds
+    /// is reported but is not an error by itself.
+    pub changed: bool,
+}
+
+/// What an apply wrote, and where its journal went when one was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyReport {
+    pub output: PathBuf,
+    pub edits: Vec<AppliedEdit>,
+    pub bytes: u64,
+    pub entries: u64,
+    pub journal: Option<PathBuf>,
+}
+
+/// Write `edits` into a copy of `save` at `output`, then verify and read the copy back.
+///
+/// The output is never the source: a candidate is written beside it, checked against the source
+/// for every byte outside the changed fields, reopened through the player reader, and only then
+/// published. `force` decides whether an existing output is replaced. `journal`, when given, is
+/// written after the output is published and records only the edits that moved a byte.
+///
+/// A save whose build has no registered layout is refused unless `allow_borrowed_layout` is
+/// true, because the layout being used belongs to another build.
+pub fn apply(
+    save: &Path,
+    output: &Path,
+    edits: &[(u32, Field, u32)],
+    force: bool,
+    journal: Option<&Path>,
+    allow_borrowed_layout: bool,
+) -> Result<ApplyReport> {
+    if edits.is_empty() {
+        return Err(Error::Patch(
+            "apply needs at least one edit: there is nothing to write".into(),
+        ));
+    }
+    let container = Container::open(save)?;
+    let info = SaveInfo::read(&container)?;
+    gate(&info, allow_borrowed_layout)?;
+    let mut db = GameDb::read(&container, &info)?;
+
+    let mut applied = Vec::with_capacity(edits.len());
+    let mut records = Vec::with_capacity(edits.len());
+    let mut changed = Vec::with_capacity(edits.len());
+    let mut ranges: Vec<EditRange> = Vec::new();
+    for (uid, field, value) in edits {
+        let edit = field.write(&mut db, *uid, *value)?;
+        let before = field.value_from_bytes(&edit.before)?;
+        let after = field.value_from_bytes(&edit.after)?;
+        let moved = edit.before != edit.after;
+        applied.push(AppliedEdit {
+            uid: *uid,
+            field: field.name(),
+            before,
+            after,
+            changed: moved,
+        });
+        if !moved {
+            continue;
+        }
+        records.push(EditRecord::new(*uid, &field.name(), &edit));
+        changed.push((*uid, field.clone(), after));
+        // One entry per section, not one per edit: a verification names a section once and
+        // allows several ranges inside it, because two fields of one section are one replacement.
+        match ranges.iter_mut().find(|range| range.name == SECTION) {
+            Some(range) => range.ranges.push(edit.range()),
+            None => ranges.push(EditRange {
+                name: String::from(SECTION),
+                ranges: vec![edit.range()],
+            }),
+        }
+    }
+    if changed.is_empty() {
+        return Err(Error::Patch(
+            "nothing to write: every field already holds the value asked for".into(),
+        ));
+    }
+
+    let section = SectionEdit {
+        name: String::from(SECTION),
+        decompressed: db.into_bytes(),
+    };
+    let existing = if force {
+        Existing::Replace
+    } else {
+        Existing::Refuse
+    };
+    let report = rewrite::rewrite_checked(
+        save,
+        output,
+        std::slice::from_ref(&section),
+        existing,
+        |candidate| {
+            rewrite::verify(save, candidate, &ranges)
+                .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
+            reread(candidate, &changed)
+                .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
+            Ok(())
+        },
+    )
+    .map_err(writing)?;
+
+    let journal = match journal {
+        Some(path) => {
+            let journal = Journal::for_patch(save, output, records)?;
+            journal.write(path)?;
+            Some(path.to_path_buf())
+        }
+        None => None,
+    };
+
+    Ok(ApplyReport {
+        output: output.to_path_buf(),
+        edits: applied,
+        bytes: report.bytes,
+        entries: report.entries as u64,
+        journal,
+    })
+}
+
+/// The write gate: a save whose build has no registered layout is refused unless the caller says
+/// to borrow another build's layout.
+pub(super) fn gate(info: &SaveInfo, allow: bool) -> Result<()> {
+    if info.known_build || allow {
+        return Ok(());
+    }
+    let major = info
+        .game
+        .strip_prefix("FM")
+        .and_then(|major| major.parse::<u16>().ok())
+        .unwrap_or(27);
+    let registered = match major {
+        26 => FM26_REGISTERED_BUILD,
+        _ => FM27_REGISTERED_BUILD,
+    };
+    Err(Error::Patch(format!(
+        "build {} has no registered layout; the registered build is {registered} and this save \
+         would be written with a borrowed layout. Pass allow_borrowed_layout to write it anyway",
+        info.build
+    )))
+}
+
+/// Read the written save back through the same reader that decoded it, so the last word on an
+/// edit is the reader's and not the writer's.
+fn reread(candidate: &Path, changed: &[(u32, Field, FieldValue)]) -> Result<()> {
+    let container = Container::open(candidate)?;
+    let info = SaveInfo::read(&container)?;
+    let db = GameDb::read(&container, &info)?;
+    for (uid, field, expected) in changed {
+        let read_back = field.read(&db, *uid)?;
+        if read_back != *expected {
+            return Err(Error::Patch(format!(
+                "the written save reads uid {uid} {} as {read_back}, not {expected}",
+                field.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn writing(error: rewrite::Error) -> Error {
+    match error {
+        rewrite::Error::Container(error) => error,
+        other => Error::Patch(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

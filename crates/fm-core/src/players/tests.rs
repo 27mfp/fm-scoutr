@@ -41,8 +41,9 @@ fn write_record(buf: &mut [u8], base: usize) {
     write_u16(buf, base + 2, 160);
     buf[base + 8] = 155;
     buf[base + 16..base + 20].copy_from_slice(&555u32.to_le_bytes());
-    for (index, rating) in
-        [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4].into_iter().enumerate()
+    for (index, rating) in [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4]
+        .into_iter()
+        .enumerate()
     {
         buf[base + 24 + index] = rating;
     }
@@ -65,8 +66,7 @@ fn write_person_block(buf: &mut [u8], birth: usize, trait_bits: u64, with_relati
     buf[name_block..name_block + 8].copy_from_slice(&trait_bits.to_le_bytes());
     buf[name_block + 8..name_block + 12].copy_from_slice(&0u32.to_le_bytes());
     buf[name_block + 13..name_block + 17].copy_from_slice(&0u32.to_le_bytes());
-    buf[name_block + 18..name_block + 22]
-        .copy_from_slice(&MISSING_REFERENCE.to_le_bytes());
+    buf[name_block + 18..name_block + 22].copy_from_slice(&MISSING_REFERENCE.to_le_bytes());
     buf[birth - 4..birth].copy_from_slice(&0u32.to_le_bytes());
     buf[birth..birth + 4].copy_from_slice(&(60u32 | (2000u32 << 16)).to_le_bytes());
     buf[birth + 15..birth + 22].fill(0);
@@ -135,7 +135,11 @@ fn decoder<'a>(pools: &'a NamePools, clubs: &'a ClubIndex) -> PlayerDecoder<'a> 
         &fm27::PLAYER_RECORDS,
         &fm27::PERSON_BLOCKS,
         pools,
-        Date { year: 2026, month: 6, day: 15 },
+        Date {
+            year: 2026,
+            month: 6,
+            day: 15,
+        },
         clubs,
     )
 }
@@ -145,8 +149,7 @@ fn decode_synthetic(with_relations: bool) -> (Vec<u8>, Player) {
     write_person_block(&mut buf, 4096 + 200, 0b101, with_relations);
     let pools = crate::scan::locate_name_pools(&buf, &fm27::NAME_POOLS).unwrap();
     let records =
-        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
-            .unwrap();
+        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS).unwrap();
     assert_eq!(records.record_offsets.len(), 1);
     let clubs = test_clubs();
     let decoder = decoder(&pools, &clubs);
@@ -171,7 +174,11 @@ fn a_synthetic_player_decodes_end_to_end() {
     // Day 60 of the leap year 2000 is 29 February.
     assert_eq!(
         player.birth_date,
-        Some(Date { year: 2000, month: 2, day: 29 })
+        Some(Date {
+            year: 2000,
+            month: 2,
+            day: 29
+        })
     );
     assert_eq!(player.age, Some(26));
     assert_eq!(player.nation_id, Some(12));
@@ -180,11 +187,20 @@ fn a_synthetic_player_decodes_end_to_end() {
     assert_eq!(player.height_cm, 181);
     assert_eq!(
         player.ability,
-        Ability { current: 140, potential: Some(160), potential_range_code: None }
+        Ability {
+            current: 140,
+            potential: Some(160),
+            potential_range_code: None
+        }
     );
     assert_eq!(
         player.reputation,
-        Reputation { bucket: 155, home: 8000, current: 9000, world: 8500 }
+        Reputation {
+            bucket: 155,
+            home: 8000,
+            current: 9000,
+            world: 8500
+        }
     );
     assert_eq!(player.home_grown_club_uids, vec![Some(555)]);
     assert_eq!(
@@ -204,7 +220,11 @@ fn a_synthetic_player_decodes_end_to_end() {
     assert_eq!(player.team_club_name, None);
     assert_eq!(
         player.club_join_date,
-        Some(Date { year: 2000, month: 2, day: 29 })
+        Some(Date {
+            year: 2000,
+            month: 2,
+            day: 29
+        })
     );
     assert_eq!(player.natural_positions, vec!["GK", "DR"]);
     assert_eq!(player.accomplished_positions, vec!["SW", "DL"]);
@@ -223,8 +243,14 @@ fn a_synthetic_player_decodes_end_to_end() {
     assert_eq!(
         player.traits,
         vec![
-            TraitCode { label: "runs_with_ball_down_left", code: 0 },
-            TraitCode { label: "runs_with_ball_through_centre", code: 2 },
+            TraitCode {
+                label: "runs_with_ball_down_left",
+                code: 0
+            },
+            TraitCode {
+                label: "runs_with_ball_through_centre",
+                code: 2
+            },
         ]
     );
 }
@@ -236,12 +262,18 @@ fn the_json_line_matches_the_reference_shape() {
     // Spot-check the exact reference key names, including absent out-of-scope keys.
     assert!(json.starts_with("{\"uid\":1000,\"unique_id\":null,"));
     assert!(json.contains("\"birth_date\":\"2000-02-29\""));
-    assert!(json.contains("\"ability\":{\"current\":140,\"potential\":160,\"potential_range_code\":null}"));
+    assert!(
+        json.contains(
+            "\"ability\":{\"current\":140,\"potential\":160,\"potential_range_code\":null}"
+        )
+    );
     assert!(json.contains("\"transfer_value_state\":\"ok\""));
     assert!(json.contains("\"traits\":[\"runs_with_ball_down_left\",\"runs_with_ball_through_centre\"],\"traits_code\":[0,2],\"trait_bits\":5"));
     assert!(json.contains("\"personality\":{"));
     // This player's person block holds no relation list, so both lists are empty.
-    assert!(json.contains("\"home_grown_nation_ids\":[],\"home_grown_club_uids\":[],\"home_grown_club_names\":[]"));
+    assert!(json.contains(
+        "\"home_grown_nation_ids\":[],\"home_grown_club_uids\":[],\"home_grown_club_names\":[]"
+    ));
     assert!(json.contains(
         "\"club_uid\":555,\"club_name\":\"Synthetic FC\",\"club_short_name\":\"Synthetic\",\
          \"club_nation_id\":12,\"club_fa_nation_id\":12,\"club_reputation\":4321,\
@@ -260,8 +292,7 @@ fn a_missing_person_block_leaves_person_fields_empty() {
     let buf = synthetic_game_db(4096, true);
     let pools = crate::scan::locate_name_pools(&buf, &fm27::NAME_POOLS).unwrap();
     let records =
-        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
-            .unwrap();
+        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS).unwrap();
     let clubs = test_clubs();
     let decoder = decoder(&pools, &clubs);
     let player = decoder
@@ -295,7 +326,10 @@ fn the_scale_table_rounds_the_reference_way() {
 
 #[test]
 fn transfer_values_map_to_their_states() {
-    assert_eq!(transfer_value(MISSING_REFERENCE, 300000000), (None, "unset"));
+    assert_eq!(
+        transfer_value(MISSING_REFERENCE, 300000000),
+        (None, "unset")
+    );
     assert_eq!(transfer_value(300000000, 300000000), (None, "placeholder"));
     assert_eq!(transfer_value(0, 300000000), (None, "zero"));
     assert_eq!(transfer_value(1500000, 300000000), (Some(1500000), "ok"));
@@ -310,15 +344,13 @@ fn positions_derive_best_first_and_keep_array_order_on_ties() {
     assert_eq!(accomplished, vec!["DL", "DC"]);
 }
 
-
 #[test]
 fn a_negative_potential_ability_is_a_range_code() {
     let mut buf = synthetic_game_db(4096, true);
     buf[4096 + 2..4096 + 4].copy_from_slice(&(-8i16).to_le_bytes());
     let pools = crate::scan::locate_name_pools(&buf, &fm27::NAME_POOLS).unwrap();
     let records =
-        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS)
-            .unwrap();
+        crate::scan::locate_player_records(&buf, pools.end_offset, &fm27::PLAYER_RECORDS).unwrap();
     let clubs = test_clubs();
     let decoder = decoder(&pools, &clubs);
     let player = decoder
@@ -326,7 +358,11 @@ fn a_negative_potential_ability_is_a_range_code() {
         .unwrap();
     assert_eq!(
         player.ability,
-        Ability { current: 140, potential: None, potential_range_code: Some(-8) }
+        Ability {
+            current: 140,
+            potential: None,
+            potential_range_code: Some(-8)
+        }
     );
     let json = player.json_line(&fm27::PLAYER_RECORDS);
     assert!(json.contains("\"potential\":null,\"potential_range_code\":-8"));

@@ -35,15 +35,15 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, slice, u32_at};
 use crate::container::{Container, Error, Result};
-use crate::info::{decode_date, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date};
 use crate::json;
-use crate::layouts::{fm26, fm27, MatchSummaryLayout, PersonBlockLayout};
+use crate::layouts::{MatchSummaryLayout, PersonBlockLayout, fm26, fm27};
 use crate::persons::PersonDecoder;
-use crate::scan::{for_each_match, MISSING_REFERENCE};
+use crate::scan::{MISSING_REFERENCE, for_each_match};
 use crate::tables::TableRead;
-use crate::ReadSession;
 
 /// One match official.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,7 +502,7 @@ pub fn read_table(container: &Container, info: &SaveInfo) -> Result<TableRead> {
 mod tests {
     use super::*;
     use crate::clubs::ClubIndex;
-    use crate::scan::{locate_name_pools, NamePools};
+    use crate::scan::{NamePools, locate_name_pools};
 
     const CLOCK: Date = Date {
         year: 2026,

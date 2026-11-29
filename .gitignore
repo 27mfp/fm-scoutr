@@ -2,3 +2,13 @@
 /tools/__pycache__
 
 /dist
+tools/fmagent/winmm.dll
+tools/fmagent/out/
+tools/fmagent/version.dll
+tools/fmagent/vptr
+tools/fmagent/vptr-protocol.c
+tools/fmagent/vptr-protocol.h
+tools/fmagent/fmagent.dll
+
+# Handoff notes are issues, not versioned state.
+NEXT.md

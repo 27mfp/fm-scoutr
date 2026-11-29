@@ -18,6 +18,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{FmScoutr, LoadState, View, Worker};
 use crate::compare_view::NEEDS_TWO;
+use crate::preferences::Preferences;
 use crate::saves::SaveEntry;
 
 /// A catalog path of its own, which nothing writes to: the window opens it as empty, the state
@@ -199,10 +200,15 @@ fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
                     name: "Synthetic Player".into(),
                     club_uid: Some(1487),
                     club: Some("SL Benfica".into()),
+                    nation_id: None,
                     age: Some(23),
                     current_ability: 130,
                     potential_ability: Some(152),
+                    wage: None,
+                    contract_end: None,
+                    transfer_value: None,
                     positions: vec!["ST".into()],
+                    position_ratings: Vec::new(),
                 })]);
             this.visible = std::rc::Rc::new(vec![0]);
             cx.notify();
@@ -300,6 +306,166 @@ fn clicking_a_player_opens_and_closes_the_profile_without_rebuilding_the_table(
 }
 
 #[gpui::test]
+fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("player-edit");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.snapshots = vec![fm_store::Snapshot {
+                id: 17,
+                source: save.display().to_string(),
+                save_name: String::from("Synthetic"),
+                game: String::from("FM27"),
+                build: String::from("test"),
+                game_date: None,
+                size_bytes: 42,
+                imported_at: String::from("2026-11-26 00:00:00"),
+            }];
+            this.loaded_for = Some(17);
+            this.players_state = LoadState::Ready;
+            this.players =
+                std::rc::Rc::new(vec![crate::filters::PlayerView::new(fm_store::PlayerRow {
+                    uid: 501,
+                    unique_id: None,
+                    name: "Synthetic Player".into(),
+                    club_uid: None,
+                    club: None,
+                    age: Some(23),
+                    current_ability: 130,
+                    potential_ability: Some(152),
+                    positions: vec!["ST".into()],
+                    nation_id: None,
+                    wage: None,
+                    contract_end: None,
+                    transfer_value: None,
+                    position_ratings: Vec::new(),
+                })]);
+            this.visible = std::rc::Rc::new(vec![0]);
+            this.player_profile = Some(super::OpenPlayerProfile {
+                save_id: 17,
+                ordinal: 0,
+                row: this.players[0].row.clone(),
+                detail: super::PlayerProfileLoad::Ready(
+                    r#"{"uid":501,"ability":{"current":130,"potential":152},
+                        "attributes":{"passing":16},"raw_condition":9500,"height_cm":181}"#
+                        .into(),
+                ),
+            });
+            this.player_edit = crate::player_edit::PlayerEdit::from_profile(
+                501,
+                save,
+                "Synthetic Player",
+                r#"{"uid":501,"ability":{"current":130,"potential":152},
+                    "attributes":{"passing":16},"raw_condition":9500,"height_cm":181}"#,
+            )
+            .ok();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-edit-panel").is_some());
+    let index = cx.update(|_, app| {
+        view.read(app)
+            .player_edit
+            .as_ref()
+            .unwrap()
+            .fields
+            .iter()
+            .position(|field| field.key == "attribute.passing")
+            .unwrap()
+    });
+    assert_eq!(
+        index, 2,
+        "the fixture's passing attribute is the third field"
+    );
+    let plus = cx.debug_bounds("edit-inc-2").expect("edit increment");
+    cx.simulate_click(plus.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().changed_count()),
+        1
+    );
+    assert_eq!(
+        cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().fields[index].staged),
+        17
+    );
+    let preview = cx
+        .debug_bounds("player-edit-preview")
+        .expect("edit preview toggle");
+    cx.simulate_click(preview.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().preview));
+    let stop = cx.debug_bounds("player-edit-toggle").expect("stop editing");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_edit.is_none()));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn squad_presets_wait_for_confirmation(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("squad-presets");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.squad.begin(&save);
+            this.squad.finish(
+                &save,
+                Some(String::from("Synthetic FC")),
+                vec![crate::squad_view::SquadRow {
+                    uid: 501,
+                    name: String::from("Player One"),
+                    cells: vec![
+                        String::from("Player One"),
+                        String::from("23"),
+                        String::from("ST"),
+                        String::from("130"),
+                        String::from("152"),
+                        String::from("1000"),
+                        String::from("0"),
+                    ],
+                    json: String::from(r#"{"uid":501,"name":"Player One"}"#),
+                }],
+                String::from("1 player"),
+            );
+            this.set_view(View::Squad, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("squad-actions").is_some());
+    let preset = cx
+        .debug_bounds("squad-preset-Match fit")
+        .expect("match fit preset");
+    cx.simulate_click(preset.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).bulk_pending.clone()),
+        Some(String::from("Match fit"))
+    );
+    assert!(cx.debug_bounds("squad-bulk-confirm").is_some());
+    let cancel = cx.debug_bounds("squad-bulk-confirm").expect("confirmation");
+    let _ = cancel;
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.bulk_pending = None;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).bulk_pending.is_none()));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
 fn settings_owns_diagnostics_without_cluttering_the_save_sidebar(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("settings");
     let (view, cx) = open(cx, catalog.clone());
@@ -383,6 +549,180 @@ fn advanced_ability_filters_open_only_when_requested(cx: &mut TestAppContext) {
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(!cx.update(|_, app| view.read(app).show_ability_filters));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn more_filters_and_my_club_are_opt_in(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("more-filters");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+
+    assert!(!cx.update(|_, app| view.read(app).show_more_filters));
+    let toggle = cx
+        .debug_bounds("more-filter-toggle")
+        .expect("more filters toggle not rendered");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_more_filters));
+
+    let age_min = cx.update(|_, app| view.read(app).inputs.age_min.clone());
+    cx.update(|window, app| {
+        age_min.update(app, |state, cx| state.set_value("24", window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).filter.age_min), Some(24));
+
+    // The My club scope only exists when the selected save names a managed club.
+    assert!(cx.debug_bounds("my-club-filter").is_none());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.managed_club = Some((1487, String::from("SL Benfica")));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let my_club = cx
+        .debug_bounds("my-club-filter")
+        .expect("my club filter not rendered");
+    cx.simulate_click(my_club.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).my_club_filter));
+    assert!(cx.update(|_, app| view.read(app).filter.my_club));
+
+    let clear = cx
+        .debug_bounds("clear-player-filters")
+        .expect("clear filters button");
+    cx.simulate_click(clear.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, app| view.read(app).my_club_filter));
+    assert_eq!(cx.update(|_, app| view.read(app).filter.age_min), None);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("appearance-settings");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(2400.)));
+    select_a_save(&view, cx);
+
+    let settings = cx
+        .debug_bounds("settings-navigation")
+        .expect("settings button");
+    cx.simulate_click(settings.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).show_settings));
+
+    let theme = cx
+        .debug_bounds("theme-choice-2")
+        .expect("dark theme choice");
+    cx.simulate_click(theme.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.theme),
+        crate::preferences::ThemeChoice::Dark
+    );
+
+    let scale = cx.debug_bounds("ui-scale-5").expect("150% scale choice");
+    cx.simulate_click(scale.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!((cx.update(|_, app| view.read(app).display_preferences.ui_scale) - 1.5).abs() < 0.001);
+
+    let currency = cx.debug_bounds("currency-choice-1").expect("euro choice");
+    cx.simulate_click(currency.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.currency_code.clone()),
+        "€"
+    );
+
+    let wage = cx
+        .debug_bounds("wage-period-2")
+        .expect("yearly wage choice");
+    cx.simulate_click(wage.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).display_preferences.wage_period),
+        crate::preferences::WagePeriod::Yearly
+    );
+
+    let saved = catalog.with_extension("display.json");
+    let preferences: Preferences =
+        serde_json::from_slice(&std::fs::read(&saved).expect("saved preferences"))
+            .expect("preferences JSON");
+    assert_eq!(preferences.theme, crate::preferences::ThemeChoice::Dark);
+    assert!((preferences.ui_scale - 1.5).abs() < 0.001);
+    assert_eq!(preferences.currency_code, "€");
+    assert_eq!(
+        preferences.wage_period,
+        crate::preferences::WagePeriod::Yearly
+    );
+    let _ = std::fs::remove_file(&saved);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn player_comparison_swaps_and_closes(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("player-comparison");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    // Let the startup snapshot worker settle before installing a comparison; a later empty
+    // snapshot list legitimately clears player state.
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let player = |uid: i64, name: &str| crate::player_compare::ComparePlayer {
+        uid,
+        unique_id: None,
+        name: name.into(),
+        club_uid: None,
+        club: None,
+        age: Some(24),
+        current_ability: 100,
+        potential_ability: Some(150),
+        position: String::from("ST"),
+        attributes: std::collections::BTreeMap::new(),
+        wage: None,
+        contract_end: None,
+        transfer_value: None,
+        height_cm: None,
+        preferred_foot: None,
+    };
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_comparison = Some(crate::player_compare::PlayerComparison::new(
+                player(1, "Left"),
+                player(2, "Right"),
+            ));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-comparison-popup").is_some());
+
+    let swap = cx
+        .debug_bounds("swap-player-comparison")
+        .expect("comparison swap button");
+    cx.simulate_click(swap.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view
+            .read(app)
+            .player_comparison
+            .as_ref()
+            .map(|comparison| comparison.left.uid)),
+        Some(2)
+    );
+
+    let close = cx
+        .debug_bounds("player-comparison-close")
+        .expect("comparison close button");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).player_comparison.is_none()));
     let _ = std::fs::remove_file(&catalog);
 }
 
@@ -1206,15 +1546,19 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(move |window, cx| {
         FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
     });
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let mut snapshots_loaded = false;
-        while this.scanning || !snapshots_loaded {
-            let event = this.events.recv_timeout(Duration::from_secs(2))
-                .expect("startup workers replied");
-            snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
-            this.apply(vec![event], cx);
-        }
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let mut snapshots_loaded = false;
+            while this.scanning || !snapshots_loaded {
+                let event = this
+                    .events
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("startup workers replied");
+                snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
+                this.apply(vec![event], cx);
+            }
+        })
+    });
     select_a_save(&view, cx);
 
     let snapshot = |id: i64, source: String| fm_store::Snapshot {
@@ -1230,53 +1574,82 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
     let loading = |this: &FmScoutr| matches!(this.catalog_state, super::LoadState::Loading);
 
     // A first import, with Clubs open: nothing asked for rows before there was a snapshot.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.set_view(View::Catalog(Browsed::Clubs), cx);
-        assert_eq!(this.catalog_loaded, None);
-        this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(5));
-        assert_eq!(this.loaded_for, Some(5));
-        assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
-        assert!(loading(this), "the first import did not schedule the open Clubs tab");
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.set_view(View::Catalog(Browsed::Clubs), cx);
+            assert_eq!(this.catalog_loaded, None);
+            this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
+            assert_eq!(this.selected_snapshot_id(), Some(5));
+            assert_eq!(this.loaded_for, Some(5));
+            assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
+            assert!(
+                loading(this),
+                "the first import did not schedule the open Clubs tab"
+            );
+        })
+    });
 
     // A re-import, with Staff open: the newer snapshot is appended after the older one, which
     // the lookup must not prefer.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.set_view(View::Catalog(Browsed::Staff), cx);
-        assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
-        this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(9));
-        assert_eq!(this.loaded_for, Some(9));
-        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
-        assert!(loading(this), "the re-import did not schedule the open Staff tab");
-        assert_eq!(this.snapshots.iter().filter(|known| known.id == 9).count(), 1);
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.set_view(View::Catalog(Browsed::Staff), cx);
+            assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
+            this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
+            assert_eq!(this.selected_snapshot_id(), Some(9));
+            assert_eq!(this.loaded_for, Some(9));
+            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+            assert!(
+                loading(this),
+                "the re-import did not schedule the open Staff tab"
+            );
+            assert_eq!(
+                this.snapshots.iter().filter(|known| known.id == 9).count(),
+                1
+            );
+        })
+    });
 
     // An import of another save leaves the selection, and the read in flight, alone.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        this.apply(vec![super::Worker::Imported(snapshot(12, String::from("/nonexistent/other.fm")))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(9));
-        assert_eq!(this.loaded_for, Some(9));
-        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
-        assert!(loading(this));
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.apply(
+                vec![super::Worker::Imported(snapshot(
+                    12,
+                    String::from("/nonexistent/other.fm"),
+                ))],
+                cx,
+            );
+            assert_eq!(this.selected_snapshot_id(), Some(9));
+            assert_eq!(this.loaded_for, Some(9));
+            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+            assert!(loading(this));
+        })
+    });
 
     // A reply for the snapshot a re-import replaced cannot take over the new read.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
-        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
-        this.apply(vec![super::Worker::CatalogRowsFailed {
-            view: Browsed::Staff,
-            save_id: 9,
-            error: String::from("stale result"),
-        }], cx);
-        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
-        assert!(loading(this), "a reply for the replaced snapshot changed the new read");
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
+            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            this.apply(
+                vec![super::Worker::CatalogRowsFailed {
+                    view: Browsed::Staff,
+                    save_id: 9,
+                    error: String::from("stale result"),
+                }],
+                cx,
+            );
+            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            assert!(
+                loading(this),
+                "a reply for the replaced snapshot changed the new read"
+            );
+        })
+    });
 }
 
 #[test]

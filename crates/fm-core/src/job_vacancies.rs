@@ -42,15 +42,15 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, u16_at, u32_at};
 use crate::clubs::ClubIndex;
 use crate::competitions;
 use crate::container::{Container, Error, Result};
-use crate::info::{decode_date, decode_time_slot, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date, decode_time_slot};
 use crate::json;
-use crate::layouts::{fm26, fm27, JobCentreLayout};
+use crate::layouts::{JobCentreLayout, fm26, fm27};
 use crate::scan::MISSING_REFERENCE;
-use crate::ReadSession;
 
 /// The section the vacancies are stored in.
 const JOB_CENTRE_SECTION: &str = "job_centre";
@@ -283,7 +283,8 @@ fn decode_record(
     let advertised_at = (record_offset + layout.advertised_offset) as u64;
     let advertised_date = decode_date(job_centre, advertised_at);
     let advertised_slot = decode_time_slot(job_centre, advertised_at).ok_or_else(unreadable)?;
-    let date_12 = u32_at(job_centre, record_offset + layout.date_12_offset).ok_or_else(unreadable)?;
+    let date_12 =
+        u32_at(job_centre, record_offset + layout.date_12_offset).ok_or_else(unreadable)?;
     let stored_competition =
         u16_at(job_centre, tail + layout.competition_offset).ok_or_else(unreadable)?;
     let u20 = u16_at(job_centre, tail + layout.u20_offset).ok_or_else(unreadable)?;
@@ -331,9 +332,8 @@ fn build_rows(
         let team_club = record
             .team_id
             .and_then(|team_id| clubs.team_to_club.get(&team_id).copied());
-        let club_name = team_club.and_then(|(club_uid, _)| {
-            clubs.club(club_uid).map(|club| club.name.clone())
-        });
+        let club_name =
+            team_club.and_then(|(club_uid, _)| clubs.club(club_uid).map(|club| club.name.clone()));
         if team_club.is_some() {
             counts.teams_resolved += 1;
         }
@@ -585,7 +585,10 @@ mod tests {
         // The same for a stored team id of zero, which also names no team.
         let mut zero_team = record(0);
         zero_team[no_team_at..no_team_at + 4].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(decode_record(&zero_team, 0, layout()).unwrap().team_id, None);
+        assert_eq!(
+            decode_record(&zero_team, 0, layout()).unwrap().team_id,
+            None
+        );
     }
 
     #[test]

@@ -68,12 +68,7 @@ fn line(backup: &Backup) -> String {
 fn restored(backup: &str, save: &str, force: bool) -> fm_core::Result<()> {
     // What is about to be replaced is read first, while it is still there to read.
     let replaced = replaced(save);
-    let report = backup::restore(
-        Path::new(backup),
-        Path::new(save),
-        &backup::root(),
-        force,
-    )?;
+    let report = backup::restore(Path::new(backup), Path::new(save), &backup::root(), force)?;
     println!("restored {backup} into {save}");
     println!("replaced {replaced}");
     if let Some(copy) = &report.copy {

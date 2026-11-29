@@ -322,8 +322,10 @@ pub fn discover_cached(
     previous: &[SaveEntry],
     mut found: impl FnMut(SaveEntry),
 ) -> Vec<PathBuf> {
-    let held: std::collections::HashMap<&Path, &SaveEntry> =
-        previous.iter().map(|entry| (entry.path.as_path(), entry)).collect();
+    let held: std::collections::HashMap<&Path, &SaveEntry> = previous
+        .iter()
+        .map(|entry| (entry.path.as_path(), entry))
+        .collect();
     let paths = walk_roots(roots);
     for path in &paths {
         let entry = held

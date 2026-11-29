@@ -40,3 +40,19 @@ Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
 policy above rather than by disk luck: the three snapshots the comparison was measured on are a
 1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
+
+18. **Wave 1 — the everyday surface of a live editor, without the live attach.** Advanced player
+    filters (age, wage, contract end, transfer value, familiarity, My club only), side-by-side
+    player comparison, display currency and wage period, theme and interface scale, opt-in
+    automatic imports, and the Wave 2 write foundation: a borrowed-layout write gate, more
+    fixed-width fields (`condition`, `match_sharpness`, `transfer_value`, `height`,
+    `reputation.*`, feet) and a JSONL patch journal with `fm undo`. See
+    [`plans/004-wave-1.md`](plans/004-wave-1.md). Wave 2 added the window's editor; variable-length
+    edits (names, contracts, transfers) remain open.
+
+19. **Wave 2 — staged editing, bulk presets and undo.** The profile drawer stages fixed-width
+    values and writes a verified copy with a JSONL journal; the Squad tab applies built-in presets
+    (`Match fit`, `Potential at least 170`, `Physical +1`, `Technical +1`) to the first team or the
+    whole club. `fm_core::patch::apply`/`apply_preset` provide the reusable writer, `fm bulk` and
+    `fm presets` expose it on the CLI, and every applied edit keeps an undo path. Variable-length
+    edits remain out of scope. See [`plans/005-wave-2.md`](plans/005-wave-2.md).

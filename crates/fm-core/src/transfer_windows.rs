@@ -29,13 +29,13 @@
 
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::json;
-use crate::layouts::{fm26, fm27, TaggedStreamLayout, TransferWindowLayout};
+use crate::layouts::{TaggedStreamLayout, TransferWindowLayout, fm26, fm27};
 use crate::scan::for_each_match;
 use crate::tagged::for_each_tagged;
-use crate::ReadSession;
 
 /// One transfer window, as the rules database stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,8 +375,10 @@ mod tests {
     fn a_window_with_no_type_ships_the_key_as_null() {
         let buf = window_record(Some(1800), None);
         let (window, _) = decode_window(&buf, 0, &layouts());
-        assert_eq!(window.unwrap().json_line(),
-            r#"{"start_day":26,"start_month":1,"start_season_year_offset":0,"end_day":26,"end_month":3,"end_season_year_offset":0,"unknown":{"close_time":1800,"window_type":null}}"#);
+        assert_eq!(
+            window.unwrap().json_line(),
+            r#"{"start_day":26,"start_month":1,"start_season_year_offset":0,"end_day":26,"end_month":3,"end_season_year_offset":0,"unknown":{"close_time":1800,"window_type":null}}"#
+        );
     }
 
     #[test]
@@ -414,7 +416,12 @@ mod tests {
         // so nothing is completed from the end sub-list's dates.
         let mut buf = Vec::new();
         list_header(&mut buf, "stdt", 4);
-        record(&mut buf, "dyom", fm27::TAGGED_STREAM.u8_types[0] as u8, &[26]);
+        record(
+            &mut buf,
+            "dyom",
+            fm27::TAGGED_STREAM.u8_types[0] as u8,
+            &[26],
+        );
         list_header(&mut buf, "endt", 4);
         date_records(&mut buf, 26, 3, 2000);
         record(

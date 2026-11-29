@@ -8,7 +8,7 @@ impl FmScoutr {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(profile) = &self.player_profile else {
+        let Some(profile) = self.player_profile.clone() else {
             return div().into_any_element();
         };
         let player = &profile.row;
@@ -105,32 +105,155 @@ impl FmScoutr {
             );
         }
 
-        let details: AnyElement = match &profile.detail {
-            PlayerProfileLoad::Loading => v_flex()
-                .flex_1()
-                .p_3()
-                .gap_2()
-                .child(div().text_sm().child("Loading this player's full profile…"))
+        let details: AnyElement = if self
+            .player_edit
+            .as_ref()
+            .is_some_and(|edit| edit.uid == profile.row.uid as u32)
+        {
+            self.render_player_edit(cx)
+        } else {
+            match &profile.detail {
+                PlayerProfileLoad::Loading => v_flex()
+                    .flex_1()
+                    .p_3()
+                    .gap_2()
+                    .child(div().text_sm().child("Loading this player's full profile…"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Reading one archived record; the save file is not reopened."),
+                    )
+                    .into_any_element(),
+                PlayerProfileLoad::Failed(error) => v_flex()
+                    .flex_1()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child("Profile unavailable"),
+                    )
+                    .child(div().text_xs().child(error.clone()))
+                    .into_any_element(),
+                PlayerProfileLoad::Ready(json) => {
+                    self.render_profile_sections(json, profile_width, cx)
+                }
+            }
+        };
+
+        let compare_ready = match &profile.detail {
+            PlayerProfileLoad::Ready(json) => Some(json.clone()),
+            _ => None,
+        };
+        let compare_row = profile.row.clone();
+        let compare_uid = compare_row.uid;
+        let candidate = self.compare_candidate.clone();
+        let compare_action = compare_ready.map(|json| {
+            let selected = candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.uid == compare_row.uid);
+            let label = if selected {
+                String::from("Selected · Compare")
+            } else if let Some(candidate) = &candidate {
+                format!("Compare with {}", candidate.name)
+            } else {
+                String::from("Compare")
+            };
+            div()
+                .debug_selector(|| String::from("player-compare-select"))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Reading one archived record; the save file is not reopened."),
+                    Button::new("select-player-for-compare")
+                        .small()
+                        .outline()
+                        .icon(Glyph::Compare)
+                        .label(label)
+                        .tooltip("Select this player for a side-by-side comparison")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.select_for_comparison(compare_row.clone(), json.clone(), cx);
+                        })),
                 )
+                .into_any_element()
+        });
+        let compare_note: AnyElement = match (&candidate, &self.compare_error) {
+            (_, Some(error)) => div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
                 .into_any_element(),
-            PlayerProfileLoad::Failed(error) => v_flex()
-                .flex_1()
-                .p_3()
-                .gap_2()
+            (Some(candidate), None)
+                if !candidate.name.is_empty() && candidate.uid != compare_uid =>
+            {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} is selected for comparison; open another player to compare.",
+                        candidate.name
+                    ))
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        };
+
+        let editing = self
+            .player_edit
+            .as_ref()
+            .is_some_and(|edit| edit.uid == profile.row.uid as u32);
+        let edit_ready = matches!(&profile.detail, PlayerProfileLoad::Ready(_));
+        let edit_uid = profile.row.uid as u32;
+        let edit_action: AnyElement = if edit_ready || editing {
+            div()
+                .debug_selector(|| String::from("player-edit-toggle"))
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child("Profile unavailable"),
+                    Button::new("toggle-player-edit")
+                        .small()
+                        .outline()
+                        .icon(Glyph::FileText)
+                        .label(if editing { "Stop editing" } else { "Edit" })
+                        .tooltip("Stage fixed-width changes and write them to a verified copy")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this
+                                .player_edit
+                                .as_ref()
+                                .is_some_and(|edit| edit.uid == edit_uid)
+                            {
+                                this.player_edit = None;
+                                this.edit_error = None;
+                            } else {
+                                this.start_player_edit(cx);
+                            }
+                            cx.notify();
+                        })),
                 )
-                .child(div().text_xs().child(error.clone()))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let edit_note: AnyElement = match (&self.edit_error, &self.player_edit) {
+            (Some(error), _) => div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
                 .into_any_element(),
-            PlayerProfileLoad::Ready(json) => self.render_profile_sections(json, profile_width, cx),
+            (None, Some(edit)) if edit.uid == profile.row.uid as u32 => div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(match &edit.status {
+                    EditStatus::Applied { .. } => String::from(
+                        "Applied to a new save copy. The editor keeps the journal for undo.",
+                    ),
+                    EditStatus::Undone { .. } => {
+                        String::from("The edit was undone into a new save copy.")
+                    }
+                    _ => format!(
+                        "{} change(s) staged. Editing writes a new save copy; the source is never touched.",
+                        edit.changed_count()
+                    ),
+                })
+                .into_any_element(),
+            _ => div().into_any_element(),
         };
 
         let panel = v_flex()
@@ -165,6 +288,8 @@ impl FmScoutr {
                                     .tooltip("Return to the players table")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.player_profile = None;
+                                        this.player_edit = None;
+                                        this.edit_error = None;
                                         cx.notify();
                                     })),
                             ),
@@ -172,6 +297,14 @@ impl FmScoutr {
             )
             .child(h_flex().gap_3().items_center().child(portrait).child(info))
             .child(stats)
+            .when_some(compare_action, |panel, action| {
+                panel.child(h_flex().gap_2().items_center().child(action))
+            })
+            .when(edit_ready || editing, |panel| {
+                panel.child(h_flex().gap_2().items_center().child(edit_action))
+            })
+            .child(compare_note)
+            .child(edit_note)
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
             .child(details)
             .child(
@@ -199,6 +332,8 @@ impl FmScoutr {
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.player_profile = None;
+                            this.player_edit = None;
+                            this.edit_error = None;
                             cx.notify();
                         }),
                     ),

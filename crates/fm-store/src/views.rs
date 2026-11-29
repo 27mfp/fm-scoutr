@@ -142,7 +142,8 @@ impl Catalog {
                     Some(archive) => archive,
                     None => archive.insert(Archive::open(self, save_id, "clubs")?),
                 };
-                short_name = text_field(archive.row(compressed, size)?, "short_name").map(String::from);
+                short_name =
+                    text_field(archive.row(compressed, size)?, "short_name").map(String::from);
             }
             clubs.push(CatalogRow {
                 uid: row.get(0)?,
@@ -381,14 +382,8 @@ mod tests {
     #[test]
     fn the_name_search_is_scoped_to_the_view_it_serves() {
         let (catalog, save) = catalog();
-        assert_eq!(
-            catalog.search_kind(save, "clubs", "zeta", 10).unwrap(),
-            [7]
-        );
-        assert_eq!(
-            catalog.search_kind(save, "staff", "ana", 10).unwrap(),
-            [11]
-        );
+        assert_eq!(catalog.search_kind(save, "clubs", "zeta", 10).unwrap(), [7]);
+        assert_eq!(catalog.search_kind(save, "staff", "ana", 10).unwrap(), [11]);
         assert!(
             catalog
                 .search_kind(save, "staff", "zeta", 10)

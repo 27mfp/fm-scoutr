@@ -30,6 +30,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, starts_with, u16_at, u32_at};
 use crate::clubs::ClubSpan;
 use crate::container::{Container, Result};
@@ -37,10 +38,9 @@ use crate::finances::{
     day_number, finance_chain_layout_for, locate_finance_chain, searched_record,
     sponsor_chain_layout_for,
 };
-use crate::info::{decode_date, Date, SaveInfo};
+use crate::info::{Date, SaveInfo, decode_date};
 use crate::json;
 use crate::layouts::{FinanceChainLayout, SponsorChainLayout};
-use crate::ReadSession;
 
 /// One sponsorship contract of one club, running or ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,7 +430,7 @@ fn inspect_sponsor_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finances::{is_leap, sponsor_chain_layout, MONTH_DAYS};
+    use crate::finances::{MONTH_DAYS, is_leap, sponsor_chain_layout};
     use crate::layouts::fm26;
 
     fn fm27_chains() -> &'static FinanceChainLayout {
@@ -517,20 +517,24 @@ mod tests {
 
     /// The calendar date a day count stands for, for building a row a chosen distance away.
     fn date_from_day_number(days: i64) -> (u16, u8, u8) {
-        let january_first = |year| day_number(Date {
-            year,
-            month: 1,
-            day: 1,
-        });
+        let january_first = |year| {
+            day_number(Date {
+                year,
+                month: 1,
+                day: 1,
+            })
+        };
         let mut year = 2027u16;
         while days < january_first(year) {
             year -= 1;
         }
-        while days > day_number(Date {
-            year,
-            month: 12,
-            day: 31,
-        }) {
+        while days
+            > day_number(Date {
+                year,
+                month: 12,
+                day: 31,
+            })
+        {
             year += 1;
         }
         let leap = is_leap(year);

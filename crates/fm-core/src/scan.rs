@@ -63,7 +63,13 @@ fn zero_byte_mask(word: u64) -> u64 {
 
 /// Call `f` with every offset in `[from, end)` where `needle` starts; a false return
 /// stops the scan. Overlapping occurrences are all reported, as `bytes.find` reports them.
-pub(crate) fn for_each_match(buf: &[u8], needle: &[u8], from: usize, end: usize, f: &mut impl FnMut(usize) -> bool) {
+pub(crate) fn for_each_match(
+    buf: &[u8],
+    needle: &[u8],
+    from: usize,
+    end: usize,
+    f: &mut impl FnMut(usize) -> bool,
+) {
     let Some((&first, rest)) = needle.split_first() else {
         return;
     };
@@ -79,8 +85,7 @@ pub(crate) fn for_each_match(buf: &[u8], needle: &[u8], from: usize, end: usize,
             // The second byte kills most candidates; only then is the full tail compared.
             if position + needle.len() <= end
                 && (rest.is_empty() || buf[position + 1] == rest[0])
-                && (needle.len() <= 2
-                    || &buf[position + 2..position + needle.len()] == &rest[1..])
+                && (needle.len() <= 2 || &buf[position + 2..position + needle.len()] == &rest[1..])
             {
                 if !f(position) {
                     return;
@@ -107,7 +112,11 @@ pub(crate) fn for_each_match(buf: &[u8], needle: &[u8], from: usize, end: usize,
 /// is what the reference borrows for unregistered FM27 builds on this machine.
 pub fn player_layouts(
     major: u16,
-) -> Option<(&'static PlayerRecordLayout, &'static PersonBlockLayout, &'static NamePoolLayout)> {
+) -> Option<(
+    &'static PlayerRecordLayout,
+    &'static PersonBlockLayout,
+    &'static NamePoolLayout,
+)> {
     match major {
         26 => Some((
             &crate::layouts::fm26::PLAYER_RECORDS,
@@ -241,7 +250,8 @@ fn signature_candidates(buf: &[u8], layout: &NamePoolLayout) -> Vec<usize> {
     ];
     // The reference searches for a prefix through the first unchecked byte, so a stored
     // byte at or before that position can never be the thing that fails the candidate.
-    let prefix_end = 8usize.min(*layout.unchecked_signature_bytes.iter().min().unwrap_or(&8) as usize);
+    let prefix_end =
+        8usize.min(*layout.unchecked_signature_bytes.iter().min().unwrap_or(&8) as usize);
     if words[3] == 0 {
         return hits;
     }
@@ -260,7 +270,13 @@ fn pool_overrun(pool_name: &'static str) -> Error {
     ))
 }
 
-fn pool_mismatch(pool_name: &'static str, index: u32, id: u32, length: u32, layout: &NamePoolLayout) -> Error {
+fn pool_mismatch(
+    pool_name: &'static str,
+    index: u32,
+    id: u32,
+    length: u32,
+    layout: &NamePoolLayout,
+) -> Error {
     if id != index {
         Error::Corrupt(format!(
             "game_db: entry {index} of the {pool_name} pool has id {id}"
@@ -300,7 +316,8 @@ fn index_pool(
         if position > last_header_start {
             return Err(pool_overrun(pool_name));
         }
-        let (Some(entry_id), Some(name_length)) = (u32_at(buf, position), u32_at(buf, position + 4))
+        let (Some(entry_id), Some(name_length)) =
+            (u32_at(buf, position), u32_at(buf, position + 4))
         else {
             return Err(pool_overrun(pool_name));
         };
@@ -360,16 +377,18 @@ pub fn locate_player_records(
     let mut candidates: Vec<(i64, u32, u32)> = Vec::with_capacity(90_000);
     let mut overrun: Option<Error> = None;
     let mut marker_offsets = HashSet::with_capacity(90_000);
-    scan_marker_candidates(buf, layout, buffer_length, &mut candidates, &mut marker_offsets, &mut overrun);
+    scan_marker_candidates(
+        buf,
+        layout,
+        buffer_length,
+        &mut candidates,
+        &mut marker_offsets,
+        &mut overrun,
+    );
     if let Some(error) = overrun {
         return Err(error);
     }
-    let markerless = scan_completeness_candidates(
-        buf,
-        name_pools_end,
-        layout,
-        &marker_offsets,
-    )?;
+    let markerless = scan_completeness_candidates(buf, name_pools_end, layout, &marker_offsets)?;
     let markerless_count = markerless.len();
     candidates.extend(markerless);
     build_player_records(candidates, markerless_count)
@@ -569,7 +588,11 @@ fn accept_candidate(
     }
     let at = |offset: i64| (record_offset + offset) as usize;
     // uid and its copy sit side by side, so one 8-byte read serves both identity checks.
-    let uid_word = u64::from_le_bytes(buf.get(at(layout.uid_offset)..at(layout.uid_offset) + 8)?.try_into().ok()?);
+    let uid_word = u64::from_le_bytes(
+        buf.get(at(layout.uid_offset)..at(layout.uid_offset) + 8)?
+            .try_into()
+            .ok()?,
+    );
     let uid = uid_word as u32;
     let uid_copy = (uid_word >> 32) as u32;
     if uid == 0 || uid == MISSING_REFERENCE || uid_copy == 0 || uid_copy == MISSING_REFERENCE {
@@ -638,12 +661,12 @@ fn completeness_pattern_at(buf: &[u8], at: usize, layout: &PlayerRecordLayout) -
     let ratings_count = layout.ratings_count as usize;
     let attributes_count = layout.attribute_count as usize;
     let in_rating = |byte: u8| rating_lowest <= byte as i64 && byte as i64 <= rating_highest;
-    let in_attribute = |byte: u8| {
-        attribute_lowest <= byte as i64 && byte as i64 <= attribute_highest
-    };
+    let in_attribute =
+        |byte: u8| attribute_lowest <= byte as i64 && byte as i64 <= attribute_highest;
     buf.get(at..at + ratings_count)
         .is_some_and(|ratings| ratings.iter().copied().all(in_rating))
-        && buf.get(at + ratings_count..at + ratings_count + attributes_count)
+        && buf
+            .get(at + ratings_count..at + ratings_count + attributes_count)
             .is_some_and(|attributes| attributes.iter().copied().all(in_attribute))
 }
 
@@ -801,8 +824,8 @@ fn emit_completeness_run(
         for start in search_from.max(sub_run_start)..=latest_start {
             // Both registered layouts put the attribute range around the hull, so this
             // window check passes; it stays for a layout whose ranges do not nest.
-            let attributes = &buf[(start + ratings_count) as usize
-                ..(start + minimum_run_length) as usize];
+            let attributes =
+                &buf[(start + ratings_count) as usize..(start + minimum_run_length) as usize];
             if attributes
                 .iter()
                 .copied()
@@ -851,26 +874,32 @@ pub fn closing_person_header(
     let needle = (person_id + 1).to_le_bytes();
     let last_start = buf.len().saturating_sub(12);
     let mut found: Option<(usize, u32)> = None;
-    for_each_match(buf, &needle, search_start.min(buf.len()), search_end, &mut |hit| {
-        if hit > last_start {
-            return true;
-        }
-        let (Some(uid), Some(uid_copy)) = (u32_at(buf, hit + 4), u32_at(buf, hit + 8)) else {
-            return true;
-        };
-        if uid == uid_copy
-            && uid != MISSING_REFERENCE
-            && uid > uid_floor
-            && uid_ceiling.is_none_or(|ceiling| uid <= ceiling)
-        {
-            if found.is_some() {
-                found = None;
-                return false;
+    for_each_match(
+        buf,
+        &needle,
+        search_start.min(buf.len()),
+        search_end,
+        &mut |hit| {
+            if hit > last_start {
+                return true;
             }
-            found = Some((hit, uid));
-        }
-        true
-    });
+            let (Some(uid), Some(uid_copy)) = (u32_at(buf, hit + 4), u32_at(buf, hit + 8)) else {
+                return true;
+            };
+            if uid == uid_copy
+                && uid != MISSING_REFERENCE
+                && uid > uid_floor
+                && uid_ceiling.is_none_or(|ceiling| uid <= ceiling)
+            {
+                if found.is_some() {
+                    found = None;
+                    return false;
+                }
+                found = Some((hit, uid));
+            }
+            true
+        },
+    );
     found
 }
 
@@ -1095,8 +1124,14 @@ mod tests {
     fn both_registered_editions_share_the_record_layouts() {
         // The unregistered FM27 build on this machine borrows the fm27 module, whose player
         // record layout is the same struct as fm26's; the person blocks differ.
-        assert_eq!(fm26::PLAYER_RECORDS.marker_offset, fm27::PLAYER_RECORDS.marker_offset);
-        assert_ne!(fm26::PERSON_BLOCKS.personality_offset_from_birth, fm27::PERSON_BLOCKS.personality_offset_from_birth);
+        assert_eq!(
+            fm26::PLAYER_RECORDS.marker_offset,
+            fm27::PLAYER_RECORDS.marker_offset
+        );
+        assert_ne!(
+            fm26::PERSON_BLOCKS.personality_offset_from_birth,
+            fm27::PERSON_BLOCKS.personality_offset_from_birth
+        );
         assert!(fm27::PERSON_BLOCKS.require_unique_candidate);
     }
 }
@@ -1152,8 +1187,9 @@ pub(crate) mod fixtures {
         write_u16(buf, base + 2, 160u16); // potential ability
         buf[base + 8] = 155; // reputation bucket
         buf[base + 16..base + 20].copy_from_slice(&555u32.to_le_bytes()); // team id
-        for (index, rating) in
-            [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4].into_iter().enumerate()
+        for (index, rating) in [20, 17, 15, 14, 18, 10, 11, 12, 13, 9, 8, 7, 6, 5, 4]
+            .into_iter()
+            .enumerate()
         {
             buf[base + 24 + index] = rating;
         }
@@ -1174,5 +1210,4 @@ pub(crate) mod fixtures {
             buf[base + 121] = 181; // height cm
         }
     }
-
 }

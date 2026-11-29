@@ -126,13 +126,11 @@ impl<'a> ContractDecoder<'a> {
             clause_count_needles,
             clause_ff_run: vec![0xffu8; layout.clause_ff_count as usize],
             clause_team_marker_id_ff: vec![0xffu8; layout.clause_team_marker_id_bytes as usize],
-            clause_team_marker_id_zeros: vec![
-                0u8;
-                layout.clause_team_marker_id_bytes as usize
-            ],
+            clause_team_marker_id_zeros: vec![0u8; layout.clause_team_marker_id_bytes as usize],
             clause_team_marker_zero_run: vec![
                 0u8;
-                (layout.clause_ff_count - layout.clause_team_marker_id_bytes) as usize
+                (layout.clause_ff_count - layout.clause_team_marker_id_bytes)
+                    as usize
             ],
             clause_competition_item_prefix: layout.clause_competition_item_prefix.to_vec(),
             clause_award_item_prefix: layout.clause_award_item_prefix.to_vec(),
@@ -146,10 +144,13 @@ impl<'a> ContractDecoder<'a> {
     ///
     /// Read the fields used by staff and contract selection. Clause entries and the rest of
     /// the terms are read only after the player reader has selected this record.
-    pub(crate) fn decode_chain_record(&self, game_db: &[u8], tag_offset: i64) -> Result<ChainRecord> {
+    pub(crate) fn decode_chain_record(
+        &self,
+        game_db: &[u8],
+        tag_offset: i64,
+    ) -> Result<ChainRecord> {
         let layout = self.layout;
-        let fixed_fields_end =
-            tag_offset + layout.team_id_offset.max(layout.wage_offset) + 4;
+        let fixed_fields_end = tag_offset + layout.team_id_offset.max(layout.wage_offset) + 4;
         if tag_offset + layout.team_id_offset < 0 || fixed_fields_end > game_db.len() as i64 {
             return Err(Error::Corrupt(format!(
                 "game_db: a contract chain record at offset {tag_offset} needs bytes up to offset \
@@ -189,8 +190,7 @@ impl<'a> ContractDecoder<'a> {
             at: tail_offset,
             clauses,
         };
-        let contract_type = clauses
-            .and_then(|(base, _count)| self.read_head(game_db, base));
+        let contract_type = clauses.and_then(|(base, _count)| self.read_head(game_db, base));
         Ok(ChainRecord {
             club_uid,
             team_id,
@@ -224,26 +224,30 @@ impl<'a> ContractDecoder<'a> {
                 let mut clauses = Vec::with_capacity(count as usize);
                 for index in 0..count {
                     let at = entries + index * layout.clause_entry_bytes;
-                    let read_error = || Error::Corrupt(format!(
-                        "game_db: a contract clause at offset {at} is truncated"
-                    ));
-                    let value = u32_at(game_db, at + layout.clause_value_offset)
-                        .ok_or_else(read_error)?;
+                    let read_error = || {
+                        Error::Corrupt(format!(
+                            "game_db: a contract clause at offset {at} is truncated"
+                        ))
+                    };
+                    let value =
+                        u32_at(game_db, at + layout.clause_value_offset).ok_or_else(read_error)?;
                     let parameter = u16_at(game_db, at + layout.clause_parameter_offset)
                         .ok_or_else(read_error)?;
-                    let code = u16_at(game_db, at + layout.clause_kind_offset)
-                        .ok_or_else(read_error)?;
+                    let code =
+                        u16_at(game_db, at + layout.clause_kind_offset).ok_or_else(read_error)?;
                     clauses.push(Clause {
                         code,
                         parameter: (parameter != u16::MAX).then_some(parameter),
                         value: (value != u32::MAX).then_some(value),
                     });
                 }
-                let money = record.contract_type.map(|_| [
-                    u32_at(game_db, base + layout.head_money_a_offset).unwrap_or_default(),
-                    u32_at(game_db, base + layout.head_money_b_offset).unwrap_or_default(),
-                    u32_at(game_db, base + layout.head_money_c_offset).unwrap_or_default(),
-                ]);
+                let money = record.contract_type.map(|_| {
+                    [
+                        u32_at(game_db, base + layout.head_money_a_offset).unwrap_or_default(),
+                        u32_at(game_db, base + layout.head_money_b_offset).unwrap_or_default(),
+                        u32_at(game_db, base + layout.head_money_c_offset).unwrap_or_default(),
+                    ]
+                });
                 (clauses, money)
             }
             None => (Vec::new(), None),
@@ -284,7 +288,11 @@ impl<'a> ContractDecoder<'a> {
         if first_candidate + self.tail_extent <= buffer_length
             && byte_at(game_db, first_candidate) == Some(0)
             && byte_at(game_db, first_candidate + 1) == Some(0)
-            && starts_with(game_db, &self.tail_signature, first_candidate + signature_offset)
+            && starts_with(
+                game_db,
+                &self.tail_signature,
+                first_candidate + signature_offset,
+            )
             && u32_at(game_db, first_candidate + event_count_offset) == Some(0)
         {
             return Some(first_candidate);
@@ -349,18 +357,12 @@ impl<'a> ContractDecoder<'a> {
     /// forward reading, so the search works back from the tail: each way the award list can
     /// end at the trailer fixes where the competition list ends, each competition count then
     /// fixes where the entries end, and each clause count then fixes one base.
-    fn locate_clause_base_fallback(
-        &self,
-        game_db: &[u8],
-        tail_offset: i64,
-    ) -> Option<(i64, i64)> {
+    fn locate_clause_base_fallback(&self, game_db: &[u8], tail_offset: i64) -> Option<(i64, i64)> {
         let layout = self.layout;
         let trailer_start = tail_offset - self.clause_trailer.len() as i64;
         let flag_bytes = layout.clause_award_flag_bytes;
         let absent_flag_offset = trailer_start - flag_bytes;
-        if absent_flag_offset < 0
-            || !starts_with(game_db, &self.clause_trailer, trailer_start)
-        {
+        if absent_flag_offset < 0 || !starts_with(game_db, &self.clause_trailer, trailer_start) {
             return None;
         }
         let mut award_list_starts: Vec<i64> = Vec::new();
@@ -369,8 +371,7 @@ impl<'a> ContractDecoder<'a> {
         }
         let award_count_bytes = layout.clause_award_count_bytes;
         for award_count in 0..=layout.clause_award_max_count {
-            let award_items_start =
-                trailer_start - layout.clause_award_item_bytes * award_count;
+            let award_items_start = trailer_start - layout.clause_award_item_bytes * award_count;
             let award_count_offset = award_items_start - award_count_bytes;
             let flag_offset = award_count_offset - flag_bytes;
             if flag_offset < 0 {
@@ -404,8 +405,7 @@ impl<'a> ContractDecoder<'a> {
                         starts_with(
                             game_db,
                             &self.clause_competition_item_prefix,
-                            competition_items_start
-                                + layout.clause_competition_item_bytes * index,
+                            competition_items_start + layout.clause_competition_item_bytes * index,
                         )
                     })
                 {
@@ -451,7 +451,10 @@ impl<'a> ContractDecoder<'a> {
         if head_offset < 0 || head_offset + self.head_extent > game_db.len() as i64 {
             return None;
         }
-        let gate = u16_at(game_db, head_offset + (self.layout.head_gate_offset - self.head_start))?;
+        let gate = u16_at(
+            game_db,
+            head_offset + (self.layout.head_gate_offset - self.head_start),
+        )?;
         if gate as i64 != self.layout.head_gate_value {
             return None;
         }

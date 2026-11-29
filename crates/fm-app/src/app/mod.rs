@@ -25,13 +25,14 @@ use gpui_component::Icon;
 use gpui_component::input::InputState;
 use gpui_component::table::{Table, TableEvent};
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
+    ActiveTheme, Disableable, Sizable, Theme, ThemeMode, button::Button, button::ButtonVariants,
+    h_flex, v_flex,
 };
 
 #[cfg(test)]
 mod ui_tests;
 
-mod player_profile_data;
+pub(crate) mod player_profile_data;
 mod render;
 mod sidebar_animation;
 
@@ -43,6 +44,8 @@ use crate::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_lin
 use crate::graphics::Graphics;
 use crate::icons::Glyph;
 use crate::labels;
+use crate::player_compare::{ComparePlayer, PlayerComparison};
+use crate::player_edit::{self, EditStatus, PlayerEdit};
 use crate::players_table::{self, PlayerTableState};
 use crate::preferences::{self, Preferences};
 use crate::saves::{self, SaveEntry};
@@ -63,6 +66,22 @@ const NAME_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200)
 
 /// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
 const MAX_SEARCH_MATCHES: u32 = 200_000;
+
+/// What a worker reports after writing a verified copy.
+struct PlayerEditOutcome {
+    output: PathBuf,
+    journal: Option<PathBuf>,
+    edits: usize,
+    ms: f64,
+}
+
+struct BulkEditOutcome {
+    output: PathBuf,
+    journal: Option<PathBuf>,
+    edits: usize,
+    players: usize,
+    ms: f64,
+}
 
 /// What a worker thread reports to the window.
 enum Worker {
@@ -210,6 +229,24 @@ enum Worker {
         ms: f64,
     },
     PruneFailed(String),
+    /// A staged player edit wrote a verified copy, or the journal could not be applied.
+    PlayerEditApplied {
+        uid: u32,
+        result: Result<PlayerEditOutcome, String>,
+    },
+    PlayerEditUndone {
+        uid: u32,
+        result: Result<PlayerEditOutcome, String>,
+    },
+    /// A bulk preset wrote a verified copy.
+    BulkApplied {
+        save: PathBuf,
+        result: Result<BulkEditOutcome, String>,
+    },
+    BulkUndone {
+        save: PathBuf,
+        result: Result<BulkEditOutcome, String>,
+    },
 }
 
 /// The table the window is showing. The two catalog views read the store's browsable rows; the
@@ -319,6 +356,7 @@ struct NameSearch {
 
 /// A player profile belongs to an imported snapshot, not the current live save file.
 /// The lightweight table row is available instantly; the full archived JSON arrives later.
+#[derive(Clone)]
 struct OpenPlayerProfile {
     save_id: i64,
     ordinal: i64,
@@ -326,6 +364,7 @@ struct OpenPlayerProfile {
     detail: PlayerProfileLoad,
 }
 
+#[derive(Clone)]
 enum PlayerProfileLoad {
     Loading,
     Ready(String),
@@ -352,6 +391,30 @@ pub(crate) fn table_available_width(window: &Window, collapsed: bool) -> f32 {
     (f32::from(window.viewport_size().width) - sidebar_width(window, collapsed) - 40.).max(320.)
 }
 
+/// Apply the display-only theme and zoom preferences at startup and after a settings change.
+///
+/// The UI scale is applied twice on purpose: `set_rem_size` scales rem-based component spacing,
+/// and the theme's font sizes scale text that components set in pixels. Neither touches the
+/// game's calendar, the catalog or any save byte.
+pub(crate) fn apply_appearance(preferences: &Preferences, window: &mut Window, cx: &mut App) {
+    use crate::preferences::ThemeChoice;
+
+    let mode = match preferences.theme {
+        ThemeChoice::System => ThemeMode::from(window.appearance()),
+        ThemeChoice::Light => ThemeMode::Light,
+        ThemeChoice::Dark => ThemeMode::Dark,
+    };
+    Theme::change(mode, Some(window), cx);
+    let scale = preferences.ui_scale.clamp(
+        crate::preferences::MIN_UI_SCALE,
+        crate::preferences::MAX_UI_SCALE,
+    ) as f32;
+    window.set_rem_size(px(16.0 * scale));
+    let theme = Theme::global_mut(cx);
+    theme.font_size = px(16.0 * scale);
+    theme.mono_font_size = px(13.0 * scale);
+}
+
 /// The filter inputs, created once with the window so their focus and edit history survive
 /// redraws.
 struct Inputs {
@@ -362,6 +425,12 @@ struct Inputs {
     ca_max: Entity<InputState>,
     pa_min: Entity<InputState>,
     pa_max: Entity<InputState>,
+    age_min: Entity<InputState>,
+    age_max: Entity<InputState>,
+    wage_max: Entity<InputState>,
+    contract_before: Entity<InputState>,
+    value_max: Entity<InputState>,
+    familiarity_min: Entity<InputState>,
 }
 
 impl Inputs {
@@ -374,10 +443,18 @@ impl Inputs {
             ca_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
             pa_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
             pa_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+            age_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
+            age_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
+            wage_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
+            contract_before: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Contract ends before YYYY-MM-DD")
+            }),
+            value_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
+            familiarity_min: cx.new(|cx| InputState::new(window, cx).placeholder("1–20")),
         }
     }
 
-    fn states(&self) -> [&Entity<InputState>; 7] {
+    fn states(&self) -> [&Entity<InputState>; 13] {
         [
             &self.search,
             &self.club,
@@ -386,10 +463,16 @@ impl Inputs {
             &self.ca_max,
             &self.pa_min,
             &self.pa_max,
+            &self.age_min,
+            &self.age_max,
+            &self.wage_max,
+            &self.contract_before,
+            &self.value_max,
+            &self.familiarity_min,
         ]
     }
 
-    fn texts(&self, cx: &App) -> [String; 7] {
+    fn texts(&self, cx: &App) -> [String; 13] {
         self.states()
             .map(|state| state.read(cx).value().to_string())
     }
@@ -425,6 +508,9 @@ pub struct FmScoutr {
     display_preferences_path: PathBuf,
     display_preferences_error: Option<String>,
     import: Option<ImportState>,
+    /// The save revision an automatic import already attempted, so a failed import is not retried
+    /// every time the folder watcher reports the same file.
+    auto_import_attempt: Option<(PathBuf, Option<SystemTime>)>,
     view: View,
     graphics: Rc<Graphics>,
     graphics_ready: bool,
@@ -441,6 +527,20 @@ pub struct FmScoutr {
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
+    /// The player chosen for a comparison, and the pair once the second one is picked.
+    compare_candidate: Option<ComparePlayer>,
+    player_comparison: Option<PlayerComparison>,
+    compare_error: Option<String>,
+    /// The staged edit of the player currently open, if any.
+    player_edit: Option<PlayerEdit>,
+    edit_error: Option<String>,
+    /// The squad preset awaiting confirmation, and the last bulk outcome for this save.
+    bulk_pending: Option<String>,
+    bulk_confirm_borrowed: bool,
+    bulk_first_team_only: bool,
+    bulk_outcome: Option<Result<BulkEditOutcome, String>>,
+    bulk_running: bool,
+    bulk_save: Option<PathBuf>,
     players_state: LoadState,
     loaded_for: Option<i64>,
     /// The source file and stamp for the last managed-club read. Late results for another
@@ -460,6 +560,9 @@ pub struct FmScoutr {
     tables: TablesView,
     inputs: Inputs,
     show_ability_filters: bool,
+    show_more_filters: bool,
+    /// The Players filter that keeps only the human manager's club.
+    my_club_filter: bool,
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
@@ -534,6 +637,7 @@ impl FmScoutr {
             display_preferences_path,
             display_preferences_error: None,
             import: None,
+            auto_import_attempt: None,
             view: View::Players,
             graphics: Rc::new(Graphics::default()),
             graphics_ready: false,
@@ -548,6 +652,17 @@ impl FmScoutr {
             player_profile: None,
             player_profile_all_fields: false,
             player_profile_section: ProfileSection::default(),
+            compare_candidate: None,
+            player_comparison: None,
+            compare_error: None,
+            player_edit: None,
+            edit_error: None,
+            bulk_pending: None,
+            bulk_confirm_borrowed: false,
+            bulk_first_team_only: true,
+            bulk_outcome: None,
+            bulk_running: false,
+            bulk_save: None,
             players_state: LoadState::Empty,
             loaded_for: None,
             managed_club_source: None,
@@ -565,6 +680,8 @@ impl FmScoutr {
             tables: TablesView::new(),
             inputs,
             show_ability_filters: false,
+            show_more_filters: false,
+            my_club_filter: false,
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,
@@ -579,6 +696,7 @@ impl FmScoutr {
         this.start_graphics_scan();
         this.start_save_scan(roots);
         this.start_polling(cx);
+        apply_appearance(&this.display_preferences, window, cx);
         this
     }
 
@@ -898,6 +1016,7 @@ impl FmScoutr {
                     }
                     self.refresh_save_time();
                     self.start_managed_club(cx);
+                    self.maybe_auto_import(cx);
                     self.load_selected_snapshot();
                     self.load_catalog_rows();
                     self.refilter(cx);
@@ -975,6 +1094,7 @@ impl FmScoutr {
                     }
                     self.start_compare(cx);
                     self.start_squad(cx);
+                    self.maybe_auto_import(cx);
                 }
                 Worker::SnapshotsFailed(error) => self.catalog_error = Some(error),
                 Worker::Import(progress) => {
@@ -1013,6 +1133,9 @@ impl FmScoutr {
                     // The file can have been written while the import ran, which is a re-import
                     // the identity area should say is due again.
                     self.refresh_save_time();
+                    self.auto_import_attempt = self
+                        .selected_entry()
+                        .map(|entry| (entry.path.clone(), entry.modified));
                     self.load_selected_snapshot();
                     // An open Clubs or Staff tab has no rows for the committed snapshot yet.
                     self.load_catalog_rows();
@@ -1283,6 +1406,73 @@ impl FmScoutr {
                     let line = self.saves_pane.prune_failed(error);
                     println!("fm-scoutr: {line}");
                 }
+                Worker::PlayerEditApplied { uid, result } => {
+                    if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
+                        edit.status = match result {
+                            Ok(report) => {
+                                println!(
+                                    "fm-scoutr: wrote {} edit(s) to {} in {:.0} ms",
+                                    report.edits,
+                                    report.output.display(),
+                                    report.ms
+                                );
+                                EditStatus::Applied {
+                                    output: report.output,
+                                    journal: report.journal,
+                                    edits: report.edits,
+                                }
+                            }
+                            Err(error) => {
+                                println!("fm-scoutr: player edit failed: {error}");
+                                EditStatus::Failed(error)
+                            }
+                        };
+                    }
+                    self.refresh_saves(cx);
+                }
+                Worker::PlayerEditUndone { uid, result } => {
+                    if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
+                        edit.status = match result {
+                            Ok(report) => {
+                                println!(
+                                    "fm-scoutr: undid {} edit(s) into {} in {:.0} ms",
+                                    report.edits,
+                                    report.output.display(),
+                                    report.ms
+                                );
+                                EditStatus::Undone {
+                                    output: report.output,
+                                }
+                            }
+                            Err(error) => EditStatus::Failed(error),
+                        };
+                    }
+                    self.refresh_saves(cx);
+                }
+                Worker::BulkApplied { save, result } => {
+                    self.bulk_running = false;
+                    if self.bulk_save.as_ref() == Some(&save) {
+                        match &result {
+                            Ok(report) => println!(
+                                "fm-scoutr: bulk edit wrote {} field(s) for {} player(s) to {} in {:.0} ms",
+                                report.edits,
+                                report.players,
+                                report.output.display(),
+                                report.ms
+                            ),
+                            Err(error) => println!("fm-scoutr: bulk edit failed: {error}"),
+                        }
+                        self.bulk_outcome = Some(result);
+                        self.refresh_saves(cx);
+                    }
+                }
+                Worker::BulkUndone { save, result } => {
+                    self.bulk_running = false;
+                    if self.bulk_save.as_ref() == Some(&save) {
+                        self.bulk_outcome = Some(result);
+                        self.refresh_saves(cx);
+                    }
+                }
             }
         }
         cx.notify();
@@ -1332,6 +1522,12 @@ impl FmScoutr {
         self.show_settings = false;
         self.remove_pending = None;
         self.selected = Some(index);
+        self.auto_import_attempt = None;
+        self.bulk_pending = None;
+        self.bulk_outcome = None;
+        self.bulk_confirm_borrowed = false;
+        self.bulk_first_team_only = true;
+        self.bulk_save = None;
         self.refresh_save_time();
         self.start_managed_club(cx);
         if let Some(entry) = self.saves.get(index) {
@@ -1351,6 +1547,7 @@ impl FmScoutr {
         self.start_compare(cx);
         self.start_squad(cx);
         self.refilter(cx);
+        self.maybe_auto_import(cx);
         cx.notify();
     }
 
@@ -1415,6 +1612,9 @@ impl FmScoutr {
                 cx.notify();
             });
         }
+        if self.my_club_filter {
+            self.refilter_players(cx);
+        }
         cx.notify();
     }
 
@@ -1465,6 +1665,12 @@ impl FmScoutr {
         self.table = None;
         self.player_table_subscription = None;
         self.player_profile = None;
+        self.compare_candidate = None;
+        self.player_comparison = None;
+        self.compare_error = None;
+        self.player_edit = None;
+        self.edit_error = None;
+        self.my_club_filter = false;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
@@ -1477,6 +1683,14 @@ impl FmScoutr {
             return;
         };
         let uid = row.uid;
+        if self
+            .player_edit
+            .as_ref()
+            .is_some_and(|edit| edit.uid != uid as u32)
+        {
+            self.player_edit = None;
+            self.edit_error = None;
+        }
         self.player_profile = Some(OpenPlayerProfile {
             save_id,
             ordinal: ordinal as i64,
@@ -1498,6 +1712,334 @@ impl FmScoutr {
                 uid,
                 result,
             });
+        });
+        cx.notify();
+    }
+
+    /// Choose a player for comparison, or complete the pair when one is already selected.
+    ///
+    /// The archived profile has already been decoded for the drawer, so this is a local state
+    /// change: no worker, no catalog query and no new read of the save.
+    fn select_for_comparison(&mut self, row: PlayerRow, json: String, cx: &mut Context<Self>) {
+        match ComparePlayer::from_profile(&row, &json) {
+            Ok(player) => {
+                match crate::player_compare::choose(self.compare_candidate.take(), player) {
+                    crate::player_compare::SelectionOutcome::Candidate(player) => {
+                        self.compare_candidate = Some(player);
+                    }
+                    crate::player_compare::SelectionOutcome::Comparison(pair) => {
+                        self.player_comparison = Some(pair);
+                    }
+                    crate::player_compare::SelectionOutcome::Cleared => {
+                        self.compare_candidate = None;
+                    }
+                }
+                self.compare_error = None;
+            }
+            Err(error) => self.compare_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Open the staged editor for the player whose profile drawer is showing.
+    fn start_player_edit(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        let Some(profile) = self.player_profile.as_ref() else {
+            return;
+        };
+        let PlayerProfileLoad::Ready(json) = &profile.detail else {
+            self.edit_error = Some(String::from(
+                "The full profile is still loading; edit after it arrives.",
+            ));
+            cx.notify();
+            return;
+        };
+        let Some(entry) = self.selected_entry() else {
+            self.edit_error = Some(String::from("Select a save before editing."));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(entry, snapshot).is_some())
+        {
+            self.edit_error = Some(String::from(
+                "The save was written after this snapshot. Update the catalog before editing, so \
+                 the staged values come from the file on disk.",
+            ));
+            cx.notify();
+            return;
+        }
+        match PlayerEdit::from_profile(
+            profile.row.uid as u32,
+            entry.path.clone(),
+            profile.row.name.clone(),
+            json,
+        ) {
+            Ok(edit) => {
+                self.player_edit = Some(edit);
+                self.player_profile_section = ProfileSection::default();
+            }
+            Err(error) => self.edit_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Write the staged values into a new save copy and a journal, on a worker.
+    fn start_player_edit_apply(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        let Some(edit) = self.player_edit.as_ref() else {
+            return;
+        };
+        if matches!(edit.status, EditStatus::Applying | EditStatus::Undoing) {
+            return;
+        }
+        let edits = match edit.edits() {
+            Ok(edits) if !edits.is_empty() => edits,
+            Ok(_) => {
+                self.edit_error = Some(String::from("No field has been changed yet."));
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.edit_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(entry) = self.selected_entry().cloned() else {
+            self.edit_error = Some(String::from("Select a save before editing."));
+            cx.notify();
+            return;
+        };
+        let Some(info) = entry.info.as_ref() else {
+            self.edit_error = Some(String::from(
+                "This save's identity could not be read, so it cannot be edited.",
+            ));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
+        {
+            self.edit_error = Some(String::from(
+                "The save was written after this snapshot. Update the catalog before applying an edit.",
+            ));
+            cx.notify();
+            return;
+        }
+        let allow = info.known_build || edit.confirm_borrowed;
+        if !allow {
+            self.edit_error = Some(String::from(
+                "This build has no registered layout. Confirm the borrowed-layout warning first.",
+            ));
+            cx.notify();
+            return;
+        }
+        let save = entry.path.clone();
+        let output = player_edit::edited_output_path(&save, "edited");
+        let journal = player_edit::journal_path(&self.catalog_path, &save);
+        if let Some(parent) = journal.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.edit_error = Some(format!("Couldn't create the journal folder: {error}"));
+            cx.notify();
+            return;
+        }
+        let uid = edit.uid;
+        if let Some(edit) = self.player_edit.as_mut() {
+            edit.status = EditStatus::Applying;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result =
+                fm_core::patch::apply(&save, &output, &edits, false, Some(&journal), allow)
+                    .map(|report| PlayerEditOutcome {
+                        output: report.output,
+                        journal: Some(journal),
+                        edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                        ms: started.elapsed().as_secs_f64() * 1000.0,
+                    })
+                    .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerEditApplied { uid, result });
+        });
+        cx.notify();
+    }
+
+    /// Reverse the last applied player edit through its journal.
+    fn start_player_edit_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.player_edit.as_ref() else {
+            return;
+        };
+        let EditStatus::Applied {
+            output, journal, ..
+        } = &edit.status
+        else {
+            return;
+        };
+        let Some(journal) = journal.clone() else {
+            self.edit_error = Some(String::from("This edit has no journal to undo."));
+            cx.notify();
+            return;
+        };
+        let uid = edit.uid;
+        let undo_out = player_edit::edited_output_path(output, "undone");
+        if let Some(edit) = self.player_edit.as_mut() {
+            edit.status = EditStatus::Undoing;
+        }
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::undo(&journal, &undo_out, false)
+                .map(|report| PlayerEditOutcome {
+                    output: report.path,
+                    journal: None,
+                    edits: report.edits,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerEditUndone { uid, result });
+        });
+        cx.notify();
+    }
+
+    /// Stage the confirmation of one built-in squad preset.
+    fn ask_bulk_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.bulk_pending = Some(name);
+        self.bulk_outcome = None;
+        cx.notify();
+    }
+
+    /// Apply the pending preset to every player in the squad on a worker.
+    fn start_bulk_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.bulk_pending.clone() else {
+            return;
+        };
+        let Some(entry) = self.selected_entry().cloned() else {
+            self.bulk_outcome = Some(Err(String::from("Select a save before editing.")));
+            cx.notify();
+            return;
+        };
+        let Some(info) = entry.info.as_ref() else {
+            self.bulk_outcome = Some(Err(String::from(
+                "This save's identity could not be read, so it cannot be edited.",
+            )));
+            cx.notify();
+            return;
+        };
+        if self
+            .selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
+        {
+            self.bulk_outcome = Some(Err(String::from(
+                "The save was written after this snapshot. Update the catalog before a bulk edit.",
+            )));
+            cx.notify();
+            return;
+        }
+        let mut uids: Vec<u32> = self
+            .squad
+            .rows()
+            .iter()
+            .filter(|row| {
+                !self.bulk_first_team_only || row.cells.get(6).is_some_and(|slot| slot == "0")
+            })
+            .map(|row| row.uid as u32)
+            .collect();
+        uids.sort_unstable();
+        uids.dedup();
+        if uids.is_empty() {
+            self.bulk_outcome = Some(Err(String::from(
+                "No players are in the chosen squad scope.",
+            )));
+            cx.notify();
+            return;
+        }
+        let Some(preset) = fm_core::patch::builtin_presets()
+            .into_iter()
+            .find(|preset| preset.name == name)
+        else {
+            self.bulk_outcome = Some(Err(format!("Unknown preset {name:?}.")));
+            cx.notify();
+            return;
+        };
+        let allow = info.known_build || self.bulk_confirm_borrowed;
+        if !allow {
+            self.bulk_outcome = Some(Err(String::from(
+                "This build has no registered layout. Confirm the borrowed-layout warning first.",
+            )));
+            cx.notify();
+            return;
+        }
+        let save = entry.path.clone();
+        let output = player_edit::edited_output_path(&save, "bulk edited");
+        let journal = player_edit::journal_path(&self.catalog_path, &save);
+        if let Some(parent) = journal.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.bulk_outcome = Some(Err(format!("Couldn't create the journal folder: {error}")));
+            cx.notify();
+            return;
+        }
+        self.bulk_pending = None;
+        self.bulk_running = true;
+        self.bulk_outcome = None;
+        self.bulk_save = Some(save.clone());
+        let players = uids.len();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::apply_preset(
+                &save,
+                &output,
+                &uids,
+                &preset,
+                false,
+                Some(&journal),
+                allow,
+            )
+            .map(|report| BulkEditOutcome {
+                output: report.output,
+                journal: Some(journal),
+                edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                players,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::BulkApplied { save, result });
+        });
+        cx.notify();
+    }
+
+    /// Reverse the last bulk edit through its journal.
+    fn start_bulk_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(report)) = &self.bulk_outcome else {
+            return;
+        };
+        let Some(journal) = report.journal.clone() else {
+            return;
+        };
+        let undo_out = player_edit::edited_output_path(&report.output, "undone");
+        let save = self
+            .bulk_save
+            .clone()
+            .unwrap_or_else(|| report.output.clone());
+        self.bulk_running = true;
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = fm_core::patch::undo(&journal, &undo_out, false)
+                .map(|report| BulkEditOutcome {
+                    output: report.path,
+                    journal: None,
+                    edits: report.edits,
+                    players: 0,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::BulkUndone { save, result });
         });
         cx.notify();
     }
@@ -2053,6 +2595,42 @@ impl FmScoutr {
             .is_some_and(|import| import.error.is_none())
     }
 
+    /// Import a save the game has written since its snapshot, when the reader opted in.
+    ///
+    /// The watcher already knows only that a folder changed. This compares the selected save's
+    /// file time with the snapshot imported from it, and records the revision it tried so a
+    /// failed import does not loop until the file is written again.
+    fn maybe_auto_import(&mut self, cx: &mut Context<Self>) {
+        if !self.display_preferences.auto_import
+            || self.import.is_some()
+            || self.remove_running.is_some()
+        {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        if entry.info.is_none() {
+            return;
+        }
+        let Some(snapshot) = self.selected_snapshot() else {
+            return;
+        };
+        if saves_list::written_since_import(entry, snapshot).is_none() {
+            return;
+        }
+        let key = (entry.path.clone(), entry.modified);
+        if self.auto_import_attempt.as_ref() == Some(&key) {
+            return;
+        }
+        self.auto_import_attempt = Some(key.clone());
+        println!(
+            "fm-scoutr: auto-importing {} after the game wrote it",
+            key.0.display()
+        );
+        self.start_import(cx);
+    }
+
     fn start_import(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry() else {
             return;
@@ -2222,7 +2800,21 @@ impl FmScoutr {
     }
 
     fn refilter_players(&mut self, cx: &mut Context<Self>) {
-        let [search, club, position, ca_min, ca_max, pa_min, pa_max] = self.inputs.texts(cx);
+        let [
+            search,
+            club,
+            position,
+            ca_min,
+            ca_max,
+            pa_min,
+            pa_max,
+            age_min,
+            age_max,
+            wage_max,
+            contract_before,
+            value_max,
+            familiarity_min,
+        ] = self.inputs.texts(cx);
         let filter = match PlayerFilter::parse(FilterFields {
             search: &search,
             club: &club,
@@ -2231,6 +2823,13 @@ impl FmScoutr {
             ca_max: &ca_max,
             pa_min: &pa_min,
             pa_max: &pa_max,
+            age_min: &age_min,
+            age_max: &age_max,
+            wage_max: &wage_max,
+            contract_before: &contract_before,
+            value_max: &value_max,
+            familiarity_min: &familiarity_min,
+            my_club: self.my_club_filter,
         }) {
             Ok(filter) => filter,
             Err(error) => {
@@ -2243,11 +2842,16 @@ impl FmScoutr {
         self.filter_error = None;
         let search = self.filter.search.clone();
         self.queue_name_query("players", &search, cx);
+        let my_club_uid = if self.my_club_filter {
+            self.managed_club.as_ref().map(|(uid, _)| i64::from(*uid))
+        } else {
+            None
+        };
         self.visible = Rc::new(if search.is_empty() {
-            self.filter.apply(&self.players, None)
+            self.filter.apply(&self.players, None, my_club_uid)
         } else {
             self.name_matches()
-                .map(|uids| self.filter.apply(&self.players, Some(uids)))
+                .map(|uids| self.filter.apply(&self.players, Some(uids), my_club_uid))
                 .unwrap_or_default()
         });
         if let Some(table) = self.table.clone() {

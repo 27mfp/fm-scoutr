@@ -38,14 +38,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::json::push_json_string;
-use crate::clubs;
 use crate::ReadSession;
+use crate::clubs;
 use crate::container::{Container, Error, Result};
 use crate::fixtures;
 use crate::info::{Date, SaveInfo};
-use crate::layouts::{fm26, fm27, StadiumTableLayout};
-use crate::scan::{for_each_match, MISSING_REFERENCE};
+use crate::json::push_json_string;
+use crate::layouts::{StadiumTableLayout, fm26, fm27};
+use crate::scan::{MISSING_REFERENCE, for_each_match};
 
 /// A ground can be older than any game date, so it keeps its own floor. A year below it reads as
 /// no date, as does one past the latest year a game date decodes.
@@ -188,9 +188,17 @@ impl Stadium {
         }
         push_number(&mut out, "total_capacity", self.total_capacity as u64);
         push_number(&mut out, "seated_capacity", self.seated_capacity as u64);
-        push_number(&mut out, "expansion_capacity", self.expansion_capacity as u64);
+        push_number(
+            &mut out,
+            "expansion_capacity",
+            self.expansion_capacity as u64,
+        );
         push_option_number(&mut out, "capacity", self.capacity.map(u64::from));
-        push_option_number(&mut out, "owner_club_uid", self.owner_club_uid.map(u64::from));
+        push_option_number(
+            &mut out,
+            "owner_club_uid",
+            self.owner_club_uid.map(u64::from),
+        );
         out.push_str(",\"owner_club_name\":");
         match &self.owner_club_name {
             Some(name) => push_json_string(&mut out, name),
@@ -207,10 +215,26 @@ impl Stadium {
         out.push(']');
         push_number(&mut out, "pitch_length_dm", self.pitch_length_dm as u64);
         push_number(&mut out, "pitch_width_dm", self.pitch_width_dm as u64);
-        push_number(&mut out, "pitch_min_length_dm", self.pitch_min_length_dm as u64);
-        push_number(&mut out, "pitch_min_width_dm", self.pitch_min_width_dm as u64);
-        push_number(&mut out, "pitch_max_length_dm", self.pitch_max_length_dm as u64);
-        push_number(&mut out, "pitch_max_width_dm", self.pitch_max_width_dm as u64);
+        push_number(
+            &mut out,
+            "pitch_min_length_dm",
+            self.pitch_min_length_dm as u64,
+        );
+        push_number(
+            &mut out,
+            "pitch_min_width_dm",
+            self.pitch_min_width_dm as u64,
+        );
+        push_number(
+            &mut out,
+            "pitch_max_length_dm",
+            self.pitch_max_length_dm as u64,
+        );
+        push_number(
+            &mut out,
+            "pitch_max_width_dm",
+            self.pitch_max_width_dm as u64,
+        );
         push_option_date(&mut out, "built_date", self.built_date);
         push_option_date(&mut out, "rebuilt_date", self.rebuilt_date);
         out.push_str(",\"unknown\":{\"u17\":");
@@ -428,11 +452,9 @@ fn decode_row(
         // missing-reference word therefore lands above the u32 space and stays distinct.
         uid: u64::from(stored_uid) + 1,
         name,
-        all_seater: u32_at(game_db, row_offset + layout.all_seater_offset)
-            .ok_or_else(truncated)?,
+        all_seater: u32_at(game_db, row_offset + layout.all_seater_offset).ok_or_else(truncated)?,
         u17: u32_at(game_db, row_offset + layout.u17_offset).ok_or_else(truncated)?,
-        expansion: u32_at(game_db, row_offset + layout.expansion_offset)
-            .ok_or_else(truncated)?,
+        expansion: u32_at(game_db, row_offset + layout.expansion_offset).ok_or_else(truncated)?,
         u25: u32_at(game_db, row_offset + layout.u25_offset).ok_or_else(truncated)?,
         owner_club_index: (stored_owner != MISSING_REFERENCE).then_some(stored_owner),
         b33: byte_at(game_db, row_offset + layout.b33_offset).ok_or_else(truncated)?,
@@ -596,10 +618,7 @@ impl GroundIndex {
     /// resolves through. Ordinals run from zero, or from one when the row before the located
     /// head was not accepted, and uids are unique by the walk's own check.
     pub(crate) fn uid_by_ordinal(&self) -> HashMap<u32, u64> {
-        self.rows
-            .iter()
-            .map(|row| (row.ordinal, row.uid))
-            .collect()
+        self.rows.iter().map(|row| (row.ordinal, row.uid)).collect()
     }
 
     /// The grounds that store their name, by the same ordinal, so a fixture can carry the name
@@ -680,7 +699,11 @@ impl StadiumTable {
 
     /// The one-line report `fm` prints to stderr.
     pub fn summary(&self) -> String {
-        let named = self.stadiums.iter().filter(|row| row.name.is_some()).count();
+        let named = self
+            .stadiums
+            .iter()
+            .filter(|row| row.name.is_some())
+            .count();
         let owned = self
             .stadiums
             .iter()
@@ -697,11 +720,7 @@ impl StadiumTable {
              calendar {:.1} ms (game_db section {:.1} ms); {} locator hit(s), table end {}, {} \
              club(s) for {} ground(s) with a home club",
             self.stadiums.len(),
-            self.locate_ms
-                + self.walk_ms
-                + self.clubs_ms
-                + self.join_ms
-                + self.calendar_ms,
+            self.locate_ms + self.walk_ms + self.clubs_ms + self.join_ms + self.calendar_ms,
             self.locate_ms,
             self.walk_ms,
             self.clubs_ms,
@@ -737,7 +756,11 @@ fn home_grounds(fixtures: &[fixtures::Fixture], minimum_fixtures: i64) -> HashMa
         if fixture.home_team_slot != Some(FIRST_TEAM_SLOT) {
             continue;
         }
-        *votes.entry(club_uid).or_default().entry(stadium_uid).or_insert(0) += 1;
+        *votes
+            .entry(club_uid)
+            .or_default()
+            .entry(stadium_uid)
+            .or_insert(0) += 1;
     }
     votes
         .into_iter()
@@ -766,7 +789,10 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StadiumTable> {
     let clubs_ms = club_read.total_ms;
     let started = Instant::now();
     let calendar = session.calendar()?;
-    let home_ground = home_grounds(&calendar.table.fixtures, layout.home_ground_minimum_fixtures);
+    let home_ground = home_grounds(
+        &calendar.table.fixtures,
+        layout.home_ground_minimum_fixtures,
+    );
     // The uids and the names of a ground's home clubs come off the same club records, so the two
     // lists a row carries are the same length and in the same order by construction.
     let mut home_clubs_by_stadium_uid: HashMap<u64, Vec<&clubs::Club>> = HashMap::new();
@@ -805,10 +831,7 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<StadiumTable> {
                 owner_club_name: owner_club_uid
                     .and_then(|uid| club_read.index.club(uid).map(|club| club.name.clone())),
                 home_club_uids: home_clubs.iter().map(|club| club.uid).collect(),
-                home_club_names: home_clubs
-                    .iter()
-                    .map(|club| club.name.clone())
-                    .collect(),
+                home_club_names: home_clubs.iter().map(|club| club.name.clone()).collect(),
                 pitch_length_dm: row.pitch_length,
                 pitch_width_dm: row.pitch_width,
                 pitch_min_length_dm: row.pitch_min_length,

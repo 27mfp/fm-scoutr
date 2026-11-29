@@ -42,8 +42,7 @@ pub(crate) struct Tagged<'a> {
 impl Tagged<'_> {
     /// Whether this record carries `tag`, a tag written the way the game's screens write it.
     pub fn is(&self, tag: &str) -> bool {
-        self.stored_tag.len() == tag.len()
-            && self.stored_tag.iter().rev().eq(tag.as_bytes())
+        self.stored_tag.len() == tag.len() && self.stored_tag.iter().rev().eq(tag.as_bytes())
     }
 
     /// The record's value when it is an unsigned number, whatever type byte carried it.
@@ -100,7 +99,10 @@ pub(crate) fn for_each_tagged(
             if value_start + 1 > limit {
                 return;
             }
-            (Value::Unsigned(u32::from(buf[value_start])), value_start + 1)
+            (
+                Value::Unsigned(u32::from(buf[value_start])),
+                value_start + 1,
+            )
         } else if layout.u16_types.contains(&kind) {
             if value_start + 2 > limit {
                 return;

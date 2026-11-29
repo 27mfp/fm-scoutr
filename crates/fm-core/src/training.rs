@@ -44,6 +44,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::bytes::{byte_at, find_bytes, slice, u16_at, u32_at};
 use crate::clubs::ClubIndex;
 use crate::container::{Error, Result};
@@ -52,7 +53,6 @@ use crate::info::{Date, SaveInfo, decode_date, length_prefixed};
 use crate::json;
 use crate::layouts::{TrainingLayout, fm26, fm27};
 use crate::players::Player;
-use crate::ReadSession;
 
 /// The section the calendars and mentoring groups are stored in.
 const TRAINING_SECTION: &str = "training_man";
