@@ -74,17 +74,18 @@ pub(super) fn run(
     })
 }
 
-fn import(
-    save: &str,
-    database: &str,
-    names: Option<&CompetitionNames>,
-) -> fm_store::Result<()> {
+fn import(save: &str, database: &str, names: Option<&CompetitionNames>) -> fm_store::Result<()> {
     let mut catalog = Catalog::open(database)?;
     let id = catalog.ingest_with_names(save, names, |progress| {
         eprintln!(
             "{}/{} {} ({} rows in {:.2} s, read {:.2} s, write {:.2} s)",
-            progress.completed, progress.total, progress.table, progress.rows, progress.seconds,
-            progress.read_seconds, progress.write_seconds,
+            progress.completed,
+            progress.total,
+            progress.table,
+            progress.rows,
+            progress.seconds,
+            progress.read_seconds,
+            progress.write_seconds,
         );
     })?;
     println!("{id}");
@@ -130,12 +131,7 @@ fn table_rows(
 /// How many snapshots of each save a prune keeps unless the caller asks for another count.
 const DEFAULT_KEEP: u32 = 3;
 
-fn prune(
-    database: &str,
-    keep: u32,
-    source: Option<&str>,
-    dry_run: bool,
-) -> fm_store::Result<()> {
+fn prune(database: &str, keep: u32, source: Option<&str>, dry_run: bool) -> fm_store::Result<()> {
     // Opening a catalog creates one, and a retention command that made an empty catalog out of
     // a mistyped path would be worse than the error.
     if !std::path::Path::new(database).exists() {
@@ -144,7 +140,11 @@ fn prune(
             format!("no catalog at {database}"),
         )));
     }
-    let bytes = |path: &str| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or_default();
+    let bytes = |path: &str| {
+        std::fs::metadata(path)
+            .map(|meta| meta.len())
+            .unwrap_or_default()
+    };
     let before = bytes(database);
     let mut catalog = Catalog::open(database)?;
     let pruned = match (dry_run, source) {
@@ -325,10 +325,7 @@ fn row_line(keys: &[&str], row: &RowDiff) -> String {
         .map(|(column, value)| format!("{column}={value}"))
         .collect::<Vec<_>>()
         .join(" ");
-    format!(
-        "{change:<9}{:<30}{key}",
-        row.name.as_deref().unwrap_or("-")
-    )
+    format!("{change:<9}{:<30}{key}", row.name.as_deref().unwrap_or("-"))
 }
 
 fn find_table<'a>(diff: &'a fm_store::SnapshotDiff, name: &str) -> Option<&'a TableDiff> {

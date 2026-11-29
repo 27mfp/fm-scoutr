@@ -234,7 +234,10 @@ fn undo_restores_a_synthetic_section_byte_for_byte_and_reads_its_values_back() {
     let mut db = GameDb::from_located(game_db, &offsets, layout).unwrap();
 
     let wrote = [
-        ("ability.current", db.set_ability_current(1000, 180).unwrap()),
+        (
+            "ability.current",
+            db.set_ability_current(1000, 180).unwrap(),
+        ),
         (
             "attribute.acceleration",
             db.set_attribute(1000, "acceleration", 20).unwrap(),
@@ -305,7 +308,10 @@ fn undo_restores_a_synthetic_section_byte_for_byte_and_reads_its_values_back() {
     );
     assert_eq!(
         restored.section("game_info").unwrap(),
-        Container::open(&source).unwrap().section("game_info").unwrap(),
+        Container::open(&source)
+            .unwrap()
+            .section("game_info")
+            .unwrap(),
         "an unedited section changed"
     );
 
@@ -327,10 +333,7 @@ fn undo_refuses_to_write_over_its_journaled_output() {
     fs::write(&output, b"a file the journal names").unwrap();
     let journal_path = scratch.path().join("patch.jsonl");
     Journal {
-        header: header(
-            &output.to_string_lossy(),
-            sha256_file(&output).unwrap(),
-        ),
+        header: header(&output.to_string_lossy(), sha256_file(&output).unwrap()),
         edits: vec![example_edit()],
     }
     .write(&journal_path)

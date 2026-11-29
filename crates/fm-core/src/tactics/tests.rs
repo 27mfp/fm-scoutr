@@ -230,7 +230,9 @@ fn empty_players() -> PlayerTable {
     PlayerTable {
         players: Vec::new(),
         markerless: 0,
-        layout: crate::scan::player_layouts(27).expect("FM27 player layouts").0,
+        layout: crate::scan::player_layouts(27)
+            .expect("FM27 player layouts")
+            .0,
         section_ms: 0.0,
         locate_ms: 0.0,
         clubs_ms: 0.0,
@@ -257,15 +259,8 @@ fn tables_of(
     let players = empty_players();
     let records = no_records();
     let (blocks, counts) = walk_tactic_blocks(section, club_team_ids, layout()).expect("a walk");
-    let (tactics, routines, selections, _stats) = build_tables(
-        blocks,
-        &clubs,
-        &players,
-        &records,
-        1487,
-        layout(),
-        counts,
-    );
+    let (tactics, routines, selections, _stats) =
+        build_tables(blocks, &clubs, &players, &records, 1487, layout(), counts);
     (tactics, routines, selections)
 }
 
@@ -333,7 +328,9 @@ fn the_header_and_one_block_yield_one_tactic_with_its_joined_team() {
         "\"team_instruction_18\"",
         "\"style_code\":4660}",
     ] {
-        let found = line[at..].find(key).unwrap_or_else(|| panic!("{key} in {line}"));
+        let found = line[at..]
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} in {line}"));
         at += found;
     }
 }
@@ -435,14 +432,7 @@ fn eleven_position_bits_carry_a_label_and_every_other_reads_unknown() {
 
 #[test]
 fn a_block_carrying_the_no_tactics_value_claims_no_record() {
-    let record = tactic_record(
-        layout().user_signature,
-        "Unused",
-        4,
-        "",
-        0,
-        &masks(),
-    );
+    let record = tactic_record(layout().user_signature, "Unused", 4, "", 0, &masks());
     let section = section_of(&[block(
         42,
         &empty_places(),
@@ -522,7 +512,14 @@ fn selections_split_at_the_starter_count_and_skip_empty_places() {
     places[2] = 13;
     places[11] = 17;
     places[25] = 19;
-    let section = section_of(&[block(42, &places, &[], 0, layout().no_tactics_value as u32, &[])]);
+    let section = section_of(&[block(
+        42,
+        &places,
+        &[],
+        0,
+        layout().no_tactics_value as u32,
+        &[],
+    )]);
     let (_, _, selections) = tables_of(&section, &[42]);
     assert_eq!(selections.len(), 4);
     // The first eleven places are the starters, and a starter's place is the tactic slot.
@@ -560,18 +557,18 @@ fn a_selector_resolves_through_the_record_pindex() {
 
 #[test]
 fn a_block_ends_where_the_next_stored_block_begins() {
-    let record = tactic_record(
-        layout().user_signature,
-        "First team",
-        4,
-        "",
-        0,
-        &masks(),
-    );
+    let record = tactic_record(layout().user_signature, "First team", 4, "", 0, &masks());
     // The second block belongs to a team no club lists, such as a national side: it still ends
     // the first block, so the first block's records cannot reach its bytes.
     let club_block = block(42, &empty_places(), &[record], 1, 0, &[]);
-    let other_block = block(77, &empty_places(), &[], 0, layout().no_tactics_value as u32, &[]);
+    let other_block = block(
+        77,
+        &empty_places(),
+        &[],
+        0,
+        layout().no_tactics_value as u32,
+        &[],
+    );
     let section = section_of(&[club_block, other_block]);
     let (blocks, counts) = walk_tactic_blocks(&section, &[42], layout()).expect("a walk");
     assert_eq!(counts.stored_blocks, 2);
@@ -584,7 +581,14 @@ fn a_block_ends_where_the_next_stored_block_begins() {
 #[test]
 fn a_team_listed_twice_by_the_section_gets_no_block() {
     // The six locator bytes must match once: a second match is a guess, not a block.
-    let block = block(42, &empty_places(), &[], 0, layout().no_tactics_value as u32, &[]);
+    let block = block(
+        42,
+        &empty_places(),
+        &[],
+        0,
+        layout().no_tactics_value as u32,
+        &[],
+    );
     let mut section = section_of(&[block.clone()]);
     section.extend_from_slice(&block);
     let (blocks, counts) = walk_tactic_blocks(&section, &[42], layout()).expect("a walk");

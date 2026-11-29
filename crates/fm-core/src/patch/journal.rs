@@ -121,11 +121,7 @@ pub struct Journal {
 impl Journal {
     /// The journal of a patch whose output has already been written. Both digests are read from
     /// the files, so the journal names what is actually on disk rather than what was intended.
-    pub fn for_patch(
-        source: &Path,
-        output: &Path,
-        edits: Vec<EditRecord>,
-    ) -> Result<Self> {
+    pub fn for_patch(source: &Path, output: &Path, edits: Vec<EditRecord>) -> Result<Self> {
         if edits.is_empty() {
             return Err(Error::Patch(
                 "a patch journal needs at least one edit".into(),
@@ -188,15 +184,12 @@ impl Journal {
                     path.display()
                 ))
             })?;
-            let kind = value
-                .get("kind")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    Error::Patch(format!(
-                        "the journal {} line {number} has no \"kind\" word",
-                        path.display()
-                    ))
-                })?;
+            let kind = value.get("kind").and_then(Value::as_str).ok_or_else(|| {
+                Error::Patch(format!(
+                    "the journal {} line {number} has no \"kind\" word",
+                    path.display()
+                ))
+            })?;
             if header.is_none() {
                 if kind != HEADER_KIND {
                     return Err(Error::Patch(format!(
@@ -219,9 +212,8 @@ impl Journal {
             edit.validate()?;
             edits.push(edit);
         }
-        let header = header.ok_or_else(|| {
-            Error::Patch(format!("the journal {} is empty", path.display()))
-        })?;
+        let header = header
+            .ok_or_else(|| Error::Patch(format!("the journal {} is empty", path.display())))?;
         if edits.is_empty() {
             return Err(Error::Patch(format!(
                 "the journal {} records no edits, so there is nothing to undo",
@@ -391,9 +383,8 @@ pub fn undo(journal: &Path, out: &Path, force: bool) -> Result<UndoReport> {
 
 /// The SHA-256 of a whole file, streamed so a 160 MB save is not held twice.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(|error| {
-        Error::Patch(format!("{} could not be read: {error}", path.display()))
-    })?;
+    let mut file = File::open(path)
+        .map_err(|error| Error::Patch(format!("{} could not be read: {error}", path.display())))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
     loop {

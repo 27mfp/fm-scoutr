@@ -329,8 +329,8 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
             }];
             this.loaded_for = Some(17);
             this.players_state = LoadState::Ready;
-            this.players = std::rc::Rc::new(vec![crate::filters::PlayerView::new(
-                fm_store::PlayerRow {
+            this.players =
+                std::rc::Rc::new(vec![crate::filters::PlayerView::new(fm_store::PlayerRow {
                     uid: 501,
                     unique_id: None,
                     name: "Synthetic Player".into(),
@@ -345,8 +345,7 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
                     contract_end: None,
                     transfer_value: None,
                     position_ratings: Vec::new(),
-                },
-            )]);
+                })]);
             this.visible = std::rc::Rc::new(vec![0]);
             this.player_profile = Some(super::OpenPlayerProfile {
                 save_id: 17,
@@ -381,19 +380,15 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
             .position(|field| field.key == "attribute.passing")
             .unwrap()
     });
-    assert_eq!(index, 2, "the fixture's passing attribute is the third field");
-    let plus = cx
-        .debug_bounds("edit-inc-2")
-        .expect("edit increment");
+    assert_eq!(
+        index, 2,
+        "the fixture's passing attribute is the third field"
+    );
+    let plus = cx.debug_bounds("edit-inc-2").expect("edit increment");
     cx.simulate_click(plus.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
-        cx.update(|_, app| view
-            .read(app)
-            .player_edit
-            .as_ref()
-            .unwrap()
-            .changed_count()),
+        cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().changed_count()),
         1
     );
     assert_eq!(
@@ -405,15 +400,8 @@ fn the_edit_panel_stages_values_without_writing(cx: &mut TestAppContext) {
         .expect("edit preview toggle");
     cx.simulate_click(preview.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(cx.update(|_, app| view
-        .read(app)
-        .player_edit
-        .as_ref()
-        .unwrap()
-        .preview));
-    let stop = cx
-        .debug_bounds("player-edit-toggle")
-        .expect("stop editing");
+    assert!(cx.update(|_, app| view.read(app).player_edit.as_ref().unwrap().preview));
+    let stop = cx.debug_bounds("player-edit-toggle").expect("stop editing");
     cx.simulate_click(stop.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(cx.update(|_, app| view.read(app).player_edit.is_none()));
@@ -464,9 +452,7 @@ fn squad_presets_wait_for_confirmation(cx: &mut TestAppContext) {
         Some(String::from("Match fit"))
     );
     assert!(cx.debug_bounds("squad-bulk-confirm").is_some());
-    let cancel = cx
-        .debug_bounds("squad-bulk-confirm")
-        .expect("confirmation");
+    let cancel = cx.debug_bounds("squad-bulk-confirm").expect("confirmation");
     let _ = cancel;
     cx.update(|_, app| {
         view.update(app, |this, cx| {
@@ -628,7 +614,9 @@ fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.update(|_, app| view.read(app).show_settings));
 
-    let theme = cx.debug_bounds("theme-choice-2").expect("dark theme choice");
+    let theme = cx
+        .debug_bounds("theme-choice-2")
+        .expect("dark theme choice");
     cx.simulate_click(theme.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
@@ -649,7 +637,9 @@ fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
         "€"
     );
 
-    let wage = cx.debug_bounds("wage-period-2").expect("yearly wage choice");
+    let wage = cx
+        .debug_bounds("wage-period-2")
+        .expect("yearly wage choice");
     cx.simulate_click(wage.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
@@ -664,7 +654,10 @@ fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
     assert_eq!(preferences.theme, crate::preferences::ThemeChoice::Dark);
     assert!((preferences.ui_scale - 1.5).abs() < 0.001);
     assert_eq!(preferences.currency_code, "€");
-    assert_eq!(preferences.wage_period, crate::preferences::WagePeriod::Yearly);
+    assert_eq!(
+        preferences.wage_period,
+        crate::preferences::WagePeriod::Yearly
+    );
     let _ = std::fs::remove_file(&saved);
     let _ = std::fs::remove_file(&catalog);
 }
@@ -1553,15 +1546,19 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(move |window, cx| {
         FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
     });
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let mut snapshots_loaded = false;
-        while this.scanning || !snapshots_loaded {
-            let event = this.events.recv_timeout(Duration::from_secs(2))
-                .expect("startup workers replied");
-            snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
-            this.apply(vec![event], cx);
-        }
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let mut snapshots_loaded = false;
+            while this.scanning || !snapshots_loaded {
+                let event = this
+                    .events
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("startup workers replied");
+                snapshots_loaded |= matches!(event, super::Worker::Snapshots(_));
+                this.apply(vec![event], cx);
+            }
+        })
+    });
     select_a_save(&view, cx);
 
     let snapshot = |id: i64, source: String| fm_store::Snapshot {
@@ -1577,53 +1574,82 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
     let loading = |this: &FmScoutr| matches!(this.catalog_state, super::LoadState::Loading);
 
     // A first import, with Clubs open: nothing asked for rows before there was a snapshot.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.set_view(View::Catalog(Browsed::Clubs), cx);
-        assert_eq!(this.catalog_loaded, None);
-        this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(5));
-        assert_eq!(this.loaded_for, Some(5));
-        assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
-        assert!(loading(this), "the first import did not schedule the open Clubs tab");
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.set_view(View::Catalog(Browsed::Clubs), cx);
+            assert_eq!(this.catalog_loaded, None);
+            this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
+            assert_eq!(this.selected_snapshot_id(), Some(5));
+            assert_eq!(this.loaded_for, Some(5));
+            assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
+            assert!(
+                loading(this),
+                "the first import did not schedule the open Clubs tab"
+            );
+        })
+    });
 
     // A re-import, with Staff open: the newer snapshot is appended after the older one, which
     // the lookup must not prefer.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.set_view(View::Catalog(Browsed::Staff), cx);
-        assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
-        this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(9));
-        assert_eq!(this.loaded_for, Some(9));
-        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
-        assert!(loading(this), "the re-import did not schedule the open Staff tab");
-        assert_eq!(this.snapshots.iter().filter(|known| known.id == 9).count(), 1);
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.set_view(View::Catalog(Browsed::Staff), cx);
+            assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
+            this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
+            assert_eq!(this.selected_snapshot_id(), Some(9));
+            assert_eq!(this.loaded_for, Some(9));
+            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+            assert!(
+                loading(this),
+                "the re-import did not schedule the open Staff tab"
+            );
+            assert_eq!(
+                this.snapshots.iter().filter(|known| known.id == 9).count(),
+                1
+            );
+        })
+    });
 
     // An import of another save leaves the selection, and the read in flight, alone.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        this.apply(vec![super::Worker::Imported(snapshot(12, String::from("/nonexistent/other.fm")))], cx);
-        assert_eq!(this.selected_snapshot_id(), Some(9));
-        assert_eq!(this.loaded_for, Some(9));
-        assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
-        assert!(loading(this));
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.apply(
+                vec![super::Worker::Imported(snapshot(
+                    12,
+                    String::from("/nonexistent/other.fm"),
+                ))],
+                cx,
+            );
+            assert_eq!(this.selected_snapshot_id(), Some(9));
+            assert_eq!(this.loaded_for, Some(9));
+            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+            assert!(loading(this));
+        })
+    });
 
     // A reply for the snapshot a re-import replaced cannot take over the new read.
-    cx.update(|_, app| view.update(app, |this, cx| {
-        let source = this.saves[0].path.display().to_string();
-        this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
-        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
-        this.apply(vec![super::Worker::CatalogRowsFailed {
-            view: Browsed::Staff,
-            save_id: 9,
-            error: String::from("stale result"),
-        }], cx);
-        assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
-        assert!(loading(this), "a reply for the replaced snapshot changed the new read");
-    }));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let source = this.saves[0].path.display().to_string();
+            this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
+            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            this.apply(
+                vec![super::Worker::CatalogRowsFailed {
+                    view: Browsed::Staff,
+                    save_id: 9,
+                    error: String::from("stale result"),
+                }],
+                cx,
+            );
+            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            assert!(
+                loading(this),
+                "a reply for the replaced snapshot changed the new read"
+            );
+        })
+    });
 }
 
 #[test]

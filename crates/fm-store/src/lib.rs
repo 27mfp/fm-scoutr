@@ -117,9 +117,9 @@ impl fmt::Display for Error {
                 "the {name} rows of one snapshot were imported before rows were hashed; \
                  re-import that save to compare its rows"
             ),
-            Error::PruneEverything => out.write_str(
-                "keeping no snapshots would empty the catalog; keep at least one",
-            ),
+            Error::PruneEverything => {
+                out.write_str("keeping no snapshots would empty the catalog; keep at least one")
+            }
             Error::UnknownSource(source) => write!(
                 out,
                 "the catalog holds no snapshot of {source:?}; nothing would be pruned"
@@ -282,7 +282,13 @@ impl Catalog {
 
     /// The uids of one table whose name matches, with the FTS5 prefix and accent folding the
     /// catalog's name search uses.
-    pub fn search_kind(&self, save_id: i64, kind: &str, name: &str, limit: u32) -> Result<Vec<i64>> {
+    pub fn search_kind(
+        &self,
+        save_id: i64,
+        kind: &str,
+        name: &str,
+        limit: u32,
+    ) -> Result<Vec<i64>> {
         self.require_snapshot(save_id)?;
         let terms = fts_terms(name);
         if terms.is_empty() {

@@ -26,13 +26,13 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::ReadSession;
 use crate::clubs::ClubSpan;
 use crate::container::{Container, Result};
 use crate::finances::{self, locate_finance_chain, searched_record};
 use crate::info::SaveInfo;
 use crate::json;
-use crate::layouts::{fm26, fm27, FacilityByteLayout};
-use crate::ReadSession;
+use crate::layouts::{FacilityByteLayout, fm26, fm27};
 
 /// One club's corporate facilities rating.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +98,10 @@ pub struct FacilityTable {
 impl FacilityTable {
     /// Every row's JSON line, in club index order.
     pub fn json_lines(&self) -> Vec<String> {
-        self.facilities.iter().map(ClubFacilities::json_line).collect()
+        self.facilities
+            .iter()
+            .map(ClubFacilities::json_line)
+            .collect()
     }
 
     /// The one-line report `fm` prints to stderr.
@@ -152,7 +155,8 @@ fn unset_block(game_db: &[u8], rating_offset: i64, margin: i64, record_end: i64)
     }
     let from = usize::try_from(rating_offset - margin).unwrap_or(0);
     let to = block_end as usize;
-    game_db.get(from..to)
+    game_db
+        .get(from..to)
         .is_some_and(|block| block.iter().all(|&byte| byte == 0))
 }
 
@@ -193,8 +197,8 @@ pub(crate) fn read_from(session: &ReadSession<'_>) -> Result<FacilityTable> {
             continue;
         };
         clubs_with_series += 1;
-        let rating_offset = chain.head + chains.row_bytes * i64::from(chain.row_count)
-            + layout.offset_after_chain;
+        let rating_offset =
+            chain.head + chains.row_bytes * i64::from(chain.row_count) + layout.offset_after_chain;
         let record_end = span.record_end.min(game_db.len() as i64);
         if rating_offset >= record_end {
             continue;

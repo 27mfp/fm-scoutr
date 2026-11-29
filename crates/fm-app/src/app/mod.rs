@@ -1407,11 +1407,7 @@ impl FmScoutr {
                     println!("fm-scoutr: {line}");
                 }
                 Worker::PlayerEditApplied { uid, result } => {
-                    if let Some(edit) = self
-                        .player_edit
-                        .as_mut()
-                        .filter(|edit| edit.uid == uid)
-                    {
+                    if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
                         edit.status = match result {
                             Ok(report) => {
                                 println!(
@@ -1435,11 +1431,7 @@ impl FmScoutr {
                     self.refresh_saves(cx);
                 }
                 Worker::PlayerEditUndone { uid, result } => {
-                    if let Some(edit) = self
-                        .player_edit
-                        .as_mut()
-                        .filter(|edit| edit.uid == uid)
-                    {
+                    if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
                         edit.status = match result {
                             Ok(report) => {
                                 println!(
@@ -1862,21 +1854,15 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let result = fm_core::patch::apply(
-                &save,
-                &output,
-                &edits,
-                false,
-                Some(&journal),
-                allow,
-            )
-            .map(|report| PlayerEditOutcome {
-                output: report.output,
-                journal: Some(journal),
-                edits: report.edits.iter().filter(|edit| edit.changed).count(),
-                ms: started.elapsed().as_secs_f64() * 1000.0,
-            })
-            .map_err(|error| error.to_string());
+            let result =
+                fm_core::patch::apply(&save, &output, &edits, false, Some(&journal), allow)
+                    .map(|report| PlayerEditOutcome {
+                        output: report.output,
+                        journal: Some(journal),
+                        edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                        ms: started.elapsed().as_secs_f64() * 1000.0,
+                    })
+                    .map_err(|error| error.to_string());
             let _ = sender.send(Worker::PlayerEditApplied { uid, result });
         });
         cx.notify();
@@ -2036,7 +2022,10 @@ impl FmScoutr {
             return;
         };
         let undo_out = player_edit::edited_output_path(&report.output, "undone");
-        let save = self.bulk_save.clone().unwrap_or_else(|| report.output.clone());
+        let save = self
+            .bulk_save
+            .clone()
+            .unwrap_or_else(|| report.output.clone());
         self.bulk_running = true;
         let sender = self.sender.clone();
         thread::spawn(move || {

@@ -28,11 +28,9 @@ mod apply;
 mod journal;
 mod preset;
 
-pub use apply::{apply, AppliedEdit, ApplyReport};
+pub use apply::{AppliedEdit, ApplyReport, apply};
 pub use journal::{EditRecord, Journal, Restored, UndoReport, undo};
-pub use preset::{
-    Preset, PresetField, PresetOp, apply_preset, builtin_preset, builtin_presets,
-};
+pub use preset::{Preset, PresetField, PresetOp, apply_preset, builtin_preset, builtin_presets};
 
 /// The section every field here is written in.
 pub const SECTION: &str = "game_db";
@@ -224,13 +222,17 @@ impl Field {
     /// The value as the reader would read it, on the scale a profile shows.
     pub fn read(&self, db: &GameDb, uid: u32) -> Result<FieldValue> {
         match self {
-            Field::AbilityCurrent => db.ability(uid).map(|ability| FieldValue::Number(ability.current)),
-            Field::AbilityPotential => db.ability(uid).and_then(|ability| match ability.potential {
-                Some(value) => Ok(FieldValue::Number(value)),
-                None => Err(Error::Patch(format!(
-                    "uid {uid} potential ability is a range code, not a number"
-                ))),
-            }),
+            Field::AbilityCurrent => db
+                .ability(uid)
+                .map(|ability| FieldValue::Number(ability.current)),
+            Field::AbilityPotential => {
+                db.ability(uid).and_then(|ability| match ability.potential {
+                    Some(value) => Ok(FieldValue::Number(value)),
+                    None => Err(Error::Patch(format!(
+                        "uid {uid} potential ability is a range code, not a number"
+                    ))),
+                })
+            }
             Field::Attribute(name) => db
                 .attribute(uid, name)
                 .map(|value| FieldValue::Number(u32::from(value))),
@@ -260,9 +262,9 @@ impl Field {
             )));
         }
         Ok(match self {
-            Field::AbilityCurrent => FieldValue::Number(u32::from(u16::from_le_bytes([
-                bytes[0], bytes[1],
-            ]))),
+            Field::AbilityCurrent => {
+                FieldValue::Number(u32::from(u16::from_le_bytes([bytes[0], bytes[1]])))
+            }
             Field::AbilityPotential => {
                 let value = i16::from_le_bytes([bytes[0], bytes[1]]);
                 if value < 0 {
