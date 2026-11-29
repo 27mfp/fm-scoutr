@@ -432,8 +432,23 @@ it holds (2026-11-29, a striker's pick):
 ```
 
 So the pick is a property bag: a number (the slot, most likely) and a nested reference (the
-player). The player's identity is one level deeper than this dump goes — reading the nested
-`DynamicReference`'s own entries is the next unwrap, and it is what `lineup_set` needs.
+player). One more level names the player (2026-11-29, Luis Suárez):
+
+```json
+"record_entries": [
+ {"key": 1886680684, "data_type": "SI.Core.DynamicNumber"},
+ {"key": 1903577654, "data_type": "SI.Bindable.DynamicReference", "entries": [
+   {"key": 1886157170, "data_type": "FM.UI.PersonReference",
+    "identity": "825307168:28,1198877028:28268,1685218662:16783888"},
+   {"key": 1635149634, "data_type": "SI.Core.DynamicNumber"},
+   {"key": 1883858041, "data_type": "SI.Core.DynamicNumber"},
+   {"key": 1464367445, "data_type": "SI.Bindable.DynamicReference"},
+   {"key": 1414752632, "data_type": "SI.Core.DynamicNumber"}]}
+]
+```
+
+That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
+needs to write a slot.
 
 Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
 players for that slot, and choosing one sends the event above. Left-clicking the same player opens

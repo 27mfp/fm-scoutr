@@ -286,13 +286,27 @@ internal static class EventLog
     /// </summary>
     private static void AddRecordEntries(Dictionary<string, object> entry, Il2CppSystem.Object raw)
     {
-        SI.Core.Record record;
-        try { record = raw.TryCast<SI.Core.Record>(); } catch { return; }
-        if (record == null)
+        var rows = ReadRecord(raw, 0);
+        if (rows.Count > 0)
         {
-            return;
+            entry["record_entries"] = rows;
         }
+    }
+
+    /// <summary>
+    /// One record's entries, and for each entry that is itself a record, its entries too — two
+    /// levels, because a slot pick nests the player reference one bag deep
+    /// (DynamicReference{dynamic number, DynamicReference{…}}).
+    /// </summary>
+    private static List<Dictionary<string, object>> ReadRecord(Il2CppSystem.Object raw, int depth)
+    {
         var rows = new List<Dictionary<string, object>>();
+        SI.Core.Record record;
+        try { record = raw.TryCast<SI.Core.Record>(); } catch { return rows; }
+        if (record == null || depth > 1)
+        {
+            return rows;
+        }
         try
         {
             var keys = new List<uint>();
@@ -314,6 +328,11 @@ internal static class EventLog
                     {
                         row["type"] = item.GetIl2CppType().FullName;
                         row["identity"] = item.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
+                        var nested = ReadRecord(item, depth + 1);
+                        if (nested.Count > 0)
+                        {
+                            row["entries"] = nested;
+                        }
                     }
                 }
                 catch
@@ -327,10 +346,7 @@ internal static class EventLog
         {
             // A record that will not enumerate is still a record that was seen.
         }
-        if (rows.Count > 0)
-        {
-            entry["record_entries"] = rows;
-        }
+        return rows;
     }
 
     /// <summary>What the payload reference is, and the properties it exposes by name.</summary>
