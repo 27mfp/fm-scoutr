@@ -661,6 +661,7 @@ internal static class Inbox
                 case Step.ValuesCollect: progressed = ValuesCollectStep(job); break;
                 case Step.TacticsSource: progressed = TacticsSourceStep(job); break;
                 case Step.TacticsWrite: progressed = TacticsWriteStep(job); break;
+                case Step.TacticsVerify: progressed = TacticsVerifyStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -2478,6 +2479,13 @@ internal static class Inbox
         _ => null,
     };
 
+    private const int TacticsVerifyWindowMs = 1500; // one quiet read-back ends the verify honestly
+
+    private static void LogTactics(string message)
+    {
+        try { Plugin.Instance?.Log.LogInfo("[FmAgent] tactics: " + message); } catch { }
+    }
+
     private static bool TacticsSourceStep(Job job)
     {
         if (job.TacticsSourceTried)
@@ -2495,6 +2503,7 @@ internal static class Inbox
                     "no TacticReference instance is bound: is the tactics screen or the game world open?");
             }
             job.TacticsCursor = tactic.TryCast<Il2CppSystem.Object>();
+            LogTactics("source ready");
             job.Step = Step.TacticsWrite;
             return true;
         }
@@ -2508,13 +2517,12 @@ internal static class Inbox
     {
         if (job.TacticsWriteCursor >= job.TacticWrites.Count)
         {
-            // All fields answered. The channel read-back (the verified=true path) does not
-            // deliver without the tactic's own screen bound — the watchdog proved it twice —
-            // so the reply says verified:false per written field instead of pretending. The
-            // caller re-reads with game_club_values or looks at the screen.
-            job.Reply = BuildTacticsReply(job);
-            job.ReplyError = null;
-            job.Step = Step.Cleanup;
+            // All fields answered. The read-back runs next: if the tactic's screen is bound the
+            // channels deliver in frames and the writes verify; if the first one does not
+            // deliver within the short window the reply is honest verified:false immediately,
+            // instead of hanging into the watchdog.
+            job.TacticsVerifyCursor = 0;
+            job.Step = Step.TacticsVerify;
             return true;
         }
 
@@ -2575,6 +2583,7 @@ internal static class Inbox
             }
             reference.SetValue(field.Id, enumValue.Value);
             row["written"] = enumValue.Value;
+            LogTactics(property + " written as " + enumValue.Value);
         }
         catch (Exception error)
         {
@@ -2614,6 +2623,7 @@ internal static class Inbox
                 job.TacticsPending = null;
                 var row = CurrentVerifyRow(job);
                 var readback = ReadbackText(channel.Value);
+                LogTactics("verify ready on " + channel.Field.Key + " -> " + (readback ?? "null"));
                 row["readback"] = readback;
                 var written = row["written"];
                 row["verified"] = written != null && readback != null &&
@@ -2623,16 +2633,21 @@ internal static class Inbox
                 job.Step = Step.TacticsVerify; // the verify phase runs to completion on its own
                 return true;
             }
-            if (Environment.TickCount64 - job.TacticsStartedAt >= ValuesTimeoutMs)
+            if (Environment.TickCount64 - job.TacticsStartedAt >= TacticsVerifyWindowMs)
             {
                 var channel = job.TacticsPending;
                 job.TacticsPending = null;
+                // The first silent channel means the tactics screen is not bound: build the
+                // honest verified:false reply now instead of waiting field after field.
                 var row = CurrentVerifyRow(job);
                 row["verified"] = false;
-                row["note"] = "the game did not deliver the property for the read-back in time";
+                row["note"] = "the read-back channel does not deliver — the tactics screen is " +
+                              "probably not open, so the write stays unverified";
                 job.Sweep.Add(channel);
-                job.TacticsVerifyCursor++;
-                job.Step = Step.TacticsVerify;
+                LogTactics("read-back silent on " + channel.Field.Key + ": building verified:false");
+                job.Reply = BuildTacticsReply(job);
+                job.ReplyError = null;
+                job.Step = Step.Cleanup;
                 return true;
             }
             return false;
@@ -2674,6 +2689,7 @@ internal static class Inbox
         var opened = TryOpenChannel(job, job.TacticsCursor, field, null, null);
         if (opened == null)
         {
+            LogTactics("verify open FAILED on " + field.Key);
             verifyRow["verified"] = false;
             verifyRow["note"] = "the read-back channel could not be opened";
             job.TacticsVerifyCursor++;
@@ -2681,6 +2697,7 @@ internal static class Inbox
         }
         job.TacticsPending = opened;
         job.TacticsStartedAt = Environment.TickCount64;
+        LogTactics("verify open on " + field.Key);
         return true;
     }
 
