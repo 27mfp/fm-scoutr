@@ -73,8 +73,10 @@ The reader is a budgeted state machine, not a loop:
 - Every channel a job opened is closed (Unbind + Remove of its private root) before the
   reply is produced, on success, deadline, cancellation or exception. Channel teardown is
   itself budgeted, and nothing of ours runs after the client's answer.
-- A watchdog aborts at 10 s or 600 frames and returns the completed page with
-  `"partial": true`.
+- A watchdog aborts at 10 s or 600 frames. `inbox_list` returns the completed page with
+  `"partial": true`; `inbox_options` and `inbox_respond` fail closed with an error
+  instead, so a stuck chain is never reported as an empty success. A stale job older
+  than 15 s is expired and its channels are handed to the next job's budgeted cleanup.
 - The game's own `Bindings.Update()` is never called; values arrive through the game's
   update loop.
 
@@ -132,30 +134,33 @@ Values are rendered as strings: scalars verbatim, references as `Type@identity`,
 as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is how the field mapping
 above was found; use it again after a game update before trusting the row fields.
 
-### `inbox_options` (read-only)
+### `inbox_options` (read-only, gated)
 
-`{"op":"inbox_options","index":8}` reports the responses that message currently offers,
-so a reply can be chosen without reading the screen. It walks the game's own reply chain,
-one link per budgeted action, and closes every channel as usual:
+`{"op":"inbox_options","index":8,"chain":true}` reports the responses that message
+currently offers, so a reply can be chosen without reading the screen. `chain` must be
+true; the default false fails closed without touching the game. It walks the game's own
+reply chain, one link per budgeted action, and closes every channel as usual:
 
 ```
 row (NewsItemReference)
-  → "SpeakTo"                  → FM.UI.SpeakToReference
-    → "Actions"                → reference
-      → "PrimaryNpcWithActions" → reference
-        → "Actions"            → reference
+  → "SpeakTo"                  → FM.UI.SpeakToReference (InteropReference)
+    → "Actions"                → FM.UI.SpeakToActionsReference (IDataReference)
+      → "PrimaryNpcWithActions" → FM.UI.NPCWithActionsReference (IDataReference)
+        → "Actions"            → FM.UI.SpeakToActionsListReference (IDataReference)
           → "RequiredActions"  → list of offered response records
 ```
 
-Every link is a property channel on the previous reference. If any link yields no value,
-`options` is empty and `note` names the link that failed; `can_respond` and `responded`
-are read from the row first and keep whatever the game reported.
+Every link is a property channel on the previous link's value. Only `SpeakTo` is an
+`InteropReference`; the rest are plain data references, so the chain must not require
+`InteropReference` after the first link. If any link yields no value, `options` is empty
+and `note` names the link that failed; `can_respond` and `responded` are read from the
+row first, one channel at a time, and keep whatever the game reported.
 
 ```json
 {"index":8,"can_respond":true,"responded":false,
- "options":[{"index":0,"label":"Aceitar Visão Actual","action_id":117,"response_id":5,
-             "response_value":1,"disabled":false,"simple":true,"needs_popup":false,
-             "needs_navigation":false,"dispatchable":true}],
+ "options":[{"index":2,"label":"Aceitar Visão Actual","action_id":-1,"response_id":1,
+             "response_value":2,"disabled":false,"simple":true,"needs_popup":false,
+             "needs_navigation":false,"requires_confirmation":true,"dispatchable":true}],
  "note":null}
 ```
 
@@ -164,9 +169,29 @@ not register is `null`, never an error), and every label passes `StructuredText.
 `action_id` is the record's action identifier (`0x37755247`); `disabled`, `simple`,
 `needs_popup` and `needs_navigation` (`IsExitButton` or `IsOpenPanelAction`) map the row
 flags. `dispatchable` is true only for a silent news reply (`Event == "27"`) that is
-enabled, a simple button, needs no popup/navigation/continue-match-flow, and has
-non-negative `response_id` and `response_value`. **Nothing is dispatched**: the op only
-reports; it never sends an event or writes a property.
+enabled, a simple button, needs no popup/navigation/continue-match-flow, has no
+`NewsAction`/`DynamicCardId` workflow, and has non-negative `response_id` and
+`response_value`. `requires_confirmation` means `inbox_respond` also needs
+`accept_confirmation: true`. The op only reports; it never sends an event.
+
+### `inbox_respond` (write, double-gated)
+
+`{"op":"inbox_respond","index":8,"option_index":2,"confirm":true,
+  "accept_confirmation":true}` dispatches one offered silent response. This is the only
+inbox op that writes to the game.
+
+- `confirm` must be true; the bridge rejects false before the job starts.
+- `accept_confirmation` allows an option whose record carries
+  `ConfirmationDialogData`/`OKDialogData`; false refuses it.
+- Options that need a popup, navigation, the match workflow or a `NewsAction` /
+  `DynamicCardId` workflow are refused before `SendEvent`.
+- The native call is exactly `GameInteropSubsystem.SendEvent(27, row, payload)` with a
+  record keyed `0x7a637056` = `ActionResponseId` and `0x73663370` =
+  `ActionResponseValue`.
+- Afterwards the job re-opens `CanRespond` and `NewsHasResponded` on fresh channels and
+  returns `{dispatched:true, responded, can_respond, verified}`. `verified` is true only
+  when the game now reports `responded:true`; otherwise the note says the dispatch was
+  sent but is unverified. It never claims causality, and it never sends a second reply.
 
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a

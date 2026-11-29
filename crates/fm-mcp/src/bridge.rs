@@ -154,6 +154,37 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
     request("inbox_list", fields)
 }
 
+/// The response options one inbox message offers.
+///
+/// `chain` must be true: walking the native chain is still experimental, and the plugin rejects
+/// false before it touches the game.
+pub fn inbox_options(index: i64, chain: bool) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("index".into(), json!(index));
+    fields.insert("chain".into(), json!(chain));
+    request("inbox_options", fields)
+}
+
+/// Dispatch one response option of one news message.
+///
+/// This writes to the game: the plugin sends the native silent news reply (protocol event 27) for
+/// the option at `option_index`. `confirm` must be true or the plugin rejects the request before it
+/// touches the game, and `accept_confirmation` allows an option the game would otherwise confirm
+/// with a popup. The fields are passed through unchanged so the plugin makes the decision.
+pub fn inbox_respond(
+    index: i64,
+    option_index: i64,
+    confirm: bool,
+    accept_confirmation: bool,
+) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("index".into(), json!(index));
+    fields.insert("option_index".into(), json!(option_index));
+    fields.insert("confirm".into(), json!(confirm));
+    fields.insert("accept_confirmation".into(), json!(accept_confirmation));
+    request("inbox_respond", fields)
+}
+
 /// Every property the game exposes for one inbox message, for discovering the rest.
 pub fn inbox_fields() -> Result<Value, String> {
     inbox_fields_at(0)
@@ -167,7 +198,7 @@ pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write;
     use std::net::TcpListener;
     use std::sync::mpsc::{Receiver, channel};
@@ -184,12 +215,12 @@ mod tests {
     }
 
     /// Points [`ADDR_ENV`] at one address for the life of the guard, with the lock held.
-    struct BridgeEnv {
+    pub(crate) struct BridgeEnv {
         _lock: MutexGuard<'static, ()>,
     }
 
     impl BridgeEnv {
-        fn set(addr: &str) -> Self {
+        pub(crate) fn set(addr: &str) -> Self {
             let lock = env_lock();
             // SAFETY: the guard holds ENV, and no other test touches this variable meantime.
             unsafe { std::env::set_var(ADDR_ENV, addr) };
@@ -205,7 +236,7 @@ mod tests {
     }
 
     /// One listener thread on a loopback port, answering exactly one connection with one line.
-    struct TestServer {
+    pub(crate) struct TestServer {
         addr: String,
         requests: Receiver<String>,
         handle: Option<JoinHandle<()>>,
@@ -213,7 +244,7 @@ mod tests {
 
     impl TestServer {
         /// Start a server that answers the request line with whatever `respond` returns.
-        fn start(respond: impl FnOnce(&str) -> String + Send + 'static) -> Self {
+        pub(crate) fn start(respond: impl FnOnce(&str) -> String + Send + 'static) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
             let addr = listener
                 .local_addr()
@@ -239,12 +270,12 @@ mod tests {
             }
         }
 
-        fn addr(&self) -> &str {
+        pub(crate) fn addr(&self) -> &str {
             &self.addr
         }
 
         /// The request line the client sent, once it arrives.
-        fn request(&self) -> String {
+        pub(crate) fn request(&self) -> String {
             self.requests.recv().expect("the client sent a line")
         }
     }
@@ -258,7 +289,7 @@ mod tests {
     }
 
     /// The id of a request line, so a reply can echo it.
-    fn id_of(line: &str) -> i64 {
+    pub(crate) fn id_of(line: &str) -> i64 {
         let request: Value = serde_json::from_str(line).expect("the request is JSON");
         request["id"]
             .as_i64()
@@ -328,6 +359,14 @@ mod tests {
             (
                 "inbox_fields",
                 inbox_fields as fn() -> Result<Value, String>,
+            ),
+            (
+                "inbox_options",
+                (|| inbox_options(0, true)) as fn() -> Result<Value, String>,
+            ),
+            (
+                "inbox_respond",
+                (|| inbox_respond(0, 0, true, false)) as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {

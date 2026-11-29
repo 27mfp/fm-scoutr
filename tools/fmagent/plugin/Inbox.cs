@@ -70,6 +70,13 @@ internal static class Inbox
     private const string ActionResponseIdField = "ActionResponseId";
     private const string ActionResponseValueField = "ActionResponseValue";
     private const string ActionEventField = "Event";
+    // The payload the native event 27 consumes (upstream NewsCommands.Prepare).
+    private const uint ActionResponseIdKey = 0x7a637056;
+    private const uint ActionResponseValueKey = 0x73663370;
+    private const string NewsActionField = "NewsAction";
+    private const string DynamicCardIdField = "DynamicCardId";
+    private const string ConfirmationDialogField = "ConfirmationDialogData";
+    private const string OkDialogField = "OKDialogData";
     private const string IsDisabledField = "IsDisabled";
     private const string IsSimpleButtonField = "IsSimpleButton";
     private const string IsPopupButtonField = "IsPopupButton";
@@ -127,6 +134,7 @@ internal static class Inbox
         List,
         Fields,
         Options,
+        Respond,
     }
 
     private enum Step
@@ -145,6 +153,8 @@ internal static class Inbox
         OptionsMeta,
         OptionsChain,
         OptionsBuild,
+        // inbox_respond: the chosen option was sent; re-read the row's state on fresh channels.
+        OptionsVerify,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -229,10 +239,12 @@ internal static class Inbox
         public Row SenderRow;
         public string SenderIdentity;
 
-        // Options phase: the row, the state flags, then one chained reference per link.
+        // Options phase: the row, the state flags, then one chained source per link. Only
+        // SpeakTo is an InteropReference; every link after it is a plain data reference.
         public InteropReference OptionTarget;
         public InteropReference OptionSpeakTo;
-        public InteropReference OptionCursor;
+        public bool OptionSpeakToReady;
+        public Il2CppSystem.Object OptionCursor;
         public Channel OptionPending;
         public List<Field> OptionMetaFields;
         public int OptionMetaCursor;
@@ -244,6 +256,15 @@ internal static class Inbox
         public int OptionCursorIndex;
         public string OptionFailure;
         public readonly List<object> Options = new();
+
+        // inbox_respond only: which offered option to dispatch, and the post-dispatch re-read.
+        public int OptionPick;
+        public bool AcceptConfirmation;
+        public bool DispatchSent;
+        public long VerifyStartedAt;
+        public List<Field> VerifyFields;
+        public int VerifyCursor;
+        public string VerifyNote;
 
         public long StallSince;
         public bool ForcedPartial;
@@ -279,8 +300,30 @@ internal static class Inbox
         return Begin(Mode.Options, false, false, index);
     }
 
-    private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0)
+    /// <summary>
+    /// Writes: dispatch one offered silent news response, then re-read the message's state.
+    /// This is the only inbox path that sends an event, and it is called only after the
+    /// bridge has checked <c>confirm=true</c>.
+    /// </summary>
+    public static Task<object> BeginRespond(int index, int optionIndex, bool acceptConfirmation)
     {
+        if (index < 0)
+        {
+            return Task.FromException<object>(
+                new ArgumentException("index must be a non-negative inbox row index"));
+        }
+        if (optionIndex < 0)
+        {
+            return Task.FromException<object>(
+                new ArgumentException("option_index must be a non-negative offered-option index"));
+        }
+        return Begin(Mode.Respond, false, false, index, optionIndex, acceptConfirmation);
+    }
+
+    private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0,
+        int optionPick = 0, bool acceptConfirmation = false)
+    {
+        Job takeOver = null;
         if (_job != null)
         {
             var stale = _job;
@@ -290,15 +333,19 @@ internal static class Inbox
                 return Task.FromException<object>(new InvalidOperationException("another inbox request is still running"));
             }
             // Bound the damage of any state we have not understood yet: expire it and take over.
+            // Fail closed: the abandoned request completes with the same timeout that is in its
+            // ReplyError, so an abandoned job can never be reported to the client as a success.
+            var abandoned = new TimeoutException(
+                "the previous inbox request was abandoned after " + age + " ms");
             try
             {
-                stale.ReplyError = new TimeoutException(
-                    "the previous inbox request was abandoned after " + age + " ms");
+                stale.ReplyError = abandoned;
                 stale.Step = Step.Cleanup;
             }
             catch { }
-            try { stale.Completion.TrySetResult(null); } catch { }
+            try { stale.Completion.TrySetException(abandoned); } catch { }
             _job = null;
+            takeOver = stale;
             try { Plugin.Instance?.Log.LogWarning("[FmAgent] abandoned a stale inbox job after " + age + " ms"); } catch { }
         }
 
@@ -311,7 +358,42 @@ internal static class Inbox
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             Deadline = Environment.TickCount64 + JobTimeoutMs,
             StartedAt = Environment.TickCount64,
+            OptionPick = optionPick,
+            AcceptConfirmation = acceptConfirmation,
         };
+
+        if (takeOver != null)
+        {
+            // The abandoned job never ticks again, so its channels would stay bound to the game
+            // for the rest of the session. Queue them for this job's budgeted cleanup instead of
+            // closing them here: Begin must not do unbounded main-thread work. Owned is a
+            // superset of Sweep, so dedupe by reference and let CloseChannel, which removes a
+            // channel from Sweep before tearing it down, close each one exactly once. The sweep
+            // is drained before any step of the new job runs. This bounds the leak; it does not
+            // preempt a blocking native call.
+            try
+            {
+                var handed = new HashSet<Channel>();
+                foreach (var channel in takeOver.Owned)
+                {
+                    if (channel != null && handed.Add(channel))
+                    {
+                        job.Sweep.Add(channel);
+                    }
+                }
+                foreach (var channel in takeOver.Sweep)
+                {
+                    if (channel != null && handed.Add(channel))
+                    {
+                        job.Sweep.Add(channel);
+                    }
+                }
+                takeOver.Owned.Clear();
+                takeOver.Sweep.Clear();
+            }
+            catch { }
+        }
+
         if (mode == Mode.List)
         {
             BuildListFields(job);
@@ -418,6 +500,7 @@ internal static class Inbox
                 case Step.OptionsMeta: progressed = OptionsMetaStep(job); break;
                 case Step.OptionsChain: progressed = OptionsChainStep(job); break;
                 case Step.OptionsBuild: progressed = OptionsBuildStep(job); break;
+                case Step.OptionsVerify: progressed = OptionsVerifyStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -668,7 +751,7 @@ internal static class Inbox
     }
 
     /// <summary>Managed-only readiness test: no native calls, no looping over the page.</summary>
-    private static bool ChunkSettled(Job job)
+    private static bool ChunkSettled(Job job, int coldGraceMs = ColdGraceMs)
     {
         var allReady = true;
         var warm = false;
@@ -702,7 +785,7 @@ internal static class Inbox
         {
             return false;
         }
-        return cold && elapsed >= ColdGraceMs;
+        return cold && elapsed >= coldGraceMs;
     }
 
     private static void CompleteRow(Job job)
@@ -1049,6 +1132,52 @@ internal static class Inbox
     // --------------------------------------------------------------- options
 
     /// <summary>
+    /// One diagnostic line per chain link: the declared data type, the raw object's IL2CPP
+    /// type, IsNull, Ready and which reference contracts the raw value satisfies. Only
+    /// <c>SpeakTo</c> is expected to be an <c>InteropReference</c>; every link after it is a
+    /// plain <c>IDataReference</c> (and the bucket is a <c>List&lt;TypedValue&gt;</c>).
+    /// Best effort only — a logging failure must never fail a request.
+    /// Callers emit it at open time and again once the link is ready, never per waiting tick.
+    /// </summary>
+    private static void LogLink(int index, string name, Channel channel, string phase)
+    {
+        try
+        {
+            var value = channel?.Value;
+            string dataType;
+            string rawType;
+            bool isNull;
+            Il2CppSystem.Object raw = null;
+            try { dataType = value?.DataType?.FullName ?? "null"; } catch { dataType = "?"; }
+            try { raw = Raw(value); rawType = raw?.GetIl2CppType().FullName ?? "null"; }
+            catch { raw = null; rawType = "?"; }
+            try { isNull = value == null || value.IsNull; } catch { isNull = true; }
+
+            var interop = false;
+            var data = false;
+            var record = false;
+            var dynamicReference = false;
+            if (raw != null)
+            {
+                try { interop = raw.TryCast<InteropReference>() != null; } catch { }
+                try { data = raw.TryCast<SI.Bindable.Reference.Core.IDataReference>() != null; } catch { }
+                try { record = raw.TryCast<SI.Core.Record>() != null; } catch { }
+                try { dynamicReference = raw.TryCast<SI.Bindable.DynamicReference>() != null; } catch { }
+            }
+
+            Plugin.Instance?.Log.LogInfo("[FmAgent] chain " + phase + " link " + index + " '" + name +
+                "': dataType=" + dataType + ", rawType=" + rawType +
+                ", isNull=" + isNull + ", ready=" + (channel != null && channel.Ready) +
+                ", interop=" + interop + ", dataRef=" + data + ", record=" + record +
+                ", dynamicRef=" + dynamicReference);
+        }
+        catch
+        {
+            // Logging is best effort.
+        }
+    }
+
+    /// <summary>
     /// Resolves the message row. A row that the game counted but never materialised ends
     /// the request as a note instead of a guess.
     /// </summary>
@@ -1090,12 +1219,6 @@ internal static class Inbox
     /// </summary>
     private static bool OptionsMetaStep(Job job)
     {
-        if (job.Chunk.Count > 0 && ChunkSettled(job))
-        {
-            CollectOptionMeta(job);
-            return true;
-        }
-
         if (job.OptionMetaFields == null)
         {
             job.Budget--;
@@ -1104,7 +1227,19 @@ internal static class Inbox
             return true;
         }
 
-        if (job.Chunk.Count < ChunkSize && job.OptionMetaCursor < job.OptionMetaFields.Count)
+        // One field at a time: on the same row, opening several channels in one batch can
+        // leave every channel after the first without a callback.
+        if (job.Chunk.Count > 0)
+        {
+            if (ChunkSettled(job, ChunkTimeoutMs))
+            {
+                RecordOptionMeta(job);
+                return true;
+            }
+            return false;
+        }
+
+        if (job.OptionMetaCursor < job.OptionMetaFields.Count)
         {
             job.Budget--;
             var field = job.OptionMetaFields[job.OptionMetaCursor++];
@@ -1112,22 +1247,17 @@ internal static class Inbox
             if (channel != null)
             {
                 job.Chunk.Add(channel);
-                if (job.Chunk.Count == 1)
+                job.ChunkStartedAt = Environment.TickCount64;
+                if (field.Key == "SpeakTo")
                 {
-                    job.ChunkStartedAt = Environment.TickCount64;
+                    LogLink(0, field.Key, channel, "open");
                 }
             }
             return true;
         }
 
-        if (job.OptionMetaCursor >= job.OptionMetaFields.Count && job.Chunk.Count == 0)
-        {
-            // Every candidate failed to open: there is no channel to settle.
-            CollectOptionMeta(job);
-            return true;
-        }
-
-        return false; // waiting for the chunk's callbacks
+        CollectOptionMeta(job);
+        return true;
     }
 
     /// <summary>
@@ -1137,32 +1267,39 @@ internal static class Inbox
     /// </summary>
     private static List<Field> BuildOptionMetaFields(InteropReference row)
     {
-        var wanted = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "CanRespond", "NewsHasResponded", "SpeakTo",
-        };
-        var fields = new List<Field>(3);
+        // SpeakTo first: opening the two state fields before it can leave its callback
+        // undelivered on some rows. The order is the same one the list reader uses.
+        var names = new[] { "SpeakTo", "CanRespond", "NewsHasResponded" };
+        var wanted = new HashSet<string>(names, StringComparer.Ordinal);
+        var found = new Dictionary<string, uint>(StringComparer.Ordinal);
         foreach (var property in EnumerateProperties(row, 256))
         {
-            if (!wanted.Contains(property.Value))
+            if (wanted.Contains(property.Value))
             {
-                continue;
+                found[property.Value] = property.Key;
             }
-            fields.Add(new Field { Key = property.Value, Id = property.Key, Kind = FieldKind.Value });
         }
-        if (fields.Count == 0)
+
+        // Fall back per field, not for the whole set: a row can list SpeakTo without listing
+        // the two state flags, and the global registry still accepts those ids.
+        var fields = new List<Field>(names.Length);
+        foreach (var name in names)
         {
-            // The row did not list them: fall back to the global registry.
-            AddField(fields, "CanRespond");
-            AddField(fields, "NewsHasResponded");
-            AddField(fields, "SpeakTo");
+            if (found.TryGetValue(name, out var id))
+            {
+                fields.Add(new Field { Key = name, Id = id, Kind = FieldKind.Value });
+            }
+            else
+            {
+                AddField(fields, name);
+            }
         }
         return fields;
     }
 
-    private static void CollectOptionMeta(Job job)
+    /// <summary>Records one settled meta channel and frees it; the walk continues field by field.</summary>
+    private static void RecordOptionMeta(Job job)
     {
-        var speakToReady = false;
         foreach (var channel in job.Chunk)
         {
             if (!channel.Ready)
@@ -1178,25 +1315,31 @@ internal static class Inbox
                     job.OptionResponded = ParseBool(channel.Value);
                     break;
                 case "SpeakTo":
-                    speakToReady = true;
+                    job.OptionSpeakToReady = true;
                     job.OptionSpeakTo = ReferenceOf(channel);
+                    LogLink(0, channel.Field.Key, channel, "ready");
                     break;
             }
         }
         job.Sweep.AddRange(job.Chunk);
         job.Chunk.Clear();
+    }
+
+    private static void CollectOptionMeta(Job job)
+    {
+        RecordOptionMeta(job);
         job.OptionMetaFields = null;
         job.OptionMetaCursor = 0;
 
         if (job.OptionSpeakTo == null)
         {
-            OptionFail(job, "SpeakTo", speakToReady
+            OptionFail(job, "SpeakTo", job.OptionSpeakToReady
                 ? "the value is not a reference"
                 : "the game did not deliver it");
             return;
         }
 
-        job.OptionCursor = job.OptionSpeakTo;
+        job.OptionCursor = job.OptionSpeakTo.TryCast<Il2CppSystem.Object>();
         job.OptionLink = 0;
         job.Step = Step.OptionsChain;
     }
@@ -1221,6 +1364,7 @@ internal static class Inbox
             var channel = job.OptionPending;
             job.OptionPending = null;
             job.OptionLinkStartedAt = 0;
+            LogLink(job.OptionLink, OptionLinks[job.OptionLink], channel, "ready");
 
             if (job.OptionLink == OptionLinks.Length - 1)
             {
@@ -1235,16 +1379,29 @@ internal static class Inbox
                 return true;
             }
 
-            var reference = ReferenceOf(channel);
+            var raw = Raw(channel.Value);
             job.Sweep.Add(channel);
-            if (reference == null)
+            if (raw == null)
             {
                 return OptionFail(job, OptionLinks[job.OptionLink],
                     channel.Value == null || channel.Value.IsNull
                         ? "the game returned no value"
-                        : "the value is not a reference");
+                        : "the value is not a game data reference");
             }
-            job.OptionCursor = reference;
+
+            // Every link after SpeakTo is a data reference (FM.UI.SpeakToActionsReference,
+            // FM.UI.NPCWithActionsReference, FM.UI.SpeakToActionsListReference), none of which
+            // derives from InteropReference. Only the data-reference contract is required, as
+            // upstream's ResolveSource does.
+            SI.Bindable.Reference.Core.IDataReference data = null;
+            try { data = raw.TryCast<SI.Bindable.Reference.Core.IDataReference>(); } catch { data = null; }
+            if (data == null)
+            {
+                return OptionFail(job, OptionLinks[job.OptionLink],
+                    "the value is not a game data reference");
+            }
+
+            job.OptionCursor = raw;
             job.OptionLink++;
             return true;
         }
@@ -1253,7 +1410,14 @@ internal static class Inbox
         job.Budget--;
         var name = OptionLinks[job.OptionLink];
         var field = new Field { Key = name, Kind = FieldKind.Value };
-        if (!TryProperty(field))
+        // The source's own property list wins: a DynamicReference accepts only its actual keys,
+        // so the global registry id may not be accepted by this source.
+        var ownId = SourcePropertyId(job.OptionCursor, name);
+        if (ownId.HasValue)
+        {
+            field.Id = ownId.Value;
+        }
+        else if (!TryProperty(field))
         {
             return OptionFail(job, name, "the property is not registered");
         }
@@ -1264,6 +1428,7 @@ internal static class Inbox
         }
         job.OptionPending = opened;
         job.OptionLinkStartedAt = Environment.TickCount64;
+        LogLink(job.OptionLink, name, opened, "open");
         return true;
     }
 
@@ -1277,6 +1442,11 @@ internal static class Inbox
 
         if (job.OptionRows == null)
         {
+            if (job.Mode == Mode.Respond)
+            {
+                throw new InvalidOperationException(
+                    "the message offered no response list to dispatch from");
+            }
             job.Reply = BuildOptionsReply(job);
             job.ReplyError = null;
             job.Step = Step.Cleanup;
@@ -1290,9 +1460,293 @@ internal static class Inbox
             return true;
         }
 
+        if (job.Mode == Mode.Respond)
+        {
+            return DispatchOption(job);
+        }
+
         job.Reply = BuildOptionsReply(job);
         job.ReplyError = null;
         job.Step = Step.Cleanup;
+        return true;
+    }
+
+    /// <summary>
+    /// Sends the one native event that answers a news item. Everything that could need a popup,
+    /// navigation, a match workflow or a confirmation is refused before SendEvent, and the
+    /// caller's <c>confirm=true</c> is checked by the bridge before the job even starts.
+    /// </summary>
+    private static bool DispatchOption(Job job)
+    {
+        job.Budget--;
+
+        if (job.OptionPick < 0 || job.OptionPick >= job.OptionRows.Count)
+        {
+            throw new InvalidOperationException(
+                "option " + job.OptionPick + " is not present (the message offers " +
+                job.OptionRows.Count + ")");
+        }
+
+        var record = RecordOf(job.OptionRows[job.OptionPick]);
+        if (record == null)
+        {
+            throw new InvalidOperationException(
+                "offered option " + job.OptionPick + " is not a record");
+        }
+
+        if (job.OptionCanRespond == false)
+        {
+            throw new InvalidOperationException(
+                "the game does not currently permit responding to this message");
+        }
+        if (job.OptionResponded == true)
+        {
+            throw new InvalidOperationException(
+                "this message already reports responded=true; refusing to send another reply");
+        }
+
+        var label = RecordText(record, ActionTitleField);
+        if (!CanDispatch(record, job.AcceptConfirmation,
+                out var responseId, out var responseValue, out var requiresConfirmation, out var reason))
+        {
+            throw new InvalidOperationException(
+                "option " + job.OptionPick +
+                (string.IsNullOrEmpty(label) ? "" : " '" + label + "'") +
+                " cannot be dispatched silently: " + reason);
+        }
+
+        var payload = new SI.Core.Record();
+        payload[ActionResponseIdKey] = TypedValue.Create(responseId);
+        payload[ActionResponseValueKey] = TypedValue.Create(responseValue);
+
+        var interop = SI.Core.GameSubsystems.Get<FM.GamePlugin.GameInteropSubsystem>();
+        if (interop == null)
+        {
+            throw new InvalidOperationException("the game interoperability subsystem is unavailable");
+        }
+        // The same native command upstream uses: NEWS_ITEM_UI_HANDLER::playerEvent.
+        interop.SendEvent(27, job.OptionTarget, MakeObjectTypedValue(payload));
+
+        job.DispatchSent = true;
+        // The pre-dispatch state must not leak into the verification reply.
+        job.OptionCanRespond = null;
+        job.OptionResponded = null;
+        job.VerifyNote = requiresConfirmation ? "confirmation was accepted" : null;
+        job.VerifyStartedAt = Environment.TickCount64 + 400;
+        job.Step = Step.OptionsVerify;
+        try
+        {
+            Plugin.Instance?.Log.LogInfo("[FmAgent] chain dispatched option " + job.OptionPick +
+                (string.IsNullOrEmpty(label) ? "" : " '" + label + "'") +
+                " response=" + responseId + "/" + responseValue);
+        }
+        catch { }
+        return true;
+    }
+
+    /// <summary>
+    /// Re-reads CanRespond and NewsHasResponded on fresh channels after the dispatch. The reply
+    /// reports what the game now says; it never claims this command caused it.
+    /// </summary>
+    private static bool OptionsVerifyStep(Job job)
+    {
+        if (job.VerifyFields == null)
+        {
+            if (Environment.TickCount64 < job.VerifyStartedAt)
+            {
+                return false;
+            }
+            job.Budget--;
+            job.VerifyFields = BuildStateFields(job.OptionTarget);
+            job.VerifyCursor = 0;
+            return true;
+        }
+
+        if (job.Chunk.Count > 0)
+        {
+            if (ChunkSettled(job, ChunkTimeoutMs))
+            {
+                RecordVerify(job);
+                return true;
+            }
+            return false;
+        }
+
+        if (job.VerifyCursor < job.VerifyFields.Count)
+        {
+            job.Budget--;
+            var field = job.VerifyFields[job.VerifyCursor++];
+            var channel = TryOpenChannel(job, job.OptionTarget, field, job.Human, job.Team);
+            if (channel != null)
+            {
+                job.Chunk.Add(channel);
+                job.ChunkStartedAt = Environment.TickCount64;
+            }
+            return true;
+        }
+
+        // Both fields have had their turn (or could not be opened): report the observation.
+        BuildRespondReply(job);
+        return true;
+    }
+
+    private static List<Field> BuildStateFields(InteropReference row)
+    {
+        var wanted = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "CanRespond", "NewsHasResponded",
+        };
+        var fields = new List<Field>(2);
+        foreach (var property in EnumerateProperties(row, 256))
+        {
+            if (!wanted.Contains(property.Value))
+            {
+                continue;
+            }
+            fields.Add(new Field { Key = property.Value, Id = property.Key, Kind = FieldKind.Value });
+        }
+        foreach (var name in wanted)
+        {
+            if (fields.Exists(field => field.Key == name))
+            {
+                continue;
+            }
+            AddField(fields, name);
+        }
+        return fields;
+    }
+
+    /// <summary>Records one settled verification channel and frees it.</summary>
+    private static void RecordVerify(Job job)
+    {
+        foreach (var channel in job.Chunk)
+        {
+            if (!channel.Ready)
+            {
+                continue;
+            }
+            switch (channel.Field.Key)
+            {
+                case "CanRespond":
+                    job.OptionCanRespond = ParseBool(channel.Value);
+                    break;
+                case "NewsHasResponded":
+                    job.OptionResponded = ParseBool(channel.Value);
+                    break;
+            }
+        }
+        job.Sweep.AddRange(job.Chunk);
+        job.Chunk.Clear();
+    }
+
+    private static void BuildRespondReply(Job job)
+    {
+        var label = null as string;
+        if (job.OptionPick >= 0 && job.OptionPick < job.Options.Count &&
+            job.Options[job.OptionPick] is Dictionary<string, object> option &&
+            option.TryGetValue("label", out var name))
+        {
+            label = name as string;
+        }
+
+        var verified = job.OptionResponded == true;
+        var note = verified
+            ? job.VerifyNote
+            : "dispatch sent; the message does not yet report responded=true";
+        job.Reply = new Dictionary<string, object>
+        {
+            ["index"] = job.Index,
+            ["option_index"] = job.OptionPick,
+            ["label"] = label,
+            ["dispatched"] = true,
+            ["responded"] = job.OptionResponded,
+            ["can_respond"] = job.OptionCanRespond,
+            ["verified"] = verified,
+            ["note"] = note,
+        };
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+    }
+
+    /// <summary>
+    /// The silent-response gate shared by the read-only report and the dispatch itself.
+    /// <paramref name="acceptConfirmation"/> only affects the confirmation requirement; the
+    /// other conditions are always mandatory.
+    /// </summary>
+    private static bool CanDispatch(SI.Core.Record record, bool acceptConfirmation,
+        out int responseId, out int responseValue, out bool requiresConfirmation, out string reason)
+    {
+        responseId = -1;
+        responseValue = -1;
+        requiresConfirmation = HasRecordField(record, ConfirmationDialogField) ||
+            HasRecordField(record, OkDialogField);
+        reason = null;
+
+        if (RecordScalar(record, ActionEventField) != SilentNewsReplyEvent)
+        {
+            reason = "its event is not the silent news reply (27)";
+            return false;
+        }
+        if (RecordFlag(record, IsDisabledField))
+        {
+            reason = "the game disabled it";
+            return false;
+        }
+        if (!RecordFlag(record, IsSimpleButtonField))
+        {
+            reason = "it is not a simple button";
+            return false;
+        }
+        if (RecordFlag(record, IsPopupButtonField))
+        {
+            reason = "it needs a popup";
+            return false;
+        }
+        if (RecordFlag(record, IsExitButtonField) || RecordFlag(record, IsOpenPanelActionField))
+        {
+            reason = "it needs navigation";
+            return false;
+        }
+        if (RecordFlag(record, IsContinueMatchFlowButtonField))
+        {
+            reason = "it needs the match workflow";
+            return false;
+        }
+        foreach (var name in new[] { NewsActionField, DynamicCardIdField })
+        {
+            var text = RecordScalar(record, name);
+            if (text == null)
+            {
+                continue;
+            }
+            var id = RecordInt(record, name);
+            if (!id.HasValue || id.Value >= 0)
+            {
+                reason = "it requires an additional " + name + " workflow";
+                return false;
+            }
+        }
+
+        var idValue = RecordInt(record, ActionResponseIdField);
+        var responseValueValue = RecordInt(record, ActionResponseValueField);
+        if (!idValue.HasValue || idValue.Value < 0)
+        {
+            reason = "it has no concrete ActionResponseId";
+            return false;
+        }
+        if (!responseValueValue.HasValue || responseValueValue.Value < 0)
+        {
+            reason = "it has no concrete ActionResponseValue";
+            return false;
+        }
+
+        responseId = idValue.Value;
+        responseValue = responseValueValue.Value;
+        if (requiresConfirmation && !acceptConfirmation)
+        {
+            reason = "it needs confirmation; pass accept_confirmation=true";
+            return false;
+        }
         return true;
     }
 
@@ -1307,12 +1761,12 @@ internal static class Inbox
         var simple = RecordFlag(row, IsSimpleButtonField);
         var popup = RecordFlag(row, IsPopupButtonField);
         var navigation = RecordFlag(row, IsExitButtonField) || RecordFlag(row, IsOpenPanelActionField);
-        var continueFlow = RecordFlag(row, IsContinueMatchFlowButtonField);
-        var silentNewsReply = RecordScalar(row, ActionEventField) == SilentNewsReplyEvent;
 
-        var dispatchable = silentNewsReply && !disabled && simple && !popup && !navigation &&
-            !continueFlow && responseId.HasValue && responseId.Value >= 0 &&
-            responseValue.HasValue && responseValue.Value >= 0;
+        // dispatchable means the silent protocol can carry it once the caller accepts any
+        // confirmation dialog; requires_confirmation tells the caller that flag is needed.
+        var requiresConfirmation = false;
+        var dispatchable = row != null && CanDispatch(row, true,
+            out _, out _, out requiresConfirmation, out _);
 
         return new Dictionary<string, object>
         {
@@ -1325,6 +1779,7 @@ internal static class Inbox
             ["simple"] = simple,
             ["needs_popup"] = popup,
             ["needs_navigation"] = navigation,
+            ["requires_confirmation"] = requiresConfirmation,
             ["dispatchable"] = dispatchable,
         };
     }
@@ -1337,6 +1792,14 @@ internal static class Inbox
     {
         job.Options.Clear();
         job.OptionFailure = where + ": " + reason;
+        if (job.Mode == Mode.Respond)
+        {
+            // A write request must never report a partial read as success: no option was sent.
+            job.Reply = null;
+            job.ReplyError = new InvalidOperationException(job.OptionFailure);
+            job.Step = Step.Cleanup;
+            return true;
+        }
         job.Reply = BuildOptionsReply(job);
         job.ReplyError = null;
         job.Step = Step.Cleanup;
@@ -1400,10 +1863,27 @@ internal static class Inbox
 
         if (job.Mode == Mode.Options)
         {
-            // Watchdog/abort with no exception: report what was read, flagged in the note.
-            job.OptionFailure ??= "watchdog: the game did not answer in time";
-            job.Reply = BuildOptionsReply(job);
-            job.ReplyError = null;
+            // Fail closed: a watchdog or frame-budget abort with no exception means the chain
+            // never reached a reply, so there is no trustworthy options list to report. Completing
+            // the job as an error (instead of a partial reply) stops a stuck chain from looking
+            // like a successful empty result. Cleanup still runs normally before the task ends.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the message options chain did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
+        if (job.Mode == Mode.Respond)
+        {
+            if (job.DispatchSent)
+            {
+                // The write already happened. Report it as unverified instead of an error, so a
+                // client does not retry a reply the game may have accepted.
+                BuildRespondReply(job);
+                return;
+            }
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the message response chain did not finish in time");
             job.Step = Step.Cleanup;
             return;
         }
@@ -1571,12 +2051,15 @@ internal static class Inbox
     {
         var budget = MaxActionsPerTick;
         var stopAt = Environment.TickCount64 + MaxMillisecondsPerTick;
-        while (budget-- > 0 && job.Owned.Count > 0 && Environment.TickCount64 < stopAt)
+        // Sweep normally holds a subset of Owned, but channels taken over from a stale job are
+        // queued in Sweep only, so both lists must be drained before the reply is produced.
+        while (budget-- > 0 && (job.Owned.Count > 0 || job.Sweep.Count > 0) &&
+            Environment.TickCount64 < stopAt)
         {
             CloseOne(job);
         }
 
-        if (job.Owned.Count > 0)
+        if (job.Owned.Count > 0 || job.Sweep.Count > 0)
         {
             return; // continue next frame; still bounded by the watchdog margin
         }
@@ -1675,7 +2158,14 @@ internal static class Inbox
 
     // ------------------------------------------------------------- channels
 
-    private static Channel OpenChannel(Job job, InteropReference reference, Field field, InteropReference human, InteropReference team)
+    private static Channel OpenChannel(Job job, InteropReference reference, Field field, InteropReference human, InteropReference team) =>
+        OpenChannel(job, reference == null ? null : reference.TryCast<Il2CppSystem.Object>(), field, human, team);
+
+    /// <summary>
+    /// Opens a property channel on any binding source. The root is a typed value holding the
+    /// source object itself (never a path under the parent channel: that shape froze the game).
+    /// </summary>
+    private static Channel OpenChannel(Job job, Il2CppSystem.Object source, Field field, InteropReference human, InteropReference team)
     {
         if (job.Owned.Count >= MaxOpenChannels)
         {
@@ -1683,7 +2173,7 @@ internal static class Inbox
         }
 
         var bindings = BindingsInstance();
-        var contexts = RequiredContexts(reference, field.Id);
+        var contexts = RequiredContexts(source, field.Id);
         var values = new List<KeyValuePair<string, TypedValue>>(contexts.Length);
         foreach (var name in contexts)
         {
@@ -1699,7 +2189,7 @@ internal static class Inbox
         var root = bindings.Create(ref rootPath, Bindings.NodeFlags.None);
         try
         {
-            bindings.Set(ref root, MakeObjectTypedValue(reference), Bindings.SetFlags.Default);
+            bindings.Set(ref root, MakeObjectTypedValue(source), Bindings.SetFlags.Default);
             foreach (var pair in values)
             {
                 var contextPath = MakeSpan(pair.Key);
@@ -1732,11 +2222,14 @@ internal static class Inbox
         }
     }
 
-    private static Channel TryOpenChannel(Job job, InteropReference reference, Field field, InteropReference human, InteropReference team)
+    private static Channel TryOpenChannel(Job job, InteropReference reference, Field field, InteropReference human, InteropReference team) =>
+        TryOpenChannel(job, reference == null ? null : reference.TryCast<Il2CppSystem.Object>(), field, human, team);
+
+    private static Channel TryOpenChannel(Job job, Il2CppSystem.Object source, Field field, InteropReference human, InteropReference team)
     {
         try
         {
-            return OpenChannel(job, reference, field, human, team);
+            return OpenChannel(job, source, field, human, team);
         }
         catch
         {
@@ -1859,9 +2352,18 @@ internal static class Inbox
 
     // ------------------------------------------------------------- contexts
 
-    private static string[] RequiredContexts(InteropReference reference, uint property)
+    private static string[] RequiredContexts(InteropReference reference, uint property) =>
+        RequiredContexts(reference == null ? null : reference.TryCast<Il2CppSystem.Object>(), property);
+
+    /// <summary>
+    /// The contexts a property declares, read from the source's static interop metadata
+    /// (<c>GetContextsInternal</c>), which works for data references that are not
+    /// <c>InteropReference</c>. Only a real <c>InteropReference</c> falls back to its instance
+    /// <c>GetContexts</c>.
+    /// </summary>
+    private static string[] RequiredContexts(Il2CppSystem.Object source, uint property)
     {
-        var type = RuntimeTypeOf(reference);
+        var type = RuntimeTypeOf(source);
         var cacheKey = (type.FullName ?? "?") + "|" + property.ToString(CultureInfo.InvariantCulture);
         if (ContextCache.TryGetValue(cacheKey, out var cached))
         {
@@ -1886,6 +2388,7 @@ internal static class Inbox
             method = null;
         }
 
+        var interop = source == null ? null : source.TryCast<InteropReference>();
         if (method != null)
         {
             var invoked = false;
@@ -1900,12 +2403,12 @@ internal static class Inbox
             }
             if (!invoked)
             {
-                try { reference.GetContexts(property, contexts); } catch { }
+                try { interop?.GetContexts(property, contexts); } catch { }
             }
         }
         else
         {
-            try { reference.GetContexts(property, contexts); } catch { }
+            try { interop?.GetContexts(property, contexts); } catch { }
         }
 
         var names = new string[contexts.Count];
@@ -1940,13 +2443,17 @@ internal static class Inbox
     /// <summary>
     /// Resolves the concrete interop class of a value. <c>GetType()</c> is the CLR proxy
     /// requested by <c>TryCast</c> (usually <c>InteropReference</c>), while the static
-    /// metadata methods live on the real type (<c>FM.UI.NewsItemReference</c>).
+    /// metadata methods live on the real type (<c>FM.UI.NewsItemReference</c> or a plain
+    /// data-reference type such as <c>FM.UI.SpeakToActionsReference</c>).
     /// </summary>
-    private static Type RuntimeTypeOf(InteropReference reference)
+    private static Type RuntimeTypeOf(InteropReference reference) =>
+        RuntimeTypeOf(reference == null ? null : reference.TryCast<Il2CppSystem.Object>());
+
+    private static Type RuntimeTypeOf(Il2CppSystem.Object source)
     {
         try
         {
-            var fullName = reference.GetIl2CppType().FullName;
+            var fullName = source.GetIl2CppType().FullName;
             var type = RuntimeTypes.FindType(fullName);
             if (type != null)
             {
@@ -1954,7 +2461,7 @@ internal static class Inbox
             }
         }
         catch { }
-        try { return reference.GetType(); } catch { return typeof(InteropReference); }
+        try { return source.GetType(); } catch { return typeof(Il2CppSystem.Object); }
     }
 
     // ------------------------------------------------------------- callbacks
@@ -2164,6 +2671,42 @@ internal static class Inbox
         }
     }
 
+    /// <summary>
+    /// Resolves a chain link's property id from the source's own property list, matching the
+    /// name the upstream client matches. A <c>DynamicReference</c> accepts only its actual
+    /// record keys, so the global registry id is not necessarily accepted by the source.
+    /// </summary>
+    private static uint? SourcePropertyId(Il2CppSystem.Object source, string name)
+    {
+        if (source == null || string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+        try
+        {
+            var data = source.TryCast<SI.Bindable.Reference.Core.IDataReference>();
+            if (data == null)
+            {
+                return null;
+            }
+            var properties = new Il2CppSystem.Collections.Generic.List<PropertyID>();
+            data.GetProperties(properties);
+            for (var i = 0; i < properties.Count; i++)
+            {
+                var id = properties[i].id;
+                if (PropertyName(id) == name)
+                {
+                    return id;
+                }
+            }
+        }
+        catch
+        {
+            // The source did not list its properties: fall back to the global registry.
+        }
+        return null;
+    }
+
     private static List<KeyValuePair<uint, string>> EnumerateProperties(InteropReference reference, int cap)
     {
         var result = new List<KeyValuePair<uint, string>>();
@@ -2323,6 +2866,18 @@ internal static class Inbox
         return text != null && bool.TryParse(text, out var flag) && flag;
     }
 
+    /// <summary>Whether a named record field exists and holds a non-null value.</summary>
+    private static bool HasRecordField(SI.Core.Record record, string name)
+    {
+        var id = TryPropertyId(name);
+        if (!id.HasValue)
+        {
+            return false;
+        }
+        var value = RecordValue(record, id.Value);
+        return value != null && !value.IsNull;
+    }
+
     // -------------------------------------------------------------- scalars
 
     private static string CleanString(TypedValue value)
@@ -2459,6 +3014,62 @@ internal static class Inbox
             return list[index];
         }
         throw new InvalidOperationException("inbox row " + index + " is not present");
+    }
+
+    /// <summary>
+    /// Walks into a value along a '/'-separated path, as the upstream <c>ResolveValue</c> does:
+    /// each part is a record property id (0x hex or decimal) or a list index. A part that does
+    /// not fit the value's shape is an error, never a guess.
+    /// </summary>
+    private static TypedValue ResolveValue(TypedValue value, string path)
+    {
+        foreach (var part in (path ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var raw = Raw(value);
+            var record = raw?.TryCast<SI.Core.Record>();
+            if (record != null)
+            {
+                var key = ParseId(part);
+                if (!record.TryGetValue(key, out value))
+                {
+                    throw new ArgumentException("Record property not found: " + part);
+                }
+                continue;
+            }
+            var list = raw?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+            if (list != null && int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) &&
+                index >= 0 && index < list.Count)
+            {
+                value = list[index];
+                continue;
+            }
+            throw new ArgumentException("Path is not a record property or list index: " + part);
+        }
+        return value;
+    }
+
+    /// <summary>The same walk from an opened channel: a channel awaiting the game has no value.</summary>
+    private static TypedValue ResolveValue(Channel channel, string path)
+    {
+        if (channel == null || !channel.Ready)
+        {
+            throw new InvalidOperationException("the channel is awaiting a native response");
+        }
+        var value = channel.Value;
+        if (value == null)
+        {
+            throw new InvalidOperationException("the channel is awaiting a native response");
+        }
+        return ResolveValue(value, path);
+    }
+
+    /// <summary>A record path part: 0x-prefixed hex or decimal, invariant culture.</summary>
+    private static uint ParseId(string text)
+    {
+        text ??= string.Empty;
+        return text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? uint.Parse(text.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+            : uint.Parse(text, CultureInfo.InvariantCulture);
     }
 
     // ----------------------------------------------------------- value text

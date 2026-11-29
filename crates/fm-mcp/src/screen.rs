@@ -125,7 +125,16 @@ pub fn describe(action: &str, result: Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
     use super::*;
+
+    /// The driver override is process-global, so tests that set it take this lock in turn.
+    static ENV: Mutex<()> = Mutex::new(());
+
+    fn env_lock() -> MutexGuard<'static, ()> {
+        ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     /// A stand-in driver: answers every action with a fixed JSON line.
     fn fake_driver() -> PathBuf {
@@ -140,8 +149,8 @@ mod tests {
 
     #[test]
     fn a_missing_driver_is_reported_not_panicked() {
-        // SAFETY: the test owns the variable; the suite is run with one test per process here
-        // because the override is global state.
+        let _lock = env_lock();
+        // SAFETY: the guard owns the variable; no other test touches it meantime.
         unsafe { std::env::set_var(DRIVER_OVERRIDE, "/nonexistent/linux_ui.py") };
         let error = windows().unwrap_err();
         unsafe { std::env::remove_var(DRIVER_OVERRIDE) };
@@ -150,8 +159,9 @@ mod tests {
 
     #[test]
     fn a_driver_that_answers_json_is_parsed() {
+        let _lock = env_lock();
         let driver = fake_driver();
-        // SAFETY: as above; this test sets the override for its own duration.
+        // SAFETY: as above; the guard owns the override for its own duration.
         unsafe { std::env::set_var(DRIVER_OVERRIDE, &driver) };
         let value = windows().unwrap();
         unsafe { std::env::remove_var(DRIVER_OVERRIDE) };

@@ -249,6 +249,38 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
                 Err(message) => tool_result(message, true),
             }
         }
+        "game_inbox_options" => {
+            match bridge::inbox_options(
+                arguments.get("index").and_then(Value::as_i64).unwrap_or(0),
+                arguments
+                    .get("chain")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ) {
+                Ok(value) => tool_result(value.to_string(), false),
+                Err(message) => tool_result(message, true),
+            }
+        }
+        "game_inbox_respond" => {
+            match bridge::inbox_respond(
+                arguments.get("index").and_then(Value::as_i64).unwrap_or(0),
+                arguments
+                    .get("option_index")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+                arguments
+                    .get("confirm")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                arguments
+                    .get("accept_confirmation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ) {
+                Ok(value) => tool_result(value.to_string(), false),
+                Err(message) => tool_result(message, true),
+            }
+        }
         "game_inbox_fields" => match bridge::inbox_fields() {
             Ok(value) => tool_result(value.to_string(), false),
             Err(message) => tool_result(message, true),
@@ -431,6 +463,7 @@ fn read_only(name: &str) -> bool {
             | "game_inbox"
             | "game_inbox_fields"
             | "game_inbox_message"
+            | "game_inbox_options"
             | "board_requests"
             | "finances_get"
     )
@@ -448,6 +481,8 @@ fn title(name: &str) -> &'static str {
         "tactics_get" => "Read tactics",
         "game_inbox" => "Read inbox",
         "game_inbox_message" => "Read message",
+        "game_inbox_options" => "Message responses",
+        "game_inbox_respond" => "Reply to message",
         "game_inbox_fields" => "Inspect inbox fields",
         "next_match" => "Next match",
         "window_list" => "List windows",
@@ -471,18 +506,19 @@ fn title(name: &str) -> &'static str {
     }
 }
 
-/// Stamp every tool with its title and hints. `destructiveHint` stays false: nothing here deletes,
-/// but a writing tool is never advertised as read-only either.
+/// Stamp every tool with its title and hints. A writing tool is never advertised as read-only;
+/// the one live reply tool is also marked destructive because it changes the save.
 fn annotate(mut tools: Vec<Value>) -> Vec<Value> {
     for tool in &mut tools {
         let Some(name) = tool["name"].as_str().map(str::to_string) else {
             continue;
         };
         let reads = read_only(&name);
+        let destructive = name == "game_inbox_respond";
         tool["title"] = json!(title(&name));
         tool["annotations"] = json!({
             "readOnlyHint": reads,
-            "destructiveHint": false,
+            "destructiveHint": destructive,
             "idempotentHint": reads,
             "openWorldHint": false,
         });
@@ -634,6 +670,49 @@ fn tools() -> Vec<Value> {
                 "index": {
                     "type": "integer", "minimum": 0, "default": 0,
                     "description": "The message's index in game_inbox's list, which is the order the game shows."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_options",
+            "Read the responses a news message offers: the label the game shows, the action id and \
+             whether the agent could dispatch it silently. Read-only: it does not dispatch a reply. \
+             chain=true is required because walking the native chain is still experimental; the \
+             default false fails closed without touching the game.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list."
+                },
+                "chain": {
+                    "type": "boolean", "default": false,
+                    "description": "Must be true to walk the native response chain, which is still experimental; the default false fails closed without touching the game."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_respond",
+            "Reply to one news message by dispatching an offered silent response (native event 27). \
+             This is the only inbox tool that writes to the game. It refuses options that need a \
+             popup, navigation, a match workflow or a confirmation unless accept_confirmation=true, \
+             and it re-reads the message afterwards; verified=false means the game does not yet \
+             report responded=true, not that nothing was sent. Requires confirm=true.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list."
+                },
+                "option_index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The option's index in game_inbox_options' options list."
+                },
+                "confirm": {
+                    "type": "boolean", "default": false,
+                    "description": "Must be true; the plugin rejects false before touching the game."
+                },
+                "accept_confirmation": {
+                    "type": "boolean", "default": false,
+                    "description": "Allow an option that carries a confirmation dialog; false refuses it."
                 }
             }),
         ),

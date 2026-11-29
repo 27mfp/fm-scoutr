@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::bridge::tests::{BridgeEnv, TestServer, id_of};
+
 /// Send one line through the server and decode its single response.
 fn respond(line: &str) -> Value {
     let response = handle_line(line).expect("a response line");
@@ -77,6 +79,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "screen_type",
             "game_inbox",
             "game_inbox_message",
+            "game_inbox_options",
+            "game_inbox_respond",
             "game_inbox_fields",
             "next_match",
             "squad_list",
@@ -154,7 +158,8 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "{name} has no title"
         );
         let hints = tool["annotations"].as_object().unwrap();
-        assert_eq!(hints["destructiveHint"], json!(false), "{name}");
+        let destructive = name == "game_inbox_respond";
+        assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");
         assert_eq!(hints["openWorldHint"], json!(false), "{name}");
         assert!(hints["readOnlyHint"].is_boolean(), "{name}");
     }
@@ -209,4 +214,124 @@ fn an_unknown_tool_is_a_tool_error() {
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("unknown tool"), "{text}");
     assert!(text.contains("fm_teleport"), "{text}");
+}
+
+#[test]
+fn the_inbox_options_tool_lists_its_chain_flag() {
+    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    let options = tools
+        .iter()
+        .find(|tool| tool["name"] == json!("game_inbox_options"))
+        .expect("game_inbox_options is listed");
+    let properties = &options["inputSchema"]["properties"];
+    assert_eq!(properties["index"]["type"], json!("integer"));
+    assert_eq!(properties["index"]["minimum"], json!(0));
+    assert_eq!(properties["index"]["default"], json!(0));
+    assert_eq!(properties["chain"]["type"], json!("boolean"));
+    assert_eq!(properties["chain"]["default"], json!(false));
+    assert_eq!(options["annotations"]["readOnlyHint"], json!(true));
+}
+
+#[test]
+fn inbox_options_forwards_the_index_and_the_chain_flag() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"options":[]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_inbox_options","arguments":{"index":3,"chain":true}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(false));
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("inbox_options"));
+    assert_eq!(request["index"], json!(3));
+    assert_eq!(request["chain"], json!(true));
+}
+
+#[test]
+fn the_inbox_respond_tool_lists_its_write_flags() {
+    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    let respond_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == json!("game_inbox_respond"))
+        .expect("game_inbox_respond is listed");
+    let properties = &respond_tool["inputSchema"]["properties"];
+    assert_eq!(properties["index"]["type"], json!("integer"));
+    assert_eq!(properties["index"]["minimum"], json!(0));
+    assert_eq!(properties["index"]["default"], json!(0));
+    assert_eq!(properties["option_index"]["type"], json!("integer"));
+    assert_eq!(properties["option_index"]["minimum"], json!(0));
+    assert_eq!(properties["option_index"]["default"], json!(0));
+    assert_eq!(properties["confirm"]["type"], json!("boolean"));
+    assert_eq!(properties["confirm"]["default"], json!(false));
+    assert_eq!(properties["accept_confirmation"]["type"], json!("boolean"));
+    assert_eq!(properties["accept_confirmation"]["default"], json!(false));
+    assert_eq!(respond_tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(respond_tool["annotations"]["destructiveHint"], json!(true));
+}
+
+#[test]
+fn inbox_respond_forwards_every_write_flag() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"dispatched":true}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_inbox_respond","arguments":{"index":4,"option_index":2,"confirm":true,"accept_confirmation":true}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(false));
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("inbox_respond"));
+    assert_eq!(request["index"], json!(4));
+    assert_eq!(request["option_index"], json!(2));
+    assert_eq!(request["confirm"], json!(true));
+    assert_eq!(request["accept_confirmation"], json!(true));
+}
+
+#[test]
+fn inbox_respond_defaults_to_failing_closed() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":false,"error":"inbox_respond needs confirm=true"}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = tools_call("game_inbox_respond");
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("confirm=true"), "{text}");
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("inbox_respond"));
+    assert_eq!(request["index"], json!(0));
+    assert_eq!(request["option_index"], json!(0));
+    assert_eq!(request["confirm"], json!(false));
+    assert_eq!(request["accept_confirmation"], json!(false));
+}
+
+#[test]
+fn inbox_options_defaults_to_failing_closed() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":false,"error":"inbox_options needs chain=true"}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = tools_call("game_inbox_options");
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("chain=true"), "{text}");
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("inbox_options"));
+    assert_eq!(request["index"], json!(0));
+    assert_eq!(request["chain"], json!(false));
 }
