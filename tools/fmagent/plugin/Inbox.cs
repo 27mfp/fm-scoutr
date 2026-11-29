@@ -2633,7 +2633,13 @@ internal static class Inbox
                 job.Step = Step.TacticsVerify; // the verify phase runs to completion on its own
                 return true;
             }
-            if (Environment.TickCount64 - job.TacticsStartedAt >= TacticsVerifyWindowMs)
+            var elapsed = Environment.TickCount64 - job.TacticsStartedAt;
+            if (job.Frames % 60 == 0)
+            {
+                LogTactics("verify waiting on " + job.TacticsPending.Field.Key +
+                           ", frames " + job.Frames + ", elapsed " + elapsed + " ms");
+            }
+            if (elapsed >= TacticsVerifyWindowMs)
             {
                 var channel = job.TacticsPending;
                 job.TacticsPending = null;
@@ -2829,6 +2835,8 @@ internal static class Inbox
         {
             // Fail closed: a half-verified write must not read as verified. Cleanup still runs
             // normally before the task ends.
+            LogTactics("watchdog: frames " + job.Frames + ", wall " +
+                       (Environment.TickCount64 - job.StartedAt) + " ms, step " + job.Step);
             job.Reply = null;
             job.ReplyError = new TimeoutException("the tactics write did not finish in time");
             job.Step = Step.Cleanup;
