@@ -142,3 +142,18 @@ pub fn reference_fields(arguments: &Value) -> Result<String, String> {
 pub fn board_requests() -> Result<String, String> {
     bridge::board_requests().map(text)
 }
+
+pub fn club_values(arguments: &Value) -> Result<String, String> {
+    let properties: Vec<String> = arguments
+        .get("properties")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    bridge::club_values(&properties).map(text)
+}

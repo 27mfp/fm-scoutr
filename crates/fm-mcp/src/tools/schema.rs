@@ -88,6 +88,21 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["type"]),
         ),
+        tool_requiring(
+            "game_club_values",
+            "Read named property values of the managed club, live: budgets, projections, wage \
+             spending, whatever the club reference accepts. The names come from \
+             game_reference_fields; at most eight per call, and a name the club does not \
+             accept is reported with the reason rather than answered with a made-up null.",
+            json!({
+                "properties": {
+                    "type": "array", "maxItems": 8,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "The club property names to read, for example ProjectionTransferBudget."
+                }
+            }),
+            json!(["properties"]),
+        ),
         tool(
             "saves_list",
             "List the Football Manager saves found on this machine, newest first, with the build \

@@ -42,6 +42,8 @@ internal static class Inbox
     private const int MaxOpenChannels = 12;     // hard cap on channels we may hold at once
     private const int ChunkSize = 8;            // fields opened per chunk (keeps the cap)
     private const int MaxMessages = 200;
+    private const int MaxValueProperties = 8;  // named channels per club_values call (cap 12 total)
+    private const int ValuesTimeoutMs = 4000;  // a named value that never arrives is reported, not awaited forever
     private const int MaxProperties = 100;
     private const int MaxSenderFields = 12;     // name+job candidates opened per sender
     private const int MaxTextChars = 500;
@@ -150,6 +152,7 @@ internal static class Inbox
         Options,
         Respond,
         Board,
+        Values,
     }
 
     private enum Step
@@ -174,6 +177,10 @@ internal static class Inbox
         // per tick as records.
         BoardChain,
         BoardBuild,
+        // club_values: the same club link, then one named-value channel at a time.
+        ValuesClub,
+        ValuesOpen,
+        ValuesCollect,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -276,6 +283,17 @@ internal static class Inbox
         public string OptionFailure;
         public readonly List<object> Options = new();
 
+        // Club values: the club cursor, the caller's property names, one channel per name
+        // opened one action at a time, and each settled value rendered as it arrives.
+        public Il2CppSystem.Object ValuesCursor;
+        public readonly List<string> ValueNames = new();
+        public int ValueNamesCursor;
+        public Channel ValuePending;
+        public readonly List<object> Values = new();
+        public string ValuesClubIdentity;
+        public long ValuesStartedAt;
+        public bool ValuesClubTried;
+
         // Board walk: one pending channel per link, the settled cursor between links, and the
         // final list of entries (records or references) read a few per tick.
         public Channel BoardPending;
@@ -356,7 +374,40 @@ internal static class Inbox
     /// </summary>
     public static Task<object> BeginBoard() => Begin(Mode.Board, false, false);
 
+    /// <summary>
+    /// Read-only: named property values of the manager's club, one channel per name. The names
+    /// come from the caller (typically discovered through <c>reference_fields</c>); unknown
+    /// names are reported, never guessed.
+    /// </summary>
+    public static Task<object> BeginValues(IEnumerable<string> properties)
+    {
+        var names = new List<string>();
+        foreach (var name in properties ?? Array.Empty<string>())
+        {
+            var trimmed = name?.Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                names.Add(trimmed);
+            }
+            if (names.Count >= MaxValueProperties)
+            {
+                break;
+            }
+        }
+        if (names.Count == 0)
+        {
+            throw new ArgumentException("club_values needs at least one property name");
+        }
+        var job = BeginJob(Mode.Values, false, false);
+        job.ValueNames.AddRange(names);
+        return job.Completion.Task;
+    }
+
     private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0,
+        int optionPick = 0, bool acceptConfirmation = false) =>
+        BeginJob(mode, includeSender, includeDetail, index, optionPick, acceptConfirmation).Completion.Task;
+
+    private static Job BeginJob(Mode mode, bool includeSender, bool includeDetail, int index = 0,
         int optionPick = 0, bool acceptConfirmation = false)
     {
         Job takeOver = null;
@@ -366,7 +417,9 @@ internal static class Inbox
             var age = Environment.TickCount64 - stale.StartedAt;
             if (age < StaleJobMilliseconds)
             {
-                return Task.FromException<object>(new InvalidOperationException("another inbox request is still running"));
+                // The socket thread turns this exception into the request's error reply, the
+                // same reply the failed Task used to carry.
+                throw new InvalidOperationException("another inbox request is still running");
             }
             // Bound the damage of any state we have not understood yet: expire it and take over.
             // Fail closed: the abandoned request completes with the same timeout that is in its
@@ -437,7 +490,7 @@ internal static class Inbox
         // No work here: the first slice runs in Inbox.Tick later in this same Update, so a
         // frame never gets two budgets of channel work.
         _job = job;
-        return job.Completion.Task;
+        return job;
     }
 
     /// <summary>
@@ -539,6 +592,9 @@ internal static class Inbox
                 case Step.OptionsVerify: progressed = OptionsVerifyStep(job); break;
                 case Step.BoardChain: progressed = BoardChainStep(job); break;
                 case Step.BoardBuild: progressed = BoardBuildStep(job); break;
+                case Step.ValuesClub: progressed = ValuesClubStep(job); break;
+                case Step.ValuesOpen: progressed = ValuesOpenStep(job); break;
+                case Step.ValuesCollect: progressed = ValuesCollectStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -554,7 +610,12 @@ internal static class Inbox
     {
         job.Budget--;
         job.Human = FindHuman();
-        job.Step = job.Mode == Mode.Board ? Step.BoardChain : Step.Team;
+        job.Step = job.Mode switch
+        {
+            Mode.Board => Step.BoardChain,
+            Mode.Values => Step.ValuesClub,
+            _ => Step.Team,
+        };
         return true;
     }
 
@@ -2038,6 +2099,279 @@ internal static class Inbox
             ["note"] = job.BoardFailure,
         };
 
+    // ------------------------------------------------------- club values walk
+
+    /// <summary>One line per values event, so a stuck read is a fact in the BepInEx log.</summary>
+    private static void LogValue(string message)
+    {
+        try { Plugin.Instance?.Log.LogInfo("[FmAgent] values: " + message); } catch { }
+    }
+
+    /// <summary>
+    /// The club link of the board chain, reused: one channel for "Club" on the manager, one
+    /// budgeted action, then the settled reference becomes the values' source.
+    /// </summary>
+    private static bool ValuesClubStep(Job job)
+    {
+        if (!job.ValuesClubTried)
+        {
+            job.ValuesClubTried = true;
+            job.Budget--;
+            var field = new Field { Key = "Club", Kind = FieldKind.Value };
+            var ownId = SourcePropertyId(job.Human?.TryCast<Il2CppSystem.Object>(), "Club");
+            if (ownId.HasValue)
+            {
+                field.Id = ownId.Value;
+            }
+            else if (!TryProperty(field))
+            {
+                return ValuesFail(job, "Club", "the property is not registered");
+            }
+            if (job.Human.AcceptsProperty(field.Id))
+            {
+                job.ValuePending = TryOpenChannel(job, job.Human, field, job.Human, null);
+                job.ValuesStartedAt = Environment.TickCount64;
+                LogValue("Club open (id " + field.Id + ")");
+            }
+            if (job.ValuePending == null)
+            {
+                return ValuesFail(job, "Club", "the manager does not accept the property or the channel could not be opened");
+            }
+            return true;
+        }
+
+        if (job.ValuePending != null && job.ValuePending.Ready)
+        {
+            LogValue("Club ready");
+            var club = ReferenceOf(job.ValuePending);
+            job.Sweep.Add(job.ValuePending);
+            job.ValuePending = null;
+            if (club == null)
+            {
+                return ValuesFail(job, "Club", "the value is not a club reference");
+            }
+            job.ValuesCursor = club.TryCast<Il2CppSystem.Object>();
+            try
+            {
+                job.ValuesClubIdentity = club.GetPersistentIdentity()?.ToString();
+            }
+            catch
+            {
+                job.ValuesClubIdentity = null;
+            }
+            job.Step = Step.ValuesOpen;
+            return true;
+        }
+
+        if (job.ValuePending == null || Environment.TickCount64 - job.ValuesStartedAt >= TeamTimeoutMs)
+        {
+            if (job.ValuePending != null)
+            {
+                job.Sweep.Add(job.ValuePending);
+                job.ValuePending = null;
+            }
+            return ValuesFail(job, "Club", "the game did not deliver the club in time");
+        }
+
+        return false;
+    }
+
+    /// <summary>Opens one named channel per budgeted action; the source's own list wins.</summary>
+    private static bool ValuesOpenStep(Job job)
+    {
+        if (job.ValueNamesCursor >= job.ValueNames.Count)
+        {
+            if (job.ValuePending == null)
+            {
+                // Every name answered (or reported): the read is complete. Without this the
+                // open/collect pair would spin with no budget until the watchdog.
+                job.Reply = BuildValuesReply(job, null);
+                job.ReplyError = null;
+                job.Step = Step.Cleanup;
+                return true;
+            }
+            job.Step = Step.ValuesCollect;
+            return true;
+        }
+
+        job.Budget--;
+        var name = job.ValueNames[job.ValueNamesCursor];
+        var field = new Field { Key = name, Kind = FieldKind.Value };
+        var ownId = SourcePropertyId(job.ValuesCursor, name);
+        if (ownId.HasValue)
+        {
+            field.Id = ownId.Value;
+        }
+        else if (!TryProperty(field))
+        {
+            job.Values.Add(NotDelivered(name, "the club does not accept this property"));
+            job.ValueNamesCursor++;
+            return true;
+        }
+        var opened = TryOpenChannel(job, job.ValuesCursor, field, job.Human, job.Team);
+        if (opened == null)
+        {
+            LogValue(name + " open FAILED");
+            job.Values.Add(NotDelivered(name, "the property channel could not be opened"));
+            job.ValueNamesCursor++;
+            return true;
+        }
+        job.ValuePending = opened;
+        job.ValuesStartedAt = Environment.TickCount64;
+        LogValue(name + " open (id " + field.Id + ")");
+        job.Step = Step.ValuesCollect;
+        return true;
+    }
+
+    /// <summary>
+    /// Collects the pending value as soon as the game delivers it, then opens the next name.
+    /// A value that never arrives within the timeout is reported, never awaited forever.
+    /// </summary>
+    private static bool ValuesCollectStep(Job job)
+    {
+        if (job.ValuePending != null)
+        {
+            if (job.ValuePending.Ready)
+            {
+                var channel = job.ValuePending;
+                job.ValuePending = null;
+                LogValue(channel.Field.Key + " ready");
+                job.Values.Add(RenderValue(channel.Field.Key, channel.Value));
+                job.Sweep.Add(channel);
+                job.ValueNamesCursor++;   // the name just answered; without this the same one reopens forever
+                job.Step = Step.ValuesOpen;
+                return true;
+            }
+            if (Environment.TickCount64 - job.ValuesStartedAt >= ValuesTimeoutMs)
+            {
+                var channel = job.ValuePending;
+                job.ValuePending = null;
+                LogValue(channel.Field.Key + " TIMEOUT");
+                job.Values.Add(NotDelivered(channel.Field.Key, "the game did not deliver the value in time"));
+                job.Sweep.Add(channel);
+                job.Step = Step.ValuesOpen;
+                return true;
+            }
+            return false;
+        }
+        job.Step = Step.ValuesOpen;
+        return true;
+    }
+
+    /// <summary>One answer row: the value as the game gave it, or the reason there is none.</summary>
+    private static object NotDelivered(string name, string reason) =>
+        new Dictionary<string, object>
+        {
+            ["name"] = name,
+            ["value"] = null,
+            ["type"] = null,
+            ["note"] = reason,
+        };
+
+    /// <summary>
+    /// Renders one delivered value honestly: booleans, numbers, dates and text as the game's
+    /// own string form; anything else reports its type instead of being flattened into text.
+    /// </summary>
+    private static object RenderValue(string name, TypedValue value)
+    {
+        if (value == null || value.IsNull)
+        {
+            return new Dictionary<string, object>
+            {
+                ["name"] = name,
+                ["value"] = null,
+                ["type"] = null,
+                ["note"] = null,
+            };
+        }
+
+        var dataType = value.DataType?.FullName ?? "?";
+        string text;
+        try
+        {
+            text = value.AsString();
+        }
+        catch
+        {
+            text = null;
+        }
+
+        var row = new Dictionary<string, object>
+        {
+            ["name"] = name,
+            ["type"] = dataType,
+            ["note"] = null,
+        };
+        if (text != null && (dataType.StartsWith("System.", StringComparison.Ordinal) ||
+                             dataType == "FM.GamePlugin.GameDate"))
+        {
+            row["value"] = text.Length <= 128 ? text : text[..128];
+            return row;
+        }
+
+        // The club's live numbers ride in wrappers, not scalars. A DynamicNumber is a struct:
+        // the value reported is the game's own string form of it (AsString), never re-parsed
+        // here. A DynamicReference reports the vocabulary it carries instead of being
+        // flattened, because its value needs another resolved-value channel.
+        if (dataType == "SI.Core.DynamicNumber")
+        {
+            row["value"] = text;
+            row["note"] = text == null ? "the number gave no text" : "the game's own string form";
+            return row;
+        }
+        try
+        {
+            var dynamic = Raw(value)?.TryCast<SI.Bindable.DynamicReference>();
+            if (dynamic != null)
+            {
+                var carried = ReferenceFields.EnumerateNames(dynamic, 40);
+                row["value"] = null;
+                row["note"] = carried.Count > 0
+                    ? "a DynamicReference carrying: " + string.Join(", ", carried)
+                    : "a DynamicReference that exposes no property names";
+                return row;
+            }
+        }
+        catch
+        {
+            // not a DynamicReference either
+        }
+
+        // A record, list or other reference is not flattened: the caller sees the shape and
+        // the named tools that read it stay the path.
+        row["value"] = null;
+        row["note"] = "a " + dataType + " needs its own named reader";
+        return row;
+    }
+
+    private static bool ValuesFail(Job job, string where, string reason)
+    {
+        var answered = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in job.Values)
+        {
+            answered.Add((string)((Dictionary<string, object>)row)["name"]);
+        }
+        foreach (var name in job.ValueNames)
+        {
+            if (!answered.Contains(name))
+            {
+                job.Values.Add(NotDelivered(name, "the club chain failed before this name was opened"));
+            }
+        }
+        job.Reply = BuildValuesReply(job, where + ": " + reason);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    private static Dictionary<string, object> BuildValuesReply(Job job, string failure) =>
+        new()
+        {
+            ["club"] = job.ValuesClubIdentity,
+            ["values"] = new List<object>(job.Values),
+            ["note"] = failure,
+        };
+
     // --------------------------------------------------------------- results
 
     private static void Finish(Job job, bool partial)
@@ -2076,6 +2410,16 @@ internal static class Inbox
             // board list would be a lie. Cleanup still runs normally before the task ends.
             job.Reply = null;
             job.ReplyError = new TimeoutException("the board request chain did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
+        if (job.Mode == Mode.Values)
+        {
+            // Fail closed for the same reason: a half-collected value set must not read as a
+            // complete one. Cleanup still runs normally before the task ends.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the club values read did not finish in time");
             job.Step = Step.Cleanup;
             return;
         }
@@ -3401,7 +3745,7 @@ internal static class Inbox
     }
 
     // Values whose managed box is not a reference (numbers/dates) must not be cast.
-    private static Il2CppSystem.Object Raw(TypedValue value)
+    internal static Il2CppSystem.Object Raw(TypedValue value)
     {
         if (value == null || value.IsNull)
         {

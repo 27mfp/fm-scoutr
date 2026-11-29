@@ -251,6 +251,32 @@ the reply. Each entry is read as a record: `name`, `start_date`, `end_date`, `st
 {"count": 0, "note": null, "requests": []}
 ```
 
+### `club_values` (read-only)
+
+`{"op":"club_values","properties":["ActiveBoardRequestsCount", …]}` reads named property values
+of the manager's club through the club chain: one channel per name, one open per budgeted
+action, every channel swept before the reply, and a value that never arrives within 4 s is
+reported as not delivered instead of hanging the read. The names come from
+`reference_fields`/`reference_fields`-style discovery; at most 8 per call (the channel cap is
+12 and the chain uses one).
+
+- A `DynamicNumber` (the club's live numbers) is reported as the game's own string form of it
+  — never re-parsed here. A `DynamicReference` reports the property names it carries (its
+  value needs another resolved-value channel). Anything else reports its `DataType` rather
+  than being flattened.
+- A name the club does not accept comes back with the reason, not a made-up null. A watchdog
+  abort fails closed.
+
+Captured live (Inter Miami, 2026-11-29; issue #18):
+
+```json
+{"club":"825307168:28,…","note":null,"values":[
+  {"name":"ActiveBoardRequestsCount","type":"SI.Core.DynamicNumber","value":"0","note":"the game's own string form"},
+  {"name":"TotalIncomeThisSeason","type":"SI.Core.DynamicNumber","value":"38959418","note":"the game's own string form"},
+  {"name":"ProjectionTransferBudget","type":"SI.Bindable.DynamicReference","value":null,
+   "note":"a DynamicReference carrying: ProjectionEndOfSeasonOne, ProjectionEndOfSeasonThree, ProjectionEndOfSeasonTwo, ProjectionGraphValues, Title"}]}
+```
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
