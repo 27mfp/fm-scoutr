@@ -450,6 +450,12 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
 needs to write a slot.
 
+The record's own keys, for the write: `1886680684` carries the slot (a `SI.Core.DynamicNumber`)
+and `1903577654` the player bag (`SI.Bindable.DynamicReference`) whose `1886157170` entry is the
+`FM.UI.PersonReference`. So a `lineup_set` can either replay that record with a different
+person, or resolve the identity with `SI.Interop.InteropUtils.TryCreateReference` and write it to
+the slot's node through `bindings.Set`.
+
 Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
 players for that slot, and choosing one sends the event above. Left-clicking the same player opens
 his instructions instead, and clicking the slot's name cell opens his profile, so the right-click
