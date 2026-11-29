@@ -55,7 +55,8 @@ change on the Rust side. Today it exposes `ping` (`game_bridge_ping`), `dump_ui`
 (`game_ui_dump`), `reference_fields` (`game_reference_fields`, the property-vocabulary
 discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
 inbox reader (`game_inbox*`), `continue_game` (`fm_continue`, the game's own Continue button)
-and `board_requests` (the club's live board requests).
+and `board_requests` (the club's live board requests). `tactics_set` writes formation and
+mentality onto the live tactic, verified by the game's own read-back.
 
 The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
 point: the plugin already lives in the game's managed runtime, so it runs requests on the game's
