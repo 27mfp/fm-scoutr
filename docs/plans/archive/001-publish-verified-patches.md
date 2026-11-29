@@ -1,6 +1,6 @@
 # Plan 001 — Publish patches after verification
 
-> Run each verification gate in order and update plan 001 in `plans/README.md` when done. Before editing, run `git diff --stat a5a6ec8..HEAD -- crates/fm-core/Cargo.toml Cargo.lock crates/fm-core/src/rewrite.rs crates/fm-core/src/rewrite/tests.rs crates/fm-cli/src/patch.rs`. Compare the excerpts below if the implementation has drifted.
+> Run each verification gate in order and update plan 001 in `docs/plans/README.md` when done. Before editing, run `git diff --stat a5a6ec8..HEAD -- crates/fm-core/Cargo.toml Cargo.lock crates/fm-core/src/rewrite.rs crates/fm-core/src/rewrite/tests.rs crates/fm-cli/src/patch.rs`. Compare the excerpts below if the implementation has drifted.
 
 - Priority P1 · Effort M · Fix risk medium · Confidence high
 - Category correctness and data integrity · Dependencies none

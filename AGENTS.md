@@ -1,13 +1,39 @@
-## Agent skills
+# AGENTS.md
 
-### Issue tracker
+Scoutr reads and writes Football Manager saves: a Rust workspace of five crates, plus a C# plugin
+that runs inside the game.
 
-Tickets and specs are tracked in GitHub Issues for `27mfp/fm-scoutr`. See `docs/agents/issue-tracker.md`.
+## Layout
 
-### Triage labels
+`fm-core` save reader and writer · `fm-store` SQLite catalog · `fm-cli` (the `fm` binary) ·
+`fm-app` (the GPUI window, `fm-scoutr`) · `fm-mcp` MCP server. The component diagram and the
+boundary rules for choosing a backend are in `docs/architecture.md`.
 
-Triage uses Matt Pocock's five default labels. See `docs/agents/triage-labels.md`.
+## Before you build, test, or read a save
 
-### Domain docs
+Environment variables, save roots, the `fmsave` virtualenv and the plugin build live in
+`docs/developing.md`. Read it on the first turn that runs anything.
 
-Scoutr uses a single-context layout. See `docs/agents/domain.md`.
+## Verifying a change
+
+`.github/workflows/ci.yml` is the source of truth for which crates are tested, built and linted.
+Do not restate its commands here; a command that disagrees with it is a bug in the doc.
+
+## Where the code you touch is documented
+
+Decoders and the writer → `docs/tables.md` and `docs/verification.md` · MCP, bridge and plugin →
+`docs/architecture.md` and `tools/fmagent/` · window → `docs/app.md` · measurements behind the
+design → `docs/design.md`.
+
+## Vocabulary and decisions
+
+Before naming a domain concept, writing a ticket or proposing a design, read `GLOSSARY.md` and the
+decisions in `docs/adr/`. Use the glossary's terms; when one is missing, add it rather than invent
+a second word for the same thing. If a proposal conflicts with an ADR, cite it and say what would
+have to change.
+
+## Issues and triage
+
+Creating, fetching, closing, blocking or wayfinding → `docs/agents/issue-tracker.md`. Choosing a
+label → `docs/agents/triage-labels.md`. Work in flight lives in issues and `docs/roadmap.md`;
+there is no versioned handoff file.

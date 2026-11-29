@@ -1,0 +1,348 @@
+# Scoutr
+
+Scoutr reads Football Manager save files directly — no game install, no injection, no scripting
+runtime — and writes a narrow, verified set of fixed-width values into copies of them. This
+glossary is the vocabulary the Rust workspace (`fm-core`, `fm-store`, `fm-cli`, `fm-app`,
+`fm-mcp`) and these docs share. Terms are grouped by the layer they belong to; a short code
+reference follows the terms whose home is not obvious.
+
+## The save file
+
+**Save**:
+One `.fm` file written by Football Manager; the only input Scoutr reads and the only thing it can
+write, always by producing a new file rather than replacing one.
+_Avoid_: savegame, game file, save file (as a noun for the data inside it)
+_(`Container`, `crates/fm-core/src/container.rs`)_
+
+**Career**:
+The name the save's own container stores for the playthrough (`Miguel Paulo - Benfica`), which is
+what the window groups saves by and what backups and restores check for a match.
+_Avoid_: save name, profile, playthrough, manager name
+_(`Container.save_name`, `snapshots.save_name`, `SaveEntry.name` — the field names are inherited
+misnomers; the value is the career)_
+
+**Live save**:
+The `.fm` the game writes while a career is open (`state/current.fm` in the scout folder), as
+opposed to a **snapshot** in the catalog. It is a file, not a catalog import.
+_Avoid_: live snapshot, current save (when the catalog sense is meant)
+
+**Save identity**:
+The handful of facts read from two metadata sections without decoding any table — game, **build**,
+database version and **in-game date**.
+_Avoid_: metadata, header, info block
+_(`SaveInfo`, `crates/fm-core/src/info.rs`)_
+
+**Build**:
+The game version string a save carries, e.g. `27.0.0+2493426`, split into edition, build and build
+number; **layouts** are registered per build.
+_Avoid_: version (for build), patch level
+_(`GameVersion`, `FM27_REGISTERED_BUILD`)_
+
+**Database version**:
+The installed data-database version string in `game_info`, which is a different fact from the
+**build** and is never used to choose a **layout**.
+
+**In-game date**:
+The football calendar date the save holds inside, which can lag or lead the machine's clock and is
+never shifted across time zones.
+_Avoid_: game date, clock (when the displayed clock is meant)
+
+**Displayed clock**:
+The **in-game date** taken from `save_game_summary`'s structured clock rather than `game_info`'s,
+because `game_info` can retain the previous simulation day.
+_(`info.rs`, "the clock the game displays")_
+
+**File write time**:
+When the machine last received a write to the `.fm` file; a second, independent fact beside the
+**in-game date**, and the one that makes a save "newer than its snapshot".
+_(`SaveEntry.modified`)_
+
+**Container**:
+The file's outer structure — a 26-byte header, a run of Zstandard **frames**, and a trailer holding
+the **directory** — which is layout-free and the same for every build.
+_Avoid_: archive, wrapper
+_(`Container::open`)_
+
+**Directory entry**:
+One record in the trailer directory: a name, an extension and the frame's offsets and sizes. The
+directory lists about 1,384 of them; the reader models the 220 in its root list.
+_Avoid_: record, node, file_
+
+**Frame**:
+One Zstandard frame: the unit the reader bounds a decompression by, and the unit the writer copies
+byte for byte when it is not the one being replaced.
+
+**Section**:
+A **directory entry** that carries data the readers decode (extension `.dat` or `.cmt`); every other
+entry is a per-match file. `fm info` reads `game_info` and `save_game_summary`; `game_db` is the
+232 MB section nearly every table is decoded from.
+_Avoid_: region, block, table, chunk
+_(`DirectoryEntry::is_section`)_
+
+**Region**:
+A contiguous byte range read as one unit — either a **section**'s own frame or a gap the directory
+leaves between sections. A section is a region; not every region is a section.
+_Avoid_: gap (as a synonym), slice
+_(`Region`, `Container::region`)_
+
+**Unlisted region**:
+A **region** the directory does not name, called `unlisted_after_<entry>` after the entry before it;
+the fixture calendar and the season archive live in one.
+_Avoid_: unnamed block, orphan frames
+_(`UNLISTED_REGION_PREFIX`, `Container::unnamed_regions`)_
+
+**Layout**:
+The per-**build** data — offsets, widths, tags and plausible ranges — that says what a **region**'s
+bytes mean. Offsets are data, not logic, so layouts are generated from `fmsave` and never
+hand-edited.
+_Avoid_: schema, spec, struct
+_(`crates/fm-core/src/layouts.rs`)_
+
+**Section schema**:
+The number in a section's head that names that section's shape for a build (`game_db` is 4000);
+this, not the build string, is how a **borrowed layout** is chosen.
+_Avoid_: version, schema version (that one belongs to the catalog)
+
+**Registered build**:
+A game build with **layout** constants of its own in this reader (`27.0.0+2486695` for FM27).
+
+**Borrowed layout**:
+The **layout** an unregistered **build** is read with — the nearest registered build's, chosen by
+**section schema** — under which anything that differs is reported per table rather than guessed.
+Writes refuse a borrowed layout unless explicitly allowed.
+
+**Table**:
+One of the 32 named record sets the game exports and this reader decodes (`players`, `clubs`,
+`player-season-history`), addressed by name and returned as one JSON object per row.
+_Avoid_: dataset, entity, catalog table, table widget
+_(`crates/fm-core/src/tables.rs`, `IMPLEMENTED`)_
+
+**Ported** (native):
+A **table** this reader decodes itself. "Native" and "ported" mean the same thing; the opposite is
+"not ported", which is reported as missing rather than as an empty table.
+_Avoid_: implemented, supported, done
+_(`is_implemented`, `NOT_PORTED`)_
+
+**`fmsave`** (the reference):
+The Python save library this reader is checked against field by field; it is a validation oracle
+only and is never shipped, invoked or required at runtime.
+
+## The catalog
+
+**Catalog**:
+The single SQLite file (`~/.local/share/fm-scoutr/catalog.sqlite3`) that holds imported
+**snapshots**, their indexed rows, their compressed payloads and the name search.
+_Avoid_: store, database, DB, cache
+_(`Catalog`, `crates/fm-store` — the crate name is history; the thing is the catalog)_
+
+**Snapshot**:
+One import of one **save** into the **catalog**: that save's rows as of the **in-game date** it
+held, appended and never updated in place.
+_Avoid_: save, import, dump, backup, live save
+_(`Snapshot`, `snapshots` table)_
+
+**Committed snapshot**:
+A **snapshot** whose import transaction finished, and which another connection may therefore read
+while a later import runs.
+
+**Source**:
+The canonical path of the `.fm` file a **snapshot** was imported from; the key that lets the window
+match a save row to its snapshots and the prune filter to its history.
+_(`snapshots.source`)_
+
+**Import**:
+The act of appending a **snapshot** to the **catalog**, and the button that does it. Its product is
+a snapshot; its cost is up to a minute and about 400 MB.
+_Avoid_: ingest, load, sync
+
+**Prune** (retention):
+Deleting all but the newest N **snapshots** of each **source**, then vacuuming; never a side effect
+of an **import**, because a comparison may be about to read one.
+_Avoid_: cleanup, purge, delete
+_(`fm catalog-prune`, `crates/fm-store/src/prune.rs`)_
+
+**Row key**:
+The columns a table's schema declares as naming a row's identity, used to group rows across two
+**snapshots**; a table with none is compared by content alone and says so.
+_Avoid_: primary key, id, uid
+_(`TableDiff.key`, `Error::NoRowKey`)_
+
+**Row hash**:
+The first eight bytes of the SHA-256 of a row's JSON, written beside the row at **import** so two
+**snapshots** can be compared without decompressing payloads.
+_(`row_hash`, `crates/fm-store/src/compare.rs`)_
+
+**Ordinal**:
+A row's position in its **snapshot**'s table, used only as an index for single-row lookups (the
+profile drawer), never as identity.
+_(`(save_id, ordinal)`, `Error::WrongCatalog`)_
+
+**Catalog table**:
+A SQLite table inside the **catalog** (`snapshots`, `imported_tables`, `players`); distinct from a
+**table** read out of a save, and the thing `fm catalog-tables` lists.
+_Avoid_: store table, sqlite table, db table
+
+## Writing a save
+
+**Patch**:
+A set of **fixed-width** field edits applied to one **save**'s `game_db`, written to a new file.
+_Avoid_: edit, change, modify
+_(`fm patch`, `fm_core::patch`)_
+
+**Field**:
+A named number a patch may write, at the offset and width the reader decodes it, with a range the
+value must fit (`ability.current`, `attribute.<name>`, `condition`, `left_foot`).
+_Avoid_: property, column, attribute (except `attribute.*` names)
+_(`Field`, `patch::FIELD_NAMES`)_
+
+**Fixed-width edit**:
+A write that replaces bytes in place inside one section and changes no length; the only kind this
+project performs, because a variable-length edit moves every following byte of a 232 MB section.
+
+**Variable-length edit**:
+A write that would change a section's length — a name, a contract, a transfer between clubs — and
+is deliberately unsupported rather than attempted without a copy of the game to check against.
+
+**Rewrite**:
+The container write path: copy unedited frames verbatim, recompress the replaced section, patch the
+directory's own numbers where they lie, and rename the finished file into place.
+_Avoid_: write, rebuild, re-encode
+_(`crates/fm-core/src/rewrite.rs`)_
+
+**Staging file**:
+The hidden `<out>.writing` / `.staging` file a write lands in before the rename, so a failure
+part-way never leaves a half-written save under the target name.
+_(`STAGING_PREFIX`)_
+
+**Verify** (verification):
+Comparing the written file with its source and allowing a difference only inside the byte ranges
+the caller meant to change.
+_Avoid_: check, diff, validate
+_(`rewrite::verify`)_
+
+**Read-back**:
+Re-decoding a written field through the same reader that decoded it, before a patch reports
+success — the check that the bytes mean what the caller asked for, not merely that they differ.
+
+**Journal**:
+The JSONL record of a patch: a header with both files' **digests**, then one line per edit with the
+section, offset, width and the bytes either side.
+_Avoid_: log, changelog
+_(`crates/fm-core/src/patch/journal.rs`)_
+
+**Digest**:
+A whole file's SHA-256, recorded by a **journal** and by **undo** to refuse a save whose bytes moved
+since.
+
+**Undo**:
+Writing a restored copy from a **journal**, after checking the journaled output's **digest**.
+_Avoid_: revert, rollback
+_(`fm undo`, `journal::undo`)_
+
+**Backup**:
+A byte copy of a whole **save**, one folder per save, with the **in-game date** and a UTC stamp in
+the name and the **career** tag checked on retention.
+_Avoid_: copy, archive, history
+_(`fm backup`, `crates/fm-core/src/backup.rs`)_
+
+**Restore**:
+Putting a **backup** back, after verifying it is whole, names the same **career**, and is not older
+than the save it replaces (unless forced); a copy of the replaced save is kept.
+_(`fm restore`, `backup::restore`)_
+
+**Preset**:
+A named group of **field** operations (`Match fit`, `Potential at least 170`, `Physical +1`,
+`Technical +1`), resolved against the values the save already holds, so `AtLeast` never lowers and
+`Add` clamps.
+_Avoid_: template, macro, bulk action
+_(`fm_core::patch::builtin_presets`)_
+
+**Write gate**:
+The check that refuses a **patch** on a **borrowed layout** until the caller acknowledges it.
+_(`--allow-borrowed-layout`)_
+
+## The window
+
+**Human manager**:
+The person the save records as the player, by a stored selector (person id + 1); only the first is
+ever read.
+_Avoid_: user, gaffer, manager (alone)
+
+**Managed club**:
+The club the **human manager** runs, read from the `managed-clubs` table by its FM club UID and
+matched to players by UID rather than by name.
+_Avoid_: my club, current club, favourite club
+_(`managed_clubs.rs`, **My club** filter)_
+
+**Squad**:
+Every player the **managed club** holds — senior, youth and loaned. "First team" is a filter on
+**team slot**, never a second sense of squad.
+_Avoid_: team, first team, roster
+
+**Team slot**:
+The number on a player row saying which of a club's teams he is in; the senior team is slot 0, so
+"first team only" is a filter on it rather than a separate read.
+_(`players::team_slot`)_
+
+**Table widget**:
+The virtualized `Table` component the window renders rows into; not one of the game's **tables**.
+_Avoid_: table (alone, in UI prose)
+
+**Graphics pack**:
+A folder of portraits and crests with a `config.xml` mapping FM UIDs to files, read rather than
+guessed by filename.
+_Avoid_: facepack, skin, library
+_(`crates/fm-app/src/graphics.rs`)_
+
+**Base graphics**:
+A **graphics pack** built from the game's own bundles by `tools/import-base-graphics.py`,
+indexed before any downloaded pack so official artwork wins.
+
+**Raw unit**:
+A number as the save stores it (wages, values, reputation), which display preferences may format
+but never rewrite in exports, backups or the catalog.
+_Avoid_: internal value, base value
+
+## The agent surface
+
+**Backend**:
+One of the three ways `fm-mcp` can answer a tool call — **save reader**, **game bridge**, **desktop
+fallback** — chosen per tool by the boundary rules.
+
+**Save reader**:
+The `fm-core` path: opens a `.fm` and answers from it with no game running; the only backend whose
+answers are reproducible.
+_Avoid_: parser, offline mode
+
+**Game bridge** (the live attach):
+The TCP channel (`127.0.0.1:27127`, one JSON object per line) to a BepInEx plugin running inside the
+game, which answers what the save does not hold: live objects, the UI tree, the inbox, actions.
+_Avoid_: API, socket, RPC, plugin
+_(`crates/fm-mcp/src/bridge.rs`)_
+
+**Bridge op**:
+One request kind on the bridge (`{"id", "op", ...}`), deliberately not enumerated in the Rust
+client, so a new op needs no client change and a late reply is never mistaken for another call's.
+_(`docs/architecture.md`, bridge protocol)_
+
+**Desktop fallback**:
+The `screen_*` tools that screenshot, click, type and press keys on the Linux desktop through
+`tools/fmagent/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
+_Avoid_: screen scraping, UI automation, driver
+
+**Virtual pointer** (`vptr`):
+The separate input device the desktop fallback clicks with, so a hand on the physical mouse cannot
+land the press somewhere else.
+_(`tools/fmagent/vptr.c`)_
+
+**Live editor** / **live attach**:
+An external tool that edits the running game's memory (Touchline27, fm-editor); Scoutr's contrast
+case, since it edits saves and never attaches.
+_Avoid_: cheat tool, editor
+
+## Process
+
+**Gate** (overloaded):
+Prefer the specific words: **write gate** (borrowed layout), **plausibility bounds**
+(`GateBounds`), **differential harness** (the `fmsave` comparison), and **CI check** (the workflow
+gate). "Gate" alone means nothing here without one of those.

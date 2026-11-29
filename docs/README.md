@@ -1,0 +1,48 @@
+# Documentation
+
+Every document in the repository, by the job it does. Start at the root
+[`README.md`](../README.md) for what Scoutr is and how to install it.
+
+## Understand the system
+
+| File | What is in it |
+|---|---|
+| [`architecture.md`](architecture.md) | The stack, the rules for choosing a backend, and the failure modes that shaped it |
+| [`tables.md`](tables.md) | Every table, its key, and what is decoded from it |
+| [`app.md`](app.md) | The window in detail: state, workers, filtering, rendering |
+
+## Verify and change the readers
+
+| File | What is in it |
+|---|---|
+| [`verification.md`](verification.md) | How the readers are checked against the reference, table by table |
+| [`developing.md`](developing.md) | Building, testing, every environment variable, where saves live, the plugin build |
+
+## Decide and name things
+
+| File | What is in it |
+|---|---|
+| [`../GLOSSARY.md`](../GLOSSARY.md) | The vocabulary this repository uses, and the words it avoids |
+| [`design.md`](design.md) | The measurements that motivated the design, and the platform workaround |
+| [`adr/`](adr/README.md) | One file per accepted decision: context, decision, consequences |
+
+## Plan and track work
+
+| File | What is in it |
+|---|---|
+| [`roadmap.md`](roadmap.md) | What is done and what is next |
+| [`plans/README.md`](plans/README.md) | The implementation plans, archived once delivered |
+| [`agents/issue-tracker.md`](agents/issue-tracker.md) | Tickets, specs, dependencies and wayfinding in GitHub Issues |
+| [`agents/triage-labels.md`](agents/triage-labels.md) | The five triage labels and who may apply them |
+| [`agents/domain.md`](agents/domain.md) | Where the vocabulary and the decisions live, and the rules for using them |
+
+## Tool notes
+
+These stay beside the code they describe, because they change with it:
+
+| File | What is in it |
+|---|---|
+| [`../tools/fmagent/README.md`](../tools/fmagent/README.md) | The desktop driver and the bridge tooling |
+| [`../tools/fmagent/API-MAP.md`](../tools/fmagent/API-MAP.md) | Managed members, names and offsets resolved from IL2CPP metadata |
+| [`../tools/fmagent/BEPINEX-NOTES.md`](../tools/fmagent/BEPINEX-NOTES.md) | What loading BepInEx into this game required |
+| [`../tools/fmagent/INBOX-PLAN.md`](../tools/fmagent/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |
