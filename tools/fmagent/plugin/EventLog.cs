@@ -141,17 +141,28 @@ internal static class EventLog
                 failed.Add(name + ": not found");
                 return;
             }
+            // Three signatures, tried strongest first: the id, the reference and the TypedValue
+            // (where a slot pick carries the player); the id and the reference; the id alone.
+            var withTypedValue = typeof(EventLog).GetMethod(
+                nameof(SendEventPrefixWithValue), BindingFlags.Static | BindingFlags.NonPublic);
             var withReference = typeof(EventLog).GetMethod(
                 nameof(SendEventPrefix), BindingFlags.Static | BindingFlags.NonPublic);
-            try
+            foreach (var (prefix, label) in new[]
             {
-                _harmony!.Patch(send, prefix: new HarmonyMethod(withReference));
-                patched.Add(name + " (id + payload reference)");
-                return;
-            }
-            catch
+                (withTypedValue, "id + payload reference + typed value"),
+                (withReference, "id + payload reference"),
+            })
             {
-                // The reference parameter did not marshal; the id alone still maps the action.
+                try
+                {
+                    _harmony!.Patch(send, prefix: new HarmonyMethod(prefix));
+                    patched.Add(name + " (" + label + ")");
+                    return;
+                }
+                catch
+                {
+                    // This signature did not marshal; the next one down still maps the action.
+                }
             }
             var idOnly = typeof(EventLog).GetMethod(
                 nameof(SendEventIdPrefix), BindingFlags.Static | BindingFlags.NonPublic);
@@ -167,16 +178,25 @@ internal static class EventLog
     /// <summary>The dispatched event: which one, and the reference it carries.</summary>
     private static void SendEventPrefix(uint __0, object __1)
     {
-        RecordDispatch(__0, __1);
+        RecordDispatch(__0, __1, null);
+    }
+
+    /// <summary>
+    /// The same record when the third argument can also be declared: on a slot pick that struct
+    /// carries the player, which the reference alone does not name.
+    /// </summary>
+    private static void SendEventPrefixWithValue(uint __0, object __1, object __2)
+    {
+        RecordDispatch(__0, __1, __2);
     }
 
     /// <summary>The same record when the reference parameter cannot be declared.</summary>
     private static void SendEventIdPrefix(uint __0)
     {
-        RecordDispatch(__0, null);
+        RecordDispatch(__0, null, null);
     }
 
-    private static void RecordDispatch(uint eventId, object reference)
+    private static void RecordDispatch(uint eventId, object reference, object typedValue)
     {
         try
         {
@@ -197,6 +217,18 @@ internal static class EventLog
             if (reference != null)
             {
                 AddReference(entry, reference);
+            }
+            if (typedValue != null)
+            {
+                try
+                {
+                    entry["value_type"] = typedValue.GetType().Name;
+                    entry["value"] = Text(() => Convert.ToString(typedValue));
+                }
+                catch
+                {
+                    // a value that will not render is still a value that was seen
+                }
             }
             Enqueue(entry);
         }
