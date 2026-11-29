@@ -84,7 +84,7 @@ Download the tarball for your architecture from the
 ```sh
 tar xzf fm-scoutr-*.tar.gz
 cd fm-scoutr-*-linux-x86_64
-sudo install -m0755 fm-scoutr fm /usr/local/bin/
+sudo install -m0755 fm-scoutr fm fm-mcp /usr/local/bin/
 mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps ~/.local/share/licenses/fm-scoutr
 install -m0644 fm-scoutr.desktop ~/.local/share/applications/
 install -m0644 fm-scoutr.svg ~/.local/share/icons/hicolor/scalable/apps/
@@ -93,6 +93,10 @@ install -m0644 LICENSE.lucide ~/.local/share/licenses/fm-scoutr/
 
 `fm-scoutr` opens the window; `fm` is the CLI. Both are the same build of the same readers. The
 release includes `LICENSE.lucide` for the embedded UI icons.
+
+`fm-mcp` is the stdio MCP server: point an MCP client at it and it exposes the same readers, the
+game bridge and the desktop fallback as tools. See [`docs/architecture.md`](docs/architecture.md)
+for which backend answers which call.
 
 ### From source
 

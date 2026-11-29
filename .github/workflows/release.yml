@@ -48,7 +48,7 @@ jobs:
       - name: Build
         env:
           CARGO_BUILD_JOBS: 3
-        run: cargo build --release --locked --bins -p fm-cli -p fm-app
+        run: cargo build --release --locked --bins -p fm-cli -p fm-app -p fm-mcp
 
       - name: Package
         run: |
@@ -58,6 +58,7 @@ jobs:
           mkdir -p "dist/${name}"
           install -m0755 target/release/fm-scoutr "dist/${name}/fm-scoutr"
           install -m0755 target/release/fm "dist/${name}/fm"
+          install -m0755 target/release/fm-mcp "dist/${name}/fm-mcp"
           install -m0644 crates/fm-app/assets/fm-scoutr.svg "dist/${name}/fm-scoutr.svg"
           install -m0644 LICENSE "dist/${name}/LICENSE"
           install -m0644 crates/fm-app/assets/icons/LICENSE "dist/${name}/LICENSE.lucide"
