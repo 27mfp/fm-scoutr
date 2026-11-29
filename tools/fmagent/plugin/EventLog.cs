@@ -37,28 +37,36 @@ internal static class EventLog
                 Entries.Clear();
                 return new Dictionary<string, object> { ["recording"] = true, ["already_patched"] = true };
             }
-            var subsystem = SI.Core.GameSubsystems.Get<FM.GamePlugin.GameInteropSubsystem>();
-            if (subsystem == null)
-            {
-                throw new InvalidOperationException("no GameInteropSubsystem is registered yet");
-            }
             _harmony = new Harmony("com.fmscoutr.fmagent.eventlog");
             _prefix = typeof(EventLog).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic);
-            var target = typeof(FM.GamePlugin.GameInteropSubsystem).GetMethod(
-                "SendEvent",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                null,
-                new[] { typeof(uint), typeof(SI.Interop.InteropReference), typeof(TypedValue) },
-                null);
-            if (target == null)
+            // The two context types whose Serialize fires when the screens write the picks and
+            // the confirmations; both take reference-only parameters, so the trampoline
+            // compiles where the SendEvent(uint, InteropReference, TypedValue) did not.
+            var patched = new List<string>();
+            foreach (var typeName in new[]
+                     {
+                         "FM.UI.TacticTeamSelectionDropdownEventContext",
+                         "FM.UI.ConfirmTeamSelectionEventContext",
+                     })
             {
-                throw new InvalidOperationException(
-                    "the SendEvent(uint, InteropReference, TypedValue) overload was not found on the proxy");
+                var contextType = Type.GetType(typeName) ?? FindLoadedType(typeName);
+                var serialize = contextType?.GetMethod(
+                    "Serialize",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null,
+                    new[] { typeof(SI.Core.SerializationStream) },
+                    null);
+                if (contextType == null || serialize == null)
+                {
+                    patched.Add(typeName + ": not found");
+                    continue;
+                }
+                _harmony.Patch(serialize, prefix: new HarmonyMethod(_prefix));
+                patched.Add(typeName + ": patched");
             }
-            _harmony.Patch(target, prefix: new HarmonyMethod(_prefix));
             _patched = true;
             Entries.Clear();
-            return new Dictionary<string, object> { ["recording"] = true };
+            return new Dictionary<string, object> { ["recording"] = true, ["targets"] = patched };
         }
     }
 
@@ -101,18 +109,57 @@ internal static class EventLog
     // index: __0). The earlier prefix that also declared the TypedValue struct failed to
     // detour-compile (the struct does not marshal for the Harmony-IL2CPP trampoline), and the
     // event id alone still maps WHICH events the screens send to the actions the agent sees.
-    private static void Prefix(uint interopEventId)
+    private static void Prefix(Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase __instance, object stream)
     {
         try
         {
-            if (!_patched)
+            if (!_patched || __instance == null)
             {
                 return;
             }
+            var contextType = __instance.GetType().Name;
             var entry = new Dictionary<string, object>
             {
-                ["event_id"] = interopEventId,
+                ["context"] = contextType,
             };
+            var identityMethod = __instance.GetType().GetMethod(
+                "get_SerializableIdentity",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                null,
+                Type.EmptyTypes,
+                null);
+            if (identityMethod != null)
+            {
+                try { entry["event_id"] = Convert.ToUInt64(identityMethod.Invoke(__instance, null)); } catch { }
+            }
+
+            // The dropdown context's payload: FillEvent copies the bound values onto a fresh
+            // event, whose members are readable. A read on a fresh proxy; nothing queued.
+            if (contextType == "TacticTeamSelectionDropdownEventContext")
+            {
+                try
+                {
+                    var evt = new FM.UI.TacticTeamSelectionDropdownEvent();
+                    var fill = __instance.GetType().GetMethod(
+                        "FillEvent",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                        null,
+                        new[] { typeof(FM.UI.TacticTeamSelectionDropdownEvent) },
+                        null);
+                    fill?.Invoke(__instance, new object[] { evt });
+                    entry["target"] = Text(() => evt.Target.GetPersistentIdentity());
+                    entry["data"] = Text(() => evt.Data.AsString());
+                    entry["team"] = Text(() => evt.Team?.GetPersistentIdentity());
+                    entry["position"] = Text(() => evt.Position.AsString());
+                    entry["is_in_possession"] = Text(() => evt.IsInPossession.AsString());
+                    entry["team_selection_index"] = Text(() => evt.TeamSelectionIndex.AsString());
+                }
+                catch (Exception error)
+                {
+                    entry["fill_error"] = error.GetType().Name;
+                }
+            }
+
             lock (Gate)
             {
                 while (Entries.Count >= Capacity)
@@ -125,6 +172,39 @@ internal static class EventLog
         catch
         {
             // The observer must never break the observed call.
+        }
+    }
+
+    private static System.Type FindLoadedType(string fullName)
+    {
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            try
+            {
+                var type = assembly.GetType(fullName, false);
+                if (type != null)
+                {
+                    return type;
+                }
+            }
+            catch
+            {
+                // a broken interop assembly must not stop the scan
+            }
+        }
+        return null;
+    }
+
+    private static string Text(Func<string> read)
+    {
+        try
+        {
+            var value = read();
+            return value == null || value.Length <= 128 ? value : value[..128];
+        }
+        catch
+        {
+            return null;
         }
     }
 
