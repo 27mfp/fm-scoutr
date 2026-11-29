@@ -419,13 +419,21 @@ The reference names the tactic, not the player: the payload's `m_id` is a
            "DataType": "Il2CppSystem.Type", "IsComparable": "False"}}
 ```
 
-The third argument now binds (the prefix's `id + payload reference + typed value` form), which is
-new: the entry carries the `TypedValue` and its own properties. What it still does not name is the
-player. Unwrapping it the way the property channels do (`Raw(value)`) yields a plain
-`Il2CppSystem.Object`, not an `InteropReference`, and `GetPersistentIdentity` has nothing to read;
-`DataType` renders as the managed wrapper, not the game type. So the pick's player is inside the
-pair list or behind a TypedValue accessor this build has not found, and `lineup_set` has no player
-identity to write yet.
+The third argument now binds (the prefix's `id + payload reference + typed value` form), and the
+op unwraps it: the carried value is a `SI.Bindable.DynamicReference`, and a record dump shows what
+it holds (2026-11-29, a striker's pick):
+
+```json
+"data_type": "SI.Bindable.DynamicReference",
+"record_entries": [
+  {"key": 1886680684, "data_type": "SI.Core.DynamicNumber"},
+  {"key": 1903577654, "data_type": "SI.Bindable.DynamicReference"}
+]
+```
+
+So the pick is a property bag: a number (the slot, most likely) and a nested reference (the
+player). The player's identity is one level deeper than this dump goes — reading the nested
+`DynamicReference`'s own entries is the next unwrap, and it is what `lineup_set` needs.
 
 Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
 players for that slot, and choosing one sends the event above. Left-clicking the same player opens
