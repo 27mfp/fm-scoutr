@@ -371,9 +371,32 @@ The ids the tactic screen dispatches, read the same way (2026-11-29):
 | 879515246 | `EventFmxConfirmedCreateNewTactic` | the creator's Confirmar | `TeamTactic:2003981123` |
 | 1515149153 | `EventFmxTacticCreatorIncrementStage` | each creator step | `TeamTactic:2003981123` |
 
-The reference names the tactic, not the player: a slot pick carries the player in the `TypedValue`
-third argument, which no prefix signature can declare. Reading it is the remaining step before
-`lineup_set` can write a chosen player.
+The reference names the tactic, not the player: the payload's `m_id` is a
+`List<InteropReference+Pair>`, so the pick's arguments ride as pairs. Live, at a slot pick
+(2026-11-29, id 826434931, right-click on the striker → a suggested player):
+
+```json
+{"context": "SendEvent", "event_id": 826434931, "event": "EventFmxTeamSelectionPickPlayer",
+ "payload_type": "InteropReference",
+ "payload": {"m_id": "Il2CppSystem.Collections.Generic.List`1[SI.Interop.InteropReference+Pair]",
+             "m_idHash": "1569365251", "ID": "TeamTactic:2003981123"},
+ "value_type": "TypedValue",
+ "value": {"m_flags": "Alive, Pooled", "IsAlive": "True", "IsPooled": "True", "IsNull": "False",
+           "DataType": "Il2CppSystem.Type", "IsComparable": "False"}}
+```
+
+The third argument now binds (the prefix's `id + payload reference + typed value` form), which is
+new: the entry carries the `TypedValue` and its own properties. What it still does not name is the
+player. Unwrapping it the way the property channels do (`Raw(value)`) yields a plain
+`Il2CppSystem.Object`, not an `InteropReference`, and `GetPersistentIdentity` has nothing to read;
+`DataType` renders as the managed wrapper, not the game type. So the pick's player is inside the
+pair list or behind a TypedValue accessor this build has not found, and `lineup_set` has no player
+identity to write yet.
+
+Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
+players for that slot, and choosing one sends the event above. Left-clicking the same player opens
+his instructions instead, and clicking the slot's name cell opens his profile, so the right-click
+menu is the picker's entry point.
 
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a

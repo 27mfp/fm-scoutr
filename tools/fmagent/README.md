@@ -93,6 +93,21 @@ cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-clien
 The driver refuses to act unless the window is visible on its monitor and the point is inside it.
 Use it only for what neither the save nor the bridge can do.
 
+### A second compositor for the game
+
+Running the game on its own nested Hyprland keeps it away from the real cursor and keyboard. That
+nested session is a plain window in the session's compositor, so two rules matter on the *host*
+side (an `hl.workspace_rule` plus an `o.window` rule for class `aquamarine`):
+
+- `workspace = "name:fm-agent silent"` on a workspace that belongs to the second monitor, so the
+  game never opens on a workspace in use and the host's view does not switch when it starts.
+- `render_unfocused = true`, because a compositor whose window is not visible stops producing
+  frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
+
+Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
+(what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
+(what a Lua-config session answers); each refuses the other's form, and `linux_ui.py` sends both.
+
 ## Reference
 
 - `API-MAP.md` — the managed API of the build, resolved by name from the IL2CPP metadata.
