@@ -1579,10 +1579,8 @@ impl FmScoutr {
             let sender = self.sender.clone();
             thread::spawn(move || {
                 let result = (|| {
-                    let container = fm_core::Container::open(&save)?;
-                    let info = SaveInfo::read(&container)?;
-                    let table =
-                        fm_core::tables::read_limited(&container, &info, "managed-clubs", 1)?;
+                    let opened = fm_core::SaveFile::open(&save)?;
+                    let table = opened.table_limited("managed-clubs", 1)?;
                     Ok(table
                         .as_ref()
                         .and_then(|read| read.rows.first())
@@ -2314,8 +2312,8 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let read = fm_core::Container::open(&save).and_then(|container| {
-                let info = SaveInfo::read(&container)?;
+            let read = fm_core::SaveFile::open(&save).and_then(|opened| {
+                let (container, info) = (opened.container(), opened.info());
                 let named = fm_core::tables::read_limited(&container, &info, "managed-clubs", 1)?;
                 let club = named
                     .as_ref()
@@ -2365,8 +2363,8 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let read = fm_core::Container::open(&save).and_then(|container| {
-                let info = SaveInfo::read(&container)?;
+            let read = fm_core::SaveFile::open(&save).and_then(|opened| {
+                let (container, info) = (opened.container(), opened.info());
                 if walk {
                     let walking = Instant::now();
                     let years = fm_core::tables::seasons(&container, &info, table);

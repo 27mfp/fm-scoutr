@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use fm_core::names::CompetitionNames;
-use fm_core::{Container, ReadSession, SaveInfo, tables};
+use fm_core::{Container, ReadSession, SaveFile, SaveInfo, tables};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::table_writer::TableWriter;
@@ -39,15 +39,16 @@ impl Catalog {
     ) -> Result<i64> {
         let source = source.as_ref().canonicalize()?;
         let stamp = SourceStamp::read(&source)?;
-        let container = Container::open(&source)?;
-        let info = SaveInfo::read(&container)?;
+        let save = SaveFile::open(&source)?;
+        let container = save.container();
+        let info = save.info();
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let save_id = insert_snapshot(&transaction, &source, &container, &info)?;
         let reader = match names {
-            Some(names) => ReadSession::new(&container, &info).with_competition_names(names),
-            None => ReadSession::new(&container, &info),
+            Some(names) => save.session_with_names(names),
+            None => save.session(),
         };
         let total = tables::IMPLEMENTED.len();
         for (index, &name) in tables::IMPLEMENTED.iter().enumerate() {

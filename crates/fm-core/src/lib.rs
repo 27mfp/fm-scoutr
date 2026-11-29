@@ -16,17 +16,18 @@ pub mod save;
 pub mod tables;
 
 pub use edit::{patch, rewrite};
-pub use save::{container, info, layouts, scan};
 pub(crate) use save::{bytes, json, tagged};
+pub use save::{container, info, layouts, scan};
 pub use tables::{
     affiliates, clubs, competition_rules, contracts, facilities, finances, fixtures, injuries,
     job_vacancies, league_tables, managed_clubs, nations, officials, player_matches, players,
-    season, sponsorships, squad_planner, staff, stadiums, suspensions, tactics, training,
+    season, sponsorships, squad_planner, stadiums, staff, suspensions, tactics, training,
     transfer_windows,
 };
 pub(crate) use tables::{competitions, persons, session as read_session, stages};
 
 pub use save::container::{Container, DirectoryEntry, Error, Result};
+pub use save::file::SaveFile;
 pub use save::info::{Date, SaveInfo};
 pub use save::json_string;
 pub use tables::session::{ColumnValue, ReadSession, RowBatch};
