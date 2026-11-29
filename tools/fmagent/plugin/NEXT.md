@@ -16,7 +16,19 @@ Safety properties in place: a 4 ms wall-clock budget per tick (plus 8 actions), 
 watchdog, every channel the job opened closed before the reply, and
 `BepInEx/plugins/FmAgent/off` disabling the plugin at load.
 
-## What does not work: `game_inbox_options`
+## `game_inbox_options` was removed, not shipped
+
+The op was withdrawn from both sides. Whatever its state, a request that can block the game's main
+thread has no place in a build people use, and the chain was doing exactly that: calling the op at the
+main menu (no save) hung the process and stopped the bridge from answering `ping` at all.
+
+The three safety guards added alongside the removal stay: `Tick` catches an exception and fails the
+job instead of leaving it pending, `Begin` abandons a job older than 15 s, and the wall-clock budget
+per tick is 4 ms. After the removal, verified: at the menu `ping` answers, `game_inbox` fails fast
+with "no active manager", `ping` still answers; in the save, 12 messages with sender and job, partial
+false, `ping` healthy.
+
+## The chain, as it stood
 
 The chain is `row → SpeakTo → Actions → PrimaryNpcWithActions → Actions → RequiredActions`.
 Progress and the exact failure modes, in order:

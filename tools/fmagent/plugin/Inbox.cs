@@ -94,7 +94,8 @@ internal static class Inbox
     private const int ListTimeoutMs = 4000;
     private const int StallTimeoutMs = 6000;    // unmaterialised rows end the page as partial
     private const int JobTimeoutMs = 10000;     // watchdog
-    private const int MaxFrames = 600;          // watchdog
+    private const int MaxFrames = 600;
+    private const long StaleJobMilliseconds = 15000;          // watchdog
 
     private const int MaxWalkNodes = 2048;      // one-time bounded fallback when finding human
     private const int MaxWalkDepth = 32;
@@ -184,6 +185,7 @@ internal static class Inbox
         public bool IncludeDetail;
         public TaskCompletionSource<object> Completion;
         public long Deadline;
+        public long StartedAt;
         public int Frames;
         public int Budget;
         public Step Step = Step.Start;
@@ -281,7 +283,23 @@ internal static class Inbox
     {
         if (_job != null)
         {
-            return Task.FromException<object>(new InvalidOperationException("another inbox request is still running"));
+            var stale = _job;
+            var age = Environment.TickCount64 - stale.StartedAt;
+            if (age < StaleJobMilliseconds)
+            {
+                return Task.FromException<object>(new InvalidOperationException("another inbox request is still running"));
+            }
+            // Bound the damage of any state we have not understood yet: expire it and take over.
+            try
+            {
+                stale.ReplyError = new TimeoutException(
+                    "the previous inbox request was abandoned after " + age + " ms");
+                stale.Step = Step.Cleanup;
+            }
+            catch { }
+            try { stale.Completion.TrySetResult(null); } catch { }
+            _job = null;
+            try { Plugin.Instance?.Log.LogWarning("[FmAgent] abandoned a stale inbox job after " + age + " ms"); } catch { }
         }
 
         var job = new Job
@@ -292,6 +310,7 @@ internal static class Inbox
             Index = index,
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             Deadline = Environment.TickCount64 + JobTimeoutMs,
+            StartedAt = Environment.TickCount64,
         };
         if (mode == Mode.List)
         {
@@ -317,6 +336,21 @@ internal static class Inbox
         try
         {
             TickJob(job);
+        }
+        catch (Exception error)
+        {
+            // A fault in one step must fail the request, never leave the job pending: a pending
+            // job blocks every later request and looks like a frozen bridge.
+            try { Abort(job, error); }
+            catch (Exception abortError)
+            {
+                try
+                {
+                    job.ReplyError = abortError;
+                    job.Step = Step.Cleanup;
+                }
+                catch { }
+            }
         }
         finally
         {

@@ -154,13 +154,6 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
     request("inbox_list", fields)
 }
 
-/// The response options one inbox message offers.
-pub fn inbox_options(index: i64) -> Result<Value, String> {
-    let mut fields = Map::new();
-    fields.insert("index".into(), json!(index));
-    request("inbox_options", fields)
-}
-
 /// Every property the game exposes for one inbox message, for discovering the rest.
 pub fn inbox_fields() -> Result<Value, String> {
     inbox_fields_at(0)
