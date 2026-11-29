@@ -64,9 +64,11 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     `fm_continue` dispatches the game's own Continue flow (`continue_game` op) and reports the
     `ContinueFlowState` it stops in — proven live on the Inter Miami career (#14); `finances_get`
     reads the save's monthly finance series (#15), `inbox_list` triages the live inbox (#16),
-    `game_reference_fields` discovers the property vocabulary of any FM.UI reference (#17), and
-    `board_requests` reads the club's live board requests through the club chain (#17). **Still
-    open:** a live inbox reply on a copy of a save, and the other action buckets — #8; the
-    27.1.1 club-table framing that keeps the newest save's club-dependent tables (finances
-    included) from decoding under the borrowed layout; asking the board for a change (the
-    BudgetAdjustment events' payloads are unobserved).
+    `game_reference_fields` discovers the property vocabulary of any FM.UI reference (#17),
+    `board_requests` reads the club's live board requests through the club chain (#17), and
+    `game_club_values` reads named live club values — the season's income, expenditure and wage
+    spending come back as the game's own numbers (#18). **Still open:** a live inbox reply on a
+    copy of a save, and the other action buckets — #8; the 27.1.1 club-table framing that keeps
+    the newest save's club-dependent tables (finances included) from decoding under the borrowed
+    layout; asking the board for a change (the BudgetAdjustment events' payloads are
+    unobserved); reading inside the club's DynamicReference projections.

@@ -72,6 +72,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_bridge_ping",
             "game_ui_dump",
             "game_reference_fields",
+            "game_club_values",
             "saves_list",
             "window_list",
             "screen_capture",

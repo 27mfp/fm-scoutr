@@ -120,6 +120,16 @@ internal static class ReferenceFields
     /// The property names through the object's own GetProperties, for the bags that are not
     /// SI.Interop.InteropReference subclasses.
     /// </summary>
+    internal static List<string> EnumerateNames(Il2CppObjectBase instance, int cap)
+    {
+        var names = EnumerateByReflection(instance.GetType().FullName ?? "?", instance);
+        if (names.Count > cap)
+        {
+            names = names.GetRange(0, cap);
+        }
+        return names;
+    }
+
     private static List<string> EnumerateByReflection(string fullName, Il2CppObjectBase instance)
     {
         var count = 0;

@@ -348,6 +348,7 @@ internal sealed class Request
     public int Times = 1;
     public bool StopOnMatchDay = true;
     public string TypeName;
+    public readonly List<string> Properties = new();
 
     public static Request Parse(string line)
     {
@@ -406,6 +407,16 @@ internal sealed class Request
             {
                 request.TypeName = typeName.GetString();
             }
+            if (root.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var property in properties.EnumerateArray())
+                {
+                    if (property.ValueKind == JsonValueKind.String)
+                    {
+                        request.Properties.Add(property.GetString());
+                    }
+                }
+            }
             return request;
         }
     }
@@ -453,6 +464,8 @@ internal static class Ops
                 return ReferenceFields.Capture(request.TypeName);
             case "board_requests":
                 return Inbox.BeginBoard();
+            case "club_values":
+                return Inbox.BeginValues(request.Properties);
             case "echo":
                 return Echo(request);
             default:

@@ -224,6 +224,19 @@ pub fn board_requests() -> Result<Value, String> {
     request("board_requests", Map::new())
 }
 
+/// Read named property values of the managed club, live, one channel per name.
+///
+/// The names come from `game_reference_fields`' discovery; the bridge caps the list and
+/// reports a name the club does not accept instead of answering it with a made-up null.
+pub fn club_values(properties: &[String]) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert(
+        "properties".into(),
+        Value::Array(properties.iter().map(|name| json!(name)).collect()),
+    );
+    request("club_values", fields)
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -413,6 +426,11 @@ pub(crate) mod tests {
             (
                 "board_requests",
                 board_requests as fn() -> Result<Value, String>,
+            ),
+            (
+                "club_values",
+                (|| club_values(&["ActiveBoardRequestsCount".to_string()]))
+                    as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {
