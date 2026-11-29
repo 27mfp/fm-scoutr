@@ -109,7 +109,7 @@ Clicking any Players row opens a profile drawer above the still-mounted table. G
 `TableEvent::SelectRow` resolves the clicked visible row through its current filtered/sorted
 ordinal; the catalog reads only the corresponding archived JSON profile with an indexed
 `(save_id, ordinal)` lookup and verifies the player's UID. A background worker decompresses
-just that row using the imported table's zstd dictionary. The panel shows a facepack portrait
+just that row using the imported table's zstd dictionary. The panel shows a graphics-pack portrait
 when available, club and key stats. Its own navigation switches between **Attributes**
 (Technical, Mental, Physical, Goalkeeping, Set Pieces in the FM taxonomy),
 **Info** (player, club, eligibility, foot ratings, hidden attributes and personality),
@@ -126,7 +126,7 @@ Images are optional and local. A graphics worker scans the user's configured FM 
 folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
 person portraits and normal club crests by FM UID. A portrait is resolved by the player's
 FM **person UID** (`unique_id`, read from the person object that closes the player record), not by
-the player row's own id: the two are different entities and a facepack is keyed by the person one.
+the player row's own id: the two are different entities and a graphics pack is keyed by the person one.
 A row imported without a person UID draws initials instead of a stranger's face. The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
 initials badge so cell geometry remains stable. When several sources map the same club, the
