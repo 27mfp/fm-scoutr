@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>FmAgent.StructuredTextTests</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- The helper is dependency-free by design, so the tests compile it straight from the
+       plugin directory instead of referencing the game-typed plugin assembly. -->
+  <ItemGroup>
+    <Compile Include="../../StructuredText.cs" />
+  </ItemGroup>
+</Project>

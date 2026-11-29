@@ -139,8 +139,19 @@ pub fn dump_ui() -> Result<Value, String> {
 }
 
 /// The manager's inbox: every message with the fields the game exposes, read-only.
-pub fn inbox_list() -> Result<Value, String> {
-    request("inbox_list", Map::new())
+///
+/// `detail` adds the secondary fields (importance, time, deadline, attachments) and `sender` adds
+/// the person reference with its name and job. Both cost extra channel opens in the game, so the
+/// caller opts in.
+pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
+    let mut fields = Map::new();
+    if detail {
+        fields.insert("detail".into(), Value::Bool(true));
+    }
+    if sender {
+        fields.insert("sender".into(), Value::Bool(true));
+    }
+    request("inbox_list", fields)
 }
 
 /// Every property the game exposes for the first inbox message, for discovering the rest.
@@ -303,7 +314,10 @@ mod tests {
     #[test]
     fn the_inbox_ops_keep_their_names() {
         for (op, call) in [
-            ("inbox_list", inbox_list as fn() -> Result<Value, String>),
+            (
+                "inbox_list",
+                (|| inbox_list(true, true)) as fn() -> Result<Value, String>,
+            ),
             (
                 "inbox_fields",
                 inbox_fields as fn() -> Result<Value, String>,

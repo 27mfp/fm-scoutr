@@ -230,7 +230,16 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             Ok(text) => tool_result(text, false),
             Err(message) => tool_result(message, true),
         },
-        "game_inbox" => match bridge::inbox_list() {
+        "game_inbox" => match bridge::inbox_list(
+            arguments
+                .get("detail")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            arguments
+                .get("sender")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        ) {
             Ok(value) => tool_result(value.to_string(), false),
             Err(message) => tool_result(message, true),
         },
@@ -597,8 +606,17 @@ fn tools() -> Vec<Value> {
         tool(
             "game_inbox",
             "Read the manager's inbox from the running game: every message with its title, body, \
-             read state, importance and whether it can be answered. Read-only.",
-            json!({}),
+             read state and whether it can be answered, plus the sender and its job. Read-only.",
+            json!({
+                "detail": {
+                    "type": "boolean", "default": true,
+                    "description": "Include importance, priority, time, age, deadline, action and attachments. Costs extra reads in the game."
+                },
+                "sender": {
+                    "type": "boolean", "default": true,
+                    "description": "Resolve who sent each message and their club job. The most expensive part of the read."
+                }
+            }),
         ),
         tool(
             "game_inbox_fields",

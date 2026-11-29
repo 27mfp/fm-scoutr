@@ -338,6 +338,8 @@ internal sealed class Request
     public int Id;
     public string Op;
     public string Raw;
+    public bool Sender;
+    public bool Detail;
 
     public static Request Parse(string line)
     {
@@ -370,6 +372,9 @@ internal sealed class Request
             }
 
             request.Op = opElement.GetString();
+            // Optional inbox flags: only a JSON true enables the extra work.
+            request.Sender = root.TryGetProperty("sender", out var sender) && sender.ValueKind == JsonValueKind.True;
+            request.Detail = root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.True;
             return request;
         }
     }
@@ -391,7 +396,7 @@ internal static class Ops
             case "probe_ui":
                 return Probe.Capture();
             case "inbox_list":
-                return Inbox.BeginList();
+                return Inbox.BeginList(request.Sender, request.Detail);
             case "inbox_fields":
                 return Inbox.BeginFields();
             case "echo":
