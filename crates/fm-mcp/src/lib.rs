@@ -22,6 +22,7 @@ mod saves;
 mod screen;
 mod squad;
 mod tools;
+mod transfers;
 
 const SERVER_NAME: &str = "fm-mcp";
 
