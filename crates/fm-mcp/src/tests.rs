@@ -77,6 +77,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "screen_type",
             "game_inbox",
             "game_inbox_message",
+            "game_inbox_options",
             "game_inbox_fields",
             "next_match",
             "squad_list",
