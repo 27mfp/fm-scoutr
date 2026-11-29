@@ -243,6 +243,13 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             Ok(value) => tool_result(value.to_string(), false),
             Err(message) => tool_result(message, true),
         },
+        "game_inbox_message" => {
+            match bridge::inbox_message(arguments.get("index").and_then(Value::as_i64).unwrap_or(0))
+            {
+                Ok(value) => tool_result(value.to_string(), false),
+                Err(message) => tool_result(message, true),
+            }
+        }
         "game_inbox_fields" => match bridge::inbox_fields() {
             Ok(value) => tool_result(value.to_string(), false),
             Err(message) => tool_result(message, true),
@@ -424,6 +431,7 @@ fn read_only(name: &str) -> bool {
             | "screen_capture"
             | "game_inbox"
             | "game_inbox_fields"
+            | "game_inbox_message"
             | "board_requests"
             | "finances_get"
     )
@@ -440,6 +448,7 @@ fn title(name: &str) -> &'static str {
         "squad_analyze" => "Analyse squad",
         "tactics_get" => "Read tactics",
         "game_inbox" => "Read inbox",
+        "game_inbox_message" => "Read message",
         "game_inbox_fields" => "Inspect inbox fields",
         "next_match" => "Next match",
         "window_list" => "List windows",
@@ -615,6 +624,17 @@ fn tools() -> Vec<Value> {
                 "sender": {
                     "type": "boolean", "default": true,
                     "description": "Resolve who sent each message and their club job. The most expensive part of the read."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_message",
+            "Read one inbox message in full: the whole body, the actions the game offers, its \
+             attachments and whether it carries a suggestion. Read-only.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "default": 0,
+                    "description": "The message's index in game_inbox's list, which is the order the game shows."
                 }
             }),
         ),
