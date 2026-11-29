@@ -4,23 +4,20 @@
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
 
 mod app;
-mod catalog_table;
-mod compare_view;
 mod filters;
 mod graphics;
 mod icons;
 mod labels;
 mod names;
+mod panes;
 mod player_compare;
 mod player_edit;
-mod players_table;
 mod preferences;
 mod saves;
-mod saves_list;
-mod saves_view;
-mod squad_view;
-mod table_width;
-mod tables_view;
+mod widgets;
+
+use panes::{compare_view, saves_list, saves_view, squad_view, tables_view};
+use widgets::{catalog_table, players_table, table_width};
 
 use std::path::PathBuf;
 use std::time::Instant;

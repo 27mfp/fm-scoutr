@@ -26,9 +26,9 @@
   figures and both foot strengths, all from offsets the layout already carries. `patch/journal.rs`
   is the other direction: a JSONL record of what a patch wrote and the digests of both files, and
   an undo that refuses a save whose digest has moved since.
-- `layouts.rs` — **generated, never hand-edited.** `tools/gen_layouts.py` turns `fmsave`'s layout
+- `layouts.rs` — **generated, never hand-edited.** `tools/gen/gen_layouts.py` turns `fmsave`'s layout
   dataclasses into Rust constants for FM26 (40 constants) and FM27 (40, of which 21 alias the
-  FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen_layouts.py
+  FM26 objects because FM27 re-registers them unchanged). `python3 tools/gen/gen_layouts.py
   --verify` compiles the generated Rust and asserts all 80 constants — 1,904 fields — equal
   their Python source, down to the exact 64-bit float pattern. Byte offsets are data, not
   logic, so transcribing them by hand would be a slow way to introduce silent drift.
@@ -111,7 +111,7 @@ A table whose rows have no identity of their own is compared by row content alon
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
 
-`tools/pull-lab-save.py` — **a quirk of this machine only**: the game runs inside the lab's QEMU
+`tools/harness/pull-lab-save.py` — **a quirk of this machine only**: the game runs inside the lab's QEMU
 guest, so a save written in it lives inside `game-root.ext4` until something takes it out. The
 script dumps the newest save with `debugfs` (read-only), refuses while the guest is running unless
 given `--force`, verifies the copy opens with `fm info`, and only then puts it in the folder the
@@ -119,16 +119,16 @@ window watches — a torn copy is deleted rather than kept. A normal install wri
 Documents folder, and `saves.rs` now finds those: the platform defaults, every Wine/Proton prefix,
 and `FM_SCOUTR_SAVES` for anything else.
 
-`tools/save_search.py` — the one walk both harnesses and the window use: the three save roots,
+`tools/harness/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
 glob, which silently left two saves in `saves/from-prefix/` out of a run that reported itself
 complete.
 
-`tools/differential.py` — compares the Rust reader against `fmsave` on real saves: the save
+`tools/harness/differential.py` — compares the Rust reader against `fmsave` on real saves: the save
 identity, every directory entry and frame bound, every section schema, and the sha256 of every
 decompressed section.
 
-`tools/differential_tables.py` — the gate for ported tables. Compares one table row by row
+`tools/harness/differential_tables.py` — the gate for ported tables. Compares one table row by row
 against `fmsave`, joined on `uid` then `id` then whole content, reporting the first differing
 field paths rather than two dumps. `--only-fields` narrows the comparison to a port's current
 scope and prints how many fields were left out, so a half-finished decoder reads as partial

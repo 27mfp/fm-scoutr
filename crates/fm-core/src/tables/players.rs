@@ -24,12 +24,12 @@ use crate::json::{self, push_json_string};
 use crate::layouts::{PersonBlockLayout, PlayerRecordLayout, fm26, fm27};
 use crate::persons::PersonDecoder;
 pub use crate::persons::{Personality, TraitCode};
-use crate::read_session::{ColumnValue, ReadSession};
 use crate::scan::{
     MISSING_REFERENCE, NamePools, PlayerRecords, closing_person_header, locate_name_pools,
     locate_player_records, player_layouts,
 };
 use crate::suspensions::{self, Suspension};
+use crate::tables::session::{ColumnValue, ReadSession};
 
 fn u16_at(buf: &[u8], at: usize) -> Option<u16> {
     let bytes = buf.get(at..at + 2)?;

@@ -6,7 +6,7 @@
 # sequence somebody has to remember. It writes nothing inside the repository.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=${XDG_BIN_HOME:-$HOME/.local/bin}
 entry=$data/applications/fm-scoutr.desktop

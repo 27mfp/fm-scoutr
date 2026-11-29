@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value};
 
-use crate::app::Sort;
 use crate::labels;
+use crate::panes::Sort;
 
 /// How many rows one read keeps. The pane is for reading a table, not for paging through one: a
 /// couple of hundred rows scroll, while the summary still counts every row the table holds.

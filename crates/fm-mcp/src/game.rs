@@ -7,20 +7,15 @@
 use std::path::Path;
 
 use fm_core::SaveFile;
-use fm_core::container::Container;
-use fm_core::info::SaveInfo;
 use serde_json::{Value, json};
-
-use crate::squad;
 
 fn open(path: &Path) -> Result<SaveFile, String> {
     SaveFile::open(path).map_err(|error| error.to_string())
 }
 
 /// Rows of one table as JSON values, or an empty list when the table is empty.
-fn rows(container: &Container, info: &SaveInfo, name: &str) -> Result<Vec<Value>, String> {
-    let read = fm_core::tables::read_with(container, info, name, None)
-        .map_err(|error| error.to_string())?;
+fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, String> {
+    let read = save.table(name).map_err(|error| error.to_string())?;
     Ok(read
         .map(|table| {
             table
@@ -33,19 +28,15 @@ fn rows(container: &Container, info: &SaveInfo, name: &str) -> Result<Vec<Value>
 }
 
 /// The club to answer about: the one asked for, or the managed club in the save summary.
-fn club(
-    container: &Container,
-    info: &SaveInfo,
-    requested: Option<&str>,
-) -> Result<(String, Option<u32>), String> {
+fn club(save: &SaveFile, requested: Option<&str>) -> Result<(String, Option<u32>), String> {
     if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
         if let Ok(uid) = name.parse::<u32>() {
             return Ok((format!("club {uid}"), Some(uid)));
         }
         return Ok((name.to_string(), None));
     }
-    let managed =
-        fm_core::managed_clubs::read(container, info).map_err(|error| error.to_string())?;
+    let managed = fm_core::managed_clubs::read(save.container(), save.info())
+        .map_err(|error| error.to_string())?;
     managed
         .clubs
         .first()
@@ -56,9 +47,9 @@ fn club(
 /// The stored tactics for one club, as the save holds them.
 pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
     let save = open(path)?;
-    let (container, info) = (save.container(), save.info());
-    let (club_name, club_uid) = club(&container, &info, requested)?;
-    let all = rows(&container, &info, "tactics")?;
+    let info = save.info();
+    let (club_name, club_uid) = club(&save, requested)?;
+    let all = rows(&save, "tactics")?;
     let mine: Vec<&Value> = all
         .iter()
         .filter(|row| belongs_to(row, "club_name", "club_uid", &club_name, club_uid))
@@ -132,11 +123,10 @@ fn belongs_to(row: &Value, name_key: &str, uid_key: &str, name: &str, uid: Optio
 /// The club's next match, and the one after it, with the competition named where the save knows it.
 pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
     let save = open(path)?;
-    let (container, info) = (save.container(), save.info());
-    let (club_name, club_uid) = club(&container, &info, requested)?;
-    let game_date = info.game_date.map(|date| date.to_string());
+    let (club_name, club_uid) = club(&save, requested)?;
+    let game_date = save.info().game_date.map(|date| date.to_string());
 
-    let fixtures = rows(&container, &info, "fixtures")?;
+    let fixtures = rows(&save, "fixtures")?;
     let mut upcoming: Vec<&Value> = fixtures
         .iter()
         .filter(|row| row.get("played").and_then(Value::as_bool) == Some(false))
@@ -281,9 +271,4 @@ pub fn inbox_message(index: i64) -> Result<Value, String> {
         "properties": properties,
         "limits": "body is the game's resolved first paragraph; the offered actions are exposed as the raw NewsActionData record because decoding them needs the dispatch chain that is not ported yet",
     }))
-}
-
-/// The path the tools read: the one asked for, or the newest save on this machine.
-pub fn path_for(requested: Option<&str>) -> Result<std::path::PathBuf, String> {
-    squad::pick_save(requested)
 }

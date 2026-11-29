@@ -29,7 +29,10 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 The socket is `127.0.0.1:27127` (`FM_BRIDGE_PORT` overrides), one compact JSON
 object per line, one client at a time.
 
-## Inbox (read-only)
+## Inbox
+
+The read ops below never send an event, write a property or touch the UI. `inbox_respond` is the
+one write op, and it is gated twice; see its section.
 
 The bridge can read the live manager inbox without sending a native event, writing a
 property or touching the UI. Both ops open a property channel on the active `human`
@@ -113,16 +116,6 @@ fails as `{"ok":false,"error":"<Type>: <message>"}`; an interrupted page is a su
 - `body` is `NewsFirstBubbleSpeechString`, falling back to `NewsBodyString`.
 - `action` is `NewsItemAction` as an int; `has_attachments` is `AttachmentsNewsItem`
   non-empty; `speak_to` is the identity of the `SpeakTo` reference or null.
-
-`inbox_fields` (discovery: every property the first message exposes, capped at 100):
-
-```json
-{"count": 50, "partial": false, "properties": [{"name": "NewsTitleString", "value": "…"}, …]}
-```
-
-Values are rendered as strings: scalars verbatim, references as `Type@identity`, records
-as `{0x<key>=value,…}` and lists as `[value,…]` (truncated). This is how the field mapping
-above was found; use it again after a game update before trusting the row fields.
 
 `inbox_fields` (discovery: every property the first message exposes, capped at 100):
 

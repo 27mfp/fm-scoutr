@@ -2,12 +2,12 @@
 
 ```
 cargo test --release
-python3 tools/gen_layouts.py --verify
-python3 tools/differential.py --discover
-python3 tools/differential_tables.py --table league-tables --table competition-rules --discover
-python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
-python3 tools/differential_tables.py --table competitions --table stages --names names.csv --discover
-python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
+python3 tools/gen/gen_layouts.py --verify
+python3 tools/harness/differential.py --discover
+python3 tools/harness/differential_tables.py --table league-tables --table competition-rules --discover
+python3 tools/harness/differential_tables.py --ordered --table players --table player-season-history --save <save>
+python3 tools/harness/differential_tables.py --table competitions --table stages --names names.csv --discover
+python3 tools/harness/differential_tables.py --discover $(printf -- '--table %s ' \
   affiliates clubs competition-rules competitions facilities finances fixtures injuries \
   injury-types job-vacancies league-tables managed-clubs mentoring nations player-match-stats \
   selections set-pieces sponsorships staff staff-lists stadiums stages tactics training \
@@ -63,7 +63,7 @@ desktop somebody is using.
 
 ### Table registry
 
-`crates/fm-core/src/tables.rs` owns the list of ported tables. `fm table <save> <name> --json`
+`crates/fm-core/src/tables/mod.rs` owns the list of ported tables. `fm table <save> <name> --json`
 reads a ported table. `fm tables <save>` lists all 32 tables and their port status: **all 32 that
 `fmsave` exports are decoded natively**, and `NOT_PORTED` is empty rather than deleted, so a
 future reference table that gains a reader has a list to leave. Each reader also has a table
@@ -298,6 +298,11 @@ runs the same `rewrite::verify` with only the journaled ranges allowed before re
 restored value back. It refuses to write over the journaled output, and over the patch's source
 unless `--force` is passed. A journal is written atomically (a temporary file beside it, then a
 rename).
+
+The bulk path was checked the same way on a real save: a preset applied through
+`fm_core::patch::apply_preset` to a `/tmp` copy of `Miguel Paulo - Inter Miami.fm`, then undone
+through the journal, matched **75 of 75** section hashes against the source at each step. The
+window drives the same two functions, so the CLI check covers the window's write path too.
 
 Measured on `current.fm` (160 MB): a three-field patch takes **3.1 s** — 0.6 s to rewrite the
 section, 1.3 s to verify, 0.6 s to read back — and writes a 162 MB save, because a section

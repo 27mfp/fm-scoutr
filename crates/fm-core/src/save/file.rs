@@ -27,11 +27,6 @@ impl SaveFile {
         Ok(Self { container, info })
     }
 
-    /// Take a container and identity that were opened separately.
-    pub fn from_parts(container: Container, info: SaveInfo) -> Self {
-        Self { container, info }
-    }
-
     pub fn container(&self) -> &Container {
         &self.container
     }

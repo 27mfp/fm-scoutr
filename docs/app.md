@@ -4,10 +4,10 @@ Scoutr is the desktop app. Its executable is `fm-scoutr` and its source is in `c
 
 ```sh
 cargo run --release -p fm-app      # the binary is target/release/fm-scoutr
-./tools/install-app.sh             # build it and put it in the desktop's launcher
+./tools/dev/install-app.sh             # build it and put it in the desktop's launcher
 ```
 
-`tools/install-app.sh` writes the binary to `~/.local/bin/fm-scoutr`, a `.desktop` entry and the
+`tools/dev/install-app.sh` writes the binary to `~/.local/bin/fm-scoutr`, a `.desktop` entry and the
 icon under `~/.local/share`, and validates the entry, so an update after a build is one command
 rather than a sequence to remember. It writes nothing inside the repository.
 
@@ -137,7 +137,7 @@ another pack folder and stores it in their XDG config directory. *Rescan* refres
 without re-reading the saved game or discarding table sorting.
 
 `~/.local/share/fm-scoutr/base-graphics/` is indexed before any downloaded pack, so artwork taken
-from the game itself wins where both exist. `tools/import-base-graphics.py` fills it from the
+from the game itself wins where both exist. `tools/gen/import-base-graphics.py` fills it from the
 game's own Addressables bundles: the game stores licensed crests (512 px) and portraits (256 px)
 named after the club or person, and the tool resolves those names to FM UIDs through the catalog
 and writes a normal `config.xml` pack. It needs Python with UnityPy and never writes inside the
