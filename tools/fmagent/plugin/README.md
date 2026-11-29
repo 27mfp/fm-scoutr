@@ -295,6 +295,44 @@ vocabularies are not observed yet. Property names were discovered live with `ref
  {"field": "mentality", "property": "Mentality", "value": "positive", "written": 5, "readback": 5, "verified": true}]}
 ```
 
+### `lineup_read` (read-only)
+
+`{"op":"lineup_read"}` reports how many of the bound team selection's player slots the game
+reports, and which player each slot holds where a value is readable. It resolves
+`FM.UI.TacticReference.GetInstance()` (fail closed with a clear message when none is bound) and
+then, in one budgeted job on the main thread:
+
+1. opens `FirstTeamPlayerSlots` and then `FirstTeamPlayers`, one property channel at a time,
+   waiting at most 2.5 s each for the game to deliver a value, and sweeps every channel before
+   the reply;
+2. reads the single-value slot properties `IsPlayerOnPitch`, `IsPlayerOnBench` and
+   `TacticsSlotValue` directly through the reference's own `TryGetValue(uint, out int)` (no
+   channel, no wait).
+
+The names are the ones the live game exposed through `reference_fields` on
+`FM.UI.TacticReference` (issue #21); every id is resolved from that reference's own property
+list and the game's registry at read time, never hardcoded. Nothing is sent, set or clicked.
+
+- `total` is the length of the `FirstTeamPlayerSlots` list the game delivered; `filled` counts
+  its entries that carry a `FM.UI.PersonReference`. `verified` is true only when both numbers
+  come from that one delivered list.
+- A grid whose entries are slot objects rather than players leaves `filled` null with the entry
+  type named in `note` and the slot's own property names in `slot_properties` — how many of
+  those hold a player is a further read this build does not map yet.
+- `players` is the `FirstTeamPlayers` list's own count, when it delivered player references; it
+  is never added to `filled`. `scalars` holds the three single-value properties as integers
+  (they describe the slot the screen has selected, not the grid).
+- An empty or missing list is never turned into `0`; `reads` says, per property, whether it was
+  delivered, its shape, its count and why not. A watchdog abort fails closed.
+
+```json
+{"filled": null, "total": 16, "slots": [{"index": 0, "key": "0x00000000", "empty": false,
+  "type": "FM.UI.TacticsTeamSelectionIndexReference", "id": "…", "player": null}, "…"],
+ "players": 11, "slot_properties": ["Player", "…"], "scalars": {"IsPlayerOnPitch": 1},
+ "source": "FirstTeamPlayerSlots", "tactic": "…", "reads": ["…"], "verified": false,
+ "note": "the game's FirstTeamPlayerSlots list has 16 entries of type …, not players, so how many slots are filled is a further read this build does not map yet; total is that list's own length"}
+```
+
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
 `{"op":"event_log_start"}` applies two Harmony prefixes and starts a 64-entry ring;

@@ -487,6 +487,8 @@ internal static class Ops
                     request.PassingDirectness, request.Tempo);
             case "quick_pick":
                 return QuickPick.Run();
+            case "lineup_read":
+                return Inbox.BeginLineup();
             case "slot_set_probe":
                 return Inbox.BeginSlotSet();
             case "event_log_start":
