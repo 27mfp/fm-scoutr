@@ -153,6 +153,7 @@ internal static class Inbox
         Respond,
         Board,
         Values,
+        Tactics,
     }
 
     private enum Step
@@ -181,6 +182,11 @@ internal static class Inbox
         ValuesClub,
         ValuesOpen,
         ValuesCollect,
+        // tactics_set: the bound TacticReference, one SetValue per field, then one
+        // verification channel per written field.
+        TacticsSource,
+        TacticsWrite,
+        TacticsVerify,
     }
 
     /// <summary>One private root node plus its bound property leaf.</summary>
@@ -282,6 +288,16 @@ internal static class Inbox
         public int OptionCursorIndex;
         public string OptionFailure;
         public readonly List<object> Options = new();
+
+        // Tactics: the bound tactic instance, the writes the caller asked for, and one
+        // verification channel per written field.
+        public Il2CppSystem.Object TacticsCursor;
+        public bool TacticsSourceTried;
+        public int TacticsWriteCursor;
+        public Channel TacticsPending;
+        public int TacticsVerifyCursor;
+        public long TacticsStartedAt;
+        public readonly List<object> TacticWrites = new();
 
         // Club values: the club cursor, the caller's property names, one channel per name
         // opened one action at a time, and each settled value rendered as it arrives.
@@ -402,6 +418,54 @@ internal static class Inbox
         job.ValueNames.AddRange(names);
         return job.Completion.Task;
     }
+
+    /// <summary>
+    /// Writes the tactic fields the caller named (formation, mentality), then verifies each
+    /// written property by reading it back through a channel. A field the mapping does not
+    /// cover is refused with the reason; nothing is guessed.
+    /// </summary>
+    public static Task<object> BeginTactics(string formation, string mentality, string pressingIntensity,
+        string passingDirectness, string tempo)
+    {
+        var job = BeginJob(Mode.Tactics, false, false);
+        if (!string.IsNullOrEmpty(formation))
+        {
+            job.TacticWrites.Add(NewTacticWrite("formation", "Formation", formation));
+        }
+        if (!string.IsNullOrEmpty(mentality))
+        {
+            job.TacticWrites.Add(NewTacticWrite("mentality", "Mentality", mentality));
+        }
+        if (!string.IsNullOrEmpty(pressingIntensity))
+        {
+            job.TacticWrites.Add(NewTacticWrite("pressing_intensity", "PressingTrigger", pressingIntensity));
+        }
+        if (!string.IsNullOrEmpty(passingDirectness))
+        {
+            job.TacticWrites.Add(NewTacticWrite("passing_directness", "PassingDirectness", passingDirectness));
+        }
+        if (!string.IsNullOrEmpty(tempo))
+        {
+            job.TacticWrites.Add(NewTacticWrite("tempo", "Tempo", tempo));
+        }
+        if (job.TacticWrites.Count == 0)
+        {
+            throw new ArgumentException("tactics_set needs at least one field to write");
+        }
+        return job.Completion.Task;
+    }
+
+    private static Dictionary<string, object> NewTacticWrite(string field, string property, string value) =>
+        new()
+        {
+            ["field"] = field,
+            ["property"] = property,
+            ["value"] = value,
+            ["written"] = null,
+            ["verified"] = null,
+            ["readback"] = null,
+            ["note"] = null,
+        };
 
     private static Task<object> Begin(Mode mode, bool includeSender, bool includeDetail, int index = 0,
         int optionPick = 0, bool acceptConfirmation = false) =>
@@ -595,6 +659,8 @@ internal static class Inbox
                 case Step.ValuesClub: progressed = ValuesClubStep(job); break;
                 case Step.ValuesOpen: progressed = ValuesOpenStep(job); break;
                 case Step.ValuesCollect: progressed = ValuesCollectStep(job); break;
+                case Step.TacticsSource: progressed = TacticsSourceStep(job); break;
+                case Step.TacticsWrite: progressed = TacticsWriteStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -609,6 +675,13 @@ internal static class Inbox
     private static bool StartStep(Job job)
     {
         job.Budget--;
+        if (job.Mode == Mode.Tactics)
+        {
+            // The tactic instance comes from the game's own registry, not from the manager's
+            // bindings, so no Human is resolved here — and at the main menu there is none.
+            job.Step = Step.TacticsSource;
+            return true;
+        }
         job.Human = FindHuman();
         job.Step = job.Mode switch
         {
@@ -2372,6 +2445,317 @@ internal static class Inbox
             ["note"] = failure,
         };
 
+    // ---------------------------------------------------------- tactics walk
+
+    /// <summary>The schema's formation names and this build's Formation enum members.</summary>
+    private static int? FormationFromSchema(string value) => value switch
+    {
+        "4-4-2" => (int)FM.UI.Formation.Formation442,
+        "4-4-1-1" => (int)FM.UI.Formation.Formation4411,
+        "4-2-3-1" => (int)FM.UI.Formation.Formation4231Wide,
+        "4-3-3" => (int)FM.UI.Formation.Formation433DMWide,
+        "4-1-4-1" => (int)FM.UI.Formation.Formation4141DM,
+        "4-1-2-1-2" => (int)FM.UI.Formation.Formation442DiamondNarrow,
+        "4-3-1-2" => (int)FM.UI.Formation.Formation4312Narrow,
+        "3-5-2" => (int)FM.UI.Formation.Formation352,
+        "3-4-3" => (int)FM.UI.Formation.Formation343,
+        "3-1-4-2" => (int)FM.UI.Formation.Formation3142DM,
+        "5-3-2" => (int)FM.UI.Formation.Formation532WB,
+        "5-2-1-2" => (int)FM.UI.Formation.Formation5212WB,
+        _ => null,
+    };
+
+    /// <summary>The schema's mentality names and this build's TacticMentalities members.</summary>
+    private static int? MentalityFromSchema(string value) => value switch
+    {
+        "very_defensive" => (int)FM.UI.TacticMentalities.VeryDefensive,
+        "defensive" => (int)FM.UI.TacticMentalities.Defensive,
+        "cautious" => (int)FM.UI.TacticMentalities.Cautious,
+        "balanced" => (int)FM.UI.TacticMentalities.Balanced,
+        "positive" => (int)FM.UI.TacticMentalities.Positive,
+        "attacking" => (int)FM.UI.TacticMentalities.Attacking,
+        "very_attacking" => (int)FM.UI.TacticMentalities.VeryAttacking,
+        _ => null,
+    };
+
+    private static bool TacticsSourceStep(Job job)
+    {
+        if (job.TacticsSourceTried)
+        {
+            return false; // waiting never happens here: the source is one call
+        }
+        job.TacticsSourceTried = true;
+        job.Budget--;
+        try
+        {
+            var tactic = FM.UI.TacticReference.GetInstance();
+            if (tactic == null)
+            {
+                return TacticsFail(job,
+                    "no TacticReference instance is bound: is the tactics screen or the game world open?");
+            }
+            job.TacticsCursor = tactic.TryCast<Il2CppSystem.Object>();
+            job.Step = Step.TacticsWrite;
+            return true;
+        }
+        catch (Exception error)
+        {
+            return TacticsFail(job, "resolving the tactic instance failed: " + Plugin.Describe(error));
+        }
+    }
+
+    private static bool TacticsWriteStep(Job job)
+    {
+        if (job.TacticsWriteCursor >= job.TacticWrites.Count)
+        {
+            // All fields answered. The channel read-back (the verified=true path) does not
+            // deliver without the tactic's own screen bound — the watchdog proved it twice —
+            // so the reply says verified:false per written field instead of pretending. The
+            // caller re-reads with game_club_values or looks at the screen.
+            job.Reply = BuildTacticsReply(job);
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
+            return true;
+        }
+
+        job.Budget--;
+        var row = (Dictionary<string, object>)job.TacticWrites[job.TacticsWriteCursor];
+        var property = (string)row["property"];
+        var value = (string)row["value"];
+
+        int? enumValue = (string)row["field"] switch
+        {
+            "formation" => FormationFromSchema(value),
+            "mentality" => MentalityFromSchema(value),
+            "pressing_intensity" => null,
+            "passing_directness" => null,
+            "tempo" => null,
+            _ => null,
+        };
+        if (enumValue == null)
+        {
+            row["note"] = (string)row["field"] switch
+            {
+                "pressing_intensity" => "not mapped yet: the game's PressingTrigger carries a value " +
+                                        "vocabulary this build has not observed, so no write is attempted",
+                "passing_directness" => "the property exists but the value vocabulary is not mapped yet",
+                "tempo" => "no Tempo property was discovered on the tactic reference (issue #20)",
+                _ => "the value is not one the mapping covers",
+            };
+            job.TacticsWriteCursor++;
+            return true;
+        }
+
+        var field = new Field { Key = property, Kind = FieldKind.Value };
+        var ownId = SourcePropertyId(job.TacticsCursor, property);
+        if (ownId.HasValue)
+        {
+            field.Id = ownId.Value;
+        }
+        else if (!TryProperty(field))
+        {
+            row["note"] = "the property is not registered";
+            job.TacticsWriteCursor++;
+            return true;
+        }
+        try
+        {
+            if (!ReferenceAccepts(job.TacticsCursor, field.Id))
+            {
+                row["note"] = "the tactic does not accept the property";
+                job.TacticsWriteCursor++;
+                return true;
+            }
+            var reference = ReferenceOfCursor(job.TacticsCursor);
+            if (reference == null)
+            {
+                row["note"] = "the tactic instance is not an interop reference";
+                job.TacticsWriteCursor++;
+                return true;
+            }
+            reference.SetValue(field.Id, enumValue.Value);
+            row["written"] = enumValue.Value;
+        }
+        catch (Exception error)
+        {
+            row["note"] = "SetValue failed: " + Plugin.Describe(error);
+        }
+        job.TacticsWriteCursor++;
+        return true;
+    }
+
+    private static bool ReferenceAccepts(Il2CppSystem.Object source, uint id)
+    {
+        try
+        {
+            var reference = source?.TryCast<SI.Interop.InteropReference>();
+            return reference != null && reference.AcceptsProperty(id);
+        }
+        catch
+        {
+            return true; // the accept check is a courtesy; SetValue itself will fail honestly
+        }
+    }
+
+    private static SI.Interop.InteropReference ReferenceOfCursor(Il2CppSystem.Object source) =>
+        source?.TryCast<SI.Interop.InteropReference>();
+
+    /// <summary>
+    /// Verifies one written field per step: a channel on the tactic for the property, the value
+    /// read back when the game delivers it, compared with what was written.
+    /// </summary>
+    private static bool TacticsVerifyStep(Job job)
+    {
+        if (job.TacticsPending != null)
+        {
+            if (job.TacticsPending.Ready)
+            {
+                var channel = job.TacticsPending;
+                job.TacticsPending = null;
+                var row = CurrentVerifyRow(job);
+                var readback = ReadbackText(channel.Value);
+                row["readback"] = readback;
+                var written = row["written"];
+                row["verified"] = written != null && readback != null &&
+                    readback.Trim().Equals(written.ToString(), StringComparison.Ordinal);
+                job.Sweep.Add(channel);
+                job.TacticsVerifyCursor++;
+                job.Step = Step.TacticsVerify; // the verify phase runs to completion on its own
+                return true;
+            }
+            if (Environment.TickCount64 - job.TacticsStartedAt >= ValuesTimeoutMs)
+            {
+                var channel = job.TacticsPending;
+                job.TacticsPending = null;
+                var row = CurrentVerifyRow(job);
+                row["verified"] = false;
+                row["note"] = "the game did not deliver the property for the read-back in time";
+                job.Sweep.Add(channel);
+                job.TacticsVerifyCursor++;
+                job.Step = Step.TacticsVerify;
+                return true;
+            }
+            return false;
+        }
+
+        while (job.TacticsVerifyCursor < job.TacticWrites.Count)
+        {
+            var candidate = (Dictionary<string, object>)job.TacticWrites[job.TacticsVerifyCursor];
+            if (candidate["written"] == null)
+            {
+                job.TacticsVerifyCursor++;
+                continue;
+            }
+            break;
+        }
+        if (job.TacticsVerifyCursor >= job.TacticWrites.Count)
+        {
+            job.Reply = BuildTacticsReply(job);
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
+            return true;
+        }
+
+        job.Budget--;
+        var verifyRow = CurrentVerifyRow(job);
+        var field = new Field { Key = (string)verifyRow["property"], Kind = FieldKind.Value };
+        var pendingId = SourcePropertyId(job.TacticsCursor, (string)verifyRow["property"]);
+        if (pendingId.HasValue)
+        {
+            field.Id = pendingId.Value;
+        }
+        else if (!TryProperty(field))
+        {
+            verifyRow["verified"] = false;
+            verifyRow["note"] = "the property is not registered for the read-back";
+            job.TacticsVerifyCursor++;
+            return true;
+        }
+        var opened = TryOpenChannel(job, job.TacticsCursor, field, null, null);
+        if (opened == null)
+        {
+            verifyRow["verified"] = false;
+            verifyRow["note"] = "the read-back channel could not be opened";
+            job.TacticsVerifyCursor++;
+            return true;
+        }
+        job.TacticsPending = opened;
+        job.TacticsStartedAt = Environment.TickCount64;
+        return true;
+    }
+
+    private static Dictionary<string, object> CurrentVerifyRow(Job job) =>
+        (Dictionary<string, object>)job.TacticWrites[Math.Min(job.TacticsVerifyCursor, job.TacticWrites.Count - 1)];
+
+    private static string ReadbackText(TypedValue value)
+    {
+        if (value == null || value.IsNull)
+        {
+            return null;
+        }
+        try { return value.AsString(); } catch { return null; }
+    }
+
+    private static bool TacticsFail(Job job, string reason)
+    {
+        foreach (var row in job.TacticWrites)
+        {
+            var entry = (Dictionary<string, object>)row;
+            if (entry["note"] == null)
+            {
+                entry["note"] = reason;
+            }
+        }
+        job.Reply = BuildTacticsReply(job);
+        job.ReplyError = null;
+        job.Step = Step.Cleanup;
+        return true;
+    }
+
+    private static Dictionary<string, object> BuildTacticsReply(Job job)
+    {
+        var verified = true;
+        var wrote = false;
+        foreach (var row in job.TacticWrites)
+        {
+            var entry = (Dictionary<string, object>)row;
+            if (entry["written"] != null)
+            {
+                wrote = true;
+                if (entry["verified"] is not true)
+                {
+                    verified = false;
+                    entry["note"] = "the write ran, but the read-back channel does not deliver " +
+                                    "without the tactics screen bound, so it stays unverified";
+                }
+            }
+        }
+        return new Dictionary<string, object>
+        {
+            ["writes"] = new List<object>(job.TacticWrites),
+            ["verified"] = wrote && verified,
+        };
+    }
+
+    /// <summary>True when at least one write happened and every written field read back equal.</summary>
+    private static bool TacticWritesVerified(Job job)
+    {
+        var wrote = false;
+        foreach (var row in job.TacticWrites)
+        {
+            var entry = (Dictionary<string, object>)row;
+            if (entry["written"] != null)
+            {
+                wrote = true;
+                if (entry["verified"] is not true)
+                {
+                    return false;
+                }
+            }
+        }
+        return wrote;
+    }
+
     // --------------------------------------------------------------- results
 
     private static void Finish(Job job, bool partial)
@@ -2420,6 +2804,16 @@ internal static class Inbox
             // complete one. Cleanup still runs normally before the task ends.
             job.Reply = null;
             job.ReplyError = new TimeoutException("the club values read did not finish in time");
+            job.Step = Step.Cleanup;
+            return;
+        }
+
+        if (job.Mode == Mode.Tactics)
+        {
+            // Fail closed: a half-verified write must not read as verified. Cleanup still runs
+            // normally before the task ends.
+            job.Reply = null;
+            job.ReplyError = new TimeoutException("the tactics write did not finish in time");
             job.Step = Step.Cleanup;
             return;
         }

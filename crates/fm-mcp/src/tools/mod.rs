@@ -190,7 +190,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Set tactics",
         read_only: false,
         destructive: false,
-        wired: false,
+        wired: true,
     },
     Tool {
         name: "lineup_set",
@@ -308,6 +308,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "screen_key" => screen::key(arguments),
         "screen_type" => screen::type_text(arguments),
         "tactics_get" => game::tactics(arguments),
+        "tactics_set" => bridge::tactics_set(arguments),
         "game_inbox" => bridge::inbox_list(arguments),
         "game_inbox_message" => game::inbox_message(arguments),
         "game_inbox_options" => bridge::inbox_options(arguments),
