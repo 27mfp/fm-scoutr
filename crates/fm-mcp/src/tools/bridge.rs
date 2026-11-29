@@ -138,3 +138,7 @@ pub fn reference_fields(arguments: &Value) -> Result<String, String> {
         .unwrap_or_default();
     bridge::reference_fields(reference_type).map(text)
 }
+
+pub fn board_requests() -> Result<String, String> {
+    bridge::board_requests().map(text)
+}

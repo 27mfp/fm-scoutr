@@ -232,6 +232,25 @@ is found before a named tool can read it; the names are runtime strings no dump 
   names are known. An instance-shaped `GetInstance()` (needing a live receiver) fails closed
   rather than being invoked on an empty pointer.
 
+### `board_requests` (read-only)
+
+`{"op":"board_requests"}` reads the board requests the manager's club currently carries, through
+the club chain: one channel per link (`human` → `"Club"` → `"BoardRequests"`), exactly the
+options walk's shape — one link per budgeted action, 1.5 s per link, every channel swept before
+the reply. Each entry is read as a record: `name`, `start_date`, `end_date`, `status` (text +
+`status_value`), `outcome` — the names the game itself exposed through `reference_fields`.
+
+- An empty list with `note: null` is the game's own answer (no active requests); a `note` naming
+  the link that failed is the read's honest failure; a watchdog abort is an error, never an
+  empty success.
+- Entries the game delivered as something other than a record are reported with their `shape`
+  instead of invented into empty fields.
+- The names came from the live game (issue #17); nothing here is guessed from the dump.
+
+```json
+{"count": 0, "note": null, "requests": []}
+```
+
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.

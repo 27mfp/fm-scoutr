@@ -451,6 +451,8 @@ internal static class Ops
                 return Continue.Begin(request.Times);
             case "reference_fields":
                 return ReferenceFields.Capture(request.TypeName);
+            case "board_requests":
+                return Inbox.BeginBoard();
             case "echo":
                 return Echo(request);
             default:
