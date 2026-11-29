@@ -249,13 +249,6 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
                 Err(message) => tool_result(message, true),
             }
         }
-        "game_inbox_options" => {
-            match bridge::inbox_options(arguments.get("index").and_then(Value::as_i64).unwrap_or(0))
-            {
-                Ok(value) => tool_result(value.to_string(), false),
-                Err(message) => tool_result(message, true),
-            }
-        }
         "game_inbox_fields" => match bridge::inbox_fields() {
             Ok(value) => tool_result(value.to_string(), false),
             Err(message) => tool_result(message, true),
@@ -438,7 +431,6 @@ fn read_only(name: &str) -> bool {
             | "game_inbox"
             | "game_inbox_fields"
             | "game_inbox_message"
-            | "game_inbox_options"
             | "board_requests"
             | "finances_get"
     )
@@ -456,7 +448,6 @@ fn title(name: &str) -> &'static str {
         "tactics_get" => "Read tactics",
         "game_inbox" => "Read inbox",
         "game_inbox_message" => "Read message",
-        "game_inbox_options" => "Message responses",
         "game_inbox_fields" => "Inspect inbox fields",
         "next_match" => "Next match",
         "window_list" => "List windows",
@@ -643,17 +634,6 @@ fn tools() -> Vec<Value> {
                 "index": {
                     "type": "integer", "minimum": 0, "default": 0,
                     "description": "The message's index in game_inbox's list, which is the order the game shows."
-                }
-            }),
-        ),
-        tool(
-            "game_inbox_options",
-            "List the responses one message offers: the label the game shows, the action id and \
-             whether the agent could dispatch it silently. Read-only.",
-            json!({
-                "index": {
-                    "type": "integer", "minimum": 0, "default": 0,
-                    "description": "The message's index in game_inbox's list."
                 }
             }),
         ),
