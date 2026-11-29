@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 using BepInEx.Logging;
 
 namespace FmAgent;
@@ -258,7 +259,30 @@ internal sealed class TcpBridge
                 return Error(id, "the game did not run the request in time");
             }
 
-            return pending.Error != null ? Error(id, pending.Error) : Ok(id, pending.Result);
+            if (pending.Error != null)
+            {
+                return Error(id, pending.Error);
+            }
+
+            // The inbox reader spans frames: the main thread starts it and returns a task that
+            // later Update ticks complete. Keep this socket thread waiting meanwhile.
+            if (pending.Result is Task<object> deferred)
+            {
+                try
+                {
+                    if (!deferred.Wait(ReplyTimeout))
+                    {
+                        return Error(id, "the game did not finish the request in time");
+                    }
+                    return Ok(id, deferred.Result);
+                }
+                catch (AggregateException ex)
+                {
+                    return Error(id, Plugin.Describe(ex));
+                }
+            }
+
+            return Ok(id, pending.Result);
         }
         catch (Exception ex)
         {
@@ -366,6 +390,10 @@ internal static class Ops
                 return UiDump.Capture();
             case "probe_ui":
                 return Probe.Capture();
+            case "inbox_list":
+                return Inbox.BeginList();
+            case "inbox_fields":
+                return Inbox.BeginFields();
             case "echo":
                 return Echo(request);
             default:
