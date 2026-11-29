@@ -31,7 +31,7 @@ corresponding `FM_SCOUTR_` name.
 
 ## Save roots
 
-The app and both harnesses share one search order (`tools/save_search.py`): the folder holding the
+The app and both harnesses share one search order (`tools/harness/save_search.py`): the folder holding the
 **live save** (`<scout>/state/current.fm`), `<scout>/../saves`, and the Proton prefix's `games`
 folder, four folders deep. The game defaults to Steam Cloud, so a save may be under `cloud/games`
 inside the prefix rather than under `Documents/`.
@@ -63,8 +63,8 @@ installed.
 These need the `fmsave` virtualenv and the real saves:
 
 ```sh
-python3 tools/differential_tables.py --table clubs <save>
-python3 tools/gen_layouts.py --verify
+python3 tools/harness/differential_tables.py --table clubs <save>
+python3 tools/gen/gen_layouts.py --verify
 ```
 
 They compare this reader against `fmsave` field by field. Without them the crate is complete, just

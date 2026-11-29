@@ -1,5 +1,5 @@
 /target
-/tools/__pycache__
+tools/**/__pycache__
 
 /dist
 tools/fmagent/winmm.dll

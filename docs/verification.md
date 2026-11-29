@@ -2,12 +2,12 @@
 
 ```
 cargo test --release
-python3 tools/gen_layouts.py --verify
-python3 tools/differential.py --discover
-python3 tools/differential_tables.py --table league-tables --table competition-rules --discover
-python3 tools/differential_tables.py --ordered --table players --table player-season-history --save <save>
-python3 tools/differential_tables.py --table competitions --table stages --names names.csv --discover
-python3 tools/differential_tables.py --discover $(printf -- '--table %s ' \
+python3 tools/gen/gen_layouts.py --verify
+python3 tools/harness/differential.py --discover
+python3 tools/harness/differential_tables.py --table league-tables --table competition-rules --discover
+python3 tools/harness/differential_tables.py --ordered --table players --table player-season-history --save <save>
+python3 tools/harness/differential_tables.py --table competitions --table stages --names names.csv --discover
+python3 tools/harness/differential_tables.py --discover $(printf -- '--table %s ' \
   affiliates clubs competition-rules competitions facilities finances fixtures injuries \
   injury-types job-vacancies league-tables managed-clubs mentoring nations player-match-stats \
   selections set-pieces sponsorships staff staff-lists stadiums stages tactics training \

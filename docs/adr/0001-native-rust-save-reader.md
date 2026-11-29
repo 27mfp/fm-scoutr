@@ -15,8 +15,8 @@ file is cheap; decoding and formatting the records is not.
 ## Decision
 
 Write the readers in Rust from the container up, and port tables in tiers. Keep `fmsave` as the
-reference the output is compared against field by field (`tools/differential.py`,
-`tools/differential_tables.py`), and generate the layouts from its data rather than
+reference the output is compared against field by field (`tools/harness/differential.py`,
+`tools/harness/differential_tables.py`), and generate the layouts from its data rather than
 transcribing byte offsets by hand. Do not embed Python or shell out to its CLI: that keeps the
 decode cost, which is the whole problem.
 
