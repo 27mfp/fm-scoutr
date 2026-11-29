@@ -39,6 +39,13 @@ pub const TOOLS: &[Tool] = &[
         wired: true,
     },
     Tool {
+        name: "fm_load_career",
+        title: "Load career",
+        read_only: false,
+        destructive: false,
+        wired: true,
+    },
+    Tool {
         name: "fm_status",
         title: "Game status",
         read_only: true,
@@ -308,6 +315,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "game_inbox_fields" => bridge::inbox_fields(),
         "inbox_list" => bridge::inbox_triage(arguments),
         "fm_continue" => bridge::fm_continue(arguments),
+        "fm_load_career" => bridge::load_career(),
         "next_match" => game::next_match(arguments),
         "finances_get" => game::finances(arguments),
         _ if find(name).is_some_and(|tool| !tool.wired) => Err(stubs::not_wired(name)),

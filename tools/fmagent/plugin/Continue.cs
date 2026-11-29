@@ -235,7 +235,7 @@ internal static class Continue
     /// The one live continue module: active, in the main game scene. Upstream resolves the same
     /// way; <c>GameModules.Get&lt;T&gt;()</c> needs a generic invocation this build has not proven.
     /// </summary>
-    private static ContinueManagerModule FindModule()
+    internal static ContinueManagerModule FindModule()
     {
         ContinueManagerModule found = null;
         try
@@ -279,7 +279,7 @@ internal static class Continue
     /// <c>Value</c> when Il2CppInterop hands one back. Upstream reads these fields the same way,
     /// by name, because the interop layout differs between generator versions.
     /// </summary>
-    private static object ModuleProperty(Il2CppObjectBase target, string name)
+    internal static object ModuleProperty(Il2CppObjectBase target, string name)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var type = target.GetType();

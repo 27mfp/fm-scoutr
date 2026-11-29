@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using FM.GamePlugin;
+using FM.UI;
+using SI.Bindable;
+using SI.Core;
+using Il2CppInterop.Runtime.InteropTypes;
+using UnityEngine;
+
+namespace FmAgent;
+
+/// <summary>
+/// The bridge's <c>load_last_save</c> op: load the career the main menu offers as the most
+/// recent one — the same act the "Carregar Carreira Mais Recente" panel performs, without a
+/// click. It calls <see cref="LoadGameHandlerModule.StartLoadingSave"/> with the record the
+/// game's own bindings delivered at boot (<c>m_loadGameDataRecord</c>), which the panel would
+/// have passed along.
+///
+/// The preflight is fm_continue's inverted: with an active in-game continue module a career is
+/// already loaded and the op refuses rather than discarding a running session. The load itself
+/// runs in the game over tens of seconds, so the reply reports the dispatch and points the
+/// caller at <c>fm_continue</c> for the poll — it never claims the world is open before it is.
+/// The signatures came from this install's IL2CPP metadata (REA, 2026-11-29, issue #19).
+/// </summary>
+internal static class LoadCareer
+{
+    private const int MaxFrames = 600;
+    private const int JobTimeoutMs = 10000;
+    private const int MaxWalkNodes = 2048;
+    private const int MaxWalkDepth = 32;
+
+    private sealed class Job
+    {
+        public TaskCompletionSource<object> Completion;
+        public long StartedAt;
+        public int Frames;
+        public Exception Error;
+        public object Reply;
+    }
+
+    private static Job _job;
+
+    public static Task<object> Begin()
+    {
+        if (_job != null)
+        {
+            var age = Environment.TickCount64 - _job.StartedAt;
+            if (age < JobTimeoutMs)
+            {
+                throw new InvalidOperationException("another career-load request is still running");
+            }
+            _job = null;
+        }
+        var job = new Job
+        {
+            Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
+            StartedAt = Environment.TickCount64,
+        };
+        _job = job;
+        return job.Completion.Task;
+    }
+
+    /// <summary>Runs the whole op in one tick: it is one preflight read plus one dispatch.</summary>
+    public static void Tick()
+    {
+        var job = _job;
+        if (job == null) return;
+        try
+        {
+            job.Frames++;
+            if (job.Frames > MaxFrames || Environment.TickCount64 - job.StartedAt > JobTimeoutMs)
+            {
+                Fail(job, new TimeoutException("the career-load request did not finish in time"));
+                return;
+            }
+            job.Reply = Run(job);
+            _job = null;
+            job.Completion.TrySetResult(job.Reply);
+        }
+        catch (Exception error)
+        {
+            Fail(job, error);
+        }
+    }
+
+    private static object Run(Job job)
+    {
+        // Inverse of fm_continue's preflight: an active, in-scene module means a career is live.
+        var continueModule = Continue.FindModule();
+        if (continueModule != null)
+        {
+            throw new InvalidOperationException(
+                "a career is already loaded (the continue module is active); use fm_continue to advance it, " +
+                "or save and quit before loading another one");
+        }
+
+        // First: the module instance through the subsystem registry (upstream's static Get<T>),
+        // whose m_loadGameDataRecord carries the record the bindings delivered at the menu.
+        var handler = FindLoadHandler();
+        if (handler != null)
+        {
+            var lastSaveRecord = Continue.ModuleProperty(handler, "m_loadGameDataRecord");
+            SI.Core.Record typed = null;
+            try
+            {
+                typed = lastSaveRecord == null ? null : ((Il2CppObjectBase)lastSaveRecord).TryCast<SI.Core.Record>();
+            }
+            catch
+            {
+                typed = null;
+            }
+            if (typed == null)
+            {
+                throw new InvalidOperationException(
+                    "the load handler was found but holds no last-save record yet " +
+                    "(m_loadGameDataRecord is null): wait for the main menu to finish loading");
+            }
+            try
+            {
+                handler.StartLoadingSave(typed);
+            }
+            catch (Exception error)
+            {
+                throw new InvalidOperationException("StartLoadingSave failed: " + Plugin.Describe(error));
+            }
+            return new Dictionary<string, object>
+            {
+                ["dispatched"] = true,
+                ["via"] = "StartLoadingSave",
+                ["save_path"] = LastSavePath(),
+                ["note"] = "the load runs in the game over tens of seconds; poll fm_continue until it " +
+                           "reports a flow state instead of the main-menu refusal",
+            };
+        }
+
+        // Fallback: the last-save record rides in the bindings tree (the module's
+        // OnLastSave receives it from a node); a bounded walk looks for it by name. With the
+        // record in hand the native load event can carry it as the payload — the null-payload
+        // shape threw a NullReferenceException inside the game, which is what says the event
+        // needs one. Nothing here can claim the load started, so the reply says verified:false.
+        var game = FM.UI.GameReference.GetInstance();
+        if (game == null)
+        {
+            throw new InvalidOperationException(
+                "neither the load handler nor a GameReference was reachable: is the game at the main menu?");
+        }
+
+        var record = FindLastSaveRecord(out var seen);
+        if (record == null)
+        {
+            throw new InvalidOperationException(
+                "no last-save record was found in the bindings tree" +
+                (seen.Count > 0 ? "; save-related nodes seen: " + string.Join("; ", seen) : "") +
+                " — the menu's panel holds it some other way, and finding that is the next pass");
+        }
+
+        try
+        {
+            SI.Core.GameSubsystems.Get<GameInteropSubsystem>().SendEvent(
+                (uint)InteropEventIDs.EventFmxLoadGame, game, Inbox.MakeObjectTypedValue(record));
+        }
+        catch (Exception error)
+        {
+            throw new InvalidOperationException("the EventFmxLoadGame dispatch failed: " + Plugin.Describe(error));
+        }
+        return new Dictionary<string, object>
+        {
+            ["dispatched"] = true,
+            ["via"] = "EventFmxLoadGame with the last-save record as payload",
+            ["verified"] = false,
+            ["save_path"] = LastSavePath(),
+            ["note"] = "the event carried the record the bindings hold; poll fm_continue — a menu " +
+                       "that stays put means the event needs more than the record",
+        };
+    }
+
+    /// <summary>
+    /// A bounded walk of the bindings tree for the last-save record: the node the module's
+    /// OnLastSave subscribes to. Every save-related node name is collected either way, so a
+    /// miss reports the map instead of a bare null.
+    /// </summary>
+    private static SI.Core.Record FindLastSaveRecord(out List<string> seen)
+    {
+        seen = new List<string>();
+        Bindings bindings;
+        try
+        {
+            bindings = Inbox.BindingsInstance();
+        }
+        catch (Exception error)
+        {
+            throw new InvalidOperationException("the bindings tree is unavailable: " + error.Message);
+        }
+
+        var root = bindings.RootNode;
+        if (root == null)
+        {
+            throw new InvalidOperationException("the binding tree is unavailable");
+        }
+
+        SI.Core.Record found = null;
+        var queue = new Queue<(IReadOnlyNode Node, int Depth)>();
+        queue.Enqueue((root, 0));
+        var visited = 0;
+        while (queue.Count > 0 && visited < MaxWalkNodes && found == null)
+        {
+            var (node, depth) = queue.Dequeue();
+            visited++;
+            if (node == null)
+            {
+                continue;
+            }
+
+            string name;
+            try { name = node.Name; } catch { continue; }
+            if (string.IsNullOrEmpty(name) || name.StartsWith("FmAgentInbox", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (name.IndexOf("Save", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                TypedValue value = null;
+                try { value = node.Value; } catch { }
+                var raw = Inbox.Raw(value);
+                SI.Core.Record record = null;
+                try { record = raw?.TryCast<SI.Core.Record>(); } catch { }
+                var describe = raw == null
+                    ? (value == null || value.IsNull ? "null" : value.DataType?.FullName ?? "?")
+                    : raw.GetIl2CppType().FullName;
+                var entry = name + " (" + describe + ")";
+                if (seen.Count < 40)
+                {
+                    seen.Add(entry);
+                }
+                if (record != null)
+                {
+                    found = record;
+                }
+            }
+
+            if (depth >= 32)
+            {
+                continue;
+            }
+            IReadOnlyNode child;
+            try { child = node.FirstChild; } catch { continue; }
+            while (child != null && queue.Count < MaxWalkNodes * 2)
+            {
+                queue.Enqueue((child, depth + 1));
+                try { child = child.NextSibling; } catch { break; }
+            }
+        }
+        return found;
+    }
+
+    private static LoadGameHandlerModule FindLoadHandler()
+    {
+        // The subsystem registry is a static map (upstream's Get<T>() works on the type alone).
+        LoadGameHandlerModule handler = null;
+        try
+        {
+            handler = SI.Core.GameSubsystems.Get<LoadGameHandlerModule>();
+        }
+        catch (Exception error)
+        {
+            Log("GameSubsystems.Get<LoadGameHandlerModule>: " + error.Message);
+        }
+        if (handler != null)
+        {
+            return handler;
+        }
+
+        // The module registry needs its instance; the modules are not Unity objects, so the
+        // FindObjectsOfTypeAll route used for the continue module finds nothing here. The
+        // ladders: the registry itself may be a subsystem, and the game-world panel holds it
+        // too (INBOX-PLAN §5: GameWorldPanel.m_gameModules).
+        GameModules registry = null;
+        try
+        {
+            registry = SI.Core.GameSubsystems.Get<GameModules>();
+        }
+        catch (Exception error)
+        {
+            Log("GameSubsystems.Get<GameModules>: " + error.Message);
+        }
+        if (registry == null)
+        {
+            try
+            {
+                foreach (var panel in Resources.FindObjectsOfTypeAll<FM.UI.GameWorldPanel>())
+                {
+                    if (panel == null) continue;
+                    var held = Continue.ModuleProperty(panel, "m_gameModules");
+                    var casted = held == null ? null : ((Il2CppObjectBase)held).TryCast<GameModules>();
+                    if (casted != null)
+                    {
+                        registry = casted;
+                        Log("m_gameModules found via GameWorldPanel");
+                        break;
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Log("panel search: " + error.Message);
+            }
+        }
+        if (registry == null)
+        {
+            try
+            {
+                foreach (var candidate in Resources.FindObjectsOfTypeAll<GameModules>())
+                {
+                    if (candidate != null)
+                    {
+                        registry = candidate;
+                        break;
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Log("registry search: " + error.Message);
+            }
+        }
+        if (registry != null)
+        {
+            try
+            {
+                handler = registry.Get<LoadGameHandlerModule>();
+                if (handler != null)
+                {
+                    return handler;
+                }
+            }
+            catch (Exception error)
+            {
+                Log("Get<LoadGameHandlerModule>: " + error.Message);
+            }
+
+            try
+            {
+                var modules = Continue.ModuleProperty(registry, "m_modules");
+                var enumerable = modules == null
+                    ? null
+                    : ((Il2CppObjectBase)modules).TryCast<Il2CppSystem.Collections.IEnumerable>();
+                if (enumerable != null)
+                {
+                    var enumerator = enumerable.GetEnumerator();
+                    var visited = 0;
+                    while (enumerator.MoveNext() && visited < 128)
+                    {
+                        visited++;
+                        var current = enumerator.Current;
+                        if (current == null) continue;
+                        if (current.GetIl2CppType().Name == "LoadGameHandlerModule")
+                        {
+                            return current.TryCast<LoadGameHandlerModule>();
+                        }
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Log("m_modules walk: " + error.Message);
+            }
+        }
+        return null;
+    }
+
+    private static void Log(string message)
+    {
+        try { Plugin.Instance?.Log.LogInfo("[FmAgent] load-career: " + message); } catch { }
+    }
+
+    /// <summary>The last save's path, as the game's own file browser recorded it.</summary>
+    private static string LastSavePath()
+    {
+        try
+        {
+            foreach (var candidate in Resources.FindObjectsOfTypeAll<FileBrowserHandler>())
+            {
+                if (candidate == null) continue;
+                var path = candidate.LastSavePath;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    return path;
+                }
+            }
+        }
+        catch
+        {
+            // The identity is a nice-to-have: the dispatch does not depend on it.
+        }
+        return null;
+    }
+
+    private static void Fail(Job job, Exception error)
+    {
+        _job = null;
+        job.Error = error;
+        job.Completion.TrySetException(error);
+    }
+}

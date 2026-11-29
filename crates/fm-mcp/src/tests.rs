@@ -68,6 +68,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
         names,
         [
             "fm_continue",
+            "fm_load_career",
             "fm_status",
             "game_bridge_ping",
             "game_ui_dump",

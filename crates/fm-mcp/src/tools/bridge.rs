@@ -143,6 +143,10 @@ pub fn board_requests() -> Result<String, String> {
     bridge::board_requests().map(text)
 }
 
+pub fn load_career() -> Result<String, String> {
+    bridge::load_career().map(text)
+}
+
 pub fn club_values(arguments: &Value) -> Result<String, String> {
     let properties: Vec<String> = arguments
         .get("properties")
