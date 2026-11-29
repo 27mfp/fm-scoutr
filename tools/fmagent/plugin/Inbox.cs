@@ -661,7 +661,6 @@ internal static class Inbox
                 case Step.ValuesCollect: progressed = ValuesCollectStep(job); break;
                 case Step.TacticsSource: progressed = TacticsSourceStep(job); break;
                 case Step.TacticsWrite: progressed = TacticsWriteStep(job); break;
-                case Step.TacticsVerify: progressed = TacticsVerifyStep(job); break;
                 default: progressed = false; break;
             }
             if (!progressed)
@@ -2517,12 +2516,11 @@ internal static class Inbox
     {
         if (job.TacticsWriteCursor >= job.TacticWrites.Count)
         {
-            // All fields answered. The read-back runs next: if the tactic's screen is bound the
-            // channels deliver in frames and the writes verify; if the first one does not
-            // deliver within the short window the reply is honest verified:false immediately,
-            // instead of hanging into the watchdog.
-            job.TacticsVerifyCursor = 0;
-            job.Step = Step.TacticsVerify;
+            // All fields answered, each read back directly (TryGetValue — no channels, no
+            // timing). The reply says verified per field and never claims more.
+            job.Reply = BuildTacticsReply(job);
+            job.ReplyError = null;
+            job.Step = Step.Cleanup;
             return true;
         }
 
@@ -2583,7 +2581,17 @@ internal static class Inbox
             }
             reference.SetValue(field.Id, enumValue.Value);
             row["written"] = enumValue.Value;
-            LogTactics(property + " written as " + enumValue.Value);
+            if (reference.TryGetValue(field.Id, out var readback))
+            {
+                row["readback"] = readback;
+                row["verified"] = readback == enumValue.Value;
+            }
+            else
+            {
+                row["verified"] = false;
+                row["note"] = "the game returned no value for the read-back (TryGetValue false)";
+            }
+            LogTactics(property + " written as " + enumValue.Value + ", read back " + readback);
         }
         catch (Exception error)
         {
@@ -2608,104 +2616,6 @@ internal static class Inbox
 
     private static SI.Interop.InteropReference ReferenceOfCursor(Il2CppSystem.Object source) =>
         source?.TryCast<SI.Interop.InteropReference>();
-
-    /// <summary>
-    /// Verifies one written field per step: a channel on the tactic for the property, the value
-    /// read back when the game delivers it, compared with what was written.
-    /// </summary>
-    private static bool TacticsVerifyStep(Job job)
-    {
-        if (job.TacticsPending != null)
-        {
-            if (job.TacticsPending.Ready)
-            {
-                var channel = job.TacticsPending;
-                job.TacticsPending = null;
-                var row = CurrentVerifyRow(job);
-                var readback = ReadbackText(channel.Value);
-                LogTactics("verify ready on " + channel.Field.Key + " -> " + (readback ?? "null"));
-                row["readback"] = readback;
-                var written = row["written"];
-                row["verified"] = written != null && readback != null &&
-                    readback.Trim().Equals(written.ToString(), StringComparison.Ordinal);
-                job.Sweep.Add(channel);
-                job.TacticsVerifyCursor++;
-                job.Step = Step.TacticsVerify; // the verify phase runs to completion on its own
-                return true;
-            }
-            var elapsed = Environment.TickCount64 - job.TacticsStartedAt;
-            if (job.Frames % 60 == 0)
-            {
-                LogTactics("verify waiting on " + job.TacticsPending.Field.Key +
-                           ", frames " + job.Frames + ", elapsed " + elapsed + " ms");
-            }
-            if (elapsed >= TacticsVerifyWindowMs)
-            {
-                var channel = job.TacticsPending;
-                job.TacticsPending = null;
-                // The first silent channel means the tactics screen is not bound: build the
-                // honest verified:false reply now instead of waiting field after field.
-                var row = CurrentVerifyRow(job);
-                row["verified"] = false;
-                row["note"] = "the read-back channel does not deliver — the tactics screen is " +
-                              "probably not open, so the write stays unverified";
-                job.Sweep.Add(channel);
-                LogTactics("read-back silent on " + channel.Field.Key + ": building verified:false");
-                job.Reply = BuildTacticsReply(job);
-                job.ReplyError = null;
-                job.Step = Step.Cleanup;
-                return true;
-            }
-            return false;
-        }
-
-        while (job.TacticsVerifyCursor < job.TacticWrites.Count)
-        {
-            var candidate = (Dictionary<string, object>)job.TacticWrites[job.TacticsVerifyCursor];
-            if (candidate["written"] == null)
-            {
-                job.TacticsVerifyCursor++;
-                continue;
-            }
-            break;
-        }
-        if (job.TacticsVerifyCursor >= job.TacticWrites.Count)
-        {
-            job.Reply = BuildTacticsReply(job);
-            job.ReplyError = null;
-            job.Step = Step.Cleanup;
-            return true;
-        }
-
-        job.Budget--;
-        var verifyRow = CurrentVerifyRow(job);
-        var field = new Field { Key = (string)verifyRow["property"], Kind = FieldKind.Value };
-        var pendingId = SourcePropertyId(job.TacticsCursor, (string)verifyRow["property"]);
-        if (pendingId.HasValue)
-        {
-            field.Id = pendingId.Value;
-        }
-        else if (!TryProperty(field))
-        {
-            verifyRow["verified"] = false;
-            verifyRow["note"] = "the property is not registered for the read-back";
-            job.TacticsVerifyCursor++;
-            return true;
-        }
-        var opened = TryOpenChannel(job, job.TacticsCursor, field, null, null);
-        if (opened == null)
-        {
-            LogTactics("verify open FAILED on " + field.Key);
-            verifyRow["verified"] = false;
-            verifyRow["note"] = "the read-back channel could not be opened";
-            job.TacticsVerifyCursor++;
-            return true;
-        }
-        job.TacticsPending = opened;
-        job.TacticsStartedAt = Environment.TickCount64;
-        LogTactics("verify open on " + field.Key);
-        return true;
-    }
 
     private static Dictionary<string, object> CurrentVerifyRow(Job job) =>
         (Dictionary<string, object>)job.TacticWrites[Math.Min(job.TacticsVerifyCursor, job.TacticWrites.Count - 1)];
