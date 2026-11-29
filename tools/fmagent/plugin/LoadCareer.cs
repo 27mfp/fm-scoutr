@@ -113,8 +113,6 @@ internal static class LoadCareer
             }
             // The module's field is assigned from its binding delivery, so when it is still null
             // the record can be read from the node itself — the same value one step earlier.
-            // (Live on this build the module instance could not be found at the menu, so this
-            // path has not run yet; the reply names whichever path it took.)
             var via = "StartLoadingSave";
             if (typed == null)
             {
@@ -123,9 +121,20 @@ internal static class LoadCareer
             }
             if (typed == null)
             {
-                throw new InvalidOperationException(
-                    "the load handler was found but neither m_loadGameDataRecord nor its binding key " +
-                    "holds a last-save record yet: wait for the main menu to finish loading");
+                // Last route before refusing: the record the module's own binding delivery
+                // carries, found by name in the tree. The instance is the part the tree cannot
+                // give and the node is the part the instance has not received yet, so together
+                // they are the menu's own pair.
+                typed = FindLastSaveRecord(out var seenInTree);
+                via = "StartLoadingSave with the record from the bindings tree";
+                if (typed == null)
+                {
+                    throw new InvalidOperationException(
+                        "the load handler was found but no last-save record is reachable: " +
+                        "m_loadGameDataRecord and m_bindingKey are empty and the tree holds none" +
+                        (seenInTree.Count > 0 ? "; save-related nodes seen: " + string.Join("; ", seenInTree) : "") +
+                        "; " + DiagnosticMap());
+                }
             }
             try
             {
@@ -181,6 +190,7 @@ internal static class LoadCareer
             ["via"] = "EventFmxLoadGame with the last-save record as payload",
             ["verified"] = false,
             ["save_path"] = LastSavePath(),
+            ["menu_map"] = DiagnosticMap(),
             ["note"] = "the event carried the record the bindings hold; poll fm_continue — a menu " +
                        "that stays put means the event needs more than the record",
         };
@@ -234,7 +244,46 @@ internal static class LoadCareer
         {
             map.Add("GameWorldPanel search threw: " + error.GetType().Name);
         }
+        try
+        {
+            map.Add("LoadGameHandlerModule x" + Resources.FindObjectsOfTypeAll<LoadGameHandlerModule>().Length);
+        }
+        catch (Exception error)
+        {
+            map.Add("LoadGameHandlerModule search threw: " + error.GetType().Name);
+        }
+        try
+        {
+            map.Add("ContinueManagerModule x" + Resources.FindObjectsOfTypeAll<ContinueManagerModule>().Length);
+        }
+        catch (Exception error)
+        {
+            map.Add("ContinueManagerModule search threw: " + error.GetType().Name);
+        }
+        try
+        {
+            map.Add("SaveGameHandlerModule x" + Resources.FindObjectsOfTypeAll<SaveGameHandlerModule>().Length);
+        }
+        catch (Exception error)
+        {
+            map.Add("SaveGameHandlerModule search threw: " + error.GetType().Name);
+        }
+        map.Add("subsystems: LoadGameHandlerModule=" + Reachable<LoadGameHandlerModule>() +
+                ", GameModules=" + Reachable<GameModules>());
         return "menu map: " + string.Join(", ", map);
+    }
+
+    /// <summary>Whether the subsystem registry answers for one module right now.</summary>
+    private static string Reachable<T>() where T : UnityEngine.Object
+    {
+        try
+        {
+            return GameSubsystems.Get<T>() == null ? "null" : "found";
+        }
+        catch (Exception error)
+        {
+            return "threw " + error.GetType().Name;
+        }
     }
 
     /// <summary>
