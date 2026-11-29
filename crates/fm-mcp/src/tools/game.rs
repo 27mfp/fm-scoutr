@@ -1,4 +1,5 @@
-//! The save-file tools that need a path: stored tactics, the next match, one inbox message.
+//! The tools whose answer is read rather than bridged: stored tactics, the next match, and one
+//! inbox message (which the bridge resolves through the domain reader in `crate::game`).
 
 use serde_json::Value;
 
