@@ -96,7 +96,12 @@ internal static class EventLog
 
     // The Harmony prefix: runs on the game's own thread inside the game's own call, logs, and
     // lets the original proceed. Any failure here must not break the game: catch everything.
-    private static void Prefix(uint interopEventId, SI.Interop.InteropReference target, TypedValue data)
+    //
+    // The prefix declares ONLY the event id (Harmony prefixes take a subset of parameters by
+    // index: __0). The earlier prefix that also declared the TypedValue struct failed to
+    // detour-compile (the struct does not marshal for the Harmony-IL2CPP trampoline), and the
+    // event id alone still maps WHICH events the screens send to the actions the agent sees.
+    private static void Prefix(uint interopEventId)
     {
         try
         {
@@ -107,9 +112,6 @@ internal static class EventLog
             var entry = new Dictionary<string, object>
             {
                 ["event_id"] = interopEventId,
-                ["target"] = SafeTarget(target),
-                ["payload_type"] = data == null || data.IsNull ? null : SafeType(data),
-                ["payload"] = Render(data),
             };
             lock (Gate)
             {
@@ -126,44 +128,7 @@ internal static class EventLog
         }
     }
 
-    private static string SafeTarget(Il2CppObjectBase target)
-    {
-        try
-        {
-            var method = target?.GetType().GetMethod(
-                "GetPersistentIdentity",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                null,
-                Type.EmptyTypes,
-                null);
-            return method?.Invoke(target, null) as string ?? target?.GetType().Name;
-        }
-        catch
-        {
-            return target?.GetType().Name;
-        }
-    }
 
-    private static string SafeType(TypedValue value)
-    {
-        try { return value.DataType?.FullName ?? "?"; } catch { return "?"; }
-    }
 
     /// <summary>The game's own string form of the payload; never re-parsed here.</summary>
-    private static string Render(TypedValue value)
-    {
-        if (value == null || value.IsNull)
-        {
-            return null;
-        }
-        try
-        {
-            var text = value.AsString();
-            return text == null ? null : text.Length <= 256 ? text : text[..256];
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }
