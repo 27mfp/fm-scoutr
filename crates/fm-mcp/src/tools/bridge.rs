@@ -130,3 +130,11 @@ pub fn fm_continue(arguments: &Value) -> Result<String, String> {
         .unwrap_or(true);
     bridge::continue_game(times, stop_on_match_day).map(text)
 }
+
+pub fn reference_fields(arguments: &Value) -> Result<String, String> {
+    let reference_type = arguments
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    bridge::reference_fields(reference_type).map(text)
+}

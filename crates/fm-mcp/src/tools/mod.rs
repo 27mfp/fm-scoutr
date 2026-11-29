@@ -60,6 +60,13 @@ pub const TOOLS: &[Tool] = &[
         wired: true,
     },
     Tool {
+        name: "game_reference_fields",
+        title: "Reference fields",
+        read_only: true,
+        destructive: false,
+        wired: true,
+    },
+    Tool {
         name: "saves_list",
         title: "List saves",
         read_only: true,
@@ -275,6 +282,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "fm_status" => Ok(status::text()),
         "game_bridge_ping" => bridge::ping(),
         "game_ui_dump" => bridge::dump_ui(),
+        "game_reference_fields" => bridge::reference_fields(arguments),
         "saves_list" => saves::list(arguments),
         "squad_list" => squad::list(arguments),
         "squad_analyze" => squad::analyze(arguments),

@@ -63,7 +63,8 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     bridge ops (ADR 0008); the desktop fallback drives Hyprland through `vptr` (ADR 0009).
     `fm_continue` dispatches the game's own Continue flow (`continue_game` op) and reports the
     `ContinueFlowState` it stops in — proven live on the Inter Miami career (#14); `finances_get`
-    reads the save's monthly finance series (#15), and `inbox_list` triages the live inbox
-    (#16). **Still open:** a live inbox reply on a copy of a save, and the other action buckets
-    — #8; the 27.1.1 club-table framing that keeps the newest save's club-dependent tables
-    (finances included) from decoding under the borrowed layout.
+    reads the save's monthly finance series (#15), `inbox_list` triages the live inbox (#16),
+    and `game_reference_fields` discovers the property vocabulary of any FM.UI reference (#17).
+    **Still open:** a live inbox reply on a copy of a save, and the other action buckets — #8;
+    the 27.1.1 club-table framing that keeps the newest save's club-dependent tables (finances
+    included) from decoding under the borrowed layout.

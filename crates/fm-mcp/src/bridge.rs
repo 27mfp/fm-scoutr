@@ -204,6 +204,17 @@ pub fn continue_game(times: i64, stop_on_match_day: bool) -> Result<Value, Strin
     request("continue_game", fields)
 }
 
+/// List the property names one `FM.UI` reference type exposes in the running game.
+///
+/// The discovery instrument: property names are runtime strings no dump carries, so what a
+/// board, club or transfer reference can answer is learned by asking the game itself. The
+/// plugin only resolves the type's live instance and enumerates it — read-only, no channels.
+pub fn reference_fields(reference_type: &str) -> Result<Value, String> {
+    let mut fields = Map::new();
+    fields.insert("type".into(), json!(reference_type));
+    request("reference_fields", fields)
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -385,6 +396,10 @@ pub(crate) mod tests {
             (
                 "continue_game",
                 (|| continue_game(1, true)) as fn() -> Result<Value, String>,
+            ),
+            (
+                "reference_fields",
+                (|| reference_fields("BoardRequestReference")) as fn() -> Result<Value, String>,
             ),
         ] {
             let server = TestServer::start(|line| {
