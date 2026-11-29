@@ -4,29 +4,43 @@
 //! new reader becomes reachable from the CLI as soon as it is registered here. The tables
 //! this reader does not decode yet are named beside the ones it does, so a missing table
 //! reads as "not ported", never as an empty table.
+//!
+//! Every decoder is a child module; the registry itself holds the names, the dispatch and the
+//! shared row/column types.
+
+pub mod affiliates;
+pub mod clubs;
+pub(crate) mod competitions;
+pub mod competition_rules;
+pub mod contracts;
+pub mod facilities;
+pub mod finances;
+pub mod fixtures;
+pub mod injuries;
+pub mod job_vacancies;
+pub mod league_tables;
+pub mod managed_clubs;
+pub mod nations;
+pub mod officials;
+pub mod player_matches;
+pub mod players;
+pub(crate) mod persons;
+pub mod season;
+pub(crate) mod session;
+pub mod sponsorships;
+pub mod squad_planner;
+pub mod staff;
+pub(crate) mod stages;
+pub mod stadiums;
+pub mod suspensions;
+pub mod tactics;
+pub mod training;
+pub mod transfer_windows;
 
 use crate::ReadSession;
-use crate::affiliates;
-use crate::competition_rules;
-use crate::competitions;
 use crate::container::{Container, Error, Result};
-use crate::facilities;
-use crate::finances;
 use crate::info::SaveInfo;
-use crate::injuries;
-use crate::job_vacancies;
-use crate::league_tables;
 use crate::names::CompetitionNames;
-use crate::nations;
-use crate::officials;
-use crate::player_matches;
-use crate::season;
-use crate::sponsorships;
-use crate::squad_planner;
-use crate::stadiums;
-use crate::stages;
-use crate::tactics;
-use crate::transfer_windows;
 
 /// The tables this reader decodes natively, in the order `fm tables` lists them.
 pub const IMPLEMENTED: &[&str] = &[
