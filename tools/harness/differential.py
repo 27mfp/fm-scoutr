@@ -4,8 +4,8 @@
 fmsave is the reference: it is the reader these layouts were derived from. Every claim the
 Rust reader makes about a save is checked here against what fmsave says about the same bytes.
 
-    tools/differential.py SAVE [SAVE ...]
-    tools/differential.py --discover
+    tools/harness/differential.py SAVE [SAVE ...]
+    tools/harness/differential.py --discover
 
 Runs with the virtualenv that has fmsave installed (FM27_SCOUT_VENV, by default the scout
 venv beside the test saves).
@@ -21,7 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))

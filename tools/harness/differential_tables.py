@@ -5,10 +5,10 @@ fmsave stays the oracle while the Rust readers are ported table by table. This h
 one table at a time: it reads the table with fmsave, reads the same table from the Rust `fm`
 CLI, joins the two by a stable key, and reports the first few differing field paths per row.
 
-    tools/differential_tables.py --table clubs SAVE [SAVE ...]
-    tools/differential_tables.py --table players --limit 500 SAVE
-    tools/differential_tables.py --table clubs --discover
-    tools/differential_tables.py --table clubs --self-check SAVE
+    tools/harness/differential_tables.py --table clubs SAVE [SAVE ...]
+    tools/harness/differential_tables.py --table players --limit 500 SAVE
+    tools/harness/differential_tables.py --table clubs --discover
+    tools/harness/differential_tables.py --table clubs --self-check SAVE
 
 The Rust side runs `target/release/fm <table> <save> --json` and emits one JSON object per
 line, in the nested shape produced by fmsave.export.record_to_dict(record, json_ready=True).
@@ -43,7 +43,7 @@ import subprocess
 import sys
 from tempfile import TemporaryFile
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))

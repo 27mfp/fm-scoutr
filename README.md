@@ -84,15 +84,20 @@ Download the tarball for your architecture from the
 ```sh
 tar xzf fm-scoutr-*.tar.gz
 cd fm-scoutr-*-linux-x86_64
-sudo install -m0755 fm-scoutr fm /usr/local/bin/
+sudo install -m0755 fm-scoutr fm fm-mcp /usr/local/bin/
 mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps ~/.local/share/licenses/fm-scoutr
 install -m0644 fm-scoutr.desktop ~/.local/share/applications/
 install -m0644 fm-scoutr.svg ~/.local/share/icons/hicolor/scalable/apps/
 install -m0644 LICENSE.lucide ~/.local/share/licenses/fm-scoutr/
 ```
 
-`fm-scoutr` opens the window; `fm` is the CLI. Both are the same build of the same readers. The
+`fm-scoutr` opens the window; `fm` is the CLI; `fm-mcp` is the stdio server. All three are the
+same build of the same readers. The
 release includes `LICENSE.lucide` for the embedded UI icons.
+
+`fm-mcp` is the stdio MCP server: point an MCP client at it and it exposes the same readers, the
+game bridge and the desktop fallback as tools. See [`docs/architecture.md`](docs/architecture.md)
+for which backend answers which call.
 
 ### From source
 
@@ -102,7 +107,7 @@ Rust 1.99 (pinned in `rust-toolchain.toml`), plus the X11 development headers:
 git clone https://github.com/27mfp/fm-scoutr
 cd fm-scoutr
 cargo build --release -p fm-app -p fm-cli
-./tools/install-app.sh          # binary, .desktop entry and icon, in one command
+./tools/dev/install-app.sh          # binary, .desktop entry and icon, in one command
 ```
 
 Building the window needs a few GB of RAM: `gpui` in release with LTO is the heaviest part. On a
@@ -229,7 +234,7 @@ which the catalog reads from the save. If a picture isn't available, a small bad
 initials appears instead.
 
 The game's own licensed crests and portraits can be indexed too, so no downloaded pack is
-required: `tools/import-base-graphics.py` reads them from the installation's AssetBundles with
+required: `tools/gen/import-base-graphics.py` reads them from the installation's AssetBundles with
 UnityPy, resolves their names to the save's IDs through the catalog, and writes
 `~/.local/share/fm-scoutr/base-graphics/`. Scoutr reads that folder before any pack, so the
 official artwork wins where both exist.
@@ -287,7 +292,7 @@ what runs on a change.
 The full suite needs no game and no save. The differential harnesses do:
 
 ```sh
-python3 tools/differential_tables.py --table clubs <save>
+python3 tools/harness/differential_tables.py --table clubs <save>
 ```
 
 They compare this reader against `fmsave`, field by field, and need a Python virtualenv with

@@ -8,8 +8,8 @@ use crate::bytes::{byte_at, starts_with, u32_at};
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 use crate::layouts::SeasonStatsLayout;
-use crate::read_session::{ColumnValue, SeasonRow};
 use crate::tables::TableRead;
+use crate::tables::session::{ColumnValue, SeasonRow};
 
 use super::{
     find_frame, layouts,

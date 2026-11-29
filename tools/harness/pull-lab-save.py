@@ -46,7 +46,7 @@ def main() -> int:
                         default=Path.home() / "Games" / "FM27-test" / "saves",
                         help="where the verified copy lands; the window watches this folder")
     parser.add_argument("--name", help="the save to take; newest when omitted")
-    parser.add_argument("--fm", default=str(Path(__file__).resolve().parent.parent
+    parser.add_argument("--fm", default=str(Path(__file__).resolve().parent.parent.parent
                                            / "target/release/fm"),
                         help="the CLI used to verify the copy opens")
     parser.add_argument("--force", action="store_true",

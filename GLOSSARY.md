@@ -12,7 +12,7 @@ reference follows the terms whose home is not obvious.
 One `.fm` file written by Football Manager; the only input Scoutr reads and the only thing it can
 write, always by producing a new file rather than replacing one.
 _Avoid_: savegame, game file, save file (as a noun for the data inside it)
-_(`Container`, `crates/fm-core/src/container.rs`)_
+_(`Container`, `crates/fm-core/src/save/container.rs`)_
 
 **Career**:
 The name the save's own container stores for the playthrough (`Carlos Silva - Benfica`), which is
@@ -30,7 +30,7 @@ _Avoid_: live snapshot, current save (when the catalog sense is meant)
 The handful of facts read from two metadata sections without decoding any table — game, **build**,
 database version and **in-game date**.
 _Avoid_: metadata, header, info block
-_(`SaveInfo`, `crates/fm-core/src/info.rs`)_
+_(`SaveInfo`, `crates/fm-core/src/save/info.rs`)_
 
 **Build**:
 The game version string a save carries, e.g. `27.0.0+2493426`, split into edition, build and build
@@ -96,7 +96,7 @@ The per-**build** data — offsets, widths, tags and plausible ranges — that s
 bytes mean. Offsets are data, not logic, so layouts are generated from `fmsave` and never
 hand-edited.
 _Avoid_: schema, spec, struct
-_(`crates/fm-core/src/layouts.rs`)_
+_(`crates/fm-core/src/save/layouts.rs`)_
 
 **Section schema**:
 The number in a section's head that names that section's shape for a build (`game_db` is 4000);
@@ -115,7 +115,7 @@ Writes refuse a borrowed layout unless explicitly allowed.
 One of the 32 named record sets the game exports and this reader decodes (`players`, `clubs`,
 `player-season-history`), addressed by name and returned as one JSON object per row.
 _Avoid_: dataset, entity, catalog table, table widget
-_(`crates/fm-core/src/tables.rs`, `IMPLEMENTED`)_
+_(`crates/fm-core/src/tables/mod.rs`, `IMPLEMENTED`)_
 
 **Ported** (native):
 A **table** this reader decodes itself. "Native" and "ported" mean the same thing; the opposite is
@@ -207,7 +207,7 @@ is deliberately unsupported rather than attempted without a copy of the game to 
 The container write path: copy unedited frames verbatim, recompress the replaced section, patch the
 directory's own numbers where they lie, and rename the finished file into place.
 _Avoid_: write, rebuild, re-encode
-_(`crates/fm-core/src/rewrite.rs`)_
+_(`crates/fm-core/src/edit/rewrite.rs`)_
 
 **Staging file**:
 The hidden `<out>.writing` / `.staging` file a write lands in before the rename, so a failure
@@ -228,7 +228,7 @@ success — the check that the bytes mean what the caller asked for, not merely 
 The JSONL record of a patch: a header with both files' **digests**, then one line per edit with the
 section, offset, width and the bytes either side.
 _Avoid_: log, changelog
-_(`crates/fm-core/src/patch/journal.rs`)_
+_(`crates/fm-core/src/edit/patch/journal.rs`)_
 
 **Digest**:
 A whole file's SHA-256, recorded by a **journal** and by **undo** to refuse a save whose bytes moved
@@ -295,7 +295,7 @@ _Avoid_: facepack, skin, library
 _(`crates/fm-app/src/graphics.rs`)_
 
 **Base graphics**:
-A **graphics pack** built from the game's own bundles by `tools/import-base-graphics.py`,
+A **graphics pack** built from the game's own bundles by `tools/gen/import-base-graphics.py`,
 indexed before any downloaded pack so official artwork wins.
 
 **Raw unit**:
@@ -304,6 +304,13 @@ but never rewrite in exports, backups or the catalog.
 _Avoid_: internal value, base value
 
 ## The agent surface
+
+**Tool registry**:
+The list of tools `fm-mcp` advertises — each tool's schema, title, hints and whether this build
+wires it to a backend — with one entry per tool in `crates/fm-mcp/src/tools/`. Not the SQLite
+**catalog**.
+_Avoid_: tool catalog (it reads as the catalog), tool list (when the registry is meant)
+_(`TOOLS`, `crates/fm-mcp/src/tools/mod.rs`)_
 
 **Backend**:
 One of the three ways `fm-mcp` can answer a tool call — **save reader**, **game bridge**, **desktop

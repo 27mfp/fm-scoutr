@@ -19,5 +19,5 @@ replace the search outright. Do not write a Steam app id into the search path.
 
 - "It finds nothing" is answerable from the logs and from the documented roots.
 - A user with an unusual layout points at it once instead of fighting the heuristics.
-- The search order is shared by the app and both harnesses through `tools/save_search.py`, so the
+- The search order is shared by the app and both harnesses through `tools/harness/save_search.py`, so the
   app and the differential runs see the same saves.
