@@ -10,15 +10,23 @@ using SI.Interop;
 namespace FmAgent;
 
 /// <summary>
-/// The passive event-payload observer (issue #21): a Harmony prefix on
-/// <c>GameInteropSubsystem.SendEvent(uint, InteropReference, TypedValue)</c> that records the
-/// event id and an honest rendering of the payload while the game's own screens perform their
-/// writes. Nothing is altered — the prefix returns true and the game's call proceeds.
+/// The passive event-payload observer (issue #21): two Harmony prefixes the operator approved on
+/// 2026-11-29, both off until the bridge op <c>event_log_start</c> applies them, drained by
+/// <c>event_log_read</c> and unhooked by <c>event_log_stop</c>. Nothing is altered — every prefix
+/// returns and the game's call proceeds.
 ///
-/// Off by default: the bridge op <c>event_log_start</c> applies the patch,
-/// <c>event_log_read</c> drains the bounded ring, <c>event_log_stop</c> unhooks. The plugin's
-/// "no Harmony hooks" design rule was scoped to the bridge's own paths; this module is a
-/// diagnostic the operator approved (2026-11-29).
+/// <list type="bullet">
+/// <item><c>GameInteropSubsystem.SendEvent(uint, InteropReference, TypedValue)</c> — the one path
+/// every dispatched game event goes through, whether a screen, the inbox reply or this plugin
+/// sent it. The prefix declares the event id and the payload reference, and records both: the id
+/// answers WHICH event an action sends (the quick pick included, which no context hook sees), and
+/// the reference's own properties answer WHAT it carries.</item>
+/// <item>Each FM.UI <c>EventContext</c> in the tactics/selection families' <c>Serialize</c> — the
+/// screens' write path. <c>FillEvent</c> copies the context's bound values onto a fresh event and
+/// every <c>get_*</c> property is read by name, code zero per type.</item>
+/// </list>
+/// The TypedValue struct itself never appears in a prefix signature: it does not marshal for the
+/// Harmony-IL2CPP trampoline, which is why the dispatcher prefix takes its two neighbours only.
 /// </summary>
 internal static class EventLog
 {
@@ -48,6 +56,11 @@ internal static class EventLog
     private static MethodInfo? _prefix;
     private static bool _patched;
 
+    /// <summary>How many properties of one dispatched reference are read per event.</summary>
+    private const int PayloadProperties = 24;
+
+    private static Dictionary<uint, string>? _eventNames;
+
     public static object Start()
     {
         lock (Gate)
@@ -59,11 +72,12 @@ internal static class EventLog
             }
             _harmony = new Harmony("com.fmscoutr.fmagent.eventlog");
             _prefix = typeof(EventLog).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic);
+            var patched = new List<string>();
+            var failed = new List<string>();
+            PatchDispatcher(patched, failed);
             // Every FM.UI EventContext whose Serialize takes the reference-only stream, filtered
             // to the tactics/selection/budget families the agent surface needs. All take
             // reference-only parameters, so the trampolines compile.
-            var patched = new List<string>();
-            var failed = new List<string>();
             foreach (var typeName in ContextFamilies)
             {
                 try
@@ -91,6 +105,165 @@ internal static class EventLog
             _patched = true;
             Entries.Clear();
             return new Dictionary<string, object> { ["recording"] = true, ["patched"] = patched, ["failed"] = failed };
+        }
+    }
+
+    /// <summary>
+    /// Hook the one dispatcher every event goes through. The prefix declaring the payload
+    /// reference is tried first; if its trampoline will not compile, the id alone is still worth
+    /// recording, so the patch is retried with that signature and the reply names which bound.
+    /// </summary>
+    private static void PatchDispatcher(List<string> patched, List<string> failed)
+    {
+        const string name = "GameInteropSubsystem.SendEvent";
+        try
+        {
+            var subsystem = FindLoadedType("FM.GamePlugin.GameInteropSubsystem");
+            MethodInfo? send = null;
+            if (subsystem != null)
+            {
+                foreach (var candidate in subsystem.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (candidate.Name != "SendEvent")
+                    {
+                        continue;
+                    }
+                    var parameters = candidate.GetParameters();
+                    if (parameters.Length == 3 && parameters[0].ParameterType == typeof(uint))
+                    {
+                        send = candidate;
+                        break;
+                    }
+                }
+            }
+            if (send == null)
+            {
+                failed.Add(name + ": not found");
+                return;
+            }
+            var withReference = typeof(EventLog).GetMethod(
+                nameof(SendEventPrefix), BindingFlags.Static | BindingFlags.NonPublic);
+            try
+            {
+                _harmony!.Patch(send, prefix: new HarmonyMethod(withReference));
+                patched.Add(name + " (id + payload reference)");
+                return;
+            }
+            catch
+            {
+                // The reference parameter did not marshal; the id alone still maps the action.
+            }
+            var idOnly = typeof(EventLog).GetMethod(
+                nameof(SendEventIdPrefix), BindingFlags.Static | BindingFlags.NonPublic);
+            _harmony!.Patch(send, prefix: new HarmonyMethod(idOnly));
+            patched.Add(name + " (id only)");
+        }
+        catch (Exception error)
+        {
+            failed.Add(name + ": " + error.GetType().Name + ": " + error.Message);
+        }
+    }
+
+    /// <summary>The dispatched event: which one, and the reference it carries.</summary>
+    private static void SendEventPrefix(uint __0, object __1)
+    {
+        RecordDispatch(__0, __1);
+    }
+
+    /// <summary>The same record when the reference parameter cannot be declared.</summary>
+    private static void SendEventIdPrefix(uint __0)
+    {
+        RecordDispatch(__0, null);
+    }
+
+    private static void RecordDispatch(uint eventId, object reference)
+    {
+        try
+        {
+            if (!_patched)
+            {
+                return;
+            }
+            var entry = new Dictionary<string, object>
+            {
+                ["context"] = "SendEvent",
+                ["event_id"] = eventId,
+            };
+            var name = EventName(eventId);
+            if (name != null)
+            {
+                entry["event"] = name;
+            }
+            if (reference != null)
+            {
+                AddReference(entry, reference);
+            }
+            Enqueue(entry);
+        }
+        catch
+        {
+            // The observer must never break the observed call.
+        }
+    }
+
+    /// <summary>What the payload reference is, and the properties it exposes by name.</summary>
+    private static void AddReference(Dictionary<string, object> entry, object reference)
+    {
+        var type = reference.GetType();
+        entry["payload_type"] = type.Name;
+        var properties = new Dictionary<string, object>();
+        foreach (var getter in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (properties.Count >= PayloadProperties)
+            {
+                break;
+            }
+            if (getter.GetMethod == null || getter.GetIndexParameters().Length != 0)
+            {
+                continue;
+            }
+            try
+            {
+                properties[getter.Name] = Text(() => Convert.ToString(getter.GetValue(reference)));
+            }
+            catch
+            {
+                properties[getter.Name] = null;
+            }
+        }
+        if (properties.Count > 0)
+        {
+            entry["payload"] = properties;
+        }
+    }
+
+    /// <summary>The id-to-name map of the game's interop events, read once from its own type.</summary>
+    private static string? EventName(uint eventId)
+    {
+        try
+        {
+            if (_eventNames == null)
+            {
+                var names = new Dictionary<uint, string>();
+                foreach (var field in typeof(FM.GamePlugin.InteropEventIDs).GetFields(
+                    BindingFlags.Public | BindingFlags.Static))
+                {
+                    try
+                    {
+                        names[Convert.ToUInt32(field.GetValue(null))] = field.Name;
+                    }
+                    catch
+                    {
+                        // a field that is not a number is not an event id
+                    }
+                }
+                _eventNames = names;
+            }
+            return _eventNames.TryGetValue(eventId, out var name) ? name : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -208,6 +381,18 @@ internal static class EventLog
         catch
         {
             // The observer must never break the observed call.
+        }
+    }
+
+    private static void Enqueue(Dictionary<string, object> entry)
+    {
+        lock (Gate)
+        {
+            while (Entries.Count >= Capacity)
+            {
+                Entries.Dequeue();
+            }
+            Entries.Enqueue(entry);
         }
     }
 
