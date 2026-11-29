@@ -802,9 +802,12 @@ internal static class Inbox
         }
 
         job.Frames++;
-        // Build and cleanup are bounded phases that must finish to produce the reply, so
-        // the watchdog does not interrupt them: it only stops collecting more page data.
-        if (job.Step != Step.Build && (job.Frames > MaxFrames || Environment.TickCount64 > job.Deadline))
+        // The watchdog is the wall deadline (10 s); at very high frame rates the frame count
+        // is not a time bound (600 frames at ~800 fps is 0.75 s, which killed legitimate
+        // clock waits — the operator approved the clock-first change, issue #20). The frame
+        // count stays for the slow-tick log only. Build and cleanup are bounded phases that
+        // must finish to produce the reply, so the watchdog does not interrupt them.
+        if (job.Step != Step.Build && Environment.TickCount64 > job.Deadline)
         {
             Abort(job, null); // watchdog: partial page with whatever was collected
             return;

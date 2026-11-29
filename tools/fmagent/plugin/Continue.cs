@@ -26,7 +26,7 @@ namespace FmAgent;
 /// </summary>
 internal static class Continue
 {
-    private const int MaxFrames = 600;
+    private const int MaxFrames = 600;           // slow-tick log only; the watchdog is the wall deadline
     private const int JobTimeoutMs = 10000;      // watchdog: fail closed, never a partial success
     private const long StaleJobMilliseconds = 15000;
     private const int MaxTimes = 20;             // bridge clamps the schema's 100 to what a reply can wait for
@@ -98,8 +98,7 @@ internal static class Continue
         try
         {
             job.Frames++;
-            if (job.Step != Step.Build &&
-                (job.Frames > MaxFrames || Environment.TickCount64 > job.Deadline))
+            if (job.Step != Step.Build && Environment.TickCount64 > job.Deadline)
             {
                 // Watchdog: the dispatch may already have happened, so say exactly what was seen.
                 job.StoppedReason = "watchdog";
