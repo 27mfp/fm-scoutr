@@ -18,8 +18,8 @@ stdout reserved for protocol traffic and diagnostics on stderr.
 cargo run -p fm-mcp
 ```
 
-It exposes squad and fixture reads, finances, save discovery, the game bridge, and the desktop
-fallback. The tool schemas in `crates/fm-mcp/src/lib.rs` are the contract a client reads.
+It exposes squad and fixture reads, the transfer search, finances, save discovery, the game
+bridge, and the desktop fallback. The tool schemas in `crates/fm-mcp/src/lib.rs` are the contract a client reads.
 
 ## Save files
 

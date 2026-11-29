@@ -14,6 +14,7 @@ mod screen;
 mod squad;
 mod status;
 pub mod stubs;
+mod transfers;
 
 /// What the server says about a tool before it is called.
 pub struct Tool {
@@ -202,9 +203,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "transfers_search",
         title: "Search transfers",
-        read_only: false,
+        read_only: true,
         destructive: false,
-        wired: false,
+        wired: true,
     },
     Tool {
         name: "transfer_offer_make",
@@ -309,6 +310,7 @@ pub fn call(name: &str, arguments: &Value) -> Value {
         "screen_type" => screen::type_text(arguments),
         "tactics_get" => game::tactics(arguments),
         "tactics_set" => bridge::tactics_set(arguments),
+        "transfers_search" => transfers::search(arguments),
         "game_inbox" => bridge::inbox_list(arguments),
         "game_inbox_message" => game::inbox_message(arguments),
         "game_inbox_options" => bridge::inbox_options(arguments),
