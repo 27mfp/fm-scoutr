@@ -286,6 +286,16 @@ pub fn quick_pick() -> Result<Value, String> {
     request("quick_pick", Map::new())
 }
 
+/// Read the player slots of the tactic the tactics screen has bound, through its property channels.
+///
+/// Read-only: the plugin opens one channel per slot-list property and reports what each delivered.
+/// The reply counts the entries that carry a player reference, so `filled: null` with
+/// `verified: false` means the slots were not readable on this build — not that the lineup is empty.
+/// With no `TacticReference` bound the op fails closed instead of claiming zero filled.
+pub fn lineup_read() -> Result<Value, String> {
+    request("lineup_read", Map::new())
+}
+
 /// The same, for a chosen row.
 pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
     let mut fields = Map::new();
@@ -491,6 +501,7 @@ pub(crate) mod tests {
                     as fn() -> Result<Value, String>,
             ),
             ("quick_pick", quick_pick as fn() -> Result<Value, String>),
+            ("lineup_read", lineup_read as fn() -> Result<Value, String>),
         ] {
             let server = TestServer::start(|line| {
                 format!(r#"{{"id":{},"ok":true,"result":{{}}}}"#, id_of(line))

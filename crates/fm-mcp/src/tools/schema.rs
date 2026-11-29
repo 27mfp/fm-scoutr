@@ -366,6 +366,17 @@ pub fn list() -> Vec<Value> {
              tactics screen to supply the bound tactic.",
             json!({}),
         ),
+        tool(
+            "lineup_read",
+            "Read the player slots of the tactic the tactics screen has bound, through its live \
+             property channels, and report what each channel delivered. Read-only: it opens \
+             channels and never sends an event. filled counts the slots that carry a player \
+             reference and total is the list's own length; reads says per property why one was \
+             not delivered. filled:null with verified:false means the slots were not readable on \
+             this build — it is not an empty lineup. With no bound tactic the call fails closed \
+             instead of claiming zero filled.",
+            json!({}),
+        ),
         tool_requiring(
             "lineup_set",
             "Set the starting eleven and bench for one tactic slot, chosen by player UID.",

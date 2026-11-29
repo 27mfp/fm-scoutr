@@ -58,7 +58,9 @@ inbox reader (`game_inbox*`), `continue_game` (`fm_continue`, the game's own Con
 and `board_requests` (the club's live board requests). `tactics_set` writes formation and
 mentality onto the live tactic, verified by the game's own read-back; `quick_pick` sends the
 tactics screen's own quick-pick event with the bound tactic and says in its reply that the slots
-are dispatched, not verified.
+are dispatched, not verified. `lineup_read` reads the bound tactic's player slots through its
+property channels, and reports `filled: null` with `verified: false` rather than an empty lineup
+when the slots are not readable.
 
 The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
 point: the plugin already lives in the game's managed runtime, so it runs requests on the game's
