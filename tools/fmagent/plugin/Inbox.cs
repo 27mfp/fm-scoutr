@@ -198,6 +198,7 @@ internal static class Inbox
         LineupSource,
         LineupLists,
         LineupScalars,
+        LineupPitch,
         // lineup_set: the picked player and the selected slot, the channel the slot's Player
         // is delivered on (its key is the write's key), then the write and its read-back.
         LineupSetSlot,
@@ -345,6 +346,8 @@ internal static class Inbox
         public string LineupNote;
         public string[] LineupSlotProperties;
         public int LineupScalarCursor;
+        public PitchLineup LineupPitch;
+        public object LineupPitchReply;
         public readonly List<object> LineupSlots = new();
         public readonly List<object> LineupReads = new();
         public readonly Dictionary<string, object> LineupScalars = new(StringComparer.Ordinal);
@@ -942,6 +945,7 @@ internal static class Inbox
                 case Step.LineupSource: progressed = LineupSourceStep(job); break;
                 case Step.LineupLists: progressed = LineupListsStep(job); break;
                 case Step.LineupScalars: progressed = LineupScalarsStep(job); break;
+                case Step.LineupPitch: progressed = LineupPitchStep(job, stopAt); break;
                 case Step.LineupSetSlot: progressed = LineupSetSlotStep(job); break;
                 case Step.LineupSetChannel: progressed = LineupSetChannelStep(job); break;
                 case Step.LineupSetWrite: progressed = LineupSetWriteStep(job); break;
@@ -3213,6 +3217,28 @@ internal static class Inbox
             return false;
         }
 
+        job.Step = Step.LineupPitch;
+        return true;
+    }
+
+    private static bool LineupPitchStep(Job job, long stopAt)
+    {
+        try
+        {
+            var bindings = BindingsInstance();
+            job.LineupPitch ??= new PitchLineup(bindings.RootNode);
+            if (!job.LineupPitch.Advance(stopAt))
+            {
+                return false;
+            }
+            job.LineupPitchReply = job.LineupPitch.Reply(bindings);
+        }
+        catch (Exception error)
+        {
+            RecordLineupRead(job, "tactic-positions2", false, null, null,
+                "the pitch binding read failed: " + Plugin.Describe(error));
+        }
+
         job.Reply = BuildLineupReply(job);
         job.ReplyError = null;
         job.Step = Step.Cleanup;
@@ -3430,6 +3456,7 @@ internal static class Inbox
             ["filled"] = job.LineupFilled,
             ["total"] = job.LineupTotal,
             ["slots"] = new List<object>(job.LineupSlots),
+            ["pitch"] = job.LineupPitchReply,
             ["players"] = job.LineupPlayers,
             ["slot_properties"] = job.LineupSlotProperties,
             ["scalars"] = new Dictionary<string, object>(job.LineupScalars, StringComparer.Ordinal),

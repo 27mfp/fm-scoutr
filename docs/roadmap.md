@@ -74,7 +74,11 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     club row's finance block moved five bytes between the builds, and that one registration is
     what lets the newest career's club-dependent tables — finances included — decode; the whole
     32-table registry then agrees with `fmsave` on that save (284 of 284 comparisons).
-    **Still open:** the
-    other action buckets (the pick/clear event payloads of the lineup and the board writes are
-    unobserved — #21 and #17); asking the board for a change (the BudgetAdjustment
+    A cold start runs through MCP alone — `game_launch`, `game_state`, `fm_load_career`,
+    `game_open_panel` — and on the team selection screen `quick_pick`, `game_people` (the eleven
+    and the bench, with identities) and `lineup_set` (a person into a slot by its
+    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live, read back by
+    `lineup_read` (#21). **Still open:** confirming the team selection and playing the match
+    (`ConfirmTeamSelectionEvent`, untested off match day); the lineup's clear action (the
+    dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.

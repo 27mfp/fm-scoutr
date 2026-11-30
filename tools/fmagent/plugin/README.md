@@ -313,6 +313,25 @@ Live (2026-11-29, Steam signed in, Inter Miami career):
 and the game left the menu on its own: the inbox op then answered with the career's 12 messages
 (8 unread) without a click anywhere.
 
+Sent before the menu has registered its load handler, the game's `EventFmxLoadGame` fallback did
+nothing at all, so the op now refuses there instead ("the main menu is not ready to load yet"):
+poll `game_state` until `phase` is `main_menu`, then load.
+
+### `game_state` (read-only)
+
+`{"op":"game_state"}` says where the game is without changing it. `phase` is `in_game` (the
+continue module exists; adds `flow_state`, `flow_state_value`, `is_processing`), `main_menu` (the
+load handler is registered; adds `last_save_loadable`) or `not_ready` (booting, loading, between
+scenes). `open_panels` lists the loaded `PanelID` assets the panel manager reports open. It is the
+poll for a cold start, replacing a `fm_continue` poll that advanced the game. Live (2026-11-30),
+through MCP only: `game_launch` → bridge up in 12 s → `not_ready` → `main_menu` at about 2 min →
+`fm_load_career` → `in_game` (`CanContinue`) about 10 s later → `game_open_panel
+FullScreenTeamSelection` → `open_panels` includes `FullScreenTeamSelection`.
+
+`game_launch` is MCP-side only: it answers `already_running` when the bridge pings, otherwise runs
+`steam -applaunch <FM_STEAM_APP_ID, default 4530370>` and waits for the bridge (`wait_seconds`,
+default 240).
+
 ### `save_game` (write, verified against the file)
 
 `{"op":"save_game"}` is the game's "Guardar", without a click or Ctrl+S. It refuses at the main
@@ -341,7 +360,9 @@ then, in one budgeted job on the main thread:
    the reply;
 2. reads the single-value slot properties `IsPlayerOnPitch`, `IsPlayerOnBench` and
    `TacticsSlotValue` directly through the reference's own `TryGetValue(uint, out int)` (no
-   channel, no wait).
+   channel, no wait);
+3. scans the bindings tree across frame slices for the tactics screen's
+   `tactic-positions2.<slot>.Position` records and reads each record's `Player` entry.
 
 The names are the ones the live game exposed through `reference_fields` on
 `FM.UI.TacticReference` (issue #21); every id is resolved from that reference's own property
@@ -351,8 +372,14 @@ list and the game's registry at read time, never hardcoded. Nothing is sent, set
   its entries that carry a `FM.UI.PersonReference`. `verified` is true only when both numbers
   come from that one delivered list.
 - A grid whose entries are slot objects rather than players leaves `filled` null with the entry
-  type named in `note` and the slot's own property names in `slot_properties` — how many of
-  those hold a player is a further read this build does not map yet.
+  type named in `note` and the slot's own property names in `slot_properties`.
+- `pitch.slots` lists the observed pitch records by their binding slot name. Each row has
+  `player` (the game's persistent person identity) and `empty` (true for a null value or the
+  game's `SI.Bindable.NullReference` sentinel, false for an identified player, null for an
+  unreadable value, with its reason in `note`).
+  `pitch.filled` is set only when every observed record gave a known occupancy. `pitch.total`
+  counts those pitch records only. An ambiguous or removed pitch binding branch discards the
+  pitch result.
 - `players` is the `FirstTeamPlayers` list's own count, when it delivered player references; it
   is never added to `filled`. `scalars` holds the three single-value properties as integers
   (they describe the slot the screen has selected, not the grid).
@@ -366,6 +393,49 @@ list and the game's registry at read time, never hardcoded. Nothing is sent, set
  "source": "FirstTeamPlayerSlots", "tactic": "…", "reads": ["…"], "verified": false,
  "note": "the game's FirstTeamPlayerSlots list has 16 entries of type …, not players, so how many slots are filled is a further read this build does not map yet; total is that list's own length"}
 ```
+
+In an isolated FM27 27.1.1 session with the Inter Miami career open, `lineup_read` reported
+`pitch.verified: true` with one player and ten empty positions. After the bridge's `quick_pick`
+(below) it reported eleven occupied positions with eleven distinct person identities, and the
+screen agreed (2026-11-30, no click involved).
+
+The bench remains unread through this operation. The selection table exposed visible substitute
+rows with `SubstituteString` and `TeamSelectionIndex` values such as `S1` and `11`. Those
+bindings cover the visible portion of the scrolling table. The live test did not establish
+complete coverage of the bench from that source.
+
+### `open_tab` (write, navigation)
+
+`{"op":"open_tab","panel":"FullScreenTeamSelection"}` sends the game's own
+`FM.UI.OpenPrimaryTabEvent` with the loaded `SI.Bindable.PanelID` asset of that name (or numeric
+id) through `EventSubsystem.SendEvent`. Without a `panel`, or with text that names no loaded asset
+exactly, nothing is sent and the reply lists the loaded panels containing the text. In the game
+world 45 were loaded, among them `FullScreenTeamSelection`, `SquadScreen`, `TrainingScreen`,
+`ClubScreen` and `RecruitmentScreen`. `FullScreenTeamSelection` opens the match-day team
+selection with the tactic, the pitch and the bench, which binds what `quick_pick` and
+`lineup_read` need. The MCP tool is `game_open_panel`.
+
+### `quick_pick` (write)
+
+Sends `EventFmxQuickPick` (43) with the `TeamTacticReference` the screen has bound, found as a
+value in the bindings tree. Two references that look right are not: `TacticReference.GetInstance()`
+carries `Tactic:<id-1>`, and `TeamTacticReference.GetInstance()` names the right
+`TeamTactic:<id>` but with empty id pairs (`m_idHash` 0). The game accepts the event with either
+and changes nothing. The bound one has a non-zero `m_idHash`; the op refuses when the tree holds
+none or more than one. The reply is the dispatch; `lineup_read` is the check.
+
+### `squad_read` (read-only)
+
+`{"op":"squad_read","filter":"…"}` walks the bindings tree and returns one row per person bound
+in a record that carries an `FM.UI.PersonReference`: `person` (the identity `lineup_set` takes),
+`player_index`, `selection_index` (the record's `Index`: 0–10 the pitch, 11 and up the bench),
+the merged text and number entries by property name, and `bound_at`, the node names that held him.
+`filter` keeps records whose path contains the text. The MCP tool is `game_people`.
+
+Live (2026-11-30), team selection open after `quick_pick`: 22 people, the eleven and an eleven-man
+bench (`Index` 11–21). The squad beyond the matchday list is not bound there. `lineup_set` with the
+first substitute (`PlayerIndex` 2447) and `slot` 10 put him up front, and the striker went to the
+bench at `Index` 11.
 
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
@@ -447,38 +517,35 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 ]
 ```
 
-### Writing a slot: what is known and what is not
+### Writing a slot: `lineup_set`
 
-The pointer walk is gone, and a dump of the tree says why it could never work. The tree holds about
-8,900 nodes (the old walk stopped at 2,048, so it never reached the slots), and the
-`TacticsTeamSelectionIndexReference` that `GetInstance()` returns is **not a value in it**. What the
-tree does hold, one per slot, is the slot's record under `tactic-positions2.<id>.Position`: a
-`SI.Core.Record` (delivered as a `SI.Bindable.DynamicReference`) whose entries include `Player` and
-`Person` (both `FM.UI.PersonReference` when the slot is filled), `PlayerIndex`, `Position` and the
-role/position numbers. The `TacticsTeamSelectionForIndex` leaf beside it holds no value.
+REA settled what the pick record means. The slot dropdown's handler
+(`TacticTeamSelectionDropdownHandlerModule.<>c__DisplayClass4_0.<Init>b__0`, RVA 0x91aa10) reads
+the option's `ptvl` (`1886680684`) as an **action**, not a slot: 1 and 4 open panels, 3 sends event
+843400759, and **2 forwards the option to `EventFmxTeamSelectionPickPlayer` (826434931)** with the
+dropdown's target. The slot and the player ride in the `qvJ6` (`1903577654`) bag, by FourCC:
 
-A slot is written by setting the `Player` entry on that record. Live (2026-11-29/30) none of the
-three addresses for the *selected* slot matched:
+| key | FourCC | holds |
+|---|---|---|
+| 1886157170 | `plyr` | the `FM.UI.PersonReference` |
+| 1883858041 | `pIdy` | the player's `PlayerIndex` — the value the game takes the player from |
+| 1414752632 | `TSix` | the slot's `TeamSelectionIndex` (0 the goalkeeper … 10) |
+| 1635149634, 1464367445 | `avgB`, `WHyU` | not needed for the pick |
 
-* a property channel on the slot from `GetInstance()` delivered no value in 2.5 s;
-* the slot reference is not an `InteropReference`, so its `Index` has no `TryGetValue`;
-* the slot reference's pointer (`1eabdec80`) matched none of the 11 `tactic-positions2.<id>.Position`
-  records (nor the record behind the `DynamicReference` wrapper), so the selected slot could not be
-  mapped to its record.
+So `lineup_set {player, slot}` builds `DynamicReference{ptvl: 2, qvJ6: DynamicReference{plyr, pIdy,
+TSix}}` and sends it with the bound team tactic. The player index is read off the identity: its
+`1685218662` pair is `0x1000000 | PlayerIndex` (the goalkeeper `16783596` is `PlayerIndex` 6380).
+The `1198877028` pair changes from one game session to the next, so identities are only good for the
+session that read them. Without `pIdy` the slot received `PlayerIndex` 0, a person outside the
+squad (live, 2026-11-30): the game trusts the index, so an identity must come from a read.
 
-A pick's record still carries a slot number (`{DynamicNumber, DynamicReference}`,
-`EventLog.LastPickSlotIndex`), but that is the slot the pick was *for*, not necessarily the slot the
-screen has selected. `lineup_set` therefore refuses when it has no key, naming why; no successful
-slot change has been observed.
+Live (2026-11-30): after `quick_pick`, `lineup_set` with the striker (`PlayerIndex` 2365) and
+`slot` 9 put him in slot 9, and the player who was there moved to the striker's slot 10 — the
+screen's swap. `lineup_read` reports each slot's `numbers`, `TeamSelectionIndex` among them, and
+`game_people` (op `squad_read`) lists every person the open screens have bound.
 
-That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
-needs to write a slot.
-
-The record's own keys, for the write: `1886680684` carries the slot (a `SI.Core.DynamicNumber`)
-and `1903577654` the player bag (`SI.Bindable.DynamicReference`) whose `1886157170` entry is the
-`FM.UI.PersonReference`. So a `lineup_set` can either replay that record with a different
-person, or resolve the identity with `SI.Interop.InteropUtils.TryCreateReference` and write it to
-the slot's node through `bindings.Set`.
+The bindings-tree write the earlier `lineup_set` tried (setting `Player` on the selected slot's
+`tactic-positions2.<id>.Position` record) never found its slot and is no longer the op's path.
 
 Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
 players for that slot, and choosing one sends the event above. Left-clicking the same player opens

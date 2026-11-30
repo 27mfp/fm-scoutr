@@ -134,6 +134,12 @@ pub fn ping() -> Result<Value, String> {
     request("ping", Map::new())
 }
 
+/// Where the game is: `phase` (`in_game`, `main_menu`, `not_ready`), the continue flow state when a
+/// career is open, and the panels the game reports open. Read-only: it never continues the game.
+pub fn game_state() -> Result<Value, String> {
+    request("game_state", Map::new())
+}
+
 /// Dump the game's UI as a JSON tree of windows, panels and controls.
 pub fn dump_ui() -> Result<Value, String> {
     request("dump_ui", Map::new())
@@ -256,16 +262,16 @@ pub fn save_game() -> Result<Value, String> {
     request("save_game", Map::new())
 }
 
-/// Put a chosen player into the slot the tactics screen has selected, by the identity the event
-/// log reports for a pick.
+/// Put a player into a team selection slot: the pick the slot's dropdown sends, built by the
+/// plugin (`EventFmxTeamSelectionPickPlayer` with the bound team tactic).
 ///
-/// This writes to the game. The plugin resolves the identity to the live reference the game itself
-/// delivered (a pick has to have happened while `game_events` was recording), finds the selected
-/// slot's node in the bindings tree and sets the reference there. The reply is the set, not the
+/// This writes to the game. `identity` is a person identity as `lineup_read` reports it and `slot`
+/// the slot's `TeamSelectionIndex` (0 is the goalkeeper). The reply is the dispatch, not the
 /// result: read the lineup back to see whether the game took it.
-pub fn lineup_set(identity: &str) -> Result<Value, String> {
+pub fn lineup_set(identity: &str, slot: i64) -> Result<Value, String> {
     let mut fields = Map::new();
     fields.insert("player".into(), json!(identity));
+    fields.insert("slot".into(), json!(slot));
     request("lineup_set", fields)
 }
 
@@ -321,11 +327,35 @@ pub fn tactics_set(
 /// Dispatch the game's own quick pick with the tactic the tactics screen has bound.
 ///
 /// This writes to the game: the plugin sends `EventFmxQuickPick` (protocol event 43) with the
-/// bound `TacticReference`, the same event and reference the screen's "Escolha Rápida" sends,
-/// and the game chooses the eleven and the bench itself. The reply says what was dispatched, not
-/// what the slots now hold: `verified` is false because the plugin cannot read them back yet.
+/// bound `TeamTacticReference`, the same event and reference the screen's "Escolha Rápida"
+/// sends, and the game chooses the eleven and the bench itself. The reply says what was
+/// dispatched, not what the slots now hold: `lineup_read` reads them back.
 pub fn quick_pick() -> Result<Value, String> {
     request("quick_pick", Map::new())
+}
+
+/// Open a game-world panel through the game's own `OpenPrimaryTabEvent`, or list the loaded ones.
+///
+/// With a `panel` that names one loaded `PanelID` asset exactly (or by numeric id) the plugin sends
+/// the event; otherwise nothing is sent and the reply lists the loaded panels containing the text.
+/// The reply is the dispatch: a screen's own read confirms what opened.
+pub fn open_tab(panel: Option<&str>) -> Result<Value, String> {
+    let mut fields = Map::new();
+    if let Some(panel) = panel {
+        fields.insert("panel".into(), json!(panel));
+    }
+    request("open_tab", fields)
+}
+
+/// The persons the open screens have bound: one row per bindings record that carries a person,
+/// with its identity, the node's path and the record's text and number entries. `filter` keeps
+/// only paths containing that text. Read-only.
+pub fn people(filter: Option<&str>) -> Result<Value, String> {
+    let mut fields = Map::new();
+    if let Some(filter) = filter {
+        fields.insert("filter".into(), json!(filter));
+    }
+    request("squad_read", fields)
 }
 
 /// Read the player slots of the tactic the tactics screen has bound, through its property channels.
@@ -543,7 +573,16 @@ pub(crate) mod tests {
                     as fn() -> Result<Value, String>,
             ),
             ("quick_pick", quick_pick as fn() -> Result<Value, String>),
+            ("game_state", game_state as fn() -> Result<Value, String>),
+            (
+                "open_tab",
+                (|| open_tab(None)) as fn() -> Result<Value, String>,
+            ),
             ("lineup_read", lineup_read as fn() -> Result<Value, String>),
+            (
+                "squad_read",
+                (|| people(None)) as fn() -> Result<Value, String>,
+            ),
         ] {
             let server = TestServer::start(|line| {
                 format!(r#"{{"id":{},"ok":true,"result":{{}}}}"#, id_of(line))

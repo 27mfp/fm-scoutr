@@ -56,11 +56,17 @@ change on the Rust side. Today it exposes `ping` (`game_bridge_ping`), `dump_ui`
 discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
 inbox reader (`game_inbox*`), `continue_game` (`fm_continue`, the game's own Continue button)
 and `board_requests` (the club's live board requests). `tactics_set` writes formation and
-mentality onto the live tactic, verified by the game's own read-back; `quick_pick` sends the
-tactics screen's own quick-pick event with the bound tactic and says in its reply that the slots
-are dispatched, not verified. `lineup_read` reads the bound tactic's player slots through its
-property channels, and reports `filled: null` with `verified: false` rather than an empty lineup
-when the slots are not readable. `save_game` (`fm_save`) is the game's own save; `event_log_start`,
+mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
+loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
+`quick_pick` sends the screen's own quick-pick event with the bound team tactic and reports the
+dispatch, which `lineup_read` then verifies; `lineup_set` puts a person into a slot by its
+`TeamSelectionIndex` with the slot dropdown's own pick event, and `game_people` lists the persons
+the open screens have bound. `game_launch` starts the game and waits for the bridge, and
+`game_state` (`main_menu`, `in_game`, `not_ready`, plus the open panels) is the poll between
+launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
+records under `pitch` and keeps the bound tactic's property-channel results at the top level.
+Each source reports a null filled count when occupancy is unknown. `save_game` (`fm_save`)
+is the game's own save; `event_log_start`,
 `event_log_read` and `event_log_stop` are one MCP surface (`game_events`) that starts, drains and
 stops the passive observer of every event the game dispatches.
 
@@ -95,20 +101,44 @@ cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-clien
 The driver refuses to act unless the window is visible on its monitor and the point is inside it.
 Use it only for what neither the save nor the bridge can do.
 
-### A second compositor for the game
+### Isolated desktop for live tests
 
-Running the game on its own nested Hyprland keeps it away from the real cursor and keyboard. That
-nested session is a plain window in the session's compositor, so two rules matter on the *host*
-side (an `hl.workspace_rule` plus an `o.window` rule for class `aquamarine`):
+Run live tests in a dedicated nested Hyprland session. On this host, `~/.config/hypr/fm-agent.lua`
+places the nested compositor's `aquamarine` window on `fm-agent`. Its three settings keep the
+session usable in the background.
+
+Exercise lineup operations through MCP and verify the result with structured game data from the
+bridge. An action's dispatch only confirms it was sent. Use a second MCP read to confirm the
+affected slots.
 
 - `workspace = "name:fm-agent silent"` on a workspace that belongs to the second monitor, so the
   game never opens on a workspace in use and the host's view does not switch when it starts.
 - `render_unfocused = true`, because a compositor whose window is not visible stops producing
   frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
+- `no_initial_focus = true` keeps focus on the user's current window when the compositor starts.
+
+1. Use `hyprctl instances` to identify the nested Wayland socket and instance signature. Use the
+   nested compositor's Xwayland display for Steam. Confirm that the parent `aquamarine` window is
+   on `fm-agent` before launching Steam in the nested session. A Steam client already running on
+   the host can reuse the host display, so verify game placement independently.
+2. Run `fm-mcp` and direct desktop driver calls with the nested `DISPLAY`, `WAYLAND_DISPLAY`
+   and `HYPRLAND_INSTANCE_SIGNATURE`. Launch the test game with `FM_BRIDGE_PORT=27128` and set
+   `FM_BRIDGE_ADDR=127.0.0.1:27128` on the MCP server.
+3. Before using `screen_*` or calling a live game action, confirm that `window_list` finds Football
+   Manager under the nested instance and that `game_bridge_ping` reaches its test bridge. Use
+   `screen_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
+   pause the live test and continue any checks that can run without the game.
+
+To start a new nested instance, run `Hyprland -c <test-config>` from the host Wayland
+session with the host's `WAYLAND_DISPLAY` and unset `DISPLAY` and
+`HYPRLAND_INSTANCE_SIGNATURE` in the launcher. Use a separate config with Xwayland enabled.
+An `exec-once` command in that config can write the three new display variables to a private
+session file for later MCP invocations.
 
 Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
 (what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
 (what a Lua-config session answers); each refuses the other's form, and `linux_ui.py` sends both.
+Keyboard input uses `wtype` on the nested session's Wayland socket.
 
 ## Reference
 

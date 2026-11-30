@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SI.Core;
+using UnityEngine;
+
+namespace FmAgent;
+
+/// <summary>
+/// The bridge's <c>open_tab</c> op: open a game-world main tab through the game's own
+/// <c>FM.UI.OpenPrimaryTabEvent</c>, the event that carries a <c>PanelID</c> to the tab handler.
+///
+/// The panel is one of the <c>SI.Bindable.PanelID</c> assets the game has loaded, named by its
+/// asset name or its numeric id. Without a panel, or with one that matches nothing, the op sends
+/// nothing and lists the loaded panels (filtered by the given text), so the name is read from the
+/// game rather than guessed. The reply reports dispatch only; a screen's own read (for example
+/// <c>lineup_read</c>) confirms what opened.
+/// </summary>
+internal static class OpenTab
+{
+    private const int MaxListed = 400;
+
+    public static object Run(string panel)
+    {
+        var loaded = Resources.FindObjectsOfTypeAll<SI.Bindable.PanelID>()
+            .Where(id => id != null)
+            .Select(id => (Id: id, Name: Safe(() => id.name), Number: Safe(() => id.ID)))
+            .ToList();
+
+        var wanted = panel?.Trim();
+        if (!string.IsNullOrEmpty(wanted))
+        {
+            var matches = loaded.Where(entry =>
+                    string.Equals(entry.Name, wanted, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Number.ToString() == wanted)
+                .ToList();
+            if (matches.Count == 1)
+            {
+                return Send(matches[0].Id, matches[0].Name, matches[0].Number);
+            }
+            if (matches.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    "the panel '" + wanted + "' matches " + matches.Count + " loaded PanelID assets; name it by id: " +
+                    string.Join(", ", matches.Select(entry => entry.Name + "=" + entry.Number)));
+            }
+        }
+
+        var filter = wanted ?? string.Empty;
+        var listed = loaded
+            .Where(entry => filter.Length == 0 ||
+                            (entry.Name?.IndexOf(filter, StringComparison.OrdinalIgnoreCase) ?? -1) >= 0)
+            .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxListed)
+            .Select(entry => (object)new Dictionary<string, object> { ["name"] = entry.Name, ["id"] = entry.Number })
+            .ToList();
+        return new Dictionary<string, object>
+        {
+            ["dispatched"] = false,
+            ["loaded"] = loaded.Count,
+            ["panels"] = listed,
+            ["note"] = string.IsNullOrEmpty(wanted)
+                ? "no panel was named, so nothing was sent; these are the loaded PanelID assets"
+                : "no loaded PanelID is named '" + wanted + "' exactly, so nothing was sent; these contain it",
+        };
+    }
+
+    private static object Send(SI.Bindable.PanelID id, string name, uint number)
+    {
+        var events = GameSubsystems.Get<EventSubsystem>();
+        if (events == null)
+        {
+            throw new InvalidOperationException("the game's event subsystem is unavailable");
+        }
+        var evt = EventBase<FM.UI.OpenPrimaryTabEvent>.GetPooled();
+        if (evt == null)
+        {
+            throw new InvalidOperationException("the game's OpenPrimaryTabEvent pool returned nothing");
+        }
+        evt.MainTabPanelID = id;
+        try
+        {
+            events.SendEvent(evt);
+        }
+        catch (Exception error)
+        {
+            throw new InvalidOperationException("the OpenPrimaryTabEvent dispatch failed: " + Plugin.Describe(error));
+        }
+        return new Dictionary<string, object>
+        {
+            ["dispatched"] = true,
+            ["event"] = "FM.UI.OpenPrimaryTabEvent",
+            ["panel"] = name,
+            ["id"] = number,
+            ["note"] = "the tab handler opens the panel over the next frames; read the screen to confirm it",
+        };
+    }
+
+    private static T Safe<T>(Func<T> read)
+    {
+        try { return read(); } catch { return default; }
+    }
+}

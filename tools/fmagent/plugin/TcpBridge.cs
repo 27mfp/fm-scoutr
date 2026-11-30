@@ -349,6 +349,9 @@ internal sealed class Request
     public bool StopOnMatchDay = true;
     public string TypeName;
     public string Player;
+    public string Panel;
+    public string Filter;
+    public int Slot = -1;
     public readonly List<string> Properties = new();
     public string Formation;
     public string Mentality;
@@ -397,6 +400,11 @@ internal sealed class Request
             {
                 request.Index = index.GetInt32();
             }
+            if (root.TryGetProperty("slot", out var slot) && slot.ValueKind == JsonValueKind.Number
+                && slot.TryGetInt32(out var parsedSlot))
+            {
+                request.Slot = parsedSlot;
+            }
             if (root.TryGetProperty("option_index", out var optionIndex) && optionIndex.ValueKind == JsonValueKind.Number)
             {
                 request.OptionIndex = optionIndex.GetInt32();
@@ -425,7 +433,7 @@ internal sealed class Request
             }
             foreach (var (key, target) in new[] { ("formation", "Formation"), ("mentality", "Mentality"),
                  ("pressing_intensity", "PressingIntensity"), ("passing_directness", "PassingDirectness"),
-                 ("tempo", "Tempo"), ("player", "Player") })
+                 ("tempo", "Tempo"), ("player", "Player"), ("panel", "Panel"), ("filter", "Filter") })
             {
                 if (root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
                 {
@@ -486,12 +494,18 @@ internal static class Ops
             case "save_game":
                 return SaveGame.Run();
             case "lineup_set":
-                return LineupSet.Run(request.Player);
+                return LineupPick.Run(request.Player, request.Slot);
             case "tactics_set":
                 return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
                     request.PassingDirectness, request.Tempo);
+            case "squad_read":
+                return SquadRead.Run(request.Filter);
             case "quick_pick":
                 return QuickPick.Run();
+            case "game_state":
+                return GameState.Capture();
+            case "open_tab":
+                return OpenTab.Run(request.Panel);
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "slot_set_probe":

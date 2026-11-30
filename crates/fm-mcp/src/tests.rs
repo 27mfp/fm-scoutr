@@ -71,6 +71,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "fm_load_career",
             "fm_save",
             "fm_status",
+            "game_launch",
+            "game_state",
             "game_bridge_ping",
             "game_ui_dump",
             "game_reference_fields",
@@ -92,9 +94,11 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "squad_analyze",
             "tactics_get",
             "tactics_set",
+            "game_open_panel",
             "quick_pick",
             "lineup_read",
             "lineup_set",
+            "game_people",
             "transfers_search",
             "transfer_offer_make",
             "transfer_offer_respond",
@@ -367,7 +371,7 @@ fn lineup_set_forwards_the_player_identity() {
     });
     let _env = BridgeEnv::set(server.addr());
     let response = respond(
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lineup_set","arguments":{"player":"825307168:28,1198877028:28268,1685218662:16783888"}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lineup_set","arguments":{"player":"825307168:28,1198877028:28268,1685218662:16783888","slot":10}}}"#,
     );
     assert_eq!(response["result"]["isError"], json!(false));
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
@@ -376,6 +380,7 @@ fn lineup_set_forwards_the_player_identity() {
         request["player"],
         json!("825307168:28,1198877028:28268,1685218662:16783888")
     );
+    assert_eq!(request["slot"], json!(10));
 }
 
 #[test]
@@ -504,4 +509,25 @@ fn inbox_list_refuses_a_category_it_cannot_know() {
     assert_eq!(response["result"]["isError"], json!(true));
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("game_inbox_fields"), "{text}");
+}
+
+#[test]
+fn game_launch_does_not_launch_when_the_bridge_already_answers() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"agent":"fmagent-bepinex"}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = respond(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_launch","arguments":{}}}"#,
+    );
+    assert_eq!(response["result"]["isError"], json!(false));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(text).expect("the reply is JSON");
+    assert_eq!(reply["launched"], json!(false));
+    assert_eq!(reply["already_running"], json!(true));
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("ping"));
 }

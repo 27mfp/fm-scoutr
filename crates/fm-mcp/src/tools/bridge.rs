@@ -14,6 +14,57 @@ pub fn ping() -> Result<String, String> {
     bridge::ping().map(text)
 }
 
+/// The `game_state` tool: the game's phase, flow state and open panels, read without acting.
+pub fn game_state() -> Result<String, String> {
+    bridge::game_state().map(text)
+}
+
+/// The Steam app id `game_launch` starts; `FM_STEAM_APP_ID` overrides it.
+const DEFAULT_APP_ID: &str = "4530370";
+
+/// The `game_launch` tool: start the game through Steam and wait until its bridge answers.
+///
+/// A bridge that already answers means the game is running, and nothing is launched. Otherwise
+/// `steam -applaunch` is spawned with this server's environment (the display variables decide
+/// which desktop the game opens on when Steam is started by this call) and the bridge is pinged
+/// until it answers or `wait_seconds` pass. The reply never claims a running game it did not reach.
+pub fn game_launch(arguments: &Value) -> Result<String, String> {
+    if let Ok(ping) = bridge::ping() {
+        return Ok(json!({"launched": false, "already_running": true, "bridge": ping}).to_string());
+    }
+    let wait = arguments
+        .get("wait_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(240)
+        .clamp(10, 900);
+    let app_id = std::env::var("FM_STEAM_APP_ID").unwrap_or_else(|_| DEFAULT_APP_ID.to_string());
+    std::process::Command::new("steam")
+        .args(["-applaunch", &app_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("starting `steam -applaunch {app_id}` failed: {error}"))?;
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < wait {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Ok(ping) = bridge::ping() {
+            return Ok(json!({
+                "launched": true,
+                "app_id": app_id,
+                "elapsed_seconds": started.elapsed().as_secs(),
+                "bridge": ping,
+                "next": "poll game_state until phase is main_menu, then fm_load_career",
+            })
+            .to_string());
+        }
+    }
+    Err(format!(
+        "steam -applaunch {app_id} was started but the game's bridge did not answer within {wait} s; \
+         check that the FmAgent plugin is installed and FM_BRIDGE_ADDR matches the game's FM_BRIDGE_PORT"
+    ))
+}
+
 pub fn dump_ui() -> Result<String, String> {
     bridge::dump_ui().map(text)
 }
@@ -155,13 +206,17 @@ pub fn save_game() -> Result<String, String> {
     bridge::save_game().map(text)
 }
 
-/// The `lineup_set` tool: write a chosen player into the selected slot by his identity.
+/// The `lineup_set` tool: put a player, by identity, into a slot, by its team selection index.
 pub fn lineup_set(arguments: &Value) -> Result<String, String> {
     let identity = arguments
         .get("player")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    bridge::lineup_set(identity).map(text)
+    let slot = arguments
+        .get("slot")
+        .and_then(Value::as_i64)
+        .ok_or("slot is required: the TeamSelectionIndex lineup_read reports for the slot")?;
+    bridge::lineup_set(identity, slot).map(text)
 }
 
 /// The `game_events` tool: start, drain or stop the game's passive event log.
@@ -188,6 +243,16 @@ pub fn tactics_set(arguments: &Value) -> Result<String, String> {
     .map(text)
 }
 
+/// The `game_people` tool: the persons the open screens have bound, with their identities.
+pub fn people(arguments: &Value) -> Result<String, String> {
+    bridge::people(arguments.get("filter").and_then(Value::as_str)).map(text)
+}
+
+/// The `game_open_panel` tool: open a loaded game-world panel by name, or list the loaded panels.
+pub fn open_tab(arguments: &Value) -> Result<String, String> {
+    bridge::open_tab(arguments.get("panel").and_then(Value::as_str)).map(text)
+}
+
 /// The `quick_pick` tool: the game's own quick pick, sent with the bound tactic.
 ///
 /// It takes no arguments because the tactic is the one the screen has bound, not a slot number.
@@ -196,7 +261,7 @@ pub fn quick_pick() -> Result<String, String> {
     bridge::quick_pick().map(text)
 }
 
-/// The `lineup_read` tool: the bound tactic's player slots as the property channels deliver them.
+/// The `lineup_read` tool: pitch bindings and property-channel diagnostics from the bound tactic.
 ///
 /// It takes no arguments because the tactic is the one the screen has bound. The reply is the
 /// bridge's own, unchanged: the per-property `reads` say what each channel delivered, and
