@@ -18,6 +18,7 @@ pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
 pub mod bridge;
 mod game;
+mod lineup;
 mod reply;
 mod saves;
 mod screen;

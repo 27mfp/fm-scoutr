@@ -348,10 +348,8 @@ internal sealed class Request
     public int Times = 1;
     public bool StopOnMatchDay = true;
     public string TypeName;
-    public string Player;
     public string Panel;
     public string Filter;
-    public int Slot = -1;
     public readonly List<string> Properties = new();
     public string Formation;
     public string Mentality;
@@ -404,11 +402,6 @@ internal sealed class Request
             {
                 request.Index = index.GetInt32();
             }
-            if (root.TryGetProperty("slot", out var slot) && slot.ValueKind == JsonValueKind.Number
-                && slot.TryGetInt32(out var parsedSlot))
-            {
-                request.Slot = parsedSlot;
-            }
             if (root.TryGetProperty("option_index", out var optionIndex) && optionIndex.ValueKind == JsonValueKind.Number)
             {
                 request.OptionIndex = optionIndex.GetInt32();
@@ -440,7 +433,6 @@ internal sealed class Request
             request.PressingIntensity = Text(root, "pressing_intensity");
             request.PassingDirectness = Text(root, "passing_directness");
             request.Tempo = Text(root, "tempo");
-            request.Player = Text(root, "player");
             request.Panel = Text(root, "panel");
             request.Filter = Text(root, "filter");
             return request;
@@ -496,15 +488,13 @@ internal static class Ops
                 return LoadCareer.Begin();
             case "save_game":
                 return SaveGame.Run();
-            case "lineup_set":
-                return LineupPick.Run(request.Player, request.Slot);
             case "tactics_set":
                 return Inbox.BeginTactics(request.Formation, request.Mentality, request.PressingIntensity,
                     request.PassingDirectness, request.Tempo);
             case "squad_read":
                 return SquadRead.Run(request.Filter);
-            case "quick_pick":
-                return QuickPick.Run();
+            case "send_event":
+                return SendEvent.Run(request.Raw);
             case "game_state":
                 return GameState.Capture();
             case "open_tab":

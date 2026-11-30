@@ -77,8 +77,9 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     A cold start runs through MCP alone — `game_launch`, `game_state`, `game_load_career`,
     `game_open_panel` — and on the team selection screen `game_quick_pick`, `game_people` (the eleven
     and the bench, with identities) and `game_lineup_set` (a person into a slot by its
-    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live, read back by
-    `game_lineup_read` (#21). **Still open:** confirming the team selection and playing the match
+    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). Both writes now
+    run in Rust on the `send_event` primitive and confirm themselves by reading the selection
+    back (ADR 0011's pilot); the other composite ops are still in the plugin. **Still open:** confirming the team selection and playing the match
     (`ConfirmTeamSelectionEvent`, untested off match day); the lineup's clear action (the
     dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.

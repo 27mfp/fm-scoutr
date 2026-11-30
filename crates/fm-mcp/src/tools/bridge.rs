@@ -207,17 +207,6 @@ pub fn save_game(_: &Value) -> ToolResult {
     ))
 }
 
-/// The `game_lineup_set` tool: put a player, by identity, into a selection slot.
-pub fn lineup_set(arguments: &Value) -> ToolResult {
-    bridge::lineup_set(
-        text(arguments, "player").unwrap_or_default(),
-        integer(arguments, "slot").unwrap_or_default(),
-    )
-    .map_err(refused(
-        "Open FullScreenTeamSelection with game_open_panel, then call game_lineup_read for the slot and the player identity.",
-    ))
-}
-
 /// The `game_event_log` tool: start, drain or stop the game's passive event log.
 pub fn event_log(arguments: &Value) -> ToolResult {
     bridge::event_log(text(arguments, "action").unwrap_or("read")).map_err(refused(
@@ -249,15 +238,6 @@ pub fn people(arguments: &Value) -> ToolResult {
 pub fn open_panel(arguments: &Value) -> ToolResult {
     bridge::open_tab(text(arguments, "panel")).map_err(refused(
         "Call game_open_panel without panel to list the loaded panels.",
-    ))
-}
-
-/// The `game_quick_pick` tool: the game's own quick pick, sent with the bound tactic.
-///
-/// The reply is the dispatch itself; `game_lineup_read` reads the slots back.
-pub fn quick_pick(_: &Value) -> ToolResult {
-    bridge::quick_pick().map_err(refused(
-        "Open FullScreenTeamSelection with game_open_panel, then retry.",
     ))
 }
 

@@ -393,7 +393,10 @@ internal static class LoadCareer
     {
         lastSave = false;
         LoadGameHandlerModule handler;
-        try { handler = FindLoadHandler(); } catch { return false; }
+        // No m_modules walk here: game_state polls this while the game starts, and enumerating the
+        // half-built module list then read freed memory and killed the process (an access
+        // violation, which no catch stops; live 2026-11-30, cold start).
+        try { handler = FindLoadHandler(walkModules: false); } catch { return false; }
         if (handler == null)
         {
             return false;
@@ -411,7 +414,7 @@ internal static class LoadCareer
         return true;
     }
 
-    private static LoadGameHandlerModule FindLoadHandler()
+    private static LoadGameHandlerModule FindLoadHandler(bool walkModules = true)
     {
         // The subsystem registry is a static map (upstream's Get<T>() works on the type alone).
         LoadGameHandlerModule handler = null;
@@ -514,6 +517,10 @@ internal static class LoadCareer
                 Log("Get<LoadGameHandlerModule>: " + error.Message);
             }
 
+            if (!walkModules)
+            {
+                return null;
+            }
             try
             {
                 var modules = Continue.ModuleProperty(registry, "m_modules");
