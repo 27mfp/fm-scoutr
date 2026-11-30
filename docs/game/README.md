@@ -1,4 +1,4 @@
-# fmagent
+# The live game
 
 The control surface for Football Manager 27. It reads what the save already knows, asks the running
 game for what the save does not, and falls back to the Linux desktop only when neither can answer.
@@ -92,7 +92,7 @@ cannot steal the press between the move and the button. It binds
 the physical cursor never moves. Build it once next to the script:
 
 ```sh
-cd tools/fmagent
+cd desktop
 wayland-scanner client-header wlr-virtual-pointer-unstable-v1.xml vptr-protocol.h
 wayland-scanner private-code  wlr-virtual-pointer-unstable-v1.xml vptr-protocol.c
 cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client)
@@ -144,7 +144,8 @@ Keyboard input uses `wtype` on the nested session's Wayland socket.
 
 - `API-MAP.md` — the managed API of the build, resolved by name from the IL2CPP metadata.
 - `INBOX-PLAN.md` — how the inbox is reachable in-process, and what is native-only.
-- `archive/` — the retired DLL injection, VM image tooling, UnityFS reader and OCR probe.
+- `injection-spike.md` — the retired DLL injection, VM image tooling, UnityFS reader and OCR probe
+  (the code is in git history before this move).
 
 ## Licence
 

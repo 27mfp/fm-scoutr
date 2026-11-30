@@ -40,9 +40,9 @@ places them.
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
 | Game bridge client | `crates/fm-mcp/src/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
 | Game bridge host | BepInEx 6 plugin (C#) | runs inside the game's managed runtime, on the game's own thread |
-| Desktop driver | `tools/fmagent/linux_ui.py`, `vptr.c` | screenshot, click, key and type on the Linux desktop |
-| API map | `tools/fmagent/API-MAP.md` | managed members, names and offsets, resolved from IL2CPP metadata |
-| Inbox plan | `tools/fmagent/INBOX-PLAN.md` | what the inbox exposes in-process, and what is native-only |
+| Desktop driver | `desktop/linux_ui.py`, `desktop/vptr.c` | screenshot, click, key and type on the Linux desktop |
+| API map | `docs/game/API-MAP.md` | managed members, names and offsets, resolved from IL2CPP metadata |
+| Inbox plan | `docs/game/INBOX-PLAN.md` | what the inbox exposes in-process, and what is native-only |
 
 ## Boundary rules
 

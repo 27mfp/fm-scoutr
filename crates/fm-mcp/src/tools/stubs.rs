@@ -15,7 +15,7 @@ pub fn not_wired(name: &str) -> String {
         _ => format!(
             "{name} is not wired yet: no backend answers it in this build — the game bridge has \
              no op for it and the save does not hold what it would write; the wired surface is \
-             in tools/fmagent/plugin/README.md and the open work is in the issues"
+             in plugin/README.md and the open work is in the issues"
         ),
     }
 }

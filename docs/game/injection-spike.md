@@ -1,6 +1,9 @@
-# Archive
+# The injection spike (retired)
 
-These files are kept as the record of the original injection spike, not as something to run.
+The record of the original injection spike. Its files were deleted when the repository was
+reorganised; they are in git history under `tools/fmagent/archive/` (and `tools/fmagent/build.sh`
+for the `winmm.dll` proxy) before that commit. ADR 0008 is the decision this spike led to.
+
 `agent.c` was the C payload loaded through the `version.dll` proxy: it resolved the IL2CPP exports,
 dumped the managed API to TSV files, and answered `ping`, `dump_ui`, `list_objects` and `call` over
 loopback from a window-message hook; it is retired because reaching IL2CPP from a thread the
