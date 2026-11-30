@@ -14,10 +14,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 /// Where the driver lives when the server runs from a checkout.
-const DEFAULT_DRIVER: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tools/fmagent/linux_ui.py"
-);
+const DEFAULT_DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/linux_ui.py");
 
 /// Environment variable that points at the driver instead.
 pub const DRIVER_OVERRIDE: &str = "FM_UI_DRIVER";
@@ -40,7 +37,7 @@ fn run(action: &str, arguments: &[String]) -> Result<Value, String> {
     let driver = driver();
     if !driver.is_file() {
         return Err(format!(
-            "the UI driver is missing at {}; set {DRIVER_OVERRIDE} or install tools/fmagent/linux_ui.py",
+            "the UI driver is missing at {}; set {DRIVER_OVERRIDE} or install desktop/linux_ui.py",
             driver.display()
         ));
     }

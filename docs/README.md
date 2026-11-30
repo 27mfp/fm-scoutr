@@ -42,7 +42,9 @@ These stay beside the code they describe, because they change with it:
 
 | File | What is in it |
 |---|---|
-| [`../tools/fmagent/README.md`](../tools/fmagent/README.md) | The desktop driver and the bridge tooling |
-| [`../tools/fmagent/API-MAP.md`](../tools/fmagent/API-MAP.md) | Managed members, names and offsets resolved from IL2CPP metadata |
-| [`../tools/fmagent/BEPINEX-NOTES.md`](../tools/fmagent/BEPINEX-NOTES.md) | What loading BepInEx into this game required |
-| [`../tools/fmagent/INBOX-PLAN.md`](../tools/fmagent/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |
+| [`game/README.md`](game/README.md) | The live game: bridge, desktop fallback and isolated live tests |
+| [`game/API-MAP.md`](game/API-MAP.md) | Managed members, names and offsets resolved from IL2CPP metadata |
+| [`game/BEPINEX-NOTES.md`](game/BEPINEX-NOTES.md) | What loading BepInEx into this game required |
+| [`game/injection-spike.md`](game/injection-spike.md) | The retired DLL injection spike, and why it was retired (ADR 0008) |
+| [`../plugin/README.md`](../plugin/README.md) | The FmAgent plugin: bridge ops and what was observed live |
+| [`game/INBOX-PLAN.md`](game/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |

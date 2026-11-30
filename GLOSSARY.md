@@ -336,13 +336,13 @@ _(`docs/architecture.md`, bridge protocol)_
 
 **Desktop fallback**:
 The `screen_*` tools that screenshot, click, type and press keys on the Linux desktop through
-`tools/fmagent/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
+`desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
 _Avoid_: screen scraping, UI automation, driver
 
 **Virtual pointer** (`vptr`):
 The separate input device the desktop fallback clicks with, so a hand on the physical mouse cannot
 land the press somewhere else.
-_(`tools/fmagent/vptr.c`)_
+_(`desktop/vptr.c`)_
 
 **Live editor** / **live attach**:
 An external tool that edits the running game's memory (Touchline27, fm-editor); Scoutr's contrast
