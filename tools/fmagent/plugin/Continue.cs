@@ -256,7 +256,7 @@ internal static class Continue
     }
 
     /// <summary>The module's <c>ContinueFlowState</c> field as (name, value).</summary>
-    private static (string, int) ReadFlowState(ContinueManagerModule module)
+    internal static (string, int) ReadFlowState(ContinueManagerModule module)
     {
         var raw = ModuleProperty(module, "m_continueState");
         if (raw == null)

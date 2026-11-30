@@ -58,10 +58,10 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "fm_load_career",
-            "Load the career the game's main menu offers as the most recent one — the act the \
-             restarts needed a click for. Refuses while a career is already loaded. Still being \
-             built: the call reports exactly what blocked (the module instance and the last-save \
-             record are not reachable at the menu yet), and never claims a load it did not start.",
+            "Load the career the game's main menu offers as the most recent one, without a click. \
+             Refuses while a career is already loaded, and refuses while the menu is not ready \
+             (game_state phase is not main_menu) instead of claiming a load it did not start. The \
+             load runs over tens of seconds: poll game_state until phase is in_game.",
             json!({}),
         ),
         tool(
@@ -79,6 +79,28 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         // bridge
+        tool(
+            "game_launch",
+            "Start Football Manager through Steam and wait until the in-game bridge answers. If the \
+             bridge already answers, nothing is launched. The game opens on the desktop of this \
+             server's environment when Steam is started by the call. Next: poll game_state until \
+             phase is main_menu, then fm_load_career.",
+            json!({
+                "wait_seconds": {
+                    "type": "integer", "minimum": 10, "maximum": 900, "default": 240,
+                    "description": "How long to wait for the bridge after starting Steam."
+                }
+            }),
+        ),
+        tool(
+            "game_state",
+            "Report where the game is without acting: phase is in_game (a career is open, with its \
+             continue flow_state and is_processing), main_menu (ready to load; \
+             last_save_loadable says whether fm_load_career has a save to load) or not_ready \
+             (booting, loading or between scenes — poll again). open_panels lists the game \
+             screens open now. Read-only: unlike fm_continue it never advances the game.",
+            json!({}),
+        ),
         tool(
             "game_bridge_ping",
             "Ping the in-process bridge inside the running game and return its answer. Read-only: \
@@ -382,41 +404,75 @@ pub fn list() -> Vec<Value> {
             json!(["formation"]),
         ),
         tool(
+            "game_open_panel",
+            "Open a game-world screen through the game's own OpenPrimaryTabEvent, without a \
+             click. panel names one of the PanelID assets the game has loaded (for example \
+             FullScreenTeamSelection for the team selection and tactics screen, SquadScreen, \
+             TrainingScreen), by exact name or numeric id. Without a panel, or with text that \
+             matches no name exactly, nothing is sent and the reply lists the loaded panels \
+             containing that text. The reply reports dispatch; a screen's own read confirms it.",
+            json!({
+                "panel": {
+                    "type": "string",
+                    "description": "Exact PanelID asset name or numeric id; omit or give partial text to list."
+                }
+            }),
+        ),
+        tool(
             "quick_pick",
             "Send the game's own quick-pick event (EventFmxQuickPick, id 43) with the tactic the \
              tactics screen has bound — the same event and reference the screen's \"Escolha \
-             Rápida\" sends — and let the game choose the eleven and the bench. It does not \
-             verify the slots: the reply's verified:false means dispatched, not confirmed, \
-             because the plugin cannot read the slot references back yet. Requires an open \
-             tactics screen to supply the bound tactic.",
+             Rápida\" sends — and let the game choose the eleven and the bench. The reply reports \
+             dispatch. Call lineup_read separately to inspect the pitch. Requires the team \
+             selection screen (game_open_panel FullScreenTeamSelection) to bind the team tactic.",
             json!({}),
         ),
         tool(
             "lineup_read",
-            "Read the player slots of the tactic the tactics screen has bound, through its live \
-             property channels, and report what each channel delivered. Read-only: it opens \
-             channels and never sends an event. filled counts the slots that carry a player \
-             reference and total is the list's own length; reads says per property why one was \
-             not delivered. filled:null with verified:false means the slots were not readable on \
-             this build — it is not an empty lineup. With no bound tactic the call fails closed \
-             instead of claiming zero filled.",
+            "Read the lineup of the tactic bound to the tactics screen. The pitch result reads \
+             the screen's position records and gives each slot's name, player identity and empty \
+             state when known. Its filled count covers the pitch records only. The top-level \
+             slots and counts come from the tactic's property channels and may cover a different \
+             set of slots. A null count means the read could not determine it. This call is \
+             read-only and requires a bound tactic.",
             json!({}),
         ),
         tool_requiring(
             "lineup_set",
-            "Put a chosen player into the slot the tactics screen has selected, through the \
-             game's own bindings — a write, not a replay of the screen's click. The player is \
-             named by the identity game_events reports for a pick (the FM.UI.PersonReference \
-             inside the event's record), which means the game must have delivered that reference \
-             already: pick the player once while game_events is recording. The reply is the set \
-             itself; read the lineup back to see whether the game took it.",
+            "Put a player into one team selection slot — the pick a slot's dropdown sends, built \
+             from its parts. The player is a person identity (lineup_read reports one per filled \
+             slot); the slot is its TeamSelectionIndex from lineup_read's pitch numbers, 0 being \
+             the goalkeeper. A player already on the pitch moves to the slot. The reply is the \
+             dispatch; call lineup_read to see the slot. Requires the team selection screen \
+             (game_open_panel FullScreenTeamSelection) to bind the team tactic.",
             json!({
                 "player": {
                     "type": "string",
-                    "description": "The FM.UI.PersonReference identity from a recorded pick, for example 825307168:28,1198877028:28268,1685218662:16783888."
+                    "description": "A person identity as lineup_read reports it, for example 825307168:28,1198877028:6526219,1685218662:16779581."
+                },
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The slot's TeamSelectionIndex (lineup_read pitch.slots[].numbers.TeamSelectionIndex)."
                 }
             }),
-            json!(["player"]),
+            json!(["player", "slot"]),
+        ),
+        tool(
+            "game_people",
+            "List the persons the open game screens have bound, read from the game's bindings \
+             without a click: one row per person, with the identity lineup_set takes, \
+             player_index, selection_index (0-10 the pitch slots, 11 and up the bench on the \
+             team selection screen) and the bound records' text and number entries by the \
+             game's property names. With the team selection screen open (game_open_panel \
+             FullScreenTeamSelection) the rows are the eleven and the bench. filter keeps \
+             records whose bindings path contains the text.",
+            json!({
+                "filter": {
+                    "type": "string",
+                    "description": "Keep only rows whose bindings path contains this text."
+                }
+            }),
         ),
         // transfers
         tool(

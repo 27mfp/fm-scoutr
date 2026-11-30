@@ -149,51 +149,18 @@ internal static class LoadCareer
                 ["dispatched"] = true,
                 ["via"] = via,
                 ["save_path"] = LastSavePath(),
-                ["note"] = "the load runs in the game over tens of seconds; poll fm_continue until it " +
-                           "reports a flow state instead of the main-menu refusal",
+                ["note"] = "the load runs in the game over tens of seconds; poll game_state until " +
+                           "phase is in_game (it reads the state without continuing the game)",
             };
         }
 
-        // Fallback: the last-save record rides in the bindings tree (the module's
-        // OnLastSave receives it from a node); a bounded walk looks for it by name. With the
-        // record in hand the native load event can carry it as the payload — the null-payload
-        // shape threw a NullReferenceException inside the game, which is what says the event
-        // needs one. Nothing here can claim the load started, so the reply says verified:false.
-        var game = FM.UI.GameReference.GetInstance();
-        if (game == null)
-        {
-            throw new InvalidOperationException(
-                "neither the load handler nor a GameReference was reachable: is the game at the main menu?");
-        }
-
-        var record = FindLastSaveRecord(out var seen);
-        if (record == null)
-        {
-            throw new InvalidOperationException(
-                "no last-save record was found in the bindings tree" +
-                (seen.Count > 0 ? "; save-related nodes seen: " + string.Join("; ", seen) : "") +
-                "; " + DiagnosticMap());
-        }
-
-        try
-        {
-            SI.Core.GameSubsystems.Get<GameInteropSubsystem>().SendEvent(
-                (uint)InteropEventIDs.EventFmxLoadGame, game, Inbox.MakeObjectTypedValue(record));
-        }
-        catch (Exception error)
-        {
-            throw new InvalidOperationException("the EventFmxLoadGame dispatch failed: " + Plugin.Describe(error));
-        }
-        return new Dictionary<string, object>
-        {
-            ["dispatched"] = true,
-            ["via"] = "EventFmxLoadGame with the last-save record as payload",
-            ["verified"] = false,
-            ["save_path"] = LastSavePath(),
-            ["menu_map"] = DiagnosticMap(),
-            ["note"] = "the event carried the record the bindings hold; poll fm_continue — a menu " +
-                       "that stays put means the event needs more than the record",
-        };
+        // Without the menu's load handler there is nothing that is known to load: an earlier
+        // fallback sent EventFmxLoadGame with the last-save record, answered dispatched and left
+        // the menu where it was (2026-11-30, while the menu was still building). Refuse instead,
+        // so a caller retries once game_state reports main_menu.
+        throw new InvalidOperationException(
+            "the main menu is not ready to load yet (its load handler is not registered); poll game_state " +
+            "until phase is main_menu, then retry; " + DiagnosticMap());
     }
 
     /// <summary>
@@ -417,7 +384,35 @@ internal static class LoadCareer
         }
     }
 
-    private static LoadGameHandlerModule FindLoadHandler()    {
+    /// <summary>
+    /// Whether the main menu can take a load now: its load handler is registered and no career is
+    /// open. <paramref name="lastSave"/> says whether the last-save record is reachable by any of
+    /// the routes <see cref="Run"/> uses. Read-only.
+    /// </summary>
+    internal static bool MenuReady(out bool lastSave)
+    {
+        lastSave = false;
+        LoadGameHandlerModule handler;
+        try { handler = FindLoadHandler(); } catch { return false; }
+        if (handler == null)
+        {
+            return false;
+        }
+        try
+        {
+            lastSave = Continue.ModuleProperty(handler, "m_loadGameDataRecord") != null
+                       || ReadBoundRecord(handler) != null
+                       || FindLastSaveRecord(out _) != null;
+        }
+        catch
+        {
+            lastSave = false;
+        }
+        return true;
+    }
+
+    private static LoadGameHandlerModule FindLoadHandler()
+    {
         // The subsystem registry is a static map (upstream's Get<T>() works on the type alone).
         LoadGameHandlerModule handler = null;
         try

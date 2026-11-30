@@ -2,8 +2,8 @@
 """Drive the Football Manager window on this Hyprland desktop.
 
 The Linux path has no accessibility bridge for a Wine game, so this is the sensor and the hand:
-`grim` captures a window, `hyprctl eval` moves the cursor and sends mouse buttons through Omarchy's
-Lua dispatchers, and `wtype` types. Everything refuses to act unless the target window is visible on
+`grim` captures a window, `vptr` sends pointer input, and `wtype` sends keyboard input.
+Everything refuses to act unless the target window is visible on
 its monitor and the point is inside it — a stray click lands in whatever the user has in front.
 
     ./linux_ui.py windows
@@ -212,12 +212,12 @@ def main() -> None:
         if not args.key:
             sys.exit("key needs --key")
         ensure_visible(window)
-        eval_lua(
-            f'hl.dispatch(hl.dsp.send_key_state({{mods="{args.mods}",key="{args.key}",state="down"}}))'
-        )
-        eval_lua(
-            f'hl.dispatch(hl.dsp.send_key_state({{mods="{args.mods}",key="{args.key}",state="up"}}))'
-        )
+        command = ["wtype"]
+        for modifier in args.mods.lower().split("+"):
+            modifier = modifier.strip()
+            if modifier:
+                command.extend(["-M", {"super": "logo", "control": "ctrl"}.get(modifier, modifier)])
+        subprocess.run([*command, "-k", args.key], check=True)
         print(json.dumps({"ok": True, "key": args.key, "mods": args.mods}))
     elif args.action == "type":
         if not args.text:
