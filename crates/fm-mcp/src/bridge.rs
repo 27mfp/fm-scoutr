@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::reply::{Backend, Code, ToolError};
+
 /// Environment variable holding another address instead of the default.
 pub const ADDR_ENV: &str = "FM_BRIDGE_ADDR";
 
@@ -45,18 +47,20 @@ pub fn addr() -> String {
 /// Send one request and return the parsed `result`.
 ///
 /// `fields` carries the op-specific fields; `id` and `op` are set here. An `ok: false` reply becomes
-/// `Err` with the game's own error text. Every transport failure names the address, because the
-/// usual cause is that the game, and with it the bridge, is not running.
-pub fn request(op: &str, fields: Map<String, Value>) -> Result<Value, String> {
+/// a `backend_error` carrying the game's own text; the tool that sent the op knows the next step
+/// and replaces the generic one. A transport failure is `backend_unavailable` (or `timeout`) and
+/// names the address, because the usual cause is that the game, and with it the bridge, is not
+/// running.
+pub fn request(op: &str, fields: Map<String, Value>) -> Result<Value, ToolError> {
     let addr = addr();
     let mut request = fields;
     request.insert("id".into(), json!(NEXT_ID.fetch_add(1, Ordering::Relaxed)));
     request.insert("op".into(), json!(op));
-    exchange(&addr, &Value::Object(request).to_string())
+    exchange(&addr, op, &Value::Object(request).to_string())
 }
 
 /// Connect, write the request line, read one reply line and decode it.
-fn exchange(addr: &str, request: &str) -> Result<Value, String> {
+fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
     let stream = connect(addr)?;
     stream
         .set_read_timeout(Some(REPLY_TIMEOUT))
@@ -75,15 +79,31 @@ fn exchange(addr: &str, request: &str) -> Result<Value, String> {
     let mut reply = String::new();
     BufReader::new(&stream)
         .read_line(&mut reply)
-        .map_err(|error| unavailable(addr, error))?;
-    decode(addr, &reply)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ToolError::new(
+                Code::Timeout,
+                Backend::GameBridge,
+                format!(
+                    "the game bridge at {addr} took op {op:?} but did not answer within {} s",
+                    REPLY_TIMEOUT.as_secs()
+                ),
+                "Call game_state to see whether the game is busy, then retry.",
+            ),
+            _ => unavailable(addr, error),
+        })?;
+    decode(addr, op, &reply)
 }
 
 /// Connect to the first address the name resolves to that accepts, within [`CONNECT_TIMEOUT`] each.
-fn connect(addr: &str) -> Result<TcpStream, String> {
-    let addresses = addr
-        .to_socket_addrs()
-        .map_err(|error| format!("the game bridge address {addr:?} is not host:port: {error}"))?;
+fn connect(addr: &str) -> Result<TcpStream, ToolError> {
+    let addresses = addr.to_socket_addrs().map_err(|error| {
+        ToolError::new(
+            Code::BackendUnavailable,
+            Backend::GameBridge,
+            format!("the game bridge address {addr:?} is not host:port: {error}"),
+            format!("Set {ADDR_ENV} to host:port, e.g. {DEFAULT_ADDR}."),
+        )
+    })?;
     let mut last = None;
     for address in addresses {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
@@ -101,7 +121,7 @@ fn connect(addr: &str) -> Result<TcpStream, String> {
 }
 
 /// Parse one reply line: `ok: true` yields `result`, `ok: false` yields the game's error.
-fn decode(addr: &str, line: &str) -> Result<Value, String> {
+fn decode(addr: &str, op: &str, line: &str) -> Result<Value, ToolError> {
     let reply: Value = serde_json::from_str(line.trim()).map_err(|error| {
         unavailable(
             addr,
@@ -110,38 +130,49 @@ fn decode(addr: &str, line: &str) -> Result<Value, String> {
     })?;
     match reply.get("ok").and_then(Value::as_bool) {
         Some(true) => Ok(reply.get("result").cloned().unwrap_or(Value::Null)),
-        Some(false) => Err(reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("the game bridge reported an error with no message")
-            .to_string()),
-        None => Err(format!(
-            "something at {addr} answered {reply}, which is not a bridge reply: it has no boolean \"ok\""
+        Some(false) => Err(ToolError::new(
+            Code::BackendError,
+            Backend::GameBridge,
+            reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the game bridge reported an error with no message"),
+            "Call game_state to see where the game is, then retry.",
+        )
+        .with_details(json!({ "op": op }))),
+        None => Err(unavailable(
+            addr,
+            format!("it answered {reply}, which is not a bridge reply: it has no boolean \"ok\""),
         )),
     }
 }
 
 /// A failure that names the address, since an absent game is the likely cause.
-fn unavailable(addr: &str, error: impl std::fmt::Display) -> String {
-    format!(
-        "the game bridge at {addr} is not answering: {error}; the game bridge is probably not \
-         running (start the game with the bridge DLL loaded, or set {ADDR_ENV})"
+fn unavailable(addr: &str, error: impl std::fmt::Display) -> ToolError {
+    ToolError::new(
+        Code::BackendUnavailable,
+        Backend::GameBridge,
+        format!("the game bridge at {addr} is not answering: {error}"),
+        format!(
+            "Start the game with game_launch (the FmAgent plugin must be installed), or set \
+             {ADDR_ENV} if the bridge listens elsewhere."
+        ),
     )
 }
 
 /// Ask the bridge whether it is alive; the game fills in the result.
-pub fn ping() -> Result<Value, String> {
+pub fn ping() -> Result<Value, ToolError> {
     request("ping", Map::new())
 }
 
 /// Where the game is: `phase` (`in_game`, `main_menu`, `not_ready`), the continue flow state when a
 /// career is open, and the panels the game reports open. Read-only: it never continues the game.
-pub fn game_state() -> Result<Value, String> {
+pub fn game_state() -> Result<Value, ToolError> {
     request("game_state", Map::new())
 }
 
 /// Dump the game's UI as a JSON tree of windows, panels and controls.
-pub fn dump_ui() -> Result<Value, String> {
+pub fn dump_ui() -> Result<Value, ToolError> {
     request("dump_ui", Map::new())
 }
 
@@ -150,7 +181,7 @@ pub fn dump_ui() -> Result<Value, String> {
 /// `detail` adds the secondary fields (importance, time, deadline, attachments) and `sender` adds
 /// the person reference with its name and job. Both cost extra channel opens in the game, so the
 /// caller opts in.
-pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
+pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     if detail {
         fields.insert("detail".into(), Value::Bool(true));
@@ -165,7 +196,7 @@ pub fn inbox_list(detail: bool, sender: bool) -> Result<Value, String> {
 ///
 /// `chain` must be true: walking the native chain is still experimental, and the plugin rejects
 /// false before it touches the game.
-pub fn inbox_options(index: i64, chain: bool) -> Result<Value, String> {
+pub fn inbox_options(index: i64, chain: bool) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("index".into(), json!(index));
     fields.insert("chain".into(), json!(chain));
@@ -183,7 +214,7 @@ pub fn inbox_respond(
     option_index: i64,
     confirm: bool,
     accept_confirmation: bool,
-) -> Result<Value, String> {
+) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("index".into(), json!(index));
     fields.insert("option_index".into(), json!(option_index));
@@ -193,7 +224,7 @@ pub fn inbox_respond(
 }
 
 /// Every property the game exposes for one inbox message, for discovering the rest.
-pub fn inbox_fields() -> Result<Value, String> {
+pub fn inbox_fields() -> Result<Value, ToolError> {
     inbox_fields_at(0)
 }
 
@@ -203,7 +234,7 @@ pub fn inbox_fields() -> Result<Value, String> {
 /// continues; the game's own flow stops the run at the next event or match day, and the reply
 /// names the flow state it settled in. The bridge clamps `times` and refuses to cross a match
 /// day, so the plugin stays the one that decides what is too much.
-pub fn continue_game(times: i64, stop_on_match_day: bool) -> Result<Value, String> {
+pub fn continue_game(times: i64, stop_on_match_day: bool) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("times".into(), json!(times));
     fields.insert("stop_on_match_day".into(), json!(stop_on_match_day));
@@ -215,7 +246,7 @@ pub fn continue_game(times: i64, stop_on_match_day: bool) -> Result<Value, Strin
 /// The discovery instrument: property names are runtime strings no dump carries, so what a
 /// board, club or transfer reference can answer is learned by asking the game itself. The
 /// plugin only resolves the type's live instance and enumerates it — read-only, no channels.
-pub fn reference_fields(reference_type: &str) -> Result<Value, String> {
+pub fn reference_fields(reference_type: &str) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("type".into(), json!(reference_type));
     request("reference_fields", fields)
@@ -226,15 +257,15 @@ pub fn reference_fields(reference_type: &str) -> Result<Value, String> {
 /// The chain is the options walk's shape: one channel per link (manager → club → requests),
 /// every link budgeted, every channel closed before the reply. An empty list with a note
 /// naming the link that failed is the read's honest failure; a watchdog abort is an error.
-pub fn board_requests() -> Result<Value, String> {
+pub fn board_requests() -> Result<Value, ToolError> {
     request("board_requests", Map::new())
 }
 
 /// Read named property values of the managed club, live, one channel per name.
 ///
-/// The names come from `game_reference_fields`' discovery; the bridge caps the list and
+/// The names come from `game_debug_reference_fields`' discovery; the bridge caps the list and
 /// reports a name the club does not accept instead of answering it with a made-up null.
-pub fn club_values(properties: &[String]) -> Result<Value, String> {
+pub fn club_values(properties: &[String]) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert(
         "properties".into(),
@@ -247,8 +278,8 @@ pub fn club_values(properties: &[String]) -> Result<Value, String> {
 ///
 /// This is the click the restarts needed: the op refuses while a career is loaded, otherwise it
 /// dispatches the game's own last-save load and reports it. The load runs in the game over tens
-/// of seconds, so the caller polls `fm_continue` to see when the world opens.
-pub fn load_career() -> Result<Value, String> {
+/// of seconds, so the caller polls `game_continue` to see when the world opens.
+pub fn load_career() -> Result<Value, ToolError> {
     request("load_last_save", Map::new())
 }
 
@@ -256,19 +287,19 @@ pub fn load_career() -> Result<Value, String> {
 ///
 /// This writes to the game and to disk: the plugin hands the running career to the game's save
 /// module, which owns the file name and the compression. The reply says what was dispatched, not
-/// that the bytes are on disk, because the write finishes after the call returns; `saves_list`
+/// that the bytes are on disk, because the write finishes after the call returns; `save_list`
 /// sees the new file when it does.
-pub fn save_game() -> Result<Value, String> {
+pub fn save_game() -> Result<Value, ToolError> {
     request("save_game", Map::new())
 }
 
 /// Put a player into a team selection slot: the pick the slot's dropdown sends, built by the
 /// plugin (`EventFmxTeamSelectionPickPlayer` with the bound team tactic).
 ///
-/// This writes to the game. `identity` is a person identity as `lineup_read` reports it and `slot`
+/// This writes to the game. `identity` is a person identity as `game_lineup_read` reports it and `slot`
 /// the slot's `TeamSelectionIndex` (0 is the goalkeeper). The reply is the dispatch, not the
 /// result: read the lineup back to see whether the game took it.
-pub fn lineup_set(identity: &str, slot: i64) -> Result<Value, String> {
+pub fn lineup_set(identity: &str, slot: i64) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("player".into(), json!(identity));
     fields.insert("slot".into(), json!(slot));
@@ -280,16 +311,11 @@ pub fn lineup_set(identity: &str, slot: i64) -> Result<Value, String> {
 /// The three plugin ops are one surface because they share the same ring: `start` installs the
 /// hooks and clears it, `read` drains it, `stop` unhooks and returns what was left. Nothing the
 /// game does is altered — every hook returns and the game's call proceeds.
-pub fn event_log(action: &str) -> Result<Value, String> {
+pub fn event_log(action: &str) -> Result<Value, ToolError> {
     let op = match action {
         "start" => "event_log_start",
-        "read" => "event_log_read",
         "stop" => "event_log_stop",
-        other => {
-            return Err(format!(
-                "unknown action {other:?}: the event log takes start, read or stop"
-            ));
-        }
+        _ => "event_log_read",
     };
     request(op, Map::new())
 }
@@ -304,7 +330,7 @@ pub fn tactics_set(
     pressing_intensity: Option<&str>,
     passing_directness: Option<&str>,
     tempo: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     if let Some(value) = formation {
         fields.insert("formation".into(), json!(value));
@@ -329,8 +355,8 @@ pub fn tactics_set(
 /// This writes to the game: the plugin sends `EventFmxQuickPick` (protocol event 43) with the
 /// bound `TeamTacticReference`, the same event and reference the screen's "Escolha Rápida"
 /// sends, and the game chooses the eleven and the bench itself. The reply says what was
-/// dispatched, not what the slots now hold: `lineup_read` reads them back.
-pub fn quick_pick() -> Result<Value, String> {
+/// dispatched, not what the slots now hold: `game_lineup_read` reads them back.
+pub fn quick_pick() -> Result<Value, ToolError> {
     request("quick_pick", Map::new())
 }
 
@@ -339,7 +365,7 @@ pub fn quick_pick() -> Result<Value, String> {
 /// With a `panel` that names one loaded `PanelID` asset exactly (or by numeric id) the plugin sends
 /// the event; otherwise nothing is sent and the reply lists the loaded panels containing the text.
 /// The reply is the dispatch: a screen's own read confirms what opened.
-pub fn open_tab(panel: Option<&str>) -> Result<Value, String> {
+pub fn open_tab(panel: Option<&str>) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     if let Some(panel) = panel {
         fields.insert("panel".into(), json!(panel));
@@ -350,7 +376,7 @@ pub fn open_tab(panel: Option<&str>) -> Result<Value, String> {
 /// The persons the open screens have bound: one row per bindings record that carries a person,
 /// with its identity, the node's path and the record's text and number entries. `filter` keeps
 /// only paths containing that text. Read-only.
-pub fn people(filter: Option<&str>) -> Result<Value, String> {
+pub fn people(filter: Option<&str>) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     if let Some(filter) = filter {
         fields.insert("filter".into(), json!(filter));
@@ -364,12 +390,12 @@ pub fn people(filter: Option<&str>) -> Result<Value, String> {
 /// The reply counts the entries that carry a player reference, so `filled: null` with
 /// `verified: false` means the slots were not readable on this build — not that the lineup is empty.
 /// With no `TacticReference` bound the op fails closed instead of claiming zero filled.
-pub fn lineup_read() -> Result<Value, String> {
+pub fn lineup_read() -> Result<Value, ToolError> {
     request("lineup_read", Map::new())
 }
 
 /// The same, for a chosen row.
-pub fn inbox_fields_at(index: i64) -> Result<Value, String> {
+pub fn inbox_fields_at(index: i64) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     fields.insert("index".into(), json!(index));
     request("inbox_fields", fields)
@@ -497,7 +523,9 @@ pub(crate) mod tests {
         });
         let _env = BridgeEnv::set(server.addr());
         let error = dump_ui().unwrap_err();
-        assert_eq!(error, "the UI tree is not ready");
+        assert_eq!(error.message, "the UI tree is not ready");
+        assert_eq!(error.code, Code::BackendError);
+        assert_eq!(error.details, Some(json!({"op": "dump_ui"})));
     }
 
     #[test]
@@ -508,8 +536,10 @@ pub(crate) mod tests {
         drop(closed);
         let _env = BridgeEnv::set(&addr);
         let error = ping().unwrap_err();
-        assert!(error.contains(&addr), "{error}");
-        assert!(error.contains("probably not running"), "{error}");
+        assert!(error.message.contains(&addr), "{error}");
+        assert_eq!(error.code, Code::BackendUnavailable);
+        assert!(error.retryable);
+        assert!(error.next_step.contains("game_launch"), "{error}");
     }
 
     #[test]
@@ -532,56 +562,59 @@ pub(crate) mod tests {
         for (op, call) in [
             (
                 "inbox_list",
-                (|| inbox_list(true, true)) as fn() -> Result<Value, String>,
+                (|| inbox_list(true, true)) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "inbox_fields",
-                inbox_fields as fn() -> Result<Value, String>,
+                inbox_fields as fn() -> Result<Value, ToolError>,
             ),
             (
                 "inbox_options",
-                (|| inbox_options(0, true)) as fn() -> Result<Value, String>,
+                (|| inbox_options(0, true)) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "inbox_respond",
-                (|| inbox_respond(0, 0, true, false)) as fn() -> Result<Value, String>,
+                (|| inbox_respond(0, 0, true, false)) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "continue_game",
-                (|| continue_game(1, true)) as fn() -> Result<Value, String>,
+                (|| continue_game(1, true)) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "reference_fields",
-                (|| reference_fields("BoardRequestReference")) as fn() -> Result<Value, String>,
+                (|| reference_fields("BoardRequestReference")) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "board_requests",
-                board_requests as fn() -> Result<Value, String>,
+                board_requests as fn() -> Result<Value, ToolError>,
             ),
             (
                 "club_values",
                 (|| club_values(&["ActiveBoardRequestsCount".to_string()]))
-                    as fn() -> Result<Value, String>,
+                    as fn() -> Result<Value, ToolError>,
             ),
             (
                 "load_last_save",
-                load_career as fn() -> Result<Value, String>,
+                load_career as fn() -> Result<Value, ToolError>,
             ),
             (
                 "tactics_set",
                 (|| tactics_set(Some("4-3-3"), Some("positive"), None, None, None))
-                    as fn() -> Result<Value, String>,
+                    as fn() -> Result<Value, ToolError>,
             ),
-            ("quick_pick", quick_pick as fn() -> Result<Value, String>),
-            ("game_state", game_state as fn() -> Result<Value, String>),
+            ("quick_pick", quick_pick as fn() -> Result<Value, ToolError>),
+            ("game_state", game_state as fn() -> Result<Value, ToolError>),
             (
                 "open_tab",
-                (|| open_tab(None)) as fn() -> Result<Value, String>,
+                (|| open_tab(None)) as fn() -> Result<Value, ToolError>,
             ),
-            ("lineup_read", lineup_read as fn() -> Result<Value, String>),
+            (
+                "lineup_read",
+                lineup_read as fn() -> Result<Value, ToolError>,
+            ),
             (
                 "squad_read",
-                (|| people(None)) as fn() -> Result<Value, String>,
+                (|| people(None)) as fn() -> Result<Value, ToolError>,
             ),
         ] {
             let server = TestServer::start(|line| {

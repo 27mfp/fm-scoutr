@@ -9,13 +9,16 @@ use std::path::Path;
 use fm_core::SaveFile;
 use serde_json::{Value, json};
 
-fn open(path: &Path) -> Result<SaveFile, String> {
-    SaveFile::open(path).map_err(|error| error.to_string())
+use crate::reply::{Backend, Code, ToolError};
+use crate::saves::save_failed;
+
+fn open(path: &Path) -> Result<SaveFile, ToolError> {
+    SaveFile::open(path).map_err(save_failed)
 }
 
 /// Rows of one table as JSON values, or an empty list when the table is empty.
-fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, String> {
-    let read = save.table(name).map_err(|error| error.to_string())?;
+fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, ToolError> {
+    let read = save.table(name).map_err(save_failed)?;
     Ok(read
         .map(|table| {
             table
@@ -28,24 +31,31 @@ fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, String> {
 }
 
 /// The club to answer about: the one asked for, or the managed club in the save summary.
-fn club(save: &SaveFile, requested: Option<&str>) -> Result<(String, Option<u32>), String> {
+fn club(save: &SaveFile, requested: Option<&str>) -> Result<(String, Option<u32>), ToolError> {
     if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
         if let Ok(uid) = name.parse::<u32>() {
             return Ok((format!("club {uid}"), Some(uid)));
         }
         return Ok((name.to_string(), None));
     }
-    let managed = fm_core::managed_clubs::read(save.container(), save.info())
-        .map_err(|error| error.to_string())?;
+    let managed =
+        fm_core::managed_clubs::read(save.container(), save.info()).map_err(save_failed)?;
     managed
         .clubs
         .first()
         .map(|club| (club.club_name.clone(), Some(club.club_uid)))
-        .ok_or_else(|| "the save names no managed club; pass club with a name or uid".to_string())
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::SaveReader,
+                "the save names no managed club",
+                "Pass club with a name or uid.",
+            )
+        })
 }
 
 /// The stored tactics for one club, as the save holds them.
-pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
+pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, ToolError> {
     let save = open(path)?;
     let info = save.info();
     let (club_name, club_uid) = club(&save, requested)?;
@@ -121,7 +131,7 @@ fn belongs_to(row: &Value, name_key: &str, uid_key: &str, name: &str, uid: Optio
 }
 
 /// The club's next match, and the one after it, with the competition named where the save knows it.
-pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, String> {
+pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, ToolError> {
     let save = open(path)?;
     let (club_name, club_uid) = club(&save, requested)?;
     let game_date = save.info().game_date.map(|date| date.to_string());
@@ -198,7 +208,7 @@ pub fn next_match_json(path: &Path, requested: Option<&str>) -> Result<Value, St
         "club": club_name,
         "club_uid": club_uid,
         "game_date": game_date,
-        "next_match": upcoming.first().map(|row| describe(row)),
+        "save_next_match": upcoming.first().map(|row| describe(row)),
         "following": upcoming.get(1).map(|row| describe(row)),
         "upcoming_count": upcoming.len(),
         "note": "competition names are resolved by the game from its data files and are not in \
@@ -217,7 +227,7 @@ pub fn finances_json(
     requested: Option<&str>,
     section: &str,
     season: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, ToolError> {
     let save = open(path)?;
     let (club_name, club_uid) = club(&save, requested)?;
     let game_date = save.info().game_date;
@@ -227,12 +237,17 @@ pub fn finances_json(
         .filter(|row| belongs_to(row, "club_name", "club_uid", &club_name, club_uid))
         .collect();
     if mine.is_empty() {
-        return Err(format!(
-            "the save's finance series holds no months for {club_name}{}; the table decodes but \
-             this club has no rows in it",
-            club_uid
-                .map(|uid| format!(" (uid {uid})"))
-                .unwrap_or_default(),
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::SaveReader,
+            format!(
+                "the save's finance series holds no months for {club_name}{}; the table decodes but \
+                 this club has no rows in it",
+                club_uid
+                    .map(|uid| format!(" (uid {uid})"))
+                    .unwrap_or_default(),
+            ),
+            "Omit club for the managed club, or pass the uid save_squad_list reports.",
         ));
     }
 
@@ -350,7 +365,12 @@ pub fn finances_json(
                 ]
             },
         ),
-        other => return Err(format!("unknown finances section {other:?}")),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown finances section {other:?}"),
+                "Pass section as summary, income, expenses, wages or transfers.",
+            ));
+        }
     };
 
     let mut kept: Vec<Value> = mine
@@ -427,21 +447,28 @@ impl Season {
     }
 }
 
+fn season_invalid(message: String) -> ToolError {
+    ToolError::invalid(
+        message,
+        "Pass season as YYYY/YY, e.g. 2026/27, or omit it for the current season.",
+    )
+}
+
 /// `2026/27` — July 2026 to June 2027.
-fn parse_season(season: &str) -> Result<Season, String> {
+fn parse_season(season: &str) -> Result<Season, ToolError> {
     let (first, second) = season
         .split_once('/')
-        .ok_or_else(|| format!("season {season:?} is not YYYY/YY"))?;
+        .ok_or_else(|| season_invalid(format!("season {season:?} is not YYYY/YY")))?;
     let start_year: i32 = first
         .trim()
         .parse()
-        .map_err(|error| format!("season {season:?} is not YYYY/YY: {error}"))?;
+        .map_err(|error| season_invalid(format!("season {season:?} is not YYYY/YY: {error}")))?;
     let tail = second.trim();
     let expected = format!("{:02}", (start_year + 1) % 100);
     if tail.len() != 2 || tail != expected {
-        return Err(format!(
+        return Err(season_invalid(format!(
             "season {season:?} is not a July-to-June year: the second half should be {expected:?}"
-        ));
+        )));
     }
     Ok(Season { start_year })
 }
@@ -459,7 +486,7 @@ fn current_season(game_date: Option<fm_core::Date>) -> Option<Season> {
 
 /// One inbox message: the clean row from `inbox_list` joined with every property the game
 /// exposes for that index, so the caller sees the offered actions and attachments as raw data.
-pub fn inbox_message(index: i64) -> Result<Value, String> {
+pub fn inbox_message(index: i64) -> Result<Value, ToolError> {
     let list = crate::bridge::inbox_list(true, true)?;
     let row = list
         .get("messages")
@@ -470,7 +497,14 @@ pub fn inbox_message(index: i64) -> Result<Value, String> {
                 .find(|message| message.get("index").and_then(Value::as_i64) == Some(index))
                 .cloned()
         })
-        .ok_or_else(|| format!("no message at index {index}; ask for game_inbox first"))?;
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no message at index {index}"),
+                "Call game_inbox_list and pass one of its rows' index.",
+            )
+        })?;
 
     let fields = crate::bridge::inbox_fields_at(index)?;
     let mut properties: std::collections::BTreeMap<String, Value> =

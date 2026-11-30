@@ -18,10 +18,10 @@ namespace FmAgent;
 /// game's own bindings delivered at boot (<c>m_loadGameDataRecord</c>), which the panel would
 /// have passed along.
 ///
-/// The preflight is fm_continue's inverted: with an active in-game continue module a career is
+/// The preflight is game_continue's inverted: with an active in-game continue module a career is
 /// already loaded and the op refuses rather than discarding a running session. The load itself
 /// runs in the game over tens of seconds, so the reply reports the dispatch and points the
-/// caller at <c>fm_continue</c> for the poll — it never claims the world is open before it is.
+/// caller at <c>game_continue</c> for the poll — it never claims the world is open before it is.
 /// The signatures came from this install's IL2CPP metadata (REA, 2026-11-29, issue #19).
 /// </summary>
 internal static class LoadCareer
@@ -87,12 +87,12 @@ internal static class LoadCareer
 
     private static object Run(Job job)
     {
-        // Inverse of fm_continue's preflight: an active, in-scene module means a career is live.
+        // Inverse of game_continue's preflight: an active, in-scene module means a career is live.
         var continueModule = Continue.FindModule();
         if (continueModule != null)
         {
             throw new InvalidOperationException(
-                "a career is already loaded (the continue module is active); use fm_continue to advance it, " +
+                "a career is already loaded (the continue module is active); use game_continue to advance it, " +
                 "or save and quit before loading another one");
         }
 

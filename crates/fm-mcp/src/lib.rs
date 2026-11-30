@@ -18,11 +18,13 @@ pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
 pub mod bridge;
 mod game;
+mod reply;
 mod saves;
 mod screen;
 mod squad;
 mod tools;
 mod transfers;
+mod validate;
 
 const SERVER_NAME: &str = "fm-mcp";
 
@@ -155,7 +157,11 @@ fn call_tool(params: Option<&Value>) -> Result<Value, RpcError> {
             "tools/call params.arguments must be an object",
         ));
     }
-    Ok(tools::call(name, &arguments))
+    tools::call(name, &arguments).ok_or_else(|| {
+        RpcError::invalid_params(format!(
+            "unknown tool {name:?}; tools/list names every tool"
+        ))
+    })
 }
 
 /// Serve MCP until the input ends. Every response is one compact line, flushed immediately.

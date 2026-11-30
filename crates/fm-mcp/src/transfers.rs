@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use crate::reply::ToolError;
+use crate::saves::save_failed;
 use serde_json::{Value, json};
 
 /// The schema's position names and the save's position codes.
@@ -96,7 +98,7 @@ pub fn search_json(
     max_fee: Option<u32>,
     min_ability: Option<u32>,
     limit: usize,
-) -> Result<Value, String> {
+) -> Result<Value, ToolError> {
     let position_code = position.and_then(position_code);
     let filters = Filters {
         name,
@@ -106,9 +108,8 @@ pub fn search_json(
         min_ability,
     };
 
-    let save = fm_core::SaveFile::open(path).map_err(|error| error.to_string())?;
-    let table = fm_core::players::read_table(save.container(), save.info())
-        .map_err(|error| error.to_string())?;
+    let save = fm_core::SaveFile::open(path).map_err(save_failed)?;
+    let table = fm_core::players::read_table(save.container(), save.info()).map_err(save_failed)?;
     let managed = fm_core::managed_clubs::read(save.container(), save.info())
         .ok()
         .and_then(|managed| managed.clubs.first().map(|club| club.club_uid));

@@ -52,9 +52,18 @@ places them.
 2. **Ask the game when the save does not have it.** Live objects, the UI tree, the inbox
    collection, actions and anything the game resolves from its own data files (competition names,
    for example) go through the bridge. The save is a snapshot; the bridge is the session.
-3. **Never click when a bridge call exists.** `screen_*` is a fallback for what has no operation
+3. **Never click when a bridge call exists.** `desktop_*` is a fallback for what has no operation
    yet, not an alternative path to the same action. A click depends on window position, layout and
    focus, and it produces no structured answer; a bridge call does.
+
+Tool names carry the backend as prefix: `save_*` reads the save, `game_*` goes through the game bridge,
+`desktop_*` is the desktop fallback, and `server_status` spans them.
+
+Every tool answers in one shape (`crates/fm-mcp/src/reply.rs`): the payload in `structuredContent`,
+the same JSON as a text block, and an `outputSchema` in `tools/list`. A failure sets `isError` and
+carries `{"error": {code, message, next_step, backend, retryable}}`; `code` is a closed set and
+`next_step` names the tool or argument to try next. Arguments are checked against the tool's
+`inputSchema` before any backend runs, and an unknown tool is JSON-RPC `-32602`.
 
 The bridge protocol is deliberately generic: a request is `{"id", "op", ...}`, a reply is
 `{"id", "ok", "result"}` or `{"id", "ok", "error"}`. Adding an op must not require a change to the

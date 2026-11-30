@@ -40,7 +40,7 @@ internal static class LineupPick
     {
         if (slot < 0)
         {
-            throw new ArgumentException("slot is required: the team selection index lineup_read reports for the slot");
+            throw new ArgumentException("slot is required: the team selection index game_lineup_read reports for the slot");
         }
         var person = Person(identity, out var playerIndex);
         var reference = QuickPick.BoundTeamTacticOrThrow();
@@ -76,7 +76,7 @@ internal static class LineupPick
             ["player_index"] = playerIndex,
             ["tactic_id_hash"] = reference.m_idHash,
             ["verified"] = false,
-            ["note"] = "the record is the slot dropdown's pick, built here; lineup_read reports whether the slot took the player",
+            ["note"] = "the record is the slot dropdown's pick, built here; game_lineup_read reports whether the slot took the player",
         };
     }
 
@@ -86,7 +86,7 @@ internal static class LineupPick
         playerIndex = -1;
         if (string.IsNullOrWhiteSpace(identity))
         {
-            throw new ArgumentException("player is required: a person identity such as lineup_read reports (id:value,id:value,…)");
+            throw new ArgumentException("player is required: a person identity such as game_lineup_read reports (id:value,id:value,…)");
         }
         var pairs = new Il2CppSystem.Collections.Generic.List<InteropReference.Pair>();
         foreach (var part in identity.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

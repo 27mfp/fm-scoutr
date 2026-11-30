@@ -6,7 +6,7 @@ Run these only against the isolated test game (see
 - `mcp-call.sh TOOL [JSON]` calls one `fm-mcp` tool and prints its text. It sources the isolated
   session's variables from `FM_LIVE_ENV`, uses `target/debug/fm-mcp` unless `FM_MCP` names another
   binary, and stops after `FMCALL_TIMEOUT` seconds (90).
-- `cold-start.sh [--deploy]` drives a cold start through MCP alone and ends with `lineup_read`. With
+- `cold-start.sh [--deploy]` drives a cold start through MCP alone and ends with `game_lineup_read`. With
   `--deploy` it first stops the test game and installs `plugin/dist/FmAgent.dll`.
 - `bridge.py '{"op":…}'` sends one request straight to the bridge (127.0.0.1:27128), for ops the
   MCP server does not expose.

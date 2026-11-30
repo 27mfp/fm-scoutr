@@ -451,7 +451,7 @@ What the IL2CPP metadata adds to this section (REA, `inspect-il2cpp-metadata`,
 `ClubVisionObjectiveReference` and `ClubVisionMeetingEditSessionReference` are
 the standard 13/16-method property bags with zero data fields — every fact they
 carry is a runtime property id, so the names must come from the game
-(`game_reference_fields`). The write vocabulary exists as interop event ids:
+(`game_debug_reference_fields`). The write vocabulary exists as interop event ids:
 `EventFmxBudgetAdjustmentAdjust` / `EventFmxBudgetAdjustmentConfirm`,
 `EventFmxAddClubVisionObjective` / `EventFmxRemoveClubVisionObjective`,
 `EventFmxProposeAffiliateLink` / `EventFmxAffiliateCancelLink`,

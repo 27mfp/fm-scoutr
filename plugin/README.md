@@ -323,9 +323,9 @@ poll `game_state` until `phase` is `main_menu`, then load.
 continue module exists; adds `flow_state`, `flow_state_value`, `is_processing`), `main_menu` (the
 load handler is registered; adds `last_save_loadable`) or `not_ready` (booting, loading, between
 scenes). `open_panels` lists the loaded `PanelID` assets the panel manager reports open. It is the
-poll for a cold start, replacing a `fm_continue` poll that advanced the game. Live (2026-11-30),
+poll for a cold start, replacing a `game_continue` poll that advanced the game. Live (2026-11-30),
 through MCP only: `game_launch` → bridge up in 12 s → `not_ready` → `main_menu` at about 2 min →
-`fm_load_career` → `in_game` (`CanContinue`) about 10 s later → `game_open_panel
+`game_load_career` → `in_game` (`CanContinue`) about 10 s later → `game_open_panel
 FullScreenTeamSelection` → `open_panels` includes `FullScreenTeamSelection`.
 
 `game_launch` is MCP-side only: it answers `already_running` when the bridge pings, otherwise runs
@@ -345,7 +345,7 @@ which one ran in `via`.
 Live (2026-11-29, Inter Miami career): the fallback ran and the game wrote the save —
 `Miguel Paulo - Inter Miami.fm` went from 19:15:50 to 20:33:40 and 26,030,575 → 26,030,900 bytes,
 with the previous file moved to `last save overwrite backup.fm`. The reply still says
-`verified:false`, because the bytes land after the call returns; `saves_list` or the file's mtime
+`verified:false`, because the bytes land after the call returns; `save_list` or the file's mtime
 is the confirmation.
 
 ### `lineup_read` (read-only)

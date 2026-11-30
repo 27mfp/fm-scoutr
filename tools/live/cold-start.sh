@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cold start through MCP alone: game_launch -> game_state -> fm_load_career -> game_state ->
-# game_open_panel FullScreenTeamSelection -> lineup_read. With --deploy it first stops the test
+# Cold start through MCP alone: game_launch -> game_state -> game_load_career -> game_state ->
+# game_open_panel FullScreenTeamSelection -> game_lineup_read. With --deploy it first stops the test
 # game and copies plugin/dist/FmAgent.dll into FM_GAME_DIR (setup, not MCP).
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -25,9 +25,9 @@ wait_phase() {
 }
 echo "$(el) game_launch: $(FMCALL_TIMEOUT=400 "$call" game_launch | head -c 300)"
 wait_phase main_menu || { echo "the menu never became ready"; exit 1; }
-echo "$(el) fm_load_career: $("$call" fm_load_career | head -c 200)"
+echo "$(el) game_load_career: $("$call" game_load_career | head -c 200)"
 wait_phase in_game || { echo "the career never opened"; exit 1; }
 sleep 3
 echo "$(el) game_open_panel: $("$call" game_open_panel '{"panel":"FullScreenTeamSelection"}' | head -c 150)"
 sleep 4
-echo "$(el) lineup_read: $("$call" lineup_read | jq -c '.pitch|{filled,total,verified}')"
+echo "$(el) game_lineup_read: $("$call" game_lineup_read | jq -c '.pitch|{filled,total,verified}')"
