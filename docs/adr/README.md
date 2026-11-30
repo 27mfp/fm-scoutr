@@ -19,3 +19,4 @@ ADR is the decision and `design.md` is the evidence.
 | [0008](0008-run-in-game-calls-on-the-game-thread.md) | Every call into the game runs on the game's own thread | accepted |
 | [0009](0009-desktop-input-through-a-virtual-pointer.md) | Desktop input goes through a virtual pointer from a separate driver | accepted |
 | [0010](0010-probe-every-save-location.md) | Probe every save location, with an override | accepted |
+| [0011](0011-thin-bridge-logic-in-rust.md) | The plugin is a thin bridge of primitives; the logic lives in Rust | accepted |
