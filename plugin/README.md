@@ -555,7 +555,7 @@ menu is the picker's entry point.
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
-Inbox reading (`Inbox.cs`) is ported from **MadDogFG/fm27-assistant-mcp**
+Inbox reading (`Inbox.cs` and its `Inbox.*.cs` partials) is ported from **MadDogFG/fm27-assistant-mcp**
 (<https://github.com/MadDogFG/fm27-assistant-mcp>), MIT-licensed: the property
 channel/subscription model (`LiveTools.cs`), inbox enumeration and field names
 (`NewsCommands.cs`, `InboxManagement.cs`) and the client contracts
