@@ -19,7 +19,7 @@ namespace FmAgent;
 /// a null record, and it says so.
 ///
 /// The bytes land after the call returns, so the reply never claims the file is written:
-/// <c>saves_list</c> and the file's mtime are the confirmation.
+/// <c>save_list</c> and the file's mtime are the confirmation.
 /// </summary>
 internal static class SaveGame
 {
@@ -31,7 +31,7 @@ internal static class SaveGame
         {
             throw new InvalidOperationException(
                 "no career is open (the continue module is not active): there is nothing to save — " +
-                "load a career from the main menu first (fm_load_career)");
+                "load a career from the main menu first (game_load_career)");
         }
 
         // The save module's own gate: false means the game is mid-action and would refuse too.
@@ -69,7 +69,7 @@ internal static class SaveGame
                     ["returned"] = returned?.ToString() ?? "null",
                     ["verified"] = false,
                     ["note"] = "the game writes the save after this call returns; the file's mtime and " +
-                               "saves_list are what confirm it, not this reply",
+                               "save_list are what confirm it, not this reply",
                 };
             }
         }

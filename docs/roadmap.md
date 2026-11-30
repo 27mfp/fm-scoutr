@@ -61,24 +61,24 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     stdio and answers from the save first, the live game second and the desktop last (ADR 0006).
     The BepInEx plugin runs in the game's own runtime and exposes the inbox, the UI tree and the
     bridge ops (ADR 0008); the desktop fallback drives Hyprland through `vptr` (ADR 0009).
-    `fm_continue` dispatches the game's own Continue flow (`continue_game` op) and reports the
-    `ContinueFlowState` it stops in — proven live on the Inter Miami career (#14); `finances_get`
-    reads the save's monthly finance series (#15), `inbox_list` triages the live inbox (#16),
-    `game_reference_fields` discovers the property vocabulary of any FM.UI reference (#17),
-    `board_requests` reads the club's live board requests through the club chain (#17),
+    `game_continue` dispatches the game's own Continue flow (`continue_game` op) and reports the
+    `ContinueFlowState` it stops in — proven live on the Inter Miami career (#14); `save_finances_read`
+    reads the save's monthly finance series (#15), `game_inbox_list` triages the live inbox (#16),
+    `game_debug_reference_fields` discovers the property vocabulary of any FM.UI reference (#17),
+    `game_board_requests` reads the club's live board requests through the club chain (#17),
     `game_club_values` reads named live club values — the season's income, expenditure and wage
-    spending come back as the game's own numbers (#18) — and `tactics_set` writes formation and
+    spending come back as the game's own numbers (#18) — and `game_tactics_set` writes formation and
     mentality onto the live tactic, verified by the game's own read-back (#20), and
-    `transfers_search` scans the save's players for transfer targets — 77 205 rows, the club's
+    `save_transfers_search` scans the save's players for transfer targets — 77 205 rows, the club's
     own excluded, strongest first. The second FM27 build, `27.1.1+2511875`, is registered too: the
     club row's finance block moved five bytes between the builds, and that one registration is
     what lets the newest career's club-dependent tables — finances included — decode; the whole
     32-table registry then agrees with `fmsave` on that save (284 of 284 comparisons).
-    A cold start runs through MCP alone — `game_launch`, `game_state`, `fm_load_career`,
-    `game_open_panel` — and on the team selection screen `quick_pick`, `game_people` (the eleven
-    and the bench, with identities) and `lineup_set` (a person into a slot by its
+    A cold start runs through MCP alone — `game_launch`, `game_state`, `game_load_career`,
+    `game_open_panel` — and on the team selection screen `game_quick_pick`, `game_people` (the eleven
+    and the bench, with identities) and `game_lineup_set` (a person into a slot by its
     `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live, read back by
-    `lineup_read` (#21). **Still open:** confirming the team selection and playing the match
+    `game_lineup_read` (#21). **Still open:** confirming the team selection and playing the match
     (`ConfirmTeamSelectionEvent`, untested off match day); the lineup's clear action (the
     dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.

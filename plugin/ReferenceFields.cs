@@ -12,7 +12,7 @@ namespace FmAgent;
 /// The bridge's <c>reference_fields</c> op: the discovery instrument that finds what the game
 /// exposes before a named tool can read it. Given one <c>FM.UI</c> reference type's name, it
 /// resolves the live instance (<c>GetInstance</c>), enumerates <c>GetProperties</c> and returns
-/// the property NAMES — <c>game_inbox_fields</c> for any reference.
+/// the property NAMES — <c>game_debug_inbox_fields</c> for any reference.
 ///
 /// Synchronous and bounded like <see cref="UiDump.Capture"/>: one instance fetch plus at most
 /// <see cref="MaxProperties"/> name resolutions, all in one tick. No property channels are

@@ -1,6 +1,6 @@
 # Implementation plans
 
-Historical record: these plans were delivered between 2026-11-22 and 2026-11-29. Live status is
+Historical record: these plans were delivered between 2026-11-22 and 2026-11-30. Live status is
 [`../roadmap.md`](../roadmap.md); the plans themselves are under [`archive/`](archive/).
 
 | Order | Plan | Priority | Effort | Status |
@@ -10,6 +10,8 @@ Historical record: these plans were delivered between 2026-11-22 and 2026-11-29.
 | 003 | [Refresh catalog tabs after import](archive/003-refresh-catalog-after-import.md) | P2 | S | DONE (`bb66314`) |
 | 004 | [Wave 1: close the gap with live editors](archive/004-wave-1.md) | P1 | L | DONE (branch `wave-1`) |
 | 005 | [Wave 2: editing, bulk edits and presets](archive/005-wave-2.md) | P1 | L | DONE (branch `wave-2`) |
+| 006 | [MCP tool names](006-mcp-tool-names.md) | P1 | M | DONE (branch `reorg/rust-mcp`) |
+| 007 | [One response shape for every MCP tool](007-mcp-response-shape.md) | P1 | M | DONE except read-back (branch `reorg/rust-mcp`) |
 
 Plan 003 was independent. Plans 001 and 002 shared the `tempfile` dependency and the lockfile, so
 001 landed first; the backup behavior has no runtime dependency on the patch behavior.

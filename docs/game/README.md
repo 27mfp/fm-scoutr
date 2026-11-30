@@ -24,8 +24,8 @@ bridge, and the desktop fallback. The tool schemas in `crates/fm-mcp/src/lib.rs`
 ## Save files
 
 `fm-core` opens a save directly and decodes its container, metadata and tables. No game install,
-scripting runtime or injected code is involved. The MCP tools that use it are `saves_list`,
-`squad_list`, `squad_analyze`, `tactics_get` and `next_match`.
+scripting runtime or injected code is involved. The MCP tools that use it are `save_list`,
+`save_squad_list`, `save_squad_analyze`, `save_tactics_read` and `save_next_match`.
 
 Saves are searched under `Sports Interactive/Football Manager <n>` in the local `games/` folder and
 in the Steam cloud folder `cloud/games/`. A Proton install keeps both inside its prefix, one per
@@ -51,23 +51,24 @@ The bridge is a TCP listener on `127.0.0.1:27127`, one JSON object per line:
 
 A failure replies `{"id":7,"ok":false,"error":"..."}`. `id` and `op` are required; the rest of the
 request is op-specific. The client in `crates/fm-mcp/src/bridge.rs` is generic: a new op needs no
-change on the Rust side. Today it exposes `ping` (`game_bridge_ping`), `dump_ui`
-(`game_ui_dump`), `reference_fields` (`game_reference_fields`, the property-vocabulary
+change on the Rust side. Today it exposes `ping` (no MCP tool of its own; `server_status` and
+`game_state` cover it), `dump_ui` (`game_ui_tree`), `reference_fields` (`game_debug_reference_fields`, the property-vocabulary
 discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
-inbox reader (`game_inbox*`), `continue_game` (`fm_continue`, the game's own Continue button)
-and `board_requests` (the club's live board requests). `tactics_set` writes formation and
+inbox reader (`game_inbox_list`, `game_inbox_read`, `game_inbox_options`, `game_inbox_respond`,
+`game_debug_inbox_fields`), `continue_game` (`game_continue`, the game's own Continue button)
+and `board_requests` (`game_board_requests`, the club's live board requests). `tactics_set` (`game_tactics_set`) writes formation and
 mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
 loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
-`quick_pick` sends the screen's own quick-pick event with the bound team tactic and reports the
-dispatch, which `lineup_read` then verifies; `lineup_set` puts a person into a slot by its
+`quick_pick` (`game_quick_pick`) sends the screen's own quick-pick event with the bound team tactic and reports the
+dispatch, which `lineup_read` (`game_lineup_read`) then verifies; `lineup_set` (`game_lineup_set`) puts a person into a slot by its
 `TeamSelectionIndex` with the slot dropdown's own pick event, and `game_people` lists the persons
 the open screens have bound. `game_launch` starts the game and waits for the bridge, and
 `game_state` (`main_menu`, `in_game`, `not_ready`, plus the open panels) is the poll between
 launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
 records under `pitch` and keeps the bound tactic's property-channel results at the top level.
-Each source reports a null filled count when occupancy is unknown. `save_game` (`fm_save`)
+Each source reports a null filled count when occupancy is unknown. `save_game` (`game_save`)
 is the game's own save; `event_log_start`,
-`event_log_read` and `event_log_stop` are one MCP surface (`game_events`) that starts, drains and
+`event_log_read` and `event_log_stop` are one MCP surface (`game_event_log`) that starts, drains and
 stops the passive observer of every event the game dispatches.
 
 The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
@@ -124,9 +125,9 @@ affected slots.
 2. Run `fm-mcp` and direct desktop driver calls with the nested `DISPLAY`, `WAYLAND_DISPLAY`
    and `HYPRLAND_INSTANCE_SIGNATURE`. Launch the test game with `FM_BRIDGE_PORT=27128` and set
    `FM_BRIDGE_ADDR=127.0.0.1:27128` on the MCP server.
-3. Before using `screen_*` or calling a live game action, confirm that `window_list` finds Football
-   Manager under the nested instance and that `game_bridge_ping` reaches its test bridge. Use
-   `screen_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
+3. Before using `desktop_*` or calling a live game action, confirm that `desktop_window_list` finds Football
+   Manager under the nested instance and that `game_state` reaches its test bridge. Use
+   `desktop_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
    pause the live test and continue any checks that can run without the game.
 
 To start a new nested instance, run `Hyprland -c <test-config>` from the host Wayland

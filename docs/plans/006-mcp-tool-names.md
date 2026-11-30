@@ -1,6 +1,10 @@
 # 006: MCP tool names and goal-level tools (proposal)
 
-Status: proposal; the user decides the final names. Nothing here is implemented.
+Status: implemented on 2026-11-30. 34 tools under the `save_*`, `game_*`, `desktop_*` prefixes plus
+`server_status`. Decided: no aliases for the old names (an old name is an unknown tool); the five
+stubs and `game_bridge_ping` are gone; `inbox_list` merged into `game_inbox_list`. Goal-level tools
+are deferred to the lineup pilot (ADR 0011). `TOOLS` in `crates/fm-mcp/src/tools/mod.rs` is the
+live list; the text below is the proposal as written.
 
 Source of truth for the inventory: `TOOLS` in `crates/fm-mcp/src/tools/mod.rs`. Vocabulary from
 `GLOSSARY.md` ("The agent surface"); boundary rules from `docs/architecture.md` and

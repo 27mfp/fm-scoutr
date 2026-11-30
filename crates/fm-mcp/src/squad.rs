@@ -11,6 +11,9 @@ use fm_core::container::Container;
 use fm_core::info::SaveInfo;
 use serde_json::{Value, json};
 
+use crate::reply::{Backend, Code, ToolError};
+use crate::saves::save_failed;
+
 use crate::saves;
 
 /// Where a player's natural positions put him.
@@ -71,35 +74,51 @@ pub struct Squad {
 }
 
 /// The save to read: the one asked for, or the newest on this machine.
-pub fn pick_save(requested: Option<&str>) -> Result<PathBuf, String> {
+pub fn pick_save(requested: Option<&str>) -> Result<PathBuf, ToolError> {
     if let Some(path) = requested.map(str::trim).filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
         }
-        return Err(format!("no save at {path}", path = path.display()));
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::SaveReader,
+            format!("no save at {path}", path = path.display()),
+            "Call save_list and pass one of its paths as save.",
+        ));
     }
     let roots = saves::roots();
     let found = saves::scan_in(&roots);
     found
         .first()
         .map(|save| save.path.clone())
-        .ok_or_else(|| format!("no save found under {roots:?}; pass save with a path"))
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::SaveReader,
+                format!("no save found under {roots:?}"),
+                "Pass save with the path of a .fm file, or set FM_SCOUTR_SAVES to the folder that holds them.",
+            )
+        })
 }
 
 /// Open a save and resolve one club. Without a club, the managed club from the save summary.
-pub fn read(path: &Path, club: Option<&str>) -> Result<Squad, String> {
-    let save = fm_core::SaveFile::open(path).map_err(|error| error.to_string())?;
+pub fn read(path: &Path, club: Option<&str>) -> Result<Squad, ToolError> {
+    let save = fm_core::SaveFile::open(path).map_err(save_failed)?;
     let (container, info) = (save.container(), save.info());
-    let table =
-        fm_core::players::read_table(&container, &info).map_err(|error| error.to_string())?;
+    let table = fm_core::players::read_table(container, info).map_err(save_failed)?;
 
     let (club_name, club_uid) = match club.map(str::trim).filter(|c| !c.is_empty()) {
         Some(requested) => resolve_club_requested(&table.players, requested),
-        None => resolve_managed_club(&container, &info, &table.players)?,
+        None => resolve_managed_club(container, info, &table.players)?,
     };
     let Some(club_uid) = club_uid.or_else(|| by_name(&table.players, &club_name)) else {
-        return Err(format!("no club named {club_name:?} in this save"));
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::SaveReader,
+            format!("no club named {club_name:?} in this save"),
+            "Pass club as the club's exact name or its uid, or omit it for the managed club.",
+        ));
     };
 
     let mut members: Vec<Member> = Vec::new();
@@ -164,9 +183,8 @@ fn resolve_managed_club(
     container: &Container,
     info: &SaveInfo,
     players: &[fm_core::players::Player],
-) -> Result<(String, Option<u32>), String> {
-    let managed =
-        fm_core::managed_clubs::read(container, info).map_err(|error| error.to_string())?;
+) -> Result<(String, Option<u32>), ToolError> {
+    let managed = fm_core::managed_clubs::read(container, info).map_err(save_failed)?;
     if let Some(club) = managed.clubs.first() {
         return Ok((club.club_name.clone(), Some(club.club_uid)));
     }
@@ -183,7 +201,14 @@ fn resolve_managed_club(
         .into_iter()
         .max_by_key(|((_, _), count)| *count)
         .map(|((uid, name), _)| (name, Some(uid)))
-        .ok_or_else(|| "the save names no managed club and has no players".to_string())
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::NotFound,
+                Backend::SaveReader,
+                "the save names no managed club and has no players",
+                "Pass club with a name or uid, or pass another save from save_list.",
+            )
+        })
 }
 
 fn member_from(record: &Value) -> Member {

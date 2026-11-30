@@ -11,7 +11,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use crate::reply::{Backend, Code, ToolError};
 
 /// Where the driver lives when the server runs from a checkout.
 const DEFAULT_DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/linux_ui.py");
@@ -33,12 +35,16 @@ fn python() -> PathBuf {
 }
 
 /// Run one driver action and parse its single JSON line.
-fn run(action: &str, arguments: &[String]) -> Result<Value, String> {
+fn run(action: &str, arguments: &[String]) -> Result<Value, ToolError> {
     let driver = driver();
     if !driver.is_file() {
-        return Err(format!(
-            "the UI driver is missing at {}; set {DRIVER_OVERRIDE} or install desktop/linux_ui.py",
-            driver.display()
+        return Err(ToolError::new(
+            Code::BackendUnavailable,
+            Backend::DesktopFallback,
+            format!("the UI driver is missing at {}", driver.display()),
+            format!(
+                "Set {DRIVER_OVERRIDE} to desktop/linux_ui.py in a checkout of this repository."
+            ),
         ));
     }
     let output = Command::new(python())
@@ -46,7 +52,14 @@ fn run(action: &str, arguments: &[String]) -> Result<Value, String> {
         .arg(action)
         .args(arguments)
         .output()
-        .map_err(|error| format!("could not run {}: {error}", driver.display()))?;
+        .map_err(|error| {
+            ToolError::new(
+                Code::BackendUnavailable,
+                Backend::DesktopFallback,
+                format!("could not run {}: {error}", driver.display()),
+                "Set FM_UI_PYTHON to a Python 3 interpreter.",
+            )
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -54,19 +67,31 @@ fn run(action: &str, arguments: &[String]) -> Result<Value, String> {
             .into_iter()
             .find(|text| !text.is_empty())
             .unwrap_or("no output");
-        return Err(format!("{action} failed: {detail}"));
+        return Err(ToolError::new(
+            Code::BackendError,
+            Backend::DesktopFallback,
+            format!("{action} failed: {detail}"),
+            "Call desktop_window_list and check the window is visible on its monitor.",
+        ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str(text.trim()).map_err(|error| format!("{action} returned no JSON: {error}"))
+    serde_json::from_str(text.trim()).map_err(|error| {
+        ToolError::new(
+            Code::Internal,
+            Backend::DesktopFallback,
+            format!("{action} returned no JSON: {error}"),
+            "Report this: the desktop driver and the server disagree on the reply format.",
+        )
+    })
 }
 
 /// Every window the compositor knows, with the monitor and workspace it lives on.
-pub fn windows() -> Result<Value, String> {
+pub fn windows() -> Result<Value, ToolError> {
     run("windows", &[])
 }
 
 /// Capture the window and report where the image is and how big the window is.
-pub fn capture(window: &str, out: Option<&str>) -> Result<Value, String> {
+pub fn capture(window: &str, out: Option<&str>) -> Result<Value, ToolError> {
     let mut arguments = vec!["--title".into(), window.into()];
     if let Some(out) = out {
         arguments.push("--out".into());
@@ -76,9 +101,12 @@ pub fn capture(window: &str, out: Option<&str>) -> Result<Value, String> {
 }
 
 /// Click at window-local coordinates.
-pub fn click(window: &str, x: i64, y: i64) -> Result<Value, String> {
+pub fn click(window: &str, x: i64, y: i64) -> Result<Value, ToolError> {
     if x < 0 || y < 0 {
-        return Err("x and y are window-local and cannot be negative".into());
+        return Err(ToolError::invalid(
+            "x and y are window-local and cannot be negative",
+            "Pass x and y in the pixels of desktop_capture's image.",
+        ));
     }
     let arguments = vec![
         "--title".into(),
@@ -92,7 +120,7 @@ pub fn click(window: &str, x: i64, y: i64) -> Result<Value, String> {
 }
 
 /// Press and release one key, optionally with modifiers (`"SUPER"`, `"SHIFT"`, …).
-pub fn key(window: &str, key: &str, mods: &str) -> Result<Value, String> {
+pub fn key(window: &str, key: &str, mods: &str) -> Result<Value, ToolError> {
     let arguments = vec![
         "--title".into(),
         window.into(),
@@ -105,7 +133,7 @@ pub fn key(window: &str, key: &str, mods: &str) -> Result<Value, String> {
 }
 
 /// Type text into the focused window.
-pub fn type_text(window: &str, text: &str) -> Result<Value, String> {
+pub fn type_text(window: &str, text: &str) -> Result<Value, ToolError> {
     let arguments = vec![
         "--title".into(),
         window.into(),
@@ -115,14 +143,11 @@ pub fn type_text(window: &str, text: &str) -> Result<Value, String> {
     run("type", &arguments)
 }
 
-/// A tool result body: the driver's JSON plus the action that produced it.
-pub fn describe(action: &str, result: Value) -> String {
-    json!({"action": action, "result": result}).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, MutexGuard};
+
+    use serde_json::json;
 
     use super::*;
 
@@ -151,7 +176,8 @@ mod tests {
         unsafe { std::env::set_var(DRIVER_OVERRIDE, "/nonexistent/linux_ui.py") };
         let error = windows().unwrap_err();
         unsafe { std::env::remove_var(DRIVER_OVERRIDE) };
-        assert!(error.contains("missing at"), "{error}");
+        assert!(error.message.contains("missing at"), "{error}");
+        assert_eq!(error.code, Code::BackendUnavailable);
     }
 
     #[test]
@@ -170,6 +196,6 @@ mod tests {
     #[test]
     fn negative_coordinates_are_refused_before_reaching_the_driver() {
         let error = click("Football Manager", -1, 10).unwrap_err();
-        assert!(error.contains("cannot be negative"));
+        assert!(error.message.contains("cannot be negative"));
     }
 }

@@ -11,7 +11,7 @@ namespace FmAgent;
 /// <c>phase</c> is one of <c>in_game</c> (the continue module is active in the main game scene),
 /// <c>main_menu</c> (the menu's load handler is registered and no career is open), or
 /// <c>not_ready</c> (neither: the game is booting, loading a career, or between scenes). In game
-/// it adds the continue flow state, read from the module's field — the read <c>fm_continue</c>
+/// it adds the continue flow state, read from the module's field — the read <c>game_continue</c>
 /// does before it dispatches, without the dispatch. At the menu it says whether the last-save
 /// record is reachable, which is what <c>load_last_save</c> needs. <c>open_panels</c> lists the
 /// loaded <c>PanelID</c> assets the panel manager reports as open.

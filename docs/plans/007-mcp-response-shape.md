@@ -1,6 +1,11 @@
 # 007: One response shape for every `fm-mcp` tool
 
-Status: proposed. Vocabulary follows `GLOSSARY.md` ("The agent surface"): **tool registry**,
+Status: implemented on 2026-11-30 in `crates/fm-mcp/src/reply.rs` and `validate.rs`, except the
+read-back (`not_confirmed`) and the bridge extension of section 3.5, which wait for the lineup pilot.
+Decided: the payload goes into `structuredContent` as-is (a non-object under `value`); an unknown
+tool is JSON-RPC `-32602`. The text below is the proposal as written.
+
+Original status: proposed. Vocabulary follows `GLOSSARY.md` ("The agent surface"): **tool registry**,
 **backend** (**save reader**, **game bridge**, **desktop fallback**), **bridge op**. Companion to the
 ADR that makes the C# plugin a thin bridge of primitives: Rust validates, confirms every write by
 reading back, and writes errors that state the next step. ADR 0007 (generic `{"id","op",...}`

@@ -353,7 +353,7 @@ tactic.
 _Avoid_: slot (alone), position, lineup slot
 
 **Desktop fallback**:
-The `screen_*` tools that screenshot, click, type and press keys on the Linux desktop through
+The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through
 `desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
 _Avoid_: screen scraping, UI automation, driver
 

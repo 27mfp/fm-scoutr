@@ -106,7 +106,7 @@ internal static class QuickPick
             ["verified"] = false,
             ["note"] = "the event and the reference are the screen's own; the slots are references " +
                        "this op does not read back, so the reply does not claim the eleven changed " +
-                       "(lineup_read reports the slots)",
+                       "(game_lineup_read reports the slots)",
         };
     }
 }
