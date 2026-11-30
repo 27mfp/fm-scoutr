@@ -53,13 +53,13 @@ internal static class EventLog
     private static readonly object Gate = new();
     private static readonly Queue<Dictionary<string, object>> Entries = new();
     private static Harmony _harmony;
-    private static MethodInfo? _prefix;
+    private static MethodInfo _prefix;
     private static bool _patched;
 
     /// <summary>How many properties of one dispatched reference are read per event.</summary>
     private const int PayloadProperties = 24;
 
-    private static Dictionary<uint, string>? _eventNames;
+    private static Dictionary<uint, string> _eventNames;
 
     public static object Start()
     {
@@ -119,7 +119,7 @@ internal static class EventLog
         try
         {
             var subsystem = FindLoadedType("FM.GamePlugin.GameInteropSubsystem");
-            MethodInfo? send = null;
+            MethodInfo send = null;
             if (subsystem != null)
             {
                 foreach (var candidate in subsystem.GetMethods(BindingFlags.Public | BindingFlags.Instance))
@@ -263,7 +263,6 @@ internal static class EventLog
                             }
                             entry["value_object"] = carried;
                             AddRecordEntries(entry, raw);
-                            RememberPickSlot(raw);
                         }
                     }
                 }
@@ -277,88 +276,6 @@ internal static class EventLog
         catch
         {
             // The observer must never break the observed call.
-        }
-    }
-
-    /// <summary>
-    /// The person references the game has delivered, by identity. A pick carries its player as a
-    /// live reference; remembering it is what lets <c>lineup_set</c> write that exact object
-    /// instead of fabricating one from an id.
-    /// </summary>
-    private static readonly Dictionary<string, Il2CppSystem.Object> Persons = new(StringComparer.Ordinal);
-
-    internal static Il2CppSystem.Object FindPerson(string identity)
-    {
-        lock (Persons)
-        {
-            return Persons.TryGetValue(identity, out var person) ? person : null;
-        }
-    }
-
-    private static void RememberPerson(string identity, Il2CppSystem.Object person)
-    {
-        lock (Persons)
-        {
-            if (Persons.Count < 64)
-            {
-                Persons[identity] = person;
-            }
-        }
-    }
-
-    /// <summary>
-    /// The slot index the last pick carried, as the game wrote it. A pick's record is
-    /// <c>{DynamicNumber, DynamicReference}</c>: the number is the selection slot the pick was
-    /// for, and it is the only name a slot has that this plugin can read — the slot reference
-    /// exposes no readable value and its property channels never deliver (proven live).
-    /// </summary>
-    internal static string LastPickSlotIndex { get; private set; }
-
-    private static void RememberPickSlot(Il2CppSystem.Object raw)
-    {
-        SI.Core.Record record;
-        try { record = raw?.TryCast<SI.Core.Record>(); } catch { return; }
-        if (record == null)
-        {
-            return;
-        }
-        try
-        {
-            string index = null;
-            var bag = false;
-            var keys = new List<uint>();
-            var iterator = record.Keys.GetEnumerator();
-            while (iterator.MoveNext() && keys.Count < 4)
-            {
-                keys.Add(iterator.Current);
-            }
-            if (keys.Count != 2)
-            {
-                return; // a pick's record is exactly the slot number and the slot bag
-            }
-            foreach (var key in keys)
-            {
-                TypedValue value = null;
-                try { record.TryGetValue(key, out value); } catch { }
-                string type = null;
-                try { type = value == null || value.IsNull ? null : value.DataType?.FullName; } catch { }
-                if (type == "SI.Core.DynamicNumber")
-                {
-                    try { index = value.AsString(); } catch { }
-                }
-                else if (type == "SI.Bindable.DynamicReference")
-                {
-                    bag = true;
-                }
-            }
-            if (bag && !string.IsNullOrEmpty(index))
-            {
-                LastPickSlotIndex = index;
-            }
-        }
-        catch
-        {
-            // a record that will not read leaves the previous pick's slot in place
         }
     }
 
@@ -412,10 +329,6 @@ internal static class EventLog
                         row["type"] = item.GetIl2CppType().FullName;
                         var identity = item.TryCast<InteropReference>()?.GetPersistentIdentity()?.ToString();
                         row["identity"] = identity;
-                        if (identity != null && item.TryCast<FM.UI.PersonReference>() != null)
-                        {
-                            RememberPerson(identity, item);
-                        }
                         var nested = ReadRecord(item, depth + 1);
                         if (nested.Count > 0)
                         {
@@ -476,7 +389,7 @@ internal static class EventLog
     }
 
     /// <summary>The id-to-name map of the game's interop events, read once from its own type.</summary>
-    private static string? EventName(uint eventId)
+    private static string EventName(uint eventId)
     {
         try
         {

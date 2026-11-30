@@ -359,6 +359,10 @@ internal sealed class Request
     public string PassingDirectness;
     public string Tempo;
 
+    /// <summary>A string property, or null when it is absent or not a string.</summary>
+    private static string Text(JsonElement root, string key) =>
+        root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
     public static Request Parse(string line)
     {
         JsonDocument document;
@@ -431,15 +435,14 @@ internal sealed class Request
                     }
                 }
             }
-            foreach (var (key, target) in new[] { ("formation", "Formation"), ("mentality", "Mentality"),
-                 ("pressing_intensity", "PressingIntensity"), ("passing_directness", "PassingDirectness"),
-                 ("tempo", "Tempo"), ("player", "Player"), ("panel", "Panel"), ("filter", "Filter") })
-            {
-                if (root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-                {
-                    typeof(Request).GetField(target)?.SetValue(request, value.GetString());
-                }
-            }
+            request.Formation = Text(root, "formation");
+            request.Mentality = Text(root, "mentality");
+            request.PressingIntensity = Text(root, "pressing_intensity");
+            request.PassingDirectness = Text(root, "passing_directness");
+            request.Tempo = Text(root, "tempo");
+            request.Player = Text(root, "player");
+            request.Panel = Text(root, "panel");
+            request.Filter = Text(root, "filter");
             return request;
         }
     }
@@ -508,8 +511,6 @@ internal static class Ops
                 return OpenTab.Run(request.Panel);
             case "lineup_read":
                 return Inbox.BeginLineup();
-            case "slot_set_probe":
-                return Inbox.BeginSlotSet();
             case "event_log_start":
                 return EventLog.Start();
             case "event_log_read":
