@@ -471,24 +471,6 @@ fn game_tools_fail_honestly_without_a_bridge() {
 }
 
 #[test]
-fn lineup_set_forwards_the_player_identity() {
-    let server = TestServer::start(|line| {
-        format!(
-            r#"{{"id":{},"ok":true,"result":{{"set":true}}}}"#,
-            id_of(line)
-        )
-    });
-    let _env = BridgeEnv::set(server.addr());
-    let player = "825307168:28,1198877028:28268,1685218662:16783888";
-    let response = call("game_lineup_set", json!({"player": player, "slot": 10}));
-    assert_eq!(response["result"]["isError"], json!(false));
-    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
-    assert_eq!(request["op"], json!("lineup_set"));
-    assert_eq!(request["player"], json!(player));
-    assert_eq!(request["slot"], json!(10));
-}
-
-#[test]
 fn game_event_log_maps_each_action_to_its_op() {
     for (action, op) in [
         ("start", "event_log_start"),

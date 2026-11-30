@@ -59,9 +59,9 @@ inbox reader (`game_inbox_list`, `game_inbox_read`, `game_inbox_options`, `game_
 and `board_requests` (`game_board_requests`, the club's live board requests). `tactics_set` (`game_tactics_set`) writes formation and
 mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
 loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
-`quick_pick` (`game_quick_pick`) sends the screen's own quick-pick event with the bound team tactic and reports the
-dispatch, which `lineup_read` (`game_lineup_read`) then verifies; `lineup_set` (`game_lineup_set`) puts a person into a slot by its
-`TeamSelectionIndex` with the slot dropdown's own pick event, and `game_people` lists the persons
+`game_quick_pick` and `game_lineup_set` are composed in Rust (`crates/fm-mcp/src/lineup.rs`) on
+the `send_event` bridge primitive, and each is confirmed by reading the selection back: the quick
+pick by eleven filled pitch slots, a slot pick by the player showing in it. `game_people` lists the persons
 the open screens have bound. `game_launch` starts the game and waits for the bridge, and
 `game_state` (`main_menu`, `in_game`, `not_ready`, plus the open panels) is the poll between
 launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch

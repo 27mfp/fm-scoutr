@@ -293,17 +293,19 @@ pub fn save_game() -> Result<Value, ToolError> {
     request("save_game", Map::new())
 }
 
-/// Put a player into a team selection slot: the pick the slot's dropdown sends, built by the
-/// plugin (`EventFmxTeamSelectionPickPlayer` with the bound team tactic).
+/// The `send_event` bridge primitive (ADR 0011): dispatch event `event_id` with the single
+/// reference of type `target` the screens have bound, carrying `value`.
 ///
-/// This writes to the game. `identity` is a person identity as `game_lineup_read` reports it and `slot`
-/// the slot's `TeamSelectionIndex` (0 is the goalkeeper). The reply is the dispatch, not the
-/// result: read the lineup back to see whether the game took it.
-pub fn lineup_set(identity: &str, slot: i64) -> Result<Value, ToolError> {
+/// This writes to the game. `value` is the plugin's generic value grammar: `null`, `{"int": n}`,
+/// `{"record": {"<u32 key>": value, ...}}` or `{"person": "<identity>"}`; the meaning of every
+/// key and event lives with the caller (see `lineup.rs`). The reply is the dispatch only, so the
+/// caller reads the effect back.
+pub fn send_event(event_id: u32, target: &str, value: Value) -> Result<Value, ToolError> {
     let mut fields = Map::new();
-    fields.insert("player".into(), json!(identity));
-    fields.insert("slot".into(), json!(slot));
-    request("lineup_set", fields)
+    fields.insert("event_id".into(), json!(event_id));
+    fields.insert("target".into(), json!({ "bound": target }));
+    fields.insert("value".into(), value);
+    request("send_event", fields)
 }
 
 /// The game's passive event log, one action per call: start, read or stop.
@@ -348,16 +350,6 @@ pub fn tactics_set(
         fields.insert("tempo".into(), json!(value));
     }
     request("tactics_set", fields)
-}
-
-/// Dispatch the game's own quick pick with the tactic the tactics screen has bound.
-///
-/// This writes to the game: the plugin sends `EventFmxQuickPick` (protocol event 43) with the
-/// bound `TeamTacticReference`, the same event and reference the screen's "Escolha Rápida"
-/// sends, and the game chooses the eleven and the bench itself. The reply says what was
-/// dispatched, not what the slots now hold: `game_lineup_read` reads them back.
-pub fn quick_pick() -> Result<Value, ToolError> {
-    request("quick_pick", Map::new())
 }
 
 /// Open a game-world panel through the game's own `OpenPrimaryTabEvent`, or list the loaded ones.
@@ -492,6 +484,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// A loopback server that answers every connection, one line each, through `respond`, for
+    /// calls that make several bridge round trips. It is never joined: a test reads what it needs
+    /// from [`ScriptedServer::requests`] and the thread ends with the process.
+    pub(crate) struct ScriptedServer {
+        addr: String,
+        requests: Receiver<String>,
+    }
+
+    impl ScriptedServer {
+        pub(crate) fn start(mut respond: impl FnMut(&str) -> String + Send + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+            let addr = listener
+                .local_addr()
+                .expect("the bound address")
+                .to_string();
+            let (send, requests) = channel();
+            spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let mut request = String::new();
+                    if BufReader::new(&stream).read_line(&mut request).is_err() {
+                        return;
+                    }
+                    let reply = respond(request.trim_end());
+                    if send.send(request.trim_end().to_string()).is_err() {
+                        return;
+                    }
+                    let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+                }
+            });
+            Self { addr, requests }
+        }
+
+        pub(crate) fn addr(&self) -> &str {
+            &self.addr
+        }
+
+        /// Every request line received so far, decoded, in order.
+        pub(crate) fn requests(&self) -> Vec<Value> {
+            self.requests
+                .try_iter()
+                .map(|line| serde_json::from_str(&line).expect("the request is JSON"))
+                .collect()
+        }
+    }
+
     /// The id of a request line, so a reply can echo it.
     pub(crate) fn id_of(line: &str) -> i64 {
         let request: Value = serde_json::from_str(line).expect("the request is JSON");
@@ -602,7 +640,11 @@ pub(crate) mod tests {
                 (|| tactics_set(Some("4-3-3"), Some("positive"), None, None, None))
                     as fn() -> Result<Value, ToolError>,
             ),
-            ("quick_pick", quick_pick as fn() -> Result<Value, ToolError>),
+            (
+                "send_event",
+                (|| send_event(43, "FM.UI.TeamTacticReference", Value::Null))
+                    as fn() -> Result<Value, ToolError>,
+            ),
             ("game_state", game_state as fn() -> Result<Value, ToolError>),
             (
                 "open_tab",

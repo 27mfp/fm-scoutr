@@ -328,6 +328,10 @@ through MCP only: `game_launch` → bridge up in 12 s → `not_ready` → `main_
 `game_load_career` → `in_game` (`CanContinue`) about 10 s later → `game_open_panel
 FullScreenTeamSelection` → `open_panels` includes `FullScreenTeamSelection`.
 
+`main_menu` never walks the module registry's `m_modules` list: polled while the game boots, that
+walk read a half-built list and killed the game with an access violation no `catch` stops (live,
+2026-11-30). Only `load_last_save` still walks it, once the menu is up.
+
 `game_launch` is MCP-side only: it answers `already_running` when the bridge pings, otherwise runs
 `steam -applaunch <FM_STEAM_APP_ID, default 4530370>` and waits for the bridge (`wait_seconds`,
 default 240).
@@ -415,19 +419,34 @@ world 45 were loaded, among them `FullScreenTeamSelection`, `SquadScreen`, `Trai
 selection with the tactic, the pitch and the bench, which binds what `quick_pick` and
 `lineup_read` need. The MCP tool is `game_open_panel`.
 
-### `quick_pick` (write)
+### `send_event` (bridge primitive, write)
 
-Sends `EventFmxQuickPick` (43) with the `TeamTacticReference` the screen has bound, found as a
-value in the bindings tree. Two references that look right are not: `TacticReference.GetInstance()`
-carries `Tactic:<id-1>`, and `TeamTacticReference.GetInstance()` names the right
-`TeamTactic:<id>` but with empty id pairs (`m_idHash` 0). The game accepts the event with either
-and changes nothing. The bound one has a non-zero `m_idHash`; the op refuses when the tree holds
-none or more than one. The reply is the dispatch; `lineup_read` is the check.
+`{"op":"send_event","event_id":N,"target":{"bound":"<reference type>"},"value":V}` dispatches one
+game event and decides nothing else (ADR 0011). The target is the one value of the named type in
+the bindings tree whose id pairs are set (`m_idHash` ≠ 0); the op refuses when the tree holds none,
+or more than one distinct one. That rule comes from the team tactic: `TacticReference.GetInstance()`
+carries `Tactic:<id-1>`, and `TeamTacticReference.GetInstance()` names the right `TeamTactic:<id>`
+with empty id pairs, and the game accepts an event with either and changes nothing.
+
+`value` is built inside the call, so no game object outlives it:
+
+| JSON | built as |
+|---|---|
+| `null` | the empty reference value |
+| `{"int": n}` | a number |
+| `{"record": {"<uint key>": V, …}}` | a `DynamicReference` over a `Record`; keys are decimal, FourCC is the caller's |
+| `{"person": "id:value,…"}` | an `FM.UI.PersonReference`, checked to report the same identity back |
+
+The reply is the dispatch. The team selection writes are composed on it in
+`crates/fm-mcp/src/lineup.rs`, which reads every write back through `squad_read`:
+`game_quick_pick` is event 43 with `null` on `FM.UI.TeamTacticReference`, and `game_lineup_set`
+is the pick record below. Live (2026-11-30), cold start then `game_quick_pick`: one filled slot
+became eleven and an eleven-man bench, confirmed by the read-back in 0.6 s.
 
 ### `squad_read` (read-only)
 
 `{"op":"squad_read","filter":"…"}` walks the bindings tree and returns one row per person bound
-in a record that carries an `FM.UI.PersonReference`: `person` (the identity `lineup_set` takes),
+in a record that carries an `FM.UI.PersonReference`: `person` (the identity `game_lineup_set` takes),
 `player_index`, `selection_index` (the record's `Index`: 0–10 the pitch, 11 and up the bench),
 the merged text and number entries by property name, and `bound_at`, the node names that held him.
 `filter` keeps records whose path contains the text. The MCP tool is `game_people`.
@@ -517,7 +536,7 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 ]
 ```
 
-### Writing a slot: `lineup_set`
+### Writing a slot: the pick record
 
 REA settled what the pick record means. The slot dropdown's handler
 (`TacticTeamSelectionDropdownHandlerModule.<>c__DisplayClass4_0.<Init>b__0`, RVA 0x91aa10) reads
@@ -532,12 +551,14 @@ dropdown's target. The slot and the player ride in the `qvJ6` (`1903577654`) bag
 | 1414752632 | `TSix` | the slot's `TeamSelectionIndex` (0 the goalkeeper … 10) |
 | 1635149634, 1464367445 | `avgB`, `WHyU` | not needed for the pick |
 
-So `lineup_set {player, slot}` builds `DynamicReference{ptvl: 2, qvJ6: DynamicReference{plyr, pIdy,
-TSix}}` and sends it with the bound team tactic. The player index is read off the identity: its
+So `game_lineup_set {player, slot}` (composed in `crates/fm-mcp/src/lineup.rs`) sends
+`DynamicReference{ptvl: 2, qvJ6: DynamicReference{plyr, pIdy, TSix}}` through `send_event` with the
+bound team tactic. The player index is read off the identity: its
 `1685218662` pair is `0x1000000 | PlayerIndex` (the goalkeeper `16783596` is `PlayerIndex` 6380).
 The `1198877028` pair changes from one game session to the next, so identities are only good for the
 session that read them. Without `pIdy` the slot received `PlayerIndex` 0, a person outside the
-squad (live, 2026-11-30): the game trusts the index, so an identity must come from a read.
+squad (live, 2026-11-30): the game trusts the index, so an identity must come from a read, and
+`game_lineup_set` refuses, unsent, a player whose index is not in the bound selection.
 
 Live (2026-11-30): after `quick_pick`, `lineup_set` with the striker (`PlayerIndex` 2365) and
 `slot` 9 put him in slot 9, and the player who was there moved to the striker's slot 10 — the

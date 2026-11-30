@@ -428,11 +428,11 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_quick_pick",
-            "Send the game's own quick-pick event (EventFmxQuickPick, id 43) with the tactic the \
-             tactics screen has bound — the same event and reference the screen's \"Escolha \
-             Rápida\" sends — and let the game choose the eleven and the bench. The reply reports \
-             dispatch. Call game_lineup_read separately to inspect the pitch. Requires the team \
-             selection screen (game_open_panel FullScreenTeamSelection) to bind the team tactic.",
+            "Let the game choose the eleven and the bench with its own quick pick (the screen's \
+             \"Escolha Rápida\") and confirm it by reading the selection back: the reply is the \
+             pitch (selection indexes 0-10) and the bench, each with the identity \
+             game_lineup_set takes, and fails as not_confirmed when the eleven do not all show. \
+             Requires the team selection screen (game_open_panel FullScreenTeamSelection).",
             json!({}),
         ),
         tool(
@@ -447,21 +447,24 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_lineup_set",
-            "Put a player into one team selection slot — the pick a slot's dropdown sends, built \
-             from its parts. The player is a person identity (game_lineup_read reports one per filled \
-             slot); the slot is its TeamSelectionIndex from game_lineup_read's pitch numbers, 0 being \
-             the goalkeeper. A player already on the pitch moves to the slot. The reply is the \
-             dispatch; call game_lineup_read to see the slot. Requires the team selection screen \
-             (game_open_panel FullScreenTeamSelection) to bind the team tactic.",
+            "Put a player into one team selection slot, the pick a slot's dropdown sends, and \
+             confirm it by reading the selection back. The player is a person identity from \
+             game_people (identities change between game sessions); the slot is its selection \
+             index, 0 the goalkeeper to 10, 11 and up the bench. The player must be in the \
+             selection the screen has bound (a game_people row); any other is refused unsent. \
+             A player already selected \
+             swaps with the slot's occupant, and the reply names who moved where. It fails as \
+             not_confirmed when the selection does not show the player in the slot. Requires the \
+             team selection screen (game_open_panel FullScreenTeamSelection).",
             json!({
                 "player": {
                     "type": "string",
-                    "description": "A person identity as game_lineup_read reports it, for example 825307168:28,1198877028:6526219,1685218662:16779581."
+                    "description": "A person identity as game_people reports it (its person field), for example 825307168:28,1198877028:6526219,1685218662:16779581."
                 },
                 "slot": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "The slot's TeamSelectionIndex (game_lineup_read pitch.slots[].numbers.TeamSelectionIndex)."
+                    "description": "The slot's selection index, as game_people's selection_index numbers it: 0-10 the pitch, 11 and up the bench."
                 }
             }),
             json!(["player", "slot"]),
@@ -591,6 +594,21 @@ pub fn output(name: &str) -> Value {
         "game_state" => json!({
             "phase": {"type": "string", "description": "in_game, main_menu or not_ready."},
             "open_panels": {"type": "array"}
+        }),
+        "game_lineup_set" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
+            "changed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "player_index": {"type": "integer"},
+            "slot": {"type": "integer"},
+            "from": {"type": ["integer", "null"], "description": "The player's selection index before the pick."},
+            "displaced": {"description": "The slot's previous occupant and where the game moved him, or null."}
+        }),
+        "game_quick_pick" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
+            "changed": {"type": "boolean"},
+            "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
+            "bench": {"type": "array", "items": {"type": "object"}}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},

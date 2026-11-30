@@ -8,6 +8,7 @@
 
 use serde_json::{Value, json};
 
+use crate::lineup;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
 
@@ -139,7 +140,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        run: bridge::lineup_set,
+        run: lineup::lineup_set,
     },
     Tool {
         name: "game_quick_pick",
@@ -147,7 +148,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        run: bridge::quick_pick,
+        run: lineup::quick_pick,
     },
     Tool {
         name: "game_tactics_set",
