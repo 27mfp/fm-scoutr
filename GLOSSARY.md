@@ -334,6 +334,24 @@ One request kind on the bridge (`{"id", "op", ...}`), deliberately not enumerate
 client, so a new op needs no client change and a late reply is never mistaken for another call's.
 _(`docs/architecture.md`, bridge protocol)_
 
+**Bridge primitive**:
+A **bridge op** that only touches the game on its own thread and carries no football meaning
+(send an event, read the bindings tree, build a record, open a panel, save). Every feature is
+composed from these in Rust; anything else on the bridge is a legacy composite op.
+_Avoid_: plugin feature, game API, command
+_(ADR 0011)_
+
+**Pick record**:
+The record a **selection slot**'s dropdown sends to pick a player. It names an action, the player
+and the slot the player goes into.
+_Avoid_: pick payload, option, slot record
+
+**Selection slot**:
+One of the positions on the team selection screen, numbered by the game's team-selection index
+(0 is the goalkeeper, then up to 10). It is not a **team slot** and not a position in a stored
+tactic.
+_Avoid_: slot (alone), position, lineup slot
+
 **Desktop fallback**:
 The `screen_*` tools that screenshot, click, type and press keys on the Linux desktop through
 `desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
