@@ -452,26 +452,24 @@ player). One more level names the player (2026-11-29, Luis Suárez):
 The pointer walk is gone, and a dump of the tree says why it could never work. The tree holds about
 8,900 nodes (the old walk stopped at 2,048, so it never reached the slots), and the
 `TacticsTeamSelectionIndexReference` that `GetInstance()` returns is **not a value in it**. What the
-tree does hold, one per section that shows a slot, is the slot's *record*: a
-`SI.Bindable.DynamicReference` named `tacticsteamselection`, `TacticsTeamSelectionForIndex` or
-`teamselectionref`, carrying `Index`, `Player`, `Person`, `PlayerIndex` and `Tactic`. So the slot is
-addressed by its own number and written on its `Player` path
-(`bindings.Set(ref key, ref "Player", person, NodeFlags.None, SetFlags.Default)`).
+tree does hold, one per slot, is the slot's record under `tactic-positions2.<id>.Position`: a
+`SI.Core.Record` (delivered as a `SI.Bindable.DynamicReference`) whose entries include `Player` and
+`Person` (both `FM.UI.PersonReference` when the slot is filled), `PlayerIndex`, `Position` and the
+role/position numbers. The `TacticsTeamSelectionForIndex` leaf beside it holds no value.
 
-Two things this build cannot do, both proven live (2026-11-29):
+A slot is written by setting the `Player` entry on that record. Live (2026-11-29/30) none of the
+three addresses for the *selected* slot matched:
 
-* **A property channel on the slot delivers nothing.** Opening `Player` on the slot from
-  `GetInstance()` and waiting 2.5 s produced no value, twice, which is why "the key the slot is
-  delivered under" cannot be learned from a channel — the key has to come from the tree, by name.
-* **The slot reference exposes no readable value.** It is not an `InteropReference`, so there is no
-  `TryGetValue` for its `Index`. The number comes from the pick instead: a pick's record is
-  `{DynamicNumber, DynamicReference}` and the number is the slot index (`EventLog.LastPickSlotIndex`).
-  No pick, no number, and `lineup_set` refuses rather than guessing one.
+* a property channel on the slot from `GetInstance()` delivered no value in 2.5 s;
+* the slot reference is not an `InteropReference`, so its `Index` has no `TryGetValue`;
+* the slot reference's pointer (`1eabdec80`) matched none of the 11 `tactic-positions2.<id>.Position`
+  records (nor the record behind the `DynamicReference` wrapper), so the selected slot could not be
+  mapped to its record.
 
-The remaining unknown is whether the game's selection takes the write: the op reports the `Player`
-entry it reads back out of the slot's record, and the slot table on screen is the visual check. The
-attempts on 2026-11-29 were cut short by the game dying mid-session, so no successful slot change has
-been observed yet.
+A pick's record still carries a slot number (`{DynamicNumber, DynamicReference}`,
+`EventLog.LastPickSlotIndex`), but that is the slot the pick was *for*, not necessarily the slot the
+screen has selected. `lineup_set` therefore refuses when it has no key, naming why; no successful
+slot change has been observed.
 
 That `FM.UI.PersonReference` identity is the player the pick chose: the one value `lineup_set`
 needs to write a slot.
