@@ -8,16 +8,16 @@
 
 use serde_json::{Value, json};
 
-use crate::advice;
-use crate::career;
-use crate::lineup;
-use crate::match_day;
-use crate::profile;
-use crate::recruitment;
-use crate::registration;
+use crate::game::advice;
+use crate::game::career;
+use crate::game::lineup;
+use crate::game::match_day;
+use crate::game::profile;
+use crate::game::recruitment;
+use crate::game::registration;
+use crate::game::tactics;
+use crate::game::team_sheet;
 use crate::reply::{self, Backend, ToolResult};
-use crate::tactics;
-use crate::team_sheet;
 use crate::validate;
 
 mod bridge;

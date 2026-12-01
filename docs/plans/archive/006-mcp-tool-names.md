@@ -129,7 +129,7 @@ not be renamed by a blind find-replace.
 | `crates/fm-mcp/src/tools/bridge.rs` | Doc comments and error text (`saves_list`, `lineup_read`, `game_inbox_fields`, `game_state`, `game_launch`...) |
 | `crates/fm-mcp/src/tools/screen.rs` | `describe("window_list" / "screen_*")` labels |
 | `crates/fm-mcp/src/tools/{saves,squad,game,transfers,status}.rs` | Module docs |
-| `crates/fm-mcp/src/bridge.rs`, `crates/fm-mcp/src/game.rs` | Comments and error strings (`ask for game_inbox first`) |
+| `crates/fm-mcp/src/game/bridge.rs`, `crates/fm-mcp/src/save/club.rs` | Comments and error strings (`ask for game_inbox first`) |
 | `crates/fm-mcp/src/tests.rs` | Calls to `game_inbox_respond`, `inbox_list`, `game_inbox_options`, `fm_status`, `lineup_set`, `game_events`, `contract_renew`, `screen_*`, `quick_pick`, `lineup_read`, `inbox_reply`, `game_launch`, `game_inbox_fields`, `fm_save`, `window_list` |
 | `tools/live/cold-start.sh`, `tools/live/README.md` | `game_launch`, `game_state`, `fm_load_career`, `game_open_panel`, `lineup_read`; the script could collapse into `career_open` |
 | `docs/game/README.md`, `docs/game/API-MAP.md`, `docs/roadmap.md` | Tool name lists (many) |

@@ -12,9 +12,9 @@ use fm_core::info::SaveInfo;
 use serde_json::{Value, json};
 
 use crate::reply::{Backend, Code, ToolError};
-use crate::saves::save_failed;
+use crate::save::saves::save_failed;
 
-use crate::saves;
+use crate::save::saves;
 
 /// Where a player's natural positions put him.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

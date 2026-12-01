@@ -12,8 +12,8 @@
 
 use serde_json::{Value, json};
 
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const MENU_BAR: &str = "MenuBar";

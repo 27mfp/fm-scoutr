@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::reply::ToolResult;
-use crate::{squad, transfers};
+use crate::save::{squad, transfers};
 
 pub fn search(arguments: &Value) -> ToolResult {
     let path = squad::pick_save(arguments.get("save").and_then(Value::as_str))?;

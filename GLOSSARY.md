@@ -347,7 +347,7 @@ _Avoid_: parser, offline mode
 The TCP channel (`127.0.0.1:27127`, one JSON object per line) to a BepInEx plugin running inside the
 game, which answers what the save does not hold: live objects, the UI tree, the inbox, actions.
 _Avoid_: API, socket, RPC, plugin
-_(`crates/fm-mcp/src/bridge.rs`)_
+_(`crates/fm-mcp/src/game/bridge.rs`)_
 
 **Bridge op**:
 One request kind on the bridge (`{"id", "op", ...}`), deliberately not enumerated in the Rust
@@ -368,7 +368,7 @@ playing career, qualification, styles and personality, and the coaching and ment
 game derives from them. It lives in the game's profiles screen, not in a save, and one profile can
 start many careers.
 _Avoid_: profile on its own, manager, account, save
-_(`crates/fm-mcp/src/profile.rs`, `game_manager_profile_create`)_
+_(`crates/fm-mcp/src/game/profile.rs`, `game_manager_profile_create`)_
 
 **Continue flow state**:
 What the game's continue button waits on before it advances the calendar (`ContinueFlowState`:
@@ -383,7 +383,7 @@ A message that holds the **continue flow state** and that `game_advance` cannot 
 of its responses is silent, so it needs a screen (an **induction** wizard, a team meeting). A
 message with no responses that clears once read is not a blocker.
 _Avoid_: blocking message, popup
-_(`crates/fm-mcp/src/career.rs`)_
+_(`crates/fm-mcp/src/game/career.rs`)_
 
 **Staff advice**:
 A card a staff member attaches to a message ("Conselho de Treino", "Conselho táctico"): groups of
@@ -392,7 +392,7 @@ items, each naming a subject (a player or a staff member), the advice and an act
 items; `game_advice_apply` takes their actions.
 _Avoid_: suggestion (the game's own element names say Suggestion; the word in our docs is advice),
 recommendation (the game's word for a scouting list)
-_(`crates/fm-mcp/src/advice.rs`)_
+_(`crates/fm-mcp/src/game/advice.rs`)_
 
 **Induction**:
 The "Introdução" messages a new **career** opens with (squad, tactics, set pieces, responsibilities,
@@ -405,21 +405,21 @@ The run of screens from the fixtures list to the result — team selection, the 
 match loading screen, team news, team talk, the line-ups and the match — that `game_match_play`
 walks. By default it skips the match screens through the team selection's own instant result. `game_state` reports `phase` `in_match` while one of the match screens is open.
 _Avoid_: match flow, game day
-_(`crates/fm-mcp/src/match_day.rs`)_
+_(`crates/fm-mcp/src/game/match_day.rs`)_
 
 **Team meeting**:
 A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`.
 It is **concluded** when the game's end option closes it; leaving by the exit keeps its message
 waiting, and reopening it resumes where it stopped.
 _Avoid_: team talk (the pre-match speech on **match day**), squad meeting
-_(`crates/fm-mcp/src/career.rs`)_
+_(`crates/fm-mcp/src/game/career.rs`)_
 
 **Venue**:
 Where the managed club plays a fixture: home, away or neutral, the fixtures list's one-letter column.
 It orients a result: the list prints the home side's goals first, so at a neutral venue the club's
 own score is not known from the list.
 _Avoid_: ground, side
-_(`crates/fm-mcp/src/match_day.rs`)_
+_(`crates/fm-mcp/src/game/match_day.rs`)_
 
 **Pick record**:
 The record a **selection slot**'s dropdown sends to pick a player. It names an action, the player
@@ -448,7 +448,7 @@ The list of players the club has registered for its competitions, sent from the 
 ("Inscrição do Plantel"). A player off the list shows "NIn" on the **team sheet** and cannot be
 picked. While the registration window is closed the card locks the rows it will not let change.
 _Avoid_: inscription, squad list
-_(`crates/fm-mcp/src/registration.rs`)_
+_(`crates/fm-mcp/src/game/registration.rs`)_
 
 **Squad number**:
 The shirt number a player wears, from 1 to 99, chosen on the squad numbers screen ("Numeração") and
@@ -467,7 +467,7 @@ One row of the recruitment screen's "Relatórios de olheiros": a player the scou
 age, club, positions and role, a transfer value range, a grade and the game's recommendation word.
 `game_recruitment_read` reads them all.
 _Avoid_: shortlist (the game's "Lista Preferencial" is a different list), scouting list, target
-_(`crates/fm-mcp/src/recruitment.rs`)_
+_(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Player database**:
 The recruitment screen's "Base de dados de Jogadores" (`PlayerSearchReport`): every player the
@@ -475,21 +475,21 @@ club's scouting knows, filtered by the conditions of its search card. `game_play
 `game_transfer_offer` use its "Nome" condition to reach a player who is not in the scout reports.
 It is narrower than the save, which `save_transfers_search` reads whole.
 _Avoid_: player search, scouting database
-_(`crates/fm-mcp/src/recruitment.rs`)_
+_(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Transfer offer**:
 A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
 a fee or the **director of football's advice**, as a transfer or a loan. `game_transfer_offer`
 sends one; the other club answers in the inbox days later.
 _Avoid_: bid (in tool names), deal, proposal
-_(`crates/fm-mcp/src/recruitment.rs`)_
+_(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Director of football's advice**:
 What the director of football says on a **transfer offer** before it is sent: whether the scouts
 rate the player, whether the budget covers him, an opening offer and a ceiling, and suggested
 instalments and clauses; "Usar sugestão de …" fills the offer with them.
 _Avoid_: staff advice (that is a card on a message), suggestion
-_(`crates/fm-mcp/src/recruitment.rs`)_
+_(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Contract negotiation**:
 The `ContractNegotiationTool` card where a contract's terms are agreed with a person (staff
@@ -497,7 +497,7 @@ approached through **staff advice**, or a player after an accepted **transfer of
 wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
 it; after signing, the person may still give a final decision later.
 _Avoid_: contract offer, signing
-_(`crates/fm-mcp/src/recruitment.rs`)_
+_(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Desktop fallback**:
 The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through

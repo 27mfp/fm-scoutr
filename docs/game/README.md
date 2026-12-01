@@ -50,7 +50,7 @@ The bridge is a TCP listener on `127.0.0.1:27127`, one JSON object per line:
 ```
 
 A failure replies `{"id":7,"ok":false,"error":"..."}`. `id` and `op` are required; the rest of the
-request is op-specific. The client in `crates/fm-mcp/src/bridge.rs` is generic: a new op needs no
+request is op-specific. The client in `crates/fm-mcp/src/game/bridge.rs` is generic: a new op needs no
 change on the Rust side. Today it exposes `ping` (no MCP tool of its own; `server_status` and
 `game_state` cover it), `dump_ui` (`game_ui_tree`), `reference_fields` (`game_debug_reference_fields`, the property-vocabulary
 discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
@@ -60,19 +60,19 @@ and `board_requests` (`game_board_requests`, the club's live board requests). `t
 mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
 loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
 `game_quick_pick`, `game_lineup_set` and `game_lineup_clear` are composed in Rust
-(`crates/fm-mcp/src/lineup.rs`) on the `send_event` bridge primitive, and each is confirmed by
+(`crates/fm-mcp/src/game/lineup.rs`) on the `send_event` bridge primitive, and each is confirmed by
 reading the selection back: the quick pick by eleven filled pitch slots, a slot pick by the player
 showing in it, a clear by nobody holding the slot. `game_people` lists the persons
 the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
 eleven, the bench, the players left out, with shirt number, positions and status badge such as
 `NIn`, not registered) and joins each selected row to its identity by selection index
-(`crates/fm-mcp/src/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
+(`crates/fm-mcp/src/game/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
 for **squad registration** and a **squad number**: `game_squad_register` (on the
 `SquadRegistrationCard` its "Inscrição do Plantel" action opens) and `game_squad_numbers_set` (on
 the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equipa Principal" menu,
 "Numeração") find each row by name in the virtualised table, write it at that scroll offset and
 read the same row back, then send the list through the screen's confirmation dialog
-(`crates/fm-mcp/src/registration.rs`). A new signing arrives ticked, so only sending the list
+(`crates/fm-mcp/src/game/registration.rs`). A new signing arrives ticked, so only sending the list
 answers his message. `game_manager_profile_create`, `game_new_career`,
 `game_new_career_club` and `game_new_career_begin` create a profile and a new career on the
 `ui_*` primitives (below). `game_launch` starts the game and waits for the bridge, and
@@ -99,7 +99,7 @@ FM_BRIDGE_ADDR=127.0.0.1:27128 cargo run -p fm-mcp
 `game_manager_profile_create` walks the game's profile wizard from the main menu, and
 `game_new_career` starts a career with a **manager profile** and stops on the quick start's
 "choose a team" screen (`GameCreationQuickStart`). Both are composed in Rust
-(`crates/fm-mcp/src/profile.rs`) on the `ui_find`, `ui_press` and `ui_set_value` primitives.
+(`crates/fm-mcp/src/game/profile.rs`) on the `ui_find`, `ui_press` and `ui_set_value` primitives.
 Anchors are element names, never translated text; the panel names come from `open_panels`.
 
 Every choice the caller leaves out is drawn from a seeded RNG (`seed` is in the reply, so a run can
@@ -169,11 +169,11 @@ page: the game has to be restarted, or the wizard closed by hand, before the nex
 
 ### Playing on: the inbox, the induction and match day
 
-Composed in Rust on the same primitives: `crates/fm-mcp/src/career.rs` (`game_advance`,
+Composed in Rust on the same primitives: `crates/fm-mcp/src/game/career.rs` (`game_advance`,
 `game_inbox_open_action`, `game_meeting`, `game_tactic_create`, `game_set_pieces_setup`) and
-`crates/fm-mcp/src/match_day.rs` (`game_match_play`) and `crates/fm-mcp/src/advice.rs`
+`crates/fm-mcp/src/game/match_day.rs` (`game_match_play`) and `crates/fm-mcp/src/game/advice.rs`
 (`game_inbox_view`, `game_advice_apply`). Shared moves (find, press, wait, strip the
-labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
+labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
 
 - `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
   pending message's first silent option, marks everything read (`MarkAllReadEnabled`), and stops on
@@ -335,7 +335,7 @@ button). For both, `game_advance` stops on a `needs_navigation` "Responder" opti
 
 ### Transfers and staff hiring
 
-Four tools in `crates/fm-mcp/src/recruitment.rs` compose these screens on the primitives:
+Four tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on the primitives:
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
 `game_player_read` (a player report by name, found on screen, in the scout reports or through the
 player database), `game_transfer_offer` (a fee, the director of
