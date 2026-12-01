@@ -629,3 +629,57 @@ fn clicking_a_staff_row_opens_a_read_only_profile_that_back_closes(cx: &mut Test
 
     std::fs::remove_file(&catalog).ok();
 }
+
+#[gpui::test]
+fn each_catalog_tab_keeps_its_own_name_search(cx: &mut TestAppContext) {
+    use fm_store::View as CatalogView;
+    let catalog = scratch_catalog("per-tab-search");
+    let (view, cx) = open(cx, catalog.clone());
+    settle(&view, cx);
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.set_view(View::Catalog(CatalogView::Clubs), cx)
+        })
+    });
+    let clubs = cx.update(|_, app| {
+        view.read(app)
+            .inputs
+            .catalog_search(CatalogView::Clubs)
+            .clone()
+    });
+    cx.update(|window, app| clubs.update(app, |state, cx| state.set_value("benfica", window, cx)));
+    cx.run_until_parked();
+
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.set_view(View::Catalog(CatalogView::Staff), cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let this = view.read(app);
+        assert!(
+            this.inputs
+                .catalog_search(CatalogView::Staff)
+                .read(app)
+                .value()
+                .is_empty(),
+            "the Clubs query carried into Staff"
+        );
+        assert!(this.inputs.search.read(app).value().is_empty());
+        // An empty Staff query asks for no name search at all.
+        assert!(this.name_search.is_none());
+    });
+
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.set_view(View::Catalog(CatalogView::Clubs), cx)
+        })
+    });
+    assert_eq!(
+        cx.update(|_, app| clubs.read(app).value().to_string()),
+        "benfica",
+        "Clubs lost its own query"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}

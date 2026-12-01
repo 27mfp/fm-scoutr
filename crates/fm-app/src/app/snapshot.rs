@@ -315,7 +315,12 @@ impl FmScoutr {
     }
 
     pub(super) fn refilter_catalog(&mut self, view: CatalogView, cx: &mut Context<Self>) {
-        let search = self.inputs.search.read(cx).value().to_string();
+        let search = self
+            .inputs
+            .catalog_search(view)
+            .read(cx)
+            .value()
+            .to_string();
         let search = search.trim();
         self.queue_name_query(view.table(), search, cx);
         let visible: Vec<u32> = if search.is_empty() {

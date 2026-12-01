@@ -8,6 +8,11 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let noun = self.view.noun();
+        // Each catalog tab has its own search box, so a query typed in Clubs stays in Clubs.
+        let search_input = match self.view {
+            View::Catalog(view) => self.inputs.catalog_search(view).clone(),
+            _ => self.inputs.clubs_search.clone(),
+        };
         let total = self.catalog_rows.len();
         let visible = self.catalog_visible.len();
         let summary = match &self.catalog_state {
@@ -142,23 +147,20 @@ impl FmScoutr {
                     .gap_2()
                     .items_end()
                     .flex_wrap()
-                    .child(labeled_input(
-                        "Search by name",
-                        &self.inputs.search,
-                        260.,
-                        cx,
-                    ))
+                    .child(labeled_input("Search by name", &search_input, 260., cx))
                     .child(
                         Button::new("clear-catalog-search")
                             .small()
                             .ghost()
                             .label("Clear search")
-                            .disabled(self.inputs.search.read(cx).value().is_empty())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.inputs
-                                    .search
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                            })),
+                            .disabled(search_input.read(cx).value().is_empty())
+                            .on_click({
+                                let search_input = search_input.clone();
+                                cx.listener(move |_, _: &ClickEvent, window, cx| {
+                                    search_input
+                                        .update(cx, |state, cx| state.set_value("", window, cx));
+                                })
+                            }),
                     ),
             )
             .child(status)

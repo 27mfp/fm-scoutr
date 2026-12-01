@@ -37,8 +37,9 @@ the tabs above them or by `Alt+1` to `Alt+7`:
   after another row was clicked is dropped. **Back** or a click on the dimmed table closes it.
 
 The club and staff views share one virtualized table whose cells are strings from the store, so
-a new browsable table is a query and a header list rather than another widget. They filter on
-the same search box, scoped to their own FTS5 kind, and export the visible rows the same way.
+a new browsable table is a query and a header list rather than another widget. Each tab keeps its
+own search box, scoped to its own FTS5 kind — a query typed in Clubs is still there on the way
+back and never filters Staff (or Players) — and export the visible rows the same way.
 
 Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
 saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s, 34,246
