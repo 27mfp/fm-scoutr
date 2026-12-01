@@ -61,6 +61,11 @@ pub(super) enum Worker {
         save_id: i64,
         error: String,
     },
+    StaffProfile {
+        save_id: i64,
+        uid: i64,
+        result: Result<Option<String>, String>,
+    },
     Compared {
         old: i64,
         new: i64,
@@ -94,12 +99,16 @@ pub(super) enum Worker {
     /// The squad of the club the save's human manager runs, read out of the save file.
     Squad {
         save: PathBuf,
+        /// The club picked from Clubs the read was for, `None` for the manager's own.
+        chosen: Option<u32>,
         club: Option<String>,
         rows: Vec<squad_view::SquadRow>,
         summary: String,
         ms: f64,
     },
     SquadFailed {
+        /// The club picked from Clubs the read was for, `None` for the manager's own.
+        chosen: Option<u32>,
         save: PathBuf,
         error: String,
     },
@@ -176,6 +185,19 @@ pub(super) enum Worker {
         save: PathBuf,
         result: Result<EditOutcome, String>,
     },
+    /// A running apply reached another step.
+    EditPhase {
+        target: EditTarget,
+        phase: fm_core::patch::Phase,
+    },
+}
+
+/// Which running apply a phase belongs to, so a phase from an edit the window has moved on from
+/// is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EditTarget {
+    Bulk(PathBuf),
+    Player(u32),
 }
 
 impl FmScoutr {
@@ -341,6 +363,11 @@ impl FmScoutr {
                 }
                 Worker::Snapshots(snapshots) => {
                     self.snapshots = snapshots;
+                    // An import or a prune changes what a prune would take.
+                    if self.view == View::Saves {
+                        let listing = self.prunable();
+                        self.saves_pane.take_prunable(listing);
+                    }
                     if self.selected.is_some() {
                         self.load_selected_snapshot();
                         // A prune can delete the snapshot a browsable view is showing, which
@@ -549,15 +576,26 @@ impl FmScoutr {
                         self.catalog_state = LoadState::Failed(error);
                     }
                 }
+                Worker::StaffProfile {
+                    save_id,
+                    uid,
+                    result,
+                } => {
+                    if let Some(profile) = self.staff_profile.as_mut()
+                        && profile.finish(save_id, uid, result)
+                    {
+                        cx.notify();
+                    }
+                }
                 Worker::Compared { old, new, read, ms } => {
                     match &read {
                         CompareRead::Tables(diff) => println!(
                             "fm-scoutr: compared snapshots {old} and {new} in {ms:.0} ms: {} tables differ",
                             compare_view::changed_tables(diff)
                         ),
-                        CompareRead::Keys { table, rows } => println!(
+                        CompareRead::Keys { table, lines } => println!(
                             "fm-scoutr: {} differing {table} keys of snapshots {old} and {new} read in {ms:.0} ms",
-                            rows.len()
+                            lines.len()
                         ),
                     }
                     self.compare.finish(old, new, read);
@@ -580,11 +618,15 @@ impl FmScoutr {
                 }
                 Worker::Squad {
                     save,
+                    chosen,
                     club,
                     rows,
                     summary,
                     ms,
                 } => {
+                    if !self.squad.wants(chosen) {
+                        continue;
+                    }
                     println!(
                         "fm-scoutr: read {} players of {} from {} in {ms:.0} ms: {summary}",
                         rows.len(),
@@ -593,7 +635,14 @@ impl FmScoutr {
                     );
                     self.squad.finish(&save, club, rows, summary);
                 }
-                Worker::SquadFailed { save, error } => {
+                Worker::SquadFailed {
+                    save,
+                    chosen,
+                    error,
+                } => {
+                    if !self.squad.wants(chosen) {
+                        continue;
+                    }
                     println!(
                         "fm-scoutr: reading the squad from {} failed: {error}",
                         save.display()
@@ -684,6 +733,7 @@ impl FmScoutr {
                     println!("fm-scoutr: {line}");
                 }
                 Worker::PlayerEditApplied { uid, result } => {
+                    self.player_edit_phase = None;
                     if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
                         edit.status = match result {
                             Ok(report) => {
@@ -726,8 +776,24 @@ impl FmScoutr {
                     }
                     self.refresh_saves(cx);
                 }
+                Worker::EditPhase { target, phase } => match target {
+                    EditTarget::Bulk(save) => {
+                        if self.bulk_running && self.bulk_save.as_ref() == Some(&save) {
+                            self.bulk_phase = Some(phase);
+                        }
+                    }
+                    EditTarget::Player(uid) => {
+                        let applying = self.player_edit.as_ref().is_some_and(|edit| {
+                            edit.uid == uid && matches!(edit.status, EditStatus::Applying)
+                        });
+                        if applying {
+                            self.player_edit_phase = Some((uid, phase));
+                        }
+                    }
+                },
                 Worker::BulkApplied { save, result } => {
                     self.bulk_running = false;
+                    self.bulk_phase = None;
                     if self.bulk_save.as_ref() == Some(&save) {
                         match &result {
                             Ok(report) => println!(

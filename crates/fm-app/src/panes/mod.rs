@@ -7,4 +7,5 @@ pub mod sort;
 
 pub use sort::Sort;
 pub mod squad_view;
+pub mod staff_profile;
 pub mod tables_view;

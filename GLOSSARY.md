@@ -179,6 +179,13 @@ A row's position in its **snapshot**'s table, used only as an index for single-r
 profile drawer), never as identity.
 _(`(save_id, ordinal)`, `Error::WrongCatalog`)_
 
+**Profile drawer**:
+The panel a row click opens over the Players or Staff table, showing that one person's archived
+row from the selected **snapshot** while the table stays mounted underneath. The staff drawer only
+reads; the player drawer also stages edits.
+_Avoid_: popup, modal, detail page
+_(`render_player_profile`, `render_staff_profile`, `Catalog::staff_profile`)_
+
 **Catalog table**:
 A SQLite table inside the **catalog** (`snapshots`, `imported_tables`, `players`); distinct from a
 **table** read out of a save, and the thing `fm catalog-tables` lists.
@@ -262,6 +269,13 @@ _(`fm_core::patch::builtin_presets`)_
 **Write gate**:
 The check that refuses a **patch** on a **borrowed layout** until the caller acknowledges it.
 _(`--allow-borrowed-layout`)_
+
+**Apply phase**:
+One of the four steps a **patch** or **preset** goes through — reading players, writing the copy,
+**verify**, **read-back** — named to a caller as each starts, so a window can say where a
+seconds-long write stands.
+_Avoid_: stage, progress step
+_(`fm_core::patch::Phase`, `apply_with_progress`)_
 
 ## The window
 

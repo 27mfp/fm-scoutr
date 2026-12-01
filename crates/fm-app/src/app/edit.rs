@@ -268,22 +268,43 @@ impl FmScoutr {
         if let Some(edit) = self.player_edit.as_mut() {
             edit.status = EditStatus::Applying;
         }
+        self.player_edit_phase = None;
+        let phases = self.sender.clone();
         plan.spawn(
             self.sender.clone(),
             1,
             move |plan| {
-                fm_core::patch::apply(
+                fm_core::patch::apply_with_progress(
                     &plan.save,
                     &plan.output,
                     &edits,
                     false,
                     Some(&plan.journal),
                     plan.allow_borrowed_layout,
+                    &mut |phase| {
+                        let target = EditTarget::Player(uid);
+                        let _ = phases.send(Worker::EditPhase { target, phase });
+                    },
                 )
             },
             move |result| Worker::PlayerEditApplied { uid, result },
         );
         cx.notify();
+    }
+
+    /// The step a running player edit has reached, as a line for the edit panel, or `None` when
+    /// no edit of the open player is being applied.
+    #[allow(dead_code)] // The edit panel belongs to the Players drawer, which shows it next.
+    pub(crate) fn player_edit_phase_line(&self) -> Option<String> {
+        let edit = self.player_edit.as_ref()?;
+        if !matches!(edit.status, EditStatus::Applying) {
+            return None;
+        }
+        let phase = self
+            .player_edit_phase
+            .filter(|(uid, _)| *uid == edit.uid)
+            .map(|(_, phase)| phase);
+        Some(squad_view::phase_line(phase))
     }
 
     /// Reverse the last applied player edit through its journal.
@@ -371,14 +392,16 @@ impl FmScoutr {
         };
         self.bulk_pending = None;
         self.bulk_running = true;
+        self.bulk_phase = None;
         self.bulk_outcome = None;
         self.bulk_save = Some(plan.save.clone());
         let save = plan.save.clone();
+        let phases = (self.sender.clone(), save.clone());
         plan.spawn(
             self.sender.clone(),
             uids.len(),
             move |plan| {
-                fm_core::patch::apply_preset(
+                fm_core::patch::apply_preset_with_progress(
                     &plan.save,
                     &plan.output,
                     &uids,
@@ -386,6 +409,10 @@ impl FmScoutr {
                     false,
                     Some(&plan.journal),
                     plan.allow_borrowed_layout,
+                    &mut |phase| {
+                        let target = EditTarget::Bulk(phases.1.clone());
+                        let _ = phases.0.send(Worker::EditPhase { target, phase });
+                    },
                 )
             },
             move |result| Worker::BulkApplied { save, result },

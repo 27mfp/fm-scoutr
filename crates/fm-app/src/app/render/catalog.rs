@@ -77,7 +77,25 @@ impl FmScoutr {
         } else {
             summary
         };
+        let click_hint = match self.view {
+            View::Catalog(fm_store::View::Clubs) => "Click a club for its squad",
+            View::Catalog(fm_store::View::Staff) => "Click a row for the profile",
+            _ => "",
+        };
+        let summary =
+            if summary.is_empty() || click_hint.is_empty() || self.catalog_visible.is_empty() {
+                summary
+            } else {
+                format!("{summary} · {click_hint}")
+            };
+        let staff_popup = (self.view == View::Catalog(fm_store::View::Staff)
+            && self
+                .staff_profile
+                .as_ref()
+                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
+        .then(|| self.render_staff_profile(window, cx));
         v_flex()
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .gap_2()
@@ -145,6 +163,7 @@ impl FmScoutr {
             )
             .child(status)
             .child(body)
+            .children(staff_popup)
             .into_any_element()
     }
 
@@ -173,7 +192,7 @@ impl FmScoutr {
                 let graphics = self.graphics.clone();
                 let noun = self.view.row_noun();
                 let sidebar_collapsed = self.sidebar_collapsed;
-                self.catalog_table = Some(cx.new(|cx| {
+                let table = cx.new(|cx| {
                     catalog_table::state(
                         headers,
                         rows,
@@ -184,7 +203,18 @@ impl FmScoutr {
                         window,
                         cx,
                     )
-                }));
+                });
+                self.catalog_table_subscription =
+                    Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        let TableEvent::SelectRow(line) = event else {
+                            return;
+                        };
+                        let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
+                            return;
+                        };
+                        this.catalog_row_clicked(row, cx);
+                    }));
+                self.catalog_table = Some(table);
             }
             let table = self
                 .catalog_table

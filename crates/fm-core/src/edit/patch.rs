@@ -28,9 +28,12 @@ mod apply;
 mod journal;
 mod preset;
 
-pub use apply::{AppliedEdit, ApplyReport, apply};
+pub use apply::{AppliedEdit, ApplyReport, Phase, apply, apply_with_progress};
 pub use journal::{EditRecord, Journal, Restored, UndoReport, undo};
-pub use preset::{Preset, PresetField, PresetOp, apply_preset, builtin_preset, builtin_presets};
+pub use preset::{
+    Preset, PresetField, PresetOp, apply_preset, apply_preset_with_progress, builtin_preset,
+    builtin_presets,
+};
 
 /// The section every field here is written in.
 pub const SECTION: &str = "game_db";

@@ -15,6 +15,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::panes::Sort;
+
+/// The column that holds the team slot, and the one that holds the transfer value.
+pub const TEAM: usize = 6;
+pub const VALUE: usize = 5;
+
 /// The list's headers, in the order [`SquadRow::cells`] fills them.
 pub const HEADERS: &[&str] = &["Name", "Age", "Position", "CA", "PA", "Value", "Team"];
 
@@ -201,6 +207,100 @@ pub struct SquadView {
     summary: String,
     error: Option<String>,
     profile: Option<usize>,
+    /// The order a header click put the list in. Kept across reads: the columns do not change.
+    sort: Sort,
+    /// The list's scroll position, so opening a player does not scroll the list away.
+    pub list_scroll: gpui::ScrollHandle,
+    /// A club picked from the Clubs tab, for the save it was picked in; `None` is the club the
+    /// save's human manager runs.
+    chosen: Option<Chosen>,
+}
+
+/// A club the reader asked to see the squad of, rather than the manager's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    pub save: PathBuf,
+    pub club_uid: u32,
+    pub name: String,
+}
+
+/// A team slot as the list writes it: the senior team by name, any other team by its slot, so
+/// a `0` is never read as a count.
+pub fn team_label(slot: &str) -> String {
+    match slot.parse::<u32>() {
+        Ok(0) => String::from("First team"),
+        Ok(slot) => format!("Team slot {slot}"),
+        Err(_) => String::from("—"),
+    }
+}
+
+/// The line under the club's name: how many players, of which club, and how long the read took.
+/// The club is named; its uid is only the fallback for a club the save leaves unnamed.
+pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
+    let club = if club.trim().is_empty() {
+        format!("club {club_uid}")
+    } else {
+        club.to_owned()
+    };
+    let noun = if players == 1 { "player" } else { "players" };
+    format!("{players} {noun} of {club}, every team included · read from the save in {ms:.0} ms")
+}
+
+/// Who a squad action reaches, beside the list's own count: the scope's players and which
+/// scope it is, so `26` next to `105` reads as the first team of a 105-player squad.
+pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
+    if first_team_only {
+        format!(
+            "Applies to {} of the {squad} in the squad",
+            players_text(players, true)
+        )
+    } else {
+        format!(
+            "Applies to {}, every team included",
+            players_text(players, false)
+        )
+    }
+}
+
+/// A player count with the scope it counts: `26 first-team players`, `105 players`.
+pub fn players_text(players: usize, first_team_only: bool) -> String {
+    match (first_team_only, players) {
+        (true, 1) => String::from("1 first-team player"),
+        (true, count) => format!("{count} first-team players"),
+        (false, 1) => String::from("1 player"),
+        (false, count) => format!("all {count} players"),
+    }
+}
+
+/// Where a running edit stands, as one line: which of the apply's four steps it is on. Before
+/// the worker names its first step the edit is only starting.
+pub fn phase_line(phase: Option<fm_core::patch::Phase>) -> String {
+    use fm_core::patch::Phase;
+    let Some(phase) = phase else {
+        return String::from("Starting the edit…");
+    };
+    let step = match phase {
+        Phase::ReadingPlayers => 1,
+        Phase::Writing => 2,
+        Phase::Verifying => 3,
+        Phase::ReadingBack => 4,
+    };
+    format!("Step {step} of 4 · {}…", phase.label())
+}
+
+/// Whether a row is in the senior team, which is what "first team only" keeps.
+pub fn first_team(row: &SquadRow) -> bool {
+    row.cells.get(TEAM).is_some_and(|slot| slot == "0")
+}
+
+/// What one cell sorts by: the cell as written, except the placeholders a cell shows for a
+/// value the save does not hold, which sort last in either direction like any missing value.
+fn sort_key(row: &SquadRow, column: usize) -> Option<String> {
+    let cell = row.cells.get(column)?;
+    match cell.as_str() {
+        "" | "-" | "not for sale" | "?" => None,
+        _ => Some(cell.clone()),
+    }
 }
 
 impl SquadView {
@@ -241,6 +341,41 @@ impl SquadView {
         self.profile = None;
     }
 
+    /// Show another club's squad in this save, or the manager's own again with `None`. The pane
+    /// forgets what it read, so the next [`SquadView::begin`] reads the chosen club.
+    pub fn choose(&mut self, chosen: Option<Chosen>) {
+        if self.chosen == chosen {
+            return;
+        }
+        self.chosen = chosen;
+        self.save = None;
+        self.reading = false;
+        self.club = None;
+        self.rows.clear();
+        self.summary.clear();
+        self.error = None;
+        self.profile = None;
+        self.sort = Sort::default();
+    }
+
+    /// The club picked from Clubs for `save`, if one is. A club picked in another save is not
+    /// carried over, because a club uid belongs to the save it was read from.
+    pub fn chosen_for(&self, save: &Path) -> Option<&Chosen> {
+        self.chosen.as_ref().filter(|chosen| chosen.save == save)
+    }
+
+    /// The uid of the picked club whatever the save, which is what a read's outcome is checked
+    /// against.
+    pub fn chosen_uid(&self) -> Option<u32> {
+        self.chosen.as_ref().map(|chosen| chosen.club_uid)
+    }
+
+    /// Whether an outcome read for `chosen` (a club uid, or the manager's club) is still the one
+    /// the pane is waiting for.
+    pub fn wants(&self, chosen: Option<u32>) -> bool {
+        self.chosen_uid() == chosen
+    }
+
     pub fn failed(&mut self, save: &Path, error: String) {
         if self.save.as_deref() != Some(save) {
             return;
@@ -274,6 +409,28 @@ impl SquadView {
         self.profile.and_then(|index| self.rows.get(index))
     }
 
+    /// Where the list's order stands, for the header row to write.
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Order the list by one column, as a header click asks: ascending, descending, then the
+    /// read's own order (senior team first, by name) again.
+    pub fn sort_by(&mut self, column: usize) {
+        self.sort = self.sort.cycle(column);
+    }
+
+    /// The rows' indices in the order the list shows them. Numbers compare as numbers, so an
+    /// age of 9 comes before 10 and a value of 900,000 before 12,000,000.
+    pub fn order(&self) -> Vec<usize> {
+        let indices: Vec<usize> = (0..self.rows.len()).collect();
+        let Some(column) = self.sort.column() else {
+            return indices;
+        };
+        let keys: Vec<Option<String>> = self.rows.iter().map(|row| sort_key(row, column)).collect();
+        self.sort.order(&indices, &keys)
+    }
+
     /// Open a player by his place in the list, or close the one already open.
     pub fn open(&mut self, index: usize) {
         self.profile = match self.profile {
@@ -305,6 +462,62 @@ mod tests {
             rows[0].cells,
             ["Prestianni", "22", "AM (L)", "162", "180", "174000000", "0"]
         );
+    }
+
+    #[test]
+    fn a_header_click_sorts_the_squad_by_that_column() {
+        let mut view = SquadView::new();
+        view.save = Some(PathBuf::from("/saves/a.fm"));
+        view.finish(
+            Path::new("/saves/a.fm"),
+            Some(String::from("SL Benfica")),
+            rows(&[
+                player(1, "Bruno", 0, Value::from(150)),
+                player(2, "Ana", 1, Value::from(9)),
+                player(3, "Caio", 0, Value::from(10)),
+                String::from(r#"{"uid":4,"name":"Duarte","team_slot":0,"transfer_value":null}"#),
+            ]),
+            String::new(),
+        );
+        let names = |view: &SquadView| {
+            view.order()
+                .into_iter()
+                .map(|index| view.rows()[index].name.clone())
+                .collect::<Vec<_>>()
+        };
+        // The read's own order: senior team first, by name.
+        assert_eq!(names(&view), ["Bruno", "Caio", "Duarte", "Ana"]);
+        // Potential, as numbers: 9 before 10 before 150, and Duarte's dash last.
+        view.sort_by(4);
+        assert_eq!(names(&view), ["Ana", "Caio", "Bruno", "Duarte"]);
+        assert_eq!(view.sort().heading(4, HEADERS[4]), "PA ▲");
+        view.sort_by(4);
+        assert_eq!(names(&view), ["Bruno", "Caio", "Ana", "Duarte"]);
+        view.sort_by(4);
+        assert_eq!(names(&view), ["Bruno", "Caio", "Duarte", "Ana"]);
+        // A player not for sale has no value to sort by, and comes last both ways.
+        view.sort_by(VALUE);
+        view.sort_by(VALUE);
+        assert_eq!(names(&view).last().map(String::as_str), Some("Duarte"));
+    }
+
+    #[test]
+    fn the_action_scope_says_which_players_it_counts() {
+        assert_eq!(
+            scope_line(true, 26, 105),
+            "Applies to 26 first-team players of the 105 in the squad"
+        );
+        assert_eq!(
+            scope_line(false, 105, 105),
+            "Applies to all 105 players, every team included"
+        );
+    }
+
+    #[test]
+    fn a_team_slot_reads_as_a_team() {
+        assert_eq!(team_label("0"), "First team");
+        assert_eq!(team_label("2"), "Team slot 2");
+        assert_eq!(team_label(""), "—");
     }
 
     #[test]
@@ -429,5 +642,52 @@ mod tests {
         let row = r#"{"club_uid":1487,"club_name":"SL Benfica","manager_staff_uid":99}"#;
         assert_eq!(club(row), Some((1487, String::from("SL Benfica"))));
         assert_eq!(club("{}"), None);
+    }
+
+    #[test]
+    fn a_running_edit_names_its_step() {
+        use fm_core::patch::Phase;
+        assert_eq!(phase_line(None), "Starting the edit…");
+        assert_eq!(
+            phase_line(Some(Phase::ReadingPlayers)),
+            "Step 1 of 4 · Reading players…"
+        );
+        assert_eq!(
+            phase_line(Some(Phase::ReadingBack)),
+            "Step 4 of 4 · Reading the copy back…"
+        );
+    }
+
+    #[test]
+    fn choosing_a_club_rereads_and_its_outcome_is_the_only_one_taken() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = SquadView::new();
+        assert!(pane.begin(save));
+        pane.finish(
+            save,
+            Some(String::from("Own FC")),
+            Vec::new(),
+            String::new(),
+        );
+        assert!(!pane.begin(save), "the manager's squad is held");
+
+        let porto = Chosen {
+            save: save.to_path_buf(),
+            club_uid: 7,
+            name: String::from("FC Porto"),
+        };
+        pane.choose(Some(porto.clone()));
+        assert_eq!(pane.chosen_for(save), Some(&porto));
+        assert_eq!(pane.chosen_for(Path::new("/saves/b.fm")), None);
+        assert!(pane.wants(Some(7)));
+        assert!(!pane.wants(None), "the manager's read is stale now");
+        assert!(pane.begin(save), "a chosen club is read");
+
+        pane.choose(None);
+        assert!(pane.wants(None));
+        assert!(
+            pane.begin(save),
+            "going back reads the manager's club again"
+        );
     }
 }

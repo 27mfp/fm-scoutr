@@ -9,6 +9,7 @@ mod graphics;
 mod icons;
 mod labels;
 mod names;
+mod nations;
 mod panes;
 mod player_compare;
 mod player_edit;
@@ -18,7 +19,7 @@ mod saves;
 mod shortlist;
 mod widgets;
 
-use panes::{compare_view, saves_list, saves_view, squad_view, tables_view};
+use panes::{compare_view, saves_list, saves_view, squad_view, staff_profile, tables_view};
 use widgets::{catalog_table, players_table, table_width};
 
 use std::path::PathBuf;
