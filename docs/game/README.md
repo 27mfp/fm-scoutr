@@ -448,8 +448,11 @@ The screens, in order:
    then `items-offered-text`: each the club's name, then rows of a kind (`primary-text`: "Nome",
    "Alocação do Draft", "Atribuição Geral de Fundos") and its value (a `SelectionField` text or an
    unnamed amount). Between them, `assistant-recommendation-label` and `entire-offer-text` hold the
-   recommendation and the whole-offer controls. Mapped live on an MLS trade (2026-12-01); an answered
-   message keeps no action, and a plain cash offer is not mapped yet.
+   recommendation and the whole-offer controls. "Rejeitar Proposta" redraws the card without its
+   actions, then closes it; the message is then answered and keeps no action. Verified live
+   (2026-12-01): Inter Miami's offer of two 2027 first-round picks for Felipe Andrade and 97m € of
+   General Allocation Money was read, the director advised accepting, and it was rejected. A plain
+   cash offer is not mapped yet.
 
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
