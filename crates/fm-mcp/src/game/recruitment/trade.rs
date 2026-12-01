@@ -197,8 +197,11 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         })?;
     let pressed = plain(button);
     press(button)?;
+    // Accept and reject end the card, which first redraws (its actions go) and then closes, live
+    // 2026-12-01; the advice only adds a bubble and keeps it open.
+    let last = action != "advice";
     let mut dialog = None;
-    let closed = wait_tries("trade", "the offer answering", ANSWER_READS, || {
+    let waited = wait_tries("trade", "the offer answering", ANSWER_READS, || {
         if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
             dialog = Some(answer_dialog(true)?);
             return Ok(None);
@@ -208,8 +211,12 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         }
         let now = parse_trade_offer(&card_texts(&root)?);
         let answered = now["advice"] != before["advice"] || now["actions"] != before["actions"];
-        Ok(answered.then_some(false))
-    })?;
+        Ok((answered && !last).then_some(false))
+    });
+    let closed = match waited {
+        Err(error) if last && error.code == Code::NotConfirmed => false,
+        other => other?,
+    };
     let mut reply = json!({
         "pressed": pressed,
         "dialog": dialog,
@@ -219,6 +226,13 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     if closed {
         reply["next_step"] = json!(
             "The offer is answered: the other club's reply arrives in the inbox (game_advance, then game_inbox_list)."
+        );
+    } else if last {
+        let now = parse_trade_offer(&card_texts(&root)?);
+        reply["advice"] = now["advice"].clone();
+        reply["actions"] = now["actions"].clone();
+        reply["next_step"] = json!(
+            "The answer was sent but the card is still open: check the message with game_inbox_list (responded) before answering again."
         );
     } else {
         let now = parse_trade_offer(&card_texts(&root)?);
