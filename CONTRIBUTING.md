@@ -15,15 +15,8 @@ issue first for anything larger than a small fix, so the design can be agreed be
 
 ## Making a change
 
-- `.github/workflows/ci.yml` is the source of truth for what must pass. Locally:
-
-  ```sh
-  cargo fmt --all -- --check
-  cargo clippy --locked --workspace --all-targets
-  cargo test --locked --workspace
-  ```
-
-  The suite needs no game, no save and no display.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists what must pass; run its `cargo`
+  steps locally before you open a pull request. The suite needs no game, no save and no display.
 - A change to a decoder or the writer needs the differential harness in
   [`docs/verification.md`](docs/verification.md) run against a real save, and the result quoted in
   the pull request.

@@ -1,3 +1,5 @@
+//! Renders the Catalog view: the imported snapshots and the table they hold.
+
 use super::super::*;
 
 impl FmScoutr {

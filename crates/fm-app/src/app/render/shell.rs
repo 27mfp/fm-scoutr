@@ -1,3 +1,5 @@
+//! Renders the window shell: the sidebar of saves, the main area and the shared table sizing.
+
 use super::super::*;
 use gpui_component::Selectable as _;
 
