@@ -805,8 +805,10 @@ pub fn list() -> Vec<Value> {
         // transfers
         tool(
             "save_transfers_search",
-            "Search for players the club could sign, filtered by name, position, age, fee and \
-             current ability. Every filter is optional and combines with the others.",
+            "Search for players the club could sign, filtered by name, position, age, fee, \
+             current ability and nationality. Players of clubs of the other gender are left out, \
+             and the strongest are returned first. Every filter is optional and combines with \
+             the others.",
             json!({
                 "name": {
                     "type": "string",
@@ -828,6 +830,10 @@ pub fn list() -> Vec<Value> {
                 "min_ability": {
                     "type": "integer", "minimum": 1, "maximum": 200,
                     "description": "Lowest current ability to include, on Football Manager's 1-200 scale."
+                },
+                "domestic_only": {
+                    "type": "boolean",
+                    "description": "Only players with the nationality of the club's country (first or second nationality), who take no international roster slot."
                 },
                 "limit": {
                     "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
