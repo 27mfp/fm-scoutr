@@ -519,3 +519,135 @@ fn a_transfer_status_page_reads_its_tiles_dropdowns_and_interest() {
         json!({"offers": 1, "active": 2, "rumoured": 0})
     );
 }
+
+/// The Inter Miami trade for Felipe Andrade, as the card drew it live (2026-12-01).
+fn trade_card() -> Vec<Element> {
+    let bubble = ["BubbleBackground", "NPCBubbleFrame"];
+    let action = [
+        "TitleFrame",
+        "StandardButton",
+        "SpeakToOptionalActionButton",
+    ];
+    let row = ["SelectionField", "inputs-combobox-default-default"];
+    let kind = ["primary-text-visible", "text-frame"];
+    let control = ["dropdown-secondary-leading-icon-trailing-icon-label"];
+    let rows: [(Option<&str>, &str, &[&str]); 25] = [
+        (Some("Name"), "Pat Onstad", &["PrimarySender"]),
+        (Some("Job"), "Director de Futebol", &["PrimarySender"]),
+        (
+            Some("text"),
+            "Responder à proposta do Inter Miami.",
+            &bubble,
+        ),
+        (
+            Some("text"),
+            "Houston tem 2,82M € restantes em Atribuição Geral de Fundos",
+            &bubble,
+        ),
+        (Some("text"), "Aceitar Proposta", &action),
+        (
+            Some("text"),
+            "Pedir opinião do Director desportivo",
+            &action,
+        ),
+        (Some("text"), "Rejeitar Proposta", &action),
+        (
+            Some("mls-trade-offer-text"),
+            "Proposta de Troca",
+            &["top-bar-frame"],
+        ),
+        (
+            Some("items-to-be-received-text"),
+            "Itens a Ser Recebidos",
+            &["Frame"],
+        ),
+        (
+            Some("text"),
+            "Inter Miami",
+            &["data_display-cell-standard-small-7"],
+        ),
+        (Some("label"), "Adicionar", &control),
+        (Some("primary-text"), "Alocação do Draft", &kind),
+        (
+            Some("text"),
+            "'Superdraft' de 2027 1ºª ronda - Escolha do Chigaco Fire na MLS",
+            &row,
+        ),
+        (Some("primary-text"), "Alocação do Draft", &kind),
+        (
+            Some("text"),
+            "'Superdraft' de 2029 1ºª ronda - Escolha do Inter Miami na MLS",
+            &row,
+        ),
+        (
+            Some("assistant-recommendation-label"),
+            "Recomendado",
+            &["dof-recommendation-visible"],
+        ),
+        (None, "0 €", &["combobox"]),
+        (Some("label"), "Confirmar", &["dof-recommendation-visible"]),
+        (
+            Some("entire-offer-text"),
+            "Proposta completa",
+            &["entire-offer-negotiable-visible"],
+        ),
+        (Some("items-offered-text"), "Itens Oferecidos", &["Frame"]),
+        (
+            Some("text"),
+            "Houston",
+            &["data_display-cell-standard-small-4"],
+        ),
+        (Some("label"), "Adicionar", &control),
+        (Some("primary-text"), "Nome", &kind),
+        (Some("text"), "Felipe Andrade", &row),
+        (Some("primary-text"), "Atribuição Geral de Fundos", &kind),
+    ];
+    let mut texts: Vec<Element> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (name, shown, ancestors))| text(&format!("t/{i}"), *name, shown, ancestors))
+        .collect();
+    texts.push(text("t/money", None, "73m €", &["combobox"]));
+    texts
+}
+
+#[test]
+fn a_trade_offer_reads_both_sides_the_advice_and_the_actions() {
+    let offer = trade::parse_trade_offer(&trade_card());
+    assert_eq!(offer["title"], json!("Proposta de Troca"));
+    assert_eq!(offer["speaker"], json!("Pat Onstad"));
+    assert_eq!(offer["advice"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        offer["actions"],
+        json!([
+            "Aceitar Proposta",
+            "Pedir opinião do Director desportivo",
+            "Rejeitar Proposta"
+        ])
+    );
+    assert_eq!(
+        offer["receive"],
+        json!({"club": "Inter Miami", "items": [
+            {"kind": "Alocação do Draft", "value": "'Superdraft' de 2027 1ºª ronda - Escolha do Chigaco Fire na MLS"},
+            {"kind": "Alocação do Draft", "value": "'Superdraft' de 2029 1ºª ronda - Escolha do Inter Miami na MLS"},
+        ]})
+    );
+    assert_eq!(
+        offer["give"],
+        json!({"club": "Houston", "items": [
+            {"kind": "Nome", "value": "Felipe Andrade"},
+            {"kind": "Atribuição Geral de Fundos", "value": "73m €"},
+        ]})
+    );
+}
+
+#[test]
+fn a_trade_item_without_a_value_is_kept() {
+    let mut texts = trade_card();
+    texts.pop();
+    let offer = trade::parse_trade_offer(&texts);
+    assert_eq!(
+        offer["give"]["items"][1],
+        json!({"kind": "Atribuição Geral de Fundos", "value": null})
+    );
+}

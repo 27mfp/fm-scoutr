@@ -218,6 +218,18 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_trade_offer",
+            "Read an incoming offer for one of the club's own players (TradeOfferTool), opened from \
+             its inbox message's \"Ver Prop.\" action: what the other club gives and asks for, \
+             the Director of Football's advice and the actions; optionally answer it. accept and \
+             reject cannot be taken back; advice asks the Director of Football first and keeps \
+             the offer open.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open."},
+                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice"], "description": "read (default), accept or reject the offer, or advice to ask the Director of Football."}
+            }),
+        ),
+        tool(
             "game_meeting",
             "Hold the team meeting that is open (TeamSpeakToDynamicCard), round by round: each \
              round picks one option of the groups shown, then the meeting is ended with its end \
@@ -1100,6 +1112,20 @@ pub fn output(name: &str) -> Value {
             "asking_price": {"type": ["object", "null"], "description": "{euros, shows} when set."},
             "dialog": {"type": ["object", "null"]},
             "confirmed": {"type": "boolean"},
+            "next_step": {"type": "string"}
+        }),
+        "game_trade_offer" => json!({
+            "title": {"type": ["string", "null"]},
+            "speaker": {"type": ["string", "null"]},
+            "role": {"type": ["string", "null"]},
+            "advice": {"type": "array", "items": {"type": "string"}},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
+            "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
+            "pressed": {"type": ["string", "null"]},
+            "dialog": {"type": ["object", "null"]},
+            "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
+            "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({
