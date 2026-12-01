@@ -360,26 +360,26 @@ impl FmScoutr {
             cx,
         );
         let scale_choices = Self::display_choices(
-            "Displayed units per raw unit",
+            "Divide raw values by (with a currency chosen)",
             "money-scale",
             [
                 (
-                    "1:1",
+                    "1 · as stored",
                     (prefs.money_scale - 1.0).abs() < f64::EPSILON,
                     DisplayChange::MoneyScale(1.0),
                 ),
                 (
-                    "÷10",
+                    "10",
                     (prefs.money_scale - 0.1).abs() < f64::EPSILON,
                     DisplayChange::MoneyScale(0.1),
                 ),
                 (
-                    "÷100",
+                    "100",
                     (prefs.money_scale - 0.01).abs() < f64::EPSILON,
                     DisplayChange::MoneyScale(0.01),
                 ),
                 (
-                    "÷1 000",
+                    "1,000",
                     (prefs.money_scale - 0.001).abs() < f64::EPSILON,
                     DisplayChange::MoneyScale(0.001),
                 ),
@@ -409,7 +409,7 @@ impl FmScoutr {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Icon::new(Glyph::Database).with_size(gpui_component::Size::Large))
+                    .child(Icon::new(Glyph::Money).with_size(gpui_component::Size::Large))
                     .child(
                         div()
                             .text_lg()

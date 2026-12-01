@@ -27,6 +27,24 @@ pub fn fit(observed: f32, heading: &str, decoration: f32, min: f32, max: f32) ->
     (observed + decoration + 24.).max(label).clamp(min, max)
 }
 
+/// The room a table keeps beyond its last column for the component's own trailing gutter and the
+/// vertical scrollbar.
+pub const TRAILING_GUTTER: f32 = 16.;
+
+/// Widths that end at the table's right edge: the room left over after every column is given to
+/// column `grow`, so no empty strip after the last column reads as a column of its own. A table
+/// wider than `available` keeps its widths and scrolls.
+pub fn fill(natural: &[f32], grow: usize, available: f32) -> Vec<f32> {
+    let mut widths = natural.to_vec();
+    let gap = available - TRAILING_GUTTER - natural.iter().sum::<f32>();
+    if gap > 0.
+        && let Some(width) = widths.get_mut(grow)
+    {
+        *width += gap;
+    }
+    widths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,6 +54,17 @@ mod tests {
         assert!(text_width("Manchester United") > text_width("FC Utd"));
         assert!(text_width("WWW") > text_width("iii"));
         assert!(fit(text_width("Southampton"), "Club", 34., 140., 600.) > 140.);
+    }
+
+    #[test]
+    fn leftover_room_goes_to_one_column_and_an_overflowing_table_keeps_its_widths() {
+        let filled = fill(&[200., 150., 80.], 1, 600.);
+        assert_eq!(
+            filled,
+            vec![200., 150. + 600. - TRAILING_GUTTER - 430., 80.]
+        );
+        assert_eq!(filled.iter().sum::<f32>(), 600. - TRAILING_GUTTER);
+        assert_eq!(fill(&[400., 300.], 1, 500.), vec![400., 300.]);
     }
 
     #[test]

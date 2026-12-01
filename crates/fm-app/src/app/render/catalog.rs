@@ -8,6 +8,11 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let noun = self.view.noun();
+        // Each catalog tab has its own search box, so a query typed in Clubs stays in Clubs.
+        let search_input = match self.view {
+            View::Catalog(view) => self.inputs.catalog_search(view).clone(),
+            _ => self.inputs.clubs_search.clone(),
+        };
         let total = self.catalog_rows.len();
         let visible = self.catalog_visible.len();
         let summary = match &self.catalog_state {
@@ -77,7 +82,25 @@ impl FmScoutr {
         } else {
             summary
         };
+        let click_hint = match self.view {
+            View::Catalog(fm_store::View::Clubs) => "Click a club for its squad",
+            View::Catalog(fm_store::View::Staff) => "Click a row for the profile",
+            _ => "",
+        };
+        let summary =
+            if summary.is_empty() || click_hint.is_empty() || self.catalog_visible.is_empty() {
+                summary
+            } else {
+                format!("{summary} · {click_hint}")
+            };
+        let staff_popup = (self.view == View::Catalog(fm_store::View::Staff)
+            && self
+                .staff_profile
+                .as_ref()
+                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
+        .then(|| self.render_staff_profile(window, cx));
         v_flex()
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .gap_2()
@@ -124,27 +147,25 @@ impl FmScoutr {
                     .gap_2()
                     .items_end()
                     .flex_wrap()
-                    .child(labeled_input(
-                        "Search by name",
-                        &self.inputs.search,
-                        260.,
-                        cx,
-                    ))
+                    .child(labeled_input("Search by name", &search_input, 260., cx))
                     .child(
                         Button::new("clear-catalog-search")
                             .small()
                             .ghost()
                             .label("Clear search")
-                            .disabled(self.inputs.search.read(cx).value().is_empty())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.inputs
-                                    .search
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                            })),
+                            .disabled(search_input.read(cx).value().is_empty())
+                            .on_click({
+                                let search_input = search_input.clone();
+                                cx.listener(move |_, _: &ClickEvent, window, cx| {
+                                    search_input
+                                        .update(cx, |state, cx| state.set_value("", window, cx));
+                                })
+                            }),
                     ),
             )
             .child(status)
             .child(body)
+            .children(staff_popup)
             .into_any_element()
     }
 
@@ -173,7 +194,7 @@ impl FmScoutr {
                 let graphics = self.graphics.clone();
                 let noun = self.view.row_noun();
                 let sidebar_collapsed = self.sidebar_collapsed;
-                self.catalog_table = Some(cx.new(|cx| {
+                let table = cx.new(|cx| {
                     catalog_table::state(
                         headers,
                         rows,
@@ -184,12 +205,35 @@ impl FmScoutr {
                         window,
                         cx,
                     )
-                }));
+                });
+                self.catalog_table_subscription =
+                    Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        if let TableEvent::ColumnWidthsChanged(_) = event {
+                            table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
+                            return;
+                        }
+                        let TableEvent::SelectRow(line) = event else {
+                            return;
+                        };
+                        let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
+                            return;
+                        };
+                        this.catalog_row_clicked(row, cx);
+                    }));
+                self.catalog_table = Some(table);
             }
             let table = self
                 .catalog_table
                 .clone()
                 .expect("the catalog table state was just created");
+            // The last text column takes the room the others leave, at any window width, so the
+            // table ends at its right edge rather than in an empty strip that reads as a column.
+            let available = table_available_width(window, self.sidebar_collapsed);
+            table.update(cx, |state, cx| {
+                if state.delegate_mut().fit_to(available) {
+                    state.refresh(cx);
+                }
+            });
             let height = self.data_table_height(window, false);
             body = v_flex()
                 .flex_1()
@@ -197,8 +241,10 @@ impl FmScoutr {
                 .w_full()
                 .child(
                     div().h(height).w_full().child(
+                        // The delegate stripes its own rows: the component's stripe also draws
+                        // blank filler rows under a short result, which read as data.
                         Table::new(&table)
-                            .stripe(true)
+                            .stripe(false)
                             .bordered(false)
                             .scrollbar_visible(true, true),
                     ),

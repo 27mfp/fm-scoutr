@@ -17,7 +17,14 @@ impl FmScoutr {
         let main_width = f32::from(window.viewport_size().width)
             - sidebar_width(window, self.sidebar_collapsed)
             - 36.;
-        let profile_width = main_width.max(210.).min(470.);
+        // When the strip of table left beside the drawer would be too narrow to read, the drawer
+        // takes the whole pane rather than cutting the filter bar mid-word.
+        let full_width = main_width - 470. < 240.;
+        let profile_width = if full_width {
+            main_width.max(210.)
+        } else {
+            470.
+        };
 
         let portrait = crate::graphics::picture(
             player
@@ -45,6 +52,7 @@ impl FmScoutr {
                     .child(format!("Player ID · {}", player.uid)),
             );
         if let Some(club) = &player.club {
+            let filter_club = club.clone();
             info = info.child(
                 h_flex()
                     .gap_2()
@@ -56,7 +64,28 @@ impl FmScoutr {
                         cx.theme().muted,
                         cx.theme().muted_foreground,
                     ))
-                    .child(div().text_sm().truncate().child(club.clone())),
+                    // The club name is a link to the Players table filtered to that club.
+                    .child(
+                        div()
+                            .id("player-profile-club")
+                            .debug_selector(|| String::from("player-profile-club"))
+                            .min_w(px(0.))
+                            .text_sm()
+                            .truncate()
+                            .text_color(cx.theme().link)
+                            .cursor_pointer()
+                            .hover(|link| link.underline())
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new(
+                                    "Show this club's players in the table",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.filter_by_club(&filter_club, window, cx);
+                            }))
+                            .child(club.clone()),
+                    ),
             );
         }
         let mut stats = h_flex().gap_2().flex_wrap();
@@ -76,11 +105,11 @@ impl FmScoutr {
             ),
             (
                 "Position",
-                player
-                    .positions
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "—".into()),
+                if player.positions.is_empty() {
+                    "—".into()
+                } else {
+                    player.positions.join(", ")
+                },
             ),
         ] {
             stats = stats.child(
@@ -151,16 +180,12 @@ impl FmScoutr {
         let compare_uid = compare_row.uid;
         let candidate = self.compare_candidate.clone();
         let compare_action = compare_ready.map(|json| {
-            let selected = candidate
-                .as_ref()
-                .is_some_and(|candidate| candidate.uid == compare_row.uid);
-            let label = if selected {
-                String::from("Selected · Compare")
-            } else if let Some(candidate) = &candidate {
-                format!("Compare with {}", candidate.name)
-            } else {
-                String::from("Compare")
-            };
+            let (label, tooltip) = crate::player_compare::compare_button_text(
+                candidate
+                    .as_ref()
+                    .map(|candidate| (candidate.uid, candidate.name.as_str())),
+                compare_row.uid,
+            );
             div()
                 .debug_selector(|| String::from("player-compare-select"))
                 .child(
@@ -169,7 +194,7 @@ impl FmScoutr {
                         .outline()
                         .icon(Glyph::Compare)
                         .label(label)
-                        .tooltip("Select this player for a side-by-side comparison")
+                        .tooltip(tooltip)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.select_for_comparison(compare_row.clone(), json.clone(), cx);
                         })),
@@ -203,6 +228,9 @@ impl FmScoutr {
             .is_some_and(|edit| edit.uid == profile.row.uid as u32);
         let edit_ready = matches!(&profile.detail, PlayerProfileLoad::Ready(_));
         let edit_uid = profile.row.uid as u32;
+        // A refusal known before the click disables the button and is said beside it, rather
+        // than a click that seems to do nothing.
+        let edit_refusal = (!editing).then(|| self.player_edit_refusal()).flatten();
         let edit_action: AnyElement = if edit_ready || editing {
             div()
                 .debug_selector(|| String::from("player-edit-toggle"))
@@ -212,7 +240,10 @@ impl FmScoutr {
                         .outline()
                         .icon(Glyph::FileText)
                         .label(if editing { "Stop editing" } else { "Edit" })
-                        .tooltip("Stage fixed-width changes and write them to a verified copy")
+                        .disabled(edit_refusal.is_some())
+                        .tooltip(edit_refusal.unwrap_or(
+                            "Stage fixed-width changes and write them to a verified copy",
+                        ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if this
                                 .player_edit
@@ -232,6 +263,12 @@ impl FmScoutr {
             div().into_any_element()
         };
         let edit_note: AnyElement = match (&self.edit_error, &self.player_edit) {
+            (None, _) if edit_ready && edit_refusal.is_some() => div()
+                .debug_selector(|| String::from("player-edit-refusal"))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(edit_refusal.unwrap_or_default())
+                .into_any_element(),
             (Some(error), _) => div()
                 .text_xs()
                 .text_color(cx.theme().danger)
@@ -256,10 +293,38 @@ impl FmScoutr {
             _ => div().into_any_element(),
         };
 
+        let star_uid = profile.row.uid;
+        let starred = self.is_shortlisted(star_uid);
+        let star_action = div()
+            .debug_selector(|| String::from("player-shortlist-toggle"))
+            .child({
+                let button = Button::new("toggle-player-shortlist")
+                    .small()
+                    .label(if starred {
+                        "★ Shortlisted"
+                    } else {
+                        "☆ Shortlist"
+                    })
+                    .tooltip(if starred {
+                        "Remove this player from the career's shortlist"
+                    } else {
+                        "Star this player in the career's shortlist; the save is not changed"
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_shortlist(star_uid, cx);
+                    }));
+                if starred {
+                    button.primary()
+                } else {
+                    button.outline()
+                }
+            });
+
         let panel = v_flex()
             .debug_selector(|| String::from("player-profile-popup"))
             .occlude()
             .w(px(profile_width))
+            .when(full_width, |panel| panel.flex_1())
             .h_full()
             .gap_3()
             .p_4()
@@ -297,12 +362,15 @@ impl FmScoutr {
             )
             .child(h_flex().gap_3().items_center().child(portrait).child(info))
             .child(stats)
-            .when_some(compare_action, |panel, action| {
-                panel.child(h_flex().gap_2().items_center().child(action))
-            })
-            .when(edit_ready || editing, |panel| {
-                panel.child(h_flex().gap_2().items_center().child(edit_action))
-            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(star_action)
+                    .children(compare_action)
+                    .child(edit_action),
+            )
             .child(compare_note)
             .child(edit_note)
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
@@ -327,7 +395,9 @@ impl FmScoutr {
                     .occlude()
                     .flex_1()
                     .h_full()
-                    .bg(cx.theme().overlay)
+                    // Dim what the drawer covers, so the strip of table beside it reads as
+                    // set aside rather than as part of the drawer.
+                    .bg(gpui::black().opacity(if cx.theme().is_dark() { 0.5 } else { 0.28 }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

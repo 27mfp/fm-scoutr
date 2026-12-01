@@ -86,7 +86,10 @@ impl FmScoutr {
             EditStatus::Applying => div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Writing a verified copy and its journal…")
+                .child(
+                    self.player_edit_phase_line()
+                        .unwrap_or_else(|| "Writing a verified copy and its journal…".into()),
+                )
                 .into_any_element(),
             EditStatus::Applied {
                 output,
