@@ -213,10 +213,14 @@ Composed in Rust on the same primitives: `crates/fm-mcp/src/game/career.rs` (`ga
 (`game_inbox_view`, `game_advice_apply`). Shared moves (find, press, wait, strip the
 labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
 
-- `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
-  pending message's first silent option, marks everything read (`MarkAllReadEnabled`), and stops on
-  an **inbox blocker** (a message whose only actions need a screen) with the tool to call next, or
-  on match day. Messages with no options at all (match reports, staff recommendations, press
+- `game_advance` presses continue up to `days_or_times` times. In a message state it answers only the
+  press conference that holds the game, marks everything read (`MarkAllReadEnabled`), and stops on
+  an **inbox blocker** with the tool to call next, or on match day. Every other message with
+  options is a decision the caller makes: live (2026-12-01) the former first-silent rule answered
+  "Cancelar" on an agreed sale, "Rejeitar todas as propostas restantes", and "Rejeitar" to players
+  asking to talk. A new (unread) decision stops the run even when the game would go on without it,
+  with its options and the run's other decisions in `decisions`; once read it stops a later run
+  only if the game is held on it, so calling again without answering leaves it to the game. Messages with no options at all (match reports, staff recommendations, press
   questions) are left unanswered: they clear when read. When every message is read already the
   mark-all-read control is disabled and is not pressed. A continue whose day runs past the
   plugin's 10 s settle (a match round) is a wait, not an error. The post-match press conference
