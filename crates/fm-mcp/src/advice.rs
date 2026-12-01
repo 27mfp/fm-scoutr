@@ -14,6 +14,12 @@
 //! and the action (`SuggestionActionButtonLabel` under `SuggestionActionButtonServerProcess`).
 //! Pressing the action applied it at once: the button gave way to `SuggestionActionedText`
 //! ("Treino definido").
+//!
+//! A tactical advice card ("Conselho táctico", from the assistant manager) has a team as the
+//! subject of its mentality and team-instruction items (`text` under `ClubButton`/`TeamVisible`)
+//! and players for its opposition instructions; every action is "Aplicar no próximo jogo", a plain
+//! `text` under `SuggestionActionButtonVisible`/`TacticsCategorySwitch`, not the server-process
+//! kind, so it is listed and not pressed.
 
 use serde_json::{Map, Value, json};
 
@@ -39,7 +45,12 @@ const PLAYER_SUBJECT: &str = "IsPlayer";
 const STAFF_SUBJECT: &str = "IsNonPlayer";
 const SUBJECT_CELL: &str = "PersonVisible";
 const CELL_TEXT: &str = "primary-text";
+/// A team as the subject ("Houston" for a mentality or a team instruction): its club button.
+const TEAM_SUBJECT: &str = "TeamVisible";
+const TEAM_TEXT: &str = "text";
 const ACTION_LABEL: &str = "SuggestionActionButtonLabel";
+/// A tactical action ("Aplicar no próximo jogo") is a plain `text` under the action's frame.
+const ACTION_FRAME: &str = "SuggestionActionButtonVisible";
 /// The action that applies at once; another kind would open a screen.
 const APPLIES_AT_ONCE: &str = "SuggestionActionButtonServerProcess";
 const ACTIONED: &str = "SuggestionActionedText";
@@ -115,8 +126,9 @@ pub(crate) fn parse_items(texts: &[Element]) -> Vec<Item> {
         }
         if text.name.is_none() && right_under(text, &["View", ACTIONS_LIST]) {
             group = content;
-        } else if named(text, CELL_TEXT)
-            && (text.under(PLAYER_SUBJECT) || text.under(STAFF_SUBJECT))
+        } else if (named(text, CELL_TEXT)
+            && (text.under(PLAYER_SUBJECT) || text.under(STAFF_SUBJECT)))
+            || (named(text, TEAM_TEXT) && text.under(TEAM_SUBJECT))
         {
             items.push(Item {
                 group: group.clone(),
@@ -128,7 +140,9 @@ pub(crate) fn parse_items(texts: &[Element]) -> Vec<Item> {
                 item.detail = Some(content);
             } else if text.name.is_none() && right_under(text, &["View", "View", ACTIONS_LIST]) {
                 item.advice = Some(content);
-            } else if named(text, ACTION_LABEL) {
+            } else if named(text, ACTION_LABEL)
+                || (named(text, TEAM_TEXT) && text.under(ACTION_FRAME))
+            {
                 item.action = Some((content, text.path.clone()));
                 item.applies_at_once = text.under(APPLIES_AT_ONCE);
             } else if named(text, ACTIONED) {
@@ -459,6 +473,47 @@ mod tests {
         let json = items[1].to_json(1);
         assert_eq!(json["applies_at_once"], json!(true));
         assert_eq!(items[0].to_json(0)["applies_at_once"], Value::Null);
+    }
+
+    #[test]
+    fn a_tactical_card_has_the_team_as_subject_and_actions_for_the_next_match() {
+        let heading = ["View", ACTIONS_LIST, "ActionsListVariables"];
+        let action = ["button", "TacticsCategorySwitch", ACTION_FRAME, "View"];
+        let texts = vec![
+            text(None, "Mentalidade (1)", &heading),
+            text(
+                Some(TEAM_TEXT),
+                "<link=\"0\">Houston</link>",
+                &["ClubButton", "HasTeam", TEAM_SUBJECT],
+            ),
+            text(
+                None,
+                "Recomendo uma mentalidade equilibrada.",
+                &["View", "View", ACTIONS_LIST],
+            ),
+            text(Some(TEAM_TEXT), "Aplicar no próximo jogo", &action),
+            text(None, "Instruções sobre Oponentes (1)", &heading),
+            text(
+                Some(CELL_TEXT),
+                "Carlo Holse",
+                &[PLAYER_SUBJECT, "frame", SUBJECT_CELL],
+            ),
+            text(
+                None,
+                "Pressão constante a Carlo Holse.",
+                &["View", "View", ACTIONS_LIST],
+            ),
+            text(Some(TEAM_TEXT), "Aplicar no próximo jogo", &action),
+        ];
+        let items = parse_items(&texts);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].subject, "Houston");
+        assert_eq!(items[0].group, "Mentalidade (1)");
+        for item in &items {
+            let (label, _) = item.action.as_ref().expect("an action");
+            assert_eq!(label, "Aplicar no próximo jogo");
+            assert!(!item.applies_at_once, "a tactical action is not pressed");
+        }
     }
 
     #[test]
