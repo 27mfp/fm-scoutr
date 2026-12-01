@@ -443,17 +443,33 @@ fn number_one(
 /// The `game_squad_numbers_set` tool: give players numbers on the open squad numbers screen,
 /// then send the list.
 pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
-    let wanted: Vec<(String, u32)> = arguments
+    let entries = arguments
         .get("numbers")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.get("name")?.as_str()?.trim();
-            let number = u32::try_from(entry.get("number")?.as_u64()?).ok()?;
-            (!name.is_empty() && (1..=99).contains(&number)).then(|| (name.to_string(), number))
-        })
-        .collect();
+        .cloned()
+        .unwrap_or_default();
+    let mut wanted: Vec<(String, u32)> = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let number = entry
+            .get("number")
+            .and_then(Value::as_u64)
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| (1..=99).contains(number));
+        let (Some(name), Some(number)) = (name, number) else {
+            // Refuse the whole call: setting the others and leaving this one out would read as
+            // done.
+            return Err(ToolError::invalid(
+                format!("numbers[{at}] needs a name and a number from 1 to 99: {entry}"),
+                "Fix that entry and call again; nothing was changed.",
+            ));
+        };
+        wanted.push((name.to_string(), number));
+    }
     if wanted.is_empty() {
         return Err(ToolError::invalid(
             "numbers must hold at least one {name, number} with a number from 1 to 99",
@@ -535,5 +551,16 @@ mod tests {
         let free = free_numbers(&worn);
         assert_eq!(free.len(), 97);
         assert!(!free.contains(&9) && !free.contains(&7) && free.contains(&8));
+    }
+
+    #[test]
+    fn a_bad_number_entry_refuses_the_whole_call_before_the_game() {
+        let error = squad_numbers_set(&json!({"numbers": [
+            {"name": "Hugo Lloris", "number": 13},
+            {"name": "Sam Vines", "number": 0}
+        ]}))
+        .unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert!(error.message.contains("numbers[1]"), "{}", error.message);
     }
 }

@@ -123,7 +123,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Advance game",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        destructive: true,
         run: career::advance,
     },
     Tool {
@@ -171,7 +171,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Make a transfer offer",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        destructive: true,
         run: recruitment::transfer_offer,
     },
     Tool {
@@ -179,7 +179,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Negotiate the open contract",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        destructive: true,
         run: recruitment::contract_negotiate,
     },
     Tool {
@@ -227,7 +227,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Save game",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        destructive: true,
         run: bridge::save_game,
     },
     Tool {
@@ -307,7 +307,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Register players",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        destructive: true,
         run: registration::squad_register,
     },
     Tool {
