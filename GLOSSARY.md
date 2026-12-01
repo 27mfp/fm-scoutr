@@ -493,11 +493,20 @@ _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Contract negotiation**:
 The `ContractNegotiationTool` card where a contract's terms are agreed with a person (staff
-approached through **staff advice**, or a player after an accepted **transfer offer**): role,
+approached through **staff advice**, or a player after an accepted **transfer offer** or for a renewal): role,
 wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
-it; after signing, the person may still give a final decision later.
+it; after signing, the person may still give a final decision later. A player's agent negotiates in
+stages, the promises before the contract.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
+
+**Transfer status**:
+Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the
+loan list ("Disponível para empréstimo"), and his asking price, set on the player report's
+"Situação de transferência" page; the page also counts the clubs interested in him.
+`game_transfer_status` reads and sets it.
+_Avoid_: sell, transfer listing (as a noun), availability
+_(`crates/fm-mcp/src/game/recruitment/selling.rs`)_
 
 **Desktop fallback**:
 The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through

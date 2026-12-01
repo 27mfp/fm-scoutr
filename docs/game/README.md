@@ -335,12 +335,14 @@ button). For both, `game_advance` stops on a `needs_navigation` "Responder" opti
 
 ### Transfers and staff hiring
 
-Four tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on the primitives:
+Five tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on the primitives:
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
-`game_player_read` (a player report by name, found on screen, in the scout reports or through the
-player database), `game_transfer_offer` (a fee, the director of
-football's suggestion, or a loan; `submit: false` reads the card and leaves by `BackButton`) and
-`game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation).
+`game_player_read` (a player report by name, found on screen, in the scout reports, through the
+player database or, for the club's own players, on the squad screen), `game_transfer_offer` (a fee,
+the director of football's suggestion, or a loan; `submit: false` reads the card and leaves by
+`BackButton`), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
+and `game_transfer_status` (an own player's transfer list, loan list and asking price, in
+`recruitment/selling.rs`).
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
@@ -407,6 +409,32 @@ The screens, in order:
    the wage combobox ("2 900 € p/s"), the start date and duration, bonuses and clauses, and the
    staff counts per department (for example "Preparadores 11/15"). "Cancelar negociações" asks for
    confirmation in `GenericModalDialog`, and the primary button ("Confirmar") closes the screen.
+5. **`ContractNegotiationTool`, for a player's renewal.** The report's "Contrato" menu holds
+   "Iniciar negociações contratuais"; its `GenericModalDialog` recommends talking to the agent
+   first, and "Sim" opens the card. "Discutir novo contrato com agente" opens
+   `QuickChatDynamicCard` instead, whose reply options do not show in the tree `ui_find` walks. The
+   agent negotiates in stages: "Finalizar Promessas" agrees the promises (playing time, start
+   date) and the card answers with the contract terms and "Finalizar Acordo";
+   `game_contract_negotiate` sign reports that as `stage_agreed` with `next_terms`. Cancelled
+   talks take the start entry out of the menu for a while. A minimum-wage contract ("Salário Mínimo
+   Sénior") keeps its wage whatever is set. Verified live (2026-12-01): Logan Erb's renewal went
+   through both stages to "Finalizar Acordo", and the agent answers in the inbox.
+6. **`TransferStatus`, an own player's transfer status.** The report's "Transferência" menu holds,
+   besides its `ActionEntry` rows, the `NavEntry` "Situação de transferência", which opens this
+   page in document `0/6/0`. The left frame's tiles show the transfer value, the transfer and loan
+   status ("Listado", "Indefinido") and the interested clubs ("Propostas (n)", "Interesse activo",
+   "Interesse falado"). The bottom frame has a transfer tab and a loan tab: `SetTransferStatusDropdown`
+   ("Sem estatuto definido", "Na lista de transferências") with the asking price, and
+   `SetLoanStatusDropdown` ("Sem estatuto definido", "Disponível para empréstimo", "Indisponível
+   para empréstimo"); the tab behind keeps its dropdown's text empty. Their options are menu rows
+   under `0/19`, and choosing the one shown closes the menu without a change. The asking price is an
+   `FMCombobox` that refuses a typed amount; its display button opens presets (the estimated value,
+   then steps from 10m € to 349M €) and −/+ step it. Nothing is kept until `ConfirmButton`.
+   Verified live (2026-12-01): Agustín Resch was listed at 500m €, read back from another screen,
+   and unlisted.
+
+A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
+title bar's `BackButton` closes it, and leaves the report too.
 
 ## Desktop fallback
 
