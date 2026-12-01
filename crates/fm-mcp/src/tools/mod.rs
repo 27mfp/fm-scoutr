@@ -8,6 +8,7 @@
 
 use serde_json::{Value, json};
 
+use crate::advice;
 use crate::career;
 use crate::lineup;
 use crate::match_day;
@@ -128,6 +129,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: career::inbox_open_action,
+    },
+    Tool {
+        name: "game_inbox_view",
+        title: "View message",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: advice::inbox_view,
+    },
+    Tool {
+        name: "game_advice_apply",
+        title: "Apply staff advice",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: advice::advice_apply,
     },
     Tool {
         name: "game_meeting",

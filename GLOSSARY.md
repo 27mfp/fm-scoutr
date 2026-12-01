@@ -365,6 +365,15 @@ message with no responses that clears once read is not a blocker.
 _Avoid_: blocking message, popup
 _(`crates/fm-mcp/src/career.rs`)_
 
+**Staff advice**:
+A card a staff member attaches to a message ("Conselho de Treino", "Conselho táctico"): groups of
+items, each naming a subject (a player or a staff member), the advice and an action that takes it
+("Iniciar Treino Individual", "Adicionar Tarefa de Preparadores"). `game_inbox_view` lists the
+items; `game_advice_apply` takes their actions.
+_Avoid_: suggestion (the game's own element names say Suggestion; the word in our docs is advice),
+recommendation (the game's word for a scouting list)
+_(`crates/fm-mcp/src/advice.rs`)_
+
 **Induction**:
 The "Introdução" messages a new **career** opens with (squad, tactics, set pieces, responsibilities,
 …). Each can be declined silently, except the ones whose only action opens a wizard: the tactics
