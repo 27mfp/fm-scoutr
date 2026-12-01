@@ -386,6 +386,10 @@ fn pick_message(messages: &[Message], index: Option<i64>) -> Option<usize> {
 const NO_OPTIONS: &str = "the inbox lists no response options for it; its action is on screen";
 const NEEDS_NAVIGATION: &str =
     "none of its options can be answered silently; each needs a screen or a popup";
+const AN_OFFER: &str = "it is an offer for one of your players: accepting or rejecting it is a decision, not a silent answer";
+/// The option that opens an incoming offer ("Ver Prop."): its message's "Rejeitar" and "Aceitar"
+/// are silent replies (live 2026-12-01), which the first-silent rule would otherwise send.
+const VIEW_OFFER: &str = "ver prop";
 
 /// What to do with one message's options.
 #[derive(Debug, PartialEq)]
@@ -394,10 +398,19 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// The first option the inbox can answer silently (`dispatchable`, not disabled).
+/// The first option the inbox can answer silently (`dispatchable`, not disabled), unless the
+/// message holds an offer.
 fn plan_answer(options: &[Value]) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
+    }
+    let views_offer = |option: &Value| {
+        option["label"]
+            .as_str()
+            .is_some_and(|label| label.to_lowercase().starts_with(VIEW_OFFER))
+    };
+    if options.iter().any(views_offer) {
+        return Plan::Blocked(AN_OFFER);
     }
     options
         .iter()
@@ -437,7 +450,9 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     }
     let text = texts.join(" ").to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
+    if has(&[VIEW_OFFER, "propõe troca"]) {
+        Some("game_trade_offer")
+    } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
         Some("game_set_pieces_setup")
     } else if has(&["táctic", "tactic"]) {
         Some("game_tactic_create")
@@ -468,12 +483,23 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
         None => "game_inbox_open_action".to_string(),
     };
     let screen_open = |name: &str| panels.iter().any(|panel| panel == name);
+    let trade_open = screen_open(crate::game::recruitment::TRADE_TOOL);
     match tool {
         Some(tool)
-            if screen_open(MEETING) || screen_open(TACTIC_TOOL) || screen_open(SET_PIECES_TOOL) =>
+            if screen_open(MEETING)
+                || screen_open(TACTIC_TOOL)
+                || screen_open(SET_PIECES_TOOL)
+                || trade_open =>
         {
             format!("Call {tool}.")
         }
+        // game_trade_offer opens the message itself.
+        Some(tool @ "game_trade_offer") => match index {
+            Some(index) => format!(
+                "Call {tool} with index {index} to read the offer, then answer it with action accept or reject."
+            ),
+            None => format!("Call {tool} with the offer message's index (game_inbox_list)."),
+        },
         Some(tool) => format!("Call {open_it} to open the message's action, then {tool}."),
         None => format!(
             "Call {open_it} to open the message's action (it lists the actions when none is named), then continue with game_advance."
