@@ -26,5 +26,20 @@ pub fn search(arguments: &Value) -> ToolResult {
         .and_then(Value::as_u64)
         .unwrap_or(20)
         .clamp(1, 100) as usize;
-    transfers::search_json(&path, position, name, max_age, max_fee, min_ability, limit)
+    let domestic_only = arguments
+        .get("domestic_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    transfers::search_json(
+        &path,
+        &transfers::Search {
+            position,
+            name,
+            max_age,
+            max_fee,
+            min_ability,
+            domestic_only,
+            limit,
+        },
+    )
 }

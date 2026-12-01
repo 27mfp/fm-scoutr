@@ -89,16 +89,30 @@ pub struct Filters<'a> {
     pub min_ability: Option<u32>,
 }
 
+/// One search's arguments, as the tool takes them.
+pub struct Search<'a> {
+    pub position: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub max_age: Option<u32>,
+    pub max_fee: Option<u32>,
+    pub min_ability: Option<u32>,
+    /// Only players holding the nationality of the club's country, who take no international
+    /// roster slot.
+    pub domestic_only: bool,
+    pub limit: usize,
+}
+
 /// Run one search against one save and return the reply object.
-pub fn search_json(
-    path: &Path,
-    position: Option<&str>,
-    name: Option<&str>,
-    max_age: Option<u32>,
-    max_fee: Option<u32>,
-    min_ability: Option<u32>,
-    limit: usize,
-) -> Result<Value, ToolError> {
+pub fn search_json(path: &Path, search: &Search) -> Result<Value, ToolError> {
+    let Search {
+        position,
+        name,
+        max_age,
+        max_fee,
+        min_ability,
+        domestic_only,
+        limit,
+    } = *search;
     let position_code = position.and_then(position_code);
     let filters = Filters {
         name,
@@ -113,9 +127,23 @@ pub fn search_json(
     let managed = fm_core::managed_clubs::read(save.container(), save.info())
         .ok()
         .and_then(|managed| managed.clubs.first().map(|club| club.club_uid));
+    // A women's club's players are not targets for a men's club, and the reverse; the clubs
+    // table's gender says which side a player's club is on. Free agents have no club to say.
+    let clubs = fm_core::clubs::read_table(save.container(), save.info()).ok();
+    let gender_of = |uid: Option<u32>| {
+        let clubs = clubs.as_ref()?;
+        clubs.read.index.club(uid?)?.gender
+    };
+    let own_gender = gender_of(managed);
+    let own_nation = table
+        .players
+        .iter()
+        .find(|player| managed.is_some() && player.club_uid == managed)
+        .and_then(|player| player.club_nation_id);
 
     let mut scanned = 0usize;
     let mut own_club_players = 0usize;
+    let mut other_gender = 0usize;
     let mut unknown_value = 0usize;
     let mut targets: Vec<Value> = Vec::new();
     for player in &table.players {
@@ -124,6 +152,19 @@ pub fn search_json(
             && player.club_uid == Some(uid)
         {
             own_club_players += 1;
+            continue;
+        }
+        if let (Some(own), Some(theirs)) = (own_gender, gender_of(player.club_uid))
+            && own != theirs
+        {
+            other_gender += 1;
+            continue;
+        }
+        if domestic_only
+            && !own_nation.is_some_and(|nation| {
+                player.nation_id == Some(nation) || player.second_nation_ids.contains(&nation)
+            })
+        {
             continue;
         }
         if !matches(
@@ -138,7 +179,7 @@ pub fn search_json(
         ) {
             continue;
         }
-        if targets.len() < limit {
+        {
             targets.push(json!({
                 "uid": player.uid,
                 "name": player.full_name.as_deref().or(player.name.as_deref()),
@@ -156,8 +197,11 @@ pub fn search_json(
         }
     }
 
-    // The strongest first, whatever the filter order produced.
+    // The strongest first, then the limit: cutting in table order would keep whichever rows the
+    // save lists first, not the best.
     targets.sort_by_key(|row| std::cmp::Reverse(row["ability"].as_u64()));
+    let matched_total = targets.len();
+    targets.truncate(limit);
 
     let matched = unknown_value;
     Ok(json!({
@@ -169,9 +213,12 @@ pub fn search_json(
             "max_age": max_age,
             "max_fee": max_fee,
             "min_ability": min_ability,
+            "domestic_only": domestic_only,
         },
         "scanned": scanned,
         "own_club_players_excluded": own_club_players,
+        "other_gender_excluded": other_gender,
+        "matched": matched_total,
         "skipped_unknown_transfer_value": matched,
         "returned": targets.len(),
         "limit": limit,
