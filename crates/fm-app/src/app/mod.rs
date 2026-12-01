@@ -70,20 +70,125 @@ const NAME_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200)
 /// The upper bound on uids an FTS5 name search may return; a snapshot holds well under this.
 const MAX_SEARCH_MATCHES: u32 = 200_000;
 
-/// What a worker reports after writing a verified copy.
-struct PlayerEditOutcome {
+/// What a worker reports after writing a verified copy, for an edit or for its undo.
+struct EditOutcome {
     output: PathBuf,
+    /// The journal the write recorded; an undo records none, so it offers no further undo.
     journal: Option<PathBuf>,
+    /// The fields the write changed.
     edits: usize,
+    /// The players the write covered: one for a player edit, the scope for a preset, none for
+    /// an undo.
+    players: usize,
     ms: f64,
 }
 
-struct BulkEditOutcome {
+/// Which of the window's two writes is being prepared: it names the copy and words the refusal
+/// of a save that moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Player,
+    Preset,
+}
+
+impl EditKind {
+    /// The word in the copy's name, `<save> (<suffix> <stamp>).fm`.
+    fn output_suffix(self) -> &'static str {
+        match self {
+            EditKind::Player => "edited",
+            EditKind::Preset => "bulk edited",
+        }
+    }
+
+    fn written_since_snapshot(self) -> &'static str {
+        match self {
+            EditKind::Player => {
+                "The save was written after this snapshot. Update the catalog before applying an edit."
+            }
+            EditKind::Preset => {
+                "The save was written after this snapshot. Update the catalog before a bulk edit."
+            }
+        }
+    }
+}
+
+const NO_SAVE_SELECTED: &str = "Select a save before editing.";
+const IDENTITY_UNREAD: &str = "This save's identity could not be read, so it cannot be edited.";
+const BORROWED_UNACKNOWLEDGED: &str =
+    "This build has no registered layout. Confirm the borrowed-layout warning first.";
+
+/// The selected save, accepted as the source of a write: its identity was read, and it has not
+/// been written since the snapshot the staged values came from.
+struct EditSource {
+    save: PathBuf,
+    known_build: bool,
+}
+
+impl EditSource {
+    /// The **write gate**: a build with a registered layout passes, and a **borrowed layout**
+    /// passes only once the reader has acknowledged it for this write.
+    fn passes_write_gate(&self, borrowed_acknowledged: bool) -> bool {
+        self.known_build || borrowed_acknowledged
+    }
+}
+
+/// Everything a write needs once the window's checks have passed: the source, the new copy
+/// beside it, and a journal path whose folder exists.
+struct EditPlan {
+    save: PathBuf,
     output: PathBuf,
-    journal: Option<PathBuf>,
-    edits: usize,
-    players: usize,
-    ms: f64,
+    journal: PathBuf,
+    /// The write gate's answer, handed to the writer as its `allow_borrowed_layout`.
+    allow_borrowed_layout: bool,
+}
+
+impl EditPlan {
+    /// Run `write` on a worker, timed, and send its verified copy back through `done`.
+    fn spawn(
+        self,
+        sender: Sender<Worker>,
+        players: usize,
+        write: impl FnOnce(&EditPlan) -> fm_core::Result<fm_core::patch::ApplyReport> + Send + 'static,
+        done: impl FnOnce(Result<EditOutcome, String>) -> Worker + Send + 'static,
+    ) {
+        thread::spawn(move || {
+            let started = Instant::now();
+            let result = write(&self)
+                .map(|report| EditOutcome {
+                    output: report.output,
+                    journal: Some(self.journal),
+                    edits: report.edits.iter().filter(|edit| edit.changed).count(),
+                    players,
+                    ms: started.elapsed().as_secs_f64() * 1000.0,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(done(result));
+        });
+    }
+}
+
+/// Write a restored copy of `output` beside it from `journal`, on a worker, timed, and send it
+/// back through `done`.
+fn spawn_undo(
+    sender: Sender<Worker>,
+    journal: PathBuf,
+    output: &Path,
+    done: impl FnOnce(Result<EditOutcome, String>) -> Worker + Send + 'static,
+) {
+    let undo_out = player_edit::edited_output_path(output, "undone");
+    thread::spawn(move || {
+        let started = Instant::now();
+        let result = fm_core::patch::undo(&journal, &undo_out, false)
+            .map(|report| EditOutcome {
+                output: report.path,
+                journal: None,
+                edits: report.edits,
+                players: 0,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+            .map_err(|error| error.to_string());
+        let _ = sender.send(done(result));
+    });
 }
 
 /// What a worker thread reports to the window.
@@ -235,20 +340,20 @@ enum Worker {
     /// A staged player edit wrote a verified copy, or the journal could not be applied.
     PlayerEditApplied {
         uid: u32,
-        result: Result<PlayerEditOutcome, String>,
+        result: Result<EditOutcome, String>,
     },
     PlayerEditUndone {
         uid: u32,
-        result: Result<PlayerEditOutcome, String>,
+        result: Result<EditOutcome, String>,
     },
     /// A bulk preset wrote a verified copy.
     BulkApplied {
         save: PathBuf,
-        result: Result<BulkEditOutcome, String>,
+        result: Result<EditOutcome, String>,
     },
     BulkUndone {
         save: PathBuf,
-        result: Result<BulkEditOutcome, String>,
+        result: Result<EditOutcome, String>,
     },
 }
 
@@ -541,7 +646,7 @@ pub struct FmScoutr {
     bulk_pending: Option<String>,
     bulk_confirm_borrowed: bool,
     bulk_first_team_only: bool,
-    bulk_outcome: Option<Result<BulkEditOutcome, String>>,
+    bulk_outcome: Option<Result<EditOutcome, String>>,
     bulk_running: bool,
     bulk_save: Option<PathBuf>,
     players_state: LoadState,
@@ -1756,14 +1861,11 @@ impl FmScoutr {
             return;
         };
         let Some(entry) = self.selected_entry() else {
-            self.edit_error = Some(String::from("Select a save before editing."));
+            self.edit_error = Some(String::from(NO_SAVE_SELECTED));
             cx.notify();
             return;
         };
-        if self
-            .selected_snapshot()
-            .is_some_and(|snapshot| saves_list::written_since_import(entry, snapshot).is_some())
-        {
+        if self.written_since_snapshot(entry) {
             self.edit_error = Some(String::from(
                 "The save was written after this snapshot. Update the catalog before editing, so \
                  the staged values come from the file on disk.",
@@ -1784,6 +1886,59 @@ impl FmScoutr {
             Err(error) => self.edit_error = Some(error),
         }
         cx.notify();
+    }
+
+    /// Whether the selected save was written after the snapshot its rows came from, which is
+    /// what makes staged values stale.
+    fn written_since_snapshot(&self, entry: &SaveEntry) -> bool {
+        self.selected_snapshot()
+            .is_some_and(|snapshot| saves_list::written_since_import(entry, snapshot).is_some())
+    }
+
+    /// The selected save as the source of a write, or the reason it cannot be one: no save is
+    /// selected, its identity was not read, or it was written since its snapshot.
+    fn edit_source(&self, kind: EditKind) -> Result<EditSource, String> {
+        let entry = self
+            .selected_entry()
+            .ok_or_else(|| String::from(NO_SAVE_SELECTED))?;
+        let info = entry
+            .info
+            .as_ref()
+            .ok_or_else(|| String::from(IDENTITY_UNREAD))?;
+        if self.written_since_snapshot(entry) {
+            return Err(String::from(kind.written_since_snapshot()));
+        }
+        Ok(EditSource {
+            save: entry.path.clone(),
+            known_build: info.known_build,
+        })
+    }
+
+    /// Pass `source` through the write gate and name the copy and journal the write produces,
+    /// creating the journal's folder beside the catalog.
+    fn prepare_edit(
+        &self,
+        source: EditSource,
+        kind: EditKind,
+        borrowed_acknowledged: bool,
+    ) -> Result<EditPlan, String> {
+        let allow_borrowed_layout = source.passes_write_gate(borrowed_acknowledged);
+        if !allow_borrowed_layout {
+            return Err(String::from(BORROWED_UNACKNOWLEDGED));
+        }
+        let output = player_edit::edited_output_path(&source.save, kind.output_suffix());
+        let journal = player_edit::journal_path(&self.catalog_path, &source.save);
+        if let Some(parent) = journal.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            return Err(format!("Couldn't create the journal folder: {error}"));
+        }
+        Ok(EditPlan {
+            save: source.save,
+            output,
+            journal,
+            allow_borrowed_layout,
+        })
     }
 
     /// Write the staged values into a new save copy and a journal, on a worker.
@@ -1808,64 +1963,36 @@ impl FmScoutr {
                 return;
             }
         };
-        let Some(entry) = self.selected_entry().cloned() else {
-            self.edit_error = Some(String::from("Select a save before editing."));
-            cx.notify();
-            return;
-        };
-        let Some(info) = entry.info.as_ref() else {
-            self.edit_error = Some(String::from(
-                "This save's identity could not be read, so it cannot be edited.",
-            ));
-            cx.notify();
-            return;
-        };
-        if self
-            .selected_snapshot()
-            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
+        let (uid, acknowledged) = (edit.uid, edit.confirm_borrowed);
+        let plan = match self
+            .edit_source(EditKind::Player)
+            .and_then(|source| self.prepare_edit(source, EditKind::Player, acknowledged))
         {
-            self.edit_error = Some(String::from(
-                "The save was written after this snapshot. Update the catalog before applying an edit.",
-            ));
-            cx.notify();
-            return;
-        }
-        let allow = info.known_build || edit.confirm_borrowed;
-        if !allow {
-            self.edit_error = Some(String::from(
-                "This build has no registered layout. Confirm the borrowed-layout warning first.",
-            ));
-            cx.notify();
-            return;
-        }
-        let save = entry.path.clone();
-        let output = player_edit::edited_output_path(&save, "edited");
-        let journal = player_edit::journal_path(&self.catalog_path, &save);
-        if let Some(parent) = journal.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            self.edit_error = Some(format!("Couldn't create the journal folder: {error}"));
-            cx.notify();
-            return;
-        }
-        let uid = edit.uid;
+            Ok(plan) => plan,
+            Err(error) => {
+                self.edit_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         if let Some(edit) = self.player_edit.as_mut() {
             edit.status = EditStatus::Applying;
         }
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let result =
-                fm_core::patch::apply(&save, &output, &edits, false, Some(&journal), allow)
-                    .map(|report| PlayerEditOutcome {
-                        output: report.output,
-                        journal: Some(journal),
-                        edits: report.edits.iter().filter(|edit| edit.changed).count(),
-                        ms: started.elapsed().as_secs_f64() * 1000.0,
-                    })
-                    .map_err(|error| error.to_string());
-            let _ = sender.send(Worker::PlayerEditApplied { uid, result });
-        });
+        plan.spawn(
+            self.sender.clone(),
+            1,
+            move |plan| {
+                fm_core::patch::apply(
+                    &plan.save,
+                    &plan.output,
+                    &edits,
+                    false,
+                    Some(&plan.journal),
+                    plan.allow_borrowed_layout,
+                )
+            },
+            move |result| Worker::PlayerEditApplied { uid, result },
+        );
         cx.notify();
     }
 
@@ -1885,23 +2012,12 @@ impl FmScoutr {
             cx.notify();
             return;
         };
-        let uid = edit.uid;
-        let undo_out = player_edit::edited_output_path(output, "undone");
+        let (uid, output) = (edit.uid, output.clone());
         if let Some(edit) = self.player_edit.as_mut() {
             edit.status = EditStatus::Undoing;
         }
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let result = fm_core::patch::undo(&journal, &undo_out, false)
-                .map(|report| PlayerEditOutcome {
-                    output: report.path,
-                    journal: None,
-                    edits: report.edits,
-                    ms: started.elapsed().as_secs_f64() * 1000.0,
-                })
-                .map_err(|error| error.to_string());
-            let _ = sender.send(Worker::PlayerEditUndone { uid, result });
+        spawn_undo(self.sender.clone(), journal, &output, move |result| {
+            Worker::PlayerEditUndone { uid, result }
         });
         cx.notify();
     }
@@ -1918,28 +2034,14 @@ impl FmScoutr {
         let Some(name) = self.bulk_pending.clone() else {
             return;
         };
-        let Some(entry) = self.selected_entry().cloned() else {
-            self.bulk_outcome = Some(Err(String::from("Select a save before editing.")));
-            cx.notify();
-            return;
+        let source = match self.edit_source(EditKind::Preset) {
+            Ok(source) => source,
+            Err(error) => {
+                self.bulk_outcome = Some(Err(error));
+                cx.notify();
+                return;
+            }
         };
-        let Some(info) = entry.info.as_ref() else {
-            self.bulk_outcome = Some(Err(String::from(
-                "This save's identity could not be read, so it cannot be edited.",
-            )));
-            cx.notify();
-            return;
-        };
-        if self
-            .selected_snapshot()
-            .is_some_and(|snapshot| saves_list::written_since_import(&entry, snapshot).is_some())
-        {
-            self.bulk_outcome = Some(Err(String::from(
-                "The save was written after this snapshot. Update the catalog before a bulk edit.",
-            )));
-            cx.notify();
-            return;
-        }
         let mut uids: Vec<u32> = self
             .squad
             .rows()
@@ -1966,54 +2068,38 @@ impl FmScoutr {
             cx.notify();
             return;
         };
-        let allow = info.known_build || self.bulk_confirm_borrowed;
         // The acknowledgement covers this action, not the session: the next preset asks again,
         // even on the same selection.
-        self.bulk_confirm_borrowed = false;
-        if !allow {
-            self.bulk_outcome = Some(Err(String::from(
-                "This build has no registered layout. Confirm the borrowed-layout warning first.",
-            )));
-            cx.notify();
-            return;
-        }
-        let save = entry.path.clone();
-        let output = player_edit::edited_output_path(&save, "bulk edited");
-        let journal = player_edit::journal_path(&self.catalog_path, &save);
-        if let Some(parent) = journal.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            self.bulk_outcome = Some(Err(format!("Couldn't create the journal folder: {error}")));
-            cx.notify();
-            return;
-        }
+        let acknowledged = std::mem::take(&mut self.bulk_confirm_borrowed);
+        let plan = match self.prepare_edit(source, EditKind::Preset, acknowledged) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.bulk_outcome = Some(Err(error));
+                cx.notify();
+                return;
+            }
+        };
         self.bulk_pending = None;
         self.bulk_running = true;
         self.bulk_outcome = None;
-        self.bulk_save = Some(save.clone());
-        let players = uids.len();
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let result = fm_core::patch::apply_preset(
-                &save,
-                &output,
-                &uids,
-                &preset,
-                false,
-                Some(&journal),
-                allow,
-            )
-            .map(|report| BulkEditOutcome {
-                output: report.output,
-                journal: Some(journal),
-                edits: report.edits.iter().filter(|edit| edit.changed).count(),
-                players,
-                ms: started.elapsed().as_secs_f64() * 1000.0,
-            })
-            .map_err(|error| error.to_string());
-            let _ = sender.send(Worker::BulkApplied { save, result });
-        });
+        self.bulk_save = Some(plan.save.clone());
+        let save = plan.save.clone();
+        plan.spawn(
+            self.sender.clone(),
+            uids.len(),
+            move |plan| {
+                fm_core::patch::apply_preset(
+                    &plan.save,
+                    &plan.output,
+                    &uids,
+                    &preset,
+                    false,
+                    Some(&plan.journal),
+                    plan.allow_borrowed_layout,
+                )
+            },
+            move |result| Worker::BulkApplied { save, result },
+        );
         cx.notify();
     }
 
@@ -2025,25 +2111,11 @@ impl FmScoutr {
         let Some(journal) = report.journal.clone() else {
             return;
         };
-        let undo_out = player_edit::edited_output_path(&report.output, "undone");
-        let save = self
-            .bulk_save
-            .clone()
-            .unwrap_or_else(|| report.output.clone());
+        let output = report.output.clone();
+        let save = self.bulk_save.clone().unwrap_or_else(|| output.clone());
         self.bulk_running = true;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let result = fm_core::patch::undo(&journal, &undo_out, false)
-                .map(|report| BulkEditOutcome {
-                    output: report.path,
-                    journal: None,
-                    edits: report.edits,
-                    players: 0,
-                    ms: started.elapsed().as_secs_f64() * 1000.0,
-                })
-                .map_err(|error| error.to_string());
-            let _ = sender.send(Worker::BulkUndone { save, result });
+        spawn_undo(self.sender.clone(), journal, &output, move |result| {
+            Worker::BulkUndone { save, result }
         });
         cx.notify();
     }
