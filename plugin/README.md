@@ -597,6 +597,25 @@ screen's swap. `lineup_read` reports each slot's `numbers`, `TeamSelectionIndex`
 The bindings-tree write the earlier `lineup_set` tried (setting `Player` on the selected slot's
 `tactic-positions2.<id>.Position` record) never found its slot and is no longer the op's path.
 
+### Clearing a slot: the clear record
+
+The dropdown's "Retirar da Posição" row is action 3. Recorded live with `game_event_log`
+(2026-12-01, bench slot S5), the screen sends **`EventFmxTeamSelectionClearPlayer` (843400759)**
+to the bound team tactic with the option's own record:
+
+| key | FourCC | holds |
+|---|---|---|
+| 1886680684 | `ptvl` | `3`, the action |
+| 1903577654 | `qvJ6` | the row's label, "Retirar da Posição" — a string here, not the pick's bag |
+| 1414752632 | `TSix` | the slot's `TeamSelectionIndex` |
+
+The game does not need the label: `game_lineup_clear {slot}` sends `DynamicReference{ptvl: 3,
+TSix}` and confirms by reading that nobody holds the slot. Live, it emptied S5 (the player stayed
+bound with `TeamSelectionIndex` -1) and the striker's slot 10 (the screen showed "Sem Escolhas",
+the bench count dropped, and the player was no longer bound at all — so `game_lineup_set` cannot
+put a cleared pitch player back; the slot's dropdown or `game_quick_pick` can). `event_log` reports
+a record's scalar entries by their string form, which is how the values above were read.
+
 Opening the picker is a right-click on a player on the pitch: its context menu lists the suggested
 players for that slot, and choosing one sends the event above. Left-clicking the same player opens
 his instructions instead, and clicking the slot's name cell opens his profile, so the right-click

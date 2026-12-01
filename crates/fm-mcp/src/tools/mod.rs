@@ -287,6 +287,14 @@ pub const TOOLS: &[Tool] = &[
         run: lineup::lineup_set,
     },
     Tool {
+        name: "game_lineup_clear",
+        title: "Clear lineup slot",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: lineup::lineup_clear,
+    },
+    Tool {
         name: "game_quick_pick",
         title: "Quick pick",
         backend: Backend::GameBridge,

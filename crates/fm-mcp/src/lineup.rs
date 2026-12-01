@@ -28,9 +28,14 @@ const EVENT_QUICK_PICK: u32 = 43;
 /// `EventFmxTeamSelectionPickPlayer`: a player chosen in a slot's dropdown.
 const EVENT_PICK_PLAYER: u32 = 826_434_931;
 
-/// The dropdown option's action; 2 forwards the option to `EVENT_PICK_PLAYER`.
+/// `EventFmxTeamSelectionClearPlayer`: "Retirar da Posição" in a slot's dropdown.
+const EVENT_CLEAR_PLAYER: u32 = 843_400_759;
+
+/// The dropdown option's action; 2 forwards the option to `EVENT_PICK_PLAYER`, 3 to
+/// `EVENT_CLEAR_PLAYER`.
 const ACTION: u32 = fourcc(b"ptvl");
 const ACTION_PICK_PLAYER: i64 = 2;
+const ACTION_CLEAR_PLAYER: i64 = 3;
 /// The bag that carries the pick's arguments.
 const PICK: u32 = fourcc(b"qvJ6");
 /// The person, as an `FM.UI.PersonReference`.
@@ -116,6 +121,16 @@ pub fn pick_value(player: &Identity, slot: i64) -> Value {
             key(PLAYER_INDEX): {"int": player.player_index},
             key(SELECTION_INDEX): {"int": slot},
         }},
+    }})
+}
+
+/// The value `EVENT_CLEAR_PLAYER` carries to empty `slot`. The screen's own clear also carries the
+/// option's label under `qvJ6` (its text in the game's language); the game does not need it.
+pub fn clear_value(slot: i64) -> Value {
+    let key = |code: u32| code.to_string();
+    json!({"record": {
+        key(ACTION): {"int": ACTION_CLEAR_PLAYER},
+        key(SELECTION_INDEX): {"int": slot},
     }})
 }
 
@@ -287,6 +302,75 @@ pub fn lineup_set(arguments: &Value) -> ToolResult {
         "slot": slot,
         "from": from,
         "displaced": displaced,
+    }))
+}
+
+/// The `game_lineup_clear` tool: take whoever holds `slot` out of the selection and confirm it by
+/// reading the selection back.
+pub fn lineup_clear(arguments: &Value) -> ToolResult {
+    let slot = arguments
+        .get("slot")
+        .and_then(Value::as_i64)
+        .filter(|slot| *slot >= 0)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "slot must be a selection index of 0 or more",
+                "Pass the slot's selection_index from game_people: 0-10 the pitch, 11 and up the bench.",
+            )
+        })?;
+
+    let before = selection()?;
+    if before.is_empty() {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no screen has bound a team selection: game_people found nobody",
+            OPEN_SELECTION,
+        ));
+    }
+    let Some(occupant) = before
+        .iter()
+        .find(|person| person.selection_index == Some(slot))
+        .cloned()
+    else {
+        return Ok(json!({
+            "confirmed": true,
+            "changed": false,
+            "slot": slot,
+            "cleared": null,
+            "note": "the slot was already empty; nothing was sent",
+        }));
+    };
+
+    let dispatch =
+        bridge::send_event(EVENT_CLEAR_PLAYER, TEAM_TACTIC, clear_value(slot)).map_err(refused)?;
+    let (confirmed, after) = read_back(|people| {
+        !people
+            .iter()
+            .any(|person| person.selection_index == Some(slot))
+    })?;
+    if !confirmed {
+        return Err(ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            format!("the clear was sent but slot {slot} still holds a person"),
+            "Call game_people to see the selection, then retry.",
+        )
+        .with_details(json!({"dispatch": dispatch, "occupant": occupant.to_json()})));
+    }
+    let now = occupant
+        .player_index
+        .and_then(|index| by_index(&after, index))
+        .and_then(|person| person.selection_index);
+    Ok(json!({
+        "confirmed": true,
+        "changed": true,
+        "slot": slot,
+        "cleared": {
+            "person": occupant.person,
+            "player_index": occupant.player_index,
+            "now": now,
+        },
     }))
 }
 
@@ -512,6 +596,82 @@ mod tests {
     fn lineup_set_refuses_a_bad_identity_before_the_bridge() {
         let error = lineup_set(&json!({"player": "825307168:28", "slot": 1})).unwrap_err();
         assert_eq!(error.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn the_clear_value_is_the_dropdowns_record_without_its_label() {
+        assert_eq!(
+            clear_value(15),
+            json!({"record": {
+                "1886680684": {"int": 3},
+                "1414752632": {"int": 15},
+            }})
+        );
+    }
+
+    #[test]
+    fn lineup_clear_sends_the_clear_and_confirms_the_slot_is_empty() {
+        let mut before = eleven_from(100);
+        before.push(person(200, 15));
+        let mut after = eleven_from(100);
+        after.push(person(200, -1));
+        let server = bridge(before, after);
+        let _env = BridgeEnv::set(server.addr());
+
+        let reply = lineup_clear(&json!({"slot": 15})).unwrap();
+        assert_eq!(reply["confirmed"], json!(true));
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(reply["cleared"]["player_index"], json!(200));
+        assert_eq!(reply["cleared"]["now"], json!(-1));
+        let sent: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request["op"] == json!("send_event"))
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["event_id"], json!(EVENT_CLEAR_PLAYER));
+        assert_eq!(sent[0]["target"], json!({"bound": TEAM_TACTIC}));
+        assert_eq!(sent[0]["value"], clear_value(15));
+    }
+
+    #[test]
+    fn lineup_clear_that_does_not_show_is_not_confirmed() {
+        let mut before = eleven_from(100);
+        before.push(person(200, 15));
+        let server = bridge(before.clone(), before);
+        let _env = BridgeEnv::set(server.addr());
+        let error = lineup_clear(&json!({"slot": 15})).unwrap_err();
+        assert_eq!(error.code, Code::NotConfirmed);
+        assert!(error.message.contains("slot 15"), "{}", error.message);
+    }
+
+    #[test]
+    fn lineup_clear_of_an_empty_slot_sends_nothing() {
+        let server = bridge(eleven_from(100), eleven_from(100));
+        let _env = BridgeEnv::set(server.addr());
+        let reply = lineup_clear(&json!({"slot": 15})).unwrap();
+        assert_eq!(reply["changed"], json!(false));
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|request| request["op"] != json!("send_event"))
+        );
+    }
+
+    #[test]
+    fn lineup_clear_refuses_a_bad_slot_and_an_unbound_selection() {
+        for bad in [json!({}), json!({"slot": -1}), json!({"slot": "GR"})] {
+            assert_eq!(
+                lineup_clear(&bad).unwrap_err().code,
+                Code::InvalidArgument,
+                "{bad}"
+            );
+        }
+        let server = bridge(vec![], vec![]);
+        let _env = BridgeEnv::set(server.addr());
+        let error = lineup_clear(&json!({"slot": 3})).unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
     }
 
     #[test]

@@ -59,9 +59,10 @@ inbox reader (`game_inbox_list`, `game_inbox_read`, `game_inbox_options`, `game_
 and `board_requests` (`game_board_requests`, the club's live board requests). `tactics_set` (`game_tactics_set`) writes formation and
 mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
 loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
-`game_quick_pick` and `game_lineup_set` are composed in Rust (`crates/fm-mcp/src/lineup.rs`) on
-the `send_event` bridge primitive, and each is confirmed by reading the selection back: the quick
-pick by eleven filled pitch slots, a slot pick by the player showing in it. `game_people` lists the persons
+`game_quick_pick`, `game_lineup_set` and `game_lineup_clear` are composed in Rust
+(`crates/fm-mcp/src/lineup.rs`) on the `send_event` bridge primitive, and each is confirmed by
+reading the selection back: the quick pick by eleven filled pitch slots, a slot pick by the player
+showing in it, a clear by nobody holding the slot. `game_people` lists the persons
 the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
 eleven, the bench, the players left out, with shirt number, positions and status badge such as
 `NIn`, not registered) and joins each selected row to its identity by selection index
