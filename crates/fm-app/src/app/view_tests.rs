@@ -459,12 +459,28 @@ fn with_clubs(
     cx: &mut gpui::VisualTestContext,
     rows: Vec<fm_store::CatalogRow>,
 ) {
+    with_catalog(
+        view,
+        cx,
+        fm_store::View::Clubs,
+        &["Name", "Short name", "Nation id", "Reputation"],
+        rows,
+    );
+}
+
+fn with_catalog(
+    view: &gpui::Entity<super::FmScoutr>,
+    cx: &mut gpui::VisualTestContext,
+    catalog_view: fm_store::View,
+    headers: &'static [&'static str],
+    rows: Vec<fm_store::CatalogRow>,
+) {
     with_players(view, cx);
     // Set as the catalog read leaves them; the fabricated save has no snapshot to read.
     cx.update(|_, app| {
         view.update(app, |this, cx| {
-            this.view = View::Catalog(fm_store::View::Clubs);
-            this.catalog_headers = &["Name", "Short name", "Nation id", "Reputation"];
+            this.view = View::Catalog(catalog_view);
+            this.catalog_headers = headers;
             this.catalog_visible = std::rc::Rc::new((0..rows.len() as u32).collect());
             this.catalog_rows = std::rc::Rc::new(rows);
             this.catalog_table = None;
@@ -519,6 +535,97 @@ fn clicking_a_club_shows_its_squad_and_the_way_back(cx: &mut TestAppContext) {
     // the heading draws from rather than by its absence.
     let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
     assert!(cx.update(|_, app| view.read(app).squad.chosen_for(&save).is_none()));
+
+    std::fs::remove_file(&catalog).ok();
+}
+
+#[gpui::test]
+fn clicking_a_staff_row_opens_a_read_only_profile_that_back_closes(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("staff-profile");
+    let (view, cx) = open(cx, catalog.clone());
+    settle(&view, cx);
+    let staff = |uid: i64, name: &str| fm_store::CatalogRow {
+        uid,
+        cells: vec![
+            Some(name.into()),
+            Some("Zeta FC".into()),
+            Some("Coach".into()),
+            Some("44".into()),
+            Some("120".into()),
+            Some("140".into()),
+        ],
+    };
+    with_catalog(
+        &view,
+        cx,
+        fm_store::View::Staff,
+        &["Name", "Club", "Job", "Age", "CA", "PA"],
+        vec![staff(11, "Ana Silva"), staff(12, "Bo Nunes")],
+    );
+    let table = cx
+        .update(|_, app| view.read(app).catalog_table.clone())
+        .expect("the Staff table drew");
+    cx.update(|_, app| {
+        table.update(app, |_, cx| {
+            cx.emit(gpui_component::table::TableEvent::SelectRow(1))
+        })
+    });
+    cx.run_until_parked();
+    let open_uid = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            view.read(app)
+                .staff_profile
+                .as_ref()
+                .map(|profile| profile.uid)
+        })
+    };
+    assert_eq!(open_uid(cx), Some(12));
+    assert_eq!(
+        cx.update(|_, app| view.read(app).view),
+        View::Catalog(fm_store::View::Staff),
+        "the table stays underneath"
+    );
+    // The scratch catalog holds no snapshot, so the read fails, and says so in the drawer.
+    assert!(wait_for(cx, |cx| cx.update(|_, app| {
+        view.read(app)
+            .staff_profile
+            .as_ref()
+            .is_some_and(|profile| {
+                matches!(profile.detail, crate::staff_profile::Detail::Failed(_))
+            })
+    })));
+    redraw(&view, cx);
+    assert!(cx.debug_bounds("staff-profile-error").is_some());
+
+    // A row that did arrive shows its fields under headings.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let mut profile =
+                crate::staff_profile::StaffProfile::opening(17, 12, String::from("Bo Nunes"));
+            profile.finish(
+                17,
+                12,
+                Ok(Some(String::from(
+                    r#"{"uid":12,"name":"Bo Nunes","nation_id":3,"job":"coach","ability":{"current":120}}"#,
+                ))),
+            );
+            this.staff_profile = Some(profile);
+            cx.notify();
+        })
+    });
+    redraw(&view, cx);
+    assert!(cx.debug_bounds("staff-profile-fields").is_some());
+
+    let back = cx
+        .debug_bounds("staff-profile-close")
+        .expect("the drawer offers Back");
+    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(open_uid(cx), None);
+    assert_eq!(
+        cx.update(|_, app| view.read(app).view),
+        View::Catalog(fm_store::View::Staff)
+    );
 
     std::fs::remove_file(&catalog).ok();
 }

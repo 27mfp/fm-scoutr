@@ -512,7 +512,44 @@ impl FmScoutr {
             if let Ok(uid) = u32::try_from(row.uid) {
                 self.show_club_squad(uid, name, cx);
             }
+        } else if self.view == View::Catalog(fm_store::View::Staff) {
+            self.open_staff_profile(row, cx);
         }
+    }
+
+    /// Open the read-only staff drawer on a row and read that staff member's archived row on a
+    /// worker; only the read for the drawer still open is shown.
+    pub(super) fn open_staff_profile(&mut self, row: fm_store::CatalogRow, cx: &mut Context<Self>) {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            return;
+        };
+        let uid = row.uid;
+        let name = row
+            .cells
+            .first()
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| format!("Unnamed staff member {uid}"));
+        self.staff_profile = Some(StaffProfile::opening(save_id, uid, name));
+        cx.notify();
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.staff_profile(save_id, uid))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::StaffProfile {
+                save_id,
+                uid,
+                result,
+            });
+        });
+    }
+
+    /// Close the staff drawer, leaving the table where it was.
+    pub(super) fn close_staff_profile(&mut self, cx: &mut Context<Self>) {
+        self.staff_profile = None;
+        cx.notify();
     }
 
     /// Go back from a picked club to the squad the save's human manager runs.

@@ -78,6 +78,7 @@ use crate::saves::{self, SaveEntry};
 use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
 use crate::squad_view;
+use crate::staff_profile::StaffProfile;
 use crate::tables_view::{self, TableState, TablesView};
 
 /// The tables share a viewport with the save sidebar. Using the full window width makes the
@@ -205,6 +206,8 @@ pub struct FmScoutr {
     catalog_loaded: Option<(i64, CatalogView)>,
     compare: compare_view::CompareView,
     squad: squad_view::SquadView,
+    /// The staff member a Staff row click opened, read-only.
+    staff_profile: Option<StaffProfile>,
     saves_pane: SavesView,
     tables: TablesView,
     inputs: Inputs,
@@ -331,6 +334,7 @@ impl FmScoutr {
             catalog_loaded: None,
             compare: compare_view::CompareView::new(),
             squad: squad_view::SquadView::new(),
+            staff_profile: None,
             saves_pane: SavesView::new(),
             tables: TablesView::new(),
             inputs,

@@ -4,8 +4,9 @@
 //! field holds the nation's position in the save's own `nations` table, which only the game's
 //! installed database turns into a name (see `fm_core::tables::nations`). Until a name map exists
 //! — the way `names.csv` supplies competition names — every view shows the id and says what it
-//! is, rather than guessing. Clubs uses this now; any other view that shows a nation, such as the
-//! player drawer, should ask here so a later name map changes every view at once.
+//! is, rather than guessing. Clubs and the staff drawer use this; any other view that shows a
+//! nation, such as the player drawer, should ask here so a later name map changes every view at
+//! once.
 
 /// Why a nation shows as a number, for a tooltip beside it.
 pub(crate) const UNNAMED: &str = "The save stores no nation names. This is the nation's position \
@@ -19,7 +20,6 @@ pub(crate) struct NationLabel {
 }
 
 /// The label for a nation field: the id, or a dash where the save records none.
-#[allow(dead_code)] // The player drawer is the next caller; Clubs reads its column as text.
 pub(crate) fn label(nation_id: Option<i64>) -> NationLabel {
     NationLabel {
         text: nation_id.map_or_else(|| String::from("—"), |id| id.to_string()),

@@ -30,7 +30,11 @@ the tabs above them or by `Alt+1` to `Alt+7`:
   its header's tooltip says it is the nation's position in the save's own nations table.
   Clicking a club opens its squad in the Squad tab.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
-  last so the first screen is not a run of empty names.
+  last so the first screen is not a run of empty names. Clicking a row opens a read-only
+  **profile drawer** with that staff member's archived row from the selected snapshot, grouped
+  as Person, Club and job, Contract, then each object the reader wrote (ability, personality,
+  attributes, preferences). Only that one row is decoded, on a worker, and a read that finishes
+  after another row was clicked is dropped. **Back** or a click on the dimmed table closes it.
 
 The club and staff views share one virtualized table whose cells are strings from the store, so
 a new browsable table is a query and a header list rather than another widget. They filter on
