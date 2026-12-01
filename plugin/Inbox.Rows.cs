@@ -1,3 +1,4 @@
+// A partial of the Inbox class, whose inbox reader is ported from MadDogFG/fm27-assistant-mcp (MIT); see THIRD_PARTY_NOTICES.md.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
