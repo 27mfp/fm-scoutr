@@ -1,4 +1,5 @@
 use super::super::*;
+use gpui_component::Selectable as _;
 
 impl FmScoutr {
     /// The pixel height a virtual table gets. GPUI's table widget needs one, so it is measured:
@@ -148,8 +149,14 @@ impl FmScoutr {
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if self.scanning { "Finding saves…" } else { "No saves yet" }),
+                        .child(if self.scanning {
+                            "Finding saves…"
+                        } else {
+                            "No saves yet"
+                        }),
                 )
+                // The main pane explains where Scoutr looked and how to choose a folder; the
+                // sidebar only says why its list is empty.
                 .child(
                     div()
                         .text_xs()
@@ -157,7 +164,7 @@ impl FmScoutr {
                         .child(if self.scanning {
                             "Checking your Football Manager save folders."
                         } else {
-                            "Save your game in Football Manager. New saves appear here automatically."
+                            "New saves appear here automatically."
                         }),
                 )
                 .into_any_element()
@@ -206,7 +213,6 @@ impl FmScoutr {
                                         header.child(
                                             div()
                                                 .text_xs()
-                                                .truncate()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child("Football Manager saves"),
                                         )
@@ -270,14 +276,28 @@ impl FmScoutr {
                             .text_color(cx.theme().muted_foreground)
                             .child("Careers"),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{career_count} · {} saves", self.saves.len())),
+                    .when_some(
+                        saves_list::careers_count(career_count, self.saves.len()),
+                        |row, count| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| String::from("careers-count"))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count),
+                            )
+                        },
                     ),
             )
-            .child(div().id("saves").flex_1().overflow_y_scroll().child(list))
+            // The handle outlives the list, so folding the sidebar away and back keeps the place.
+            .child(
+                div()
+                    .id("saves")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .child(list),
+            )
             .child(self.render_settings_access(cx))
             .into_any_element()
     }
@@ -332,6 +352,7 @@ impl FmScoutr {
                     .child(
                         Button::new("sidebar-rail-settings")
                             .ghost()
+                            .selected(self.show_settings)
                             .icon(Glyph::Settings)
                             .tooltip("Settings")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -352,7 +373,8 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = group.name.clone();
-        let heading = saves_list::group_heading(group, &self.saves, &self.display_preferences);
+        let heading =
+            saves_list::group_heading_parts(group, &self.saves, &self.display_preferences);
         let marker = if open {
             Glyph::ChevronDown
         } else {
@@ -386,18 +408,18 @@ impl FmScoutr {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .text_sm()
-                            .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(shown),
                     ),
             )
             .child(
-                div()
+                whole_units(heading)
                     .text_xs()
                     .pl(px(16.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(heading),
+                    .text_color(cx.theme().muted_foreground),
             )
             .into_any_element()
     }
@@ -433,9 +455,9 @@ impl FmScoutr {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w(px(0.))
                             .text_sm()
-                            .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(saves_list::row_name(entry, career)),
                     ),
@@ -443,10 +465,9 @@ impl FmScoutr {
             .child(
                 // Wrapped rather than cut: in a narrow sidebar the two facts are worth two
                 // lines, and a truncated date reads as a different date.
-                div()
+                whole_units(saves_list::save_parts(entry, &self.display_preferences))
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(saves_list::save_line(entry, &self.display_preferences)),
+                    .text_color(cx.theme().muted_foreground),
             );
         if let Some(error) = &entry.error {
             row = row.child(
@@ -721,7 +742,6 @@ impl FmScoutr {
             .child(
                 div()
                     .text_2xl()
-                    .truncate()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(entry.name.clone()),
             )
@@ -732,15 +752,17 @@ impl FmScoutr {
                     .child(entry.file_name.clone()),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "In-game: {}  ·  Saved {}  ·  {}",
-                        date,
-                        self.display_preferences.optional_timestamp(entry.modified),
-                        saves_view::bytes_label(entry.size_bytes),
-                    )),
+                whole_units(vec![
+                    format!("In-game: {date}"),
+                    format!(
+                        "Saved {}",
+                        self.display_preferences.optional_timestamp(entry.modified)
+                    ),
+                    saves_view::bytes_label(entry.size_bytes),
+                ])
+                .debug_selector(|| String::from("identity-dates"))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground),
             )
             .child(
                 div()
@@ -948,4 +970,21 @@ impl FmScoutr {
         }
         row.into_any_element()
     }
+}
+
+/// A line of facts that wraps between them and never inside one: gpui breaks text at `/`, at
+/// spaces and even at a no-break space, so a date such as `26/11/2026 23:43` would split across
+/// two lines in a narrow sidebar. Each unit is its own unwrapped piece; the dot that separates it
+/// from the one before travels with it.
+pub(crate) fn whole_units(parts: Vec<String>) -> gpui::Div {
+    h_flex()
+        .flex_wrap()
+        .children(parts.into_iter().enumerate().map(|(position, part)| {
+            let text = if position == 0 {
+                part
+            } else {
+                format!("\u{a0}\u{a0}·\u{a0}\u{a0}{part}")
+            };
+            div().whitespace_nowrap().child(text)
+        }))
 }
