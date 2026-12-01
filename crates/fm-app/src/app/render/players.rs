@@ -401,6 +401,9 @@ impl FmScoutr {
                                 .row_at(*index)
                                 .map(|(ordinal, row)| (ordinal, row.clone()));
                             if let Some((ordinal, player)) = player {
+                                table.update(cx, |state, _| {
+                                    state.delegate_mut().select_uid(player.uid);
+                                });
                                 this.open_player_profile(ordinal, player, cx);
                             }
                         }
