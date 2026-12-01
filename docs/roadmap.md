@@ -88,8 +88,8 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     (2026-12-01, `docs/game/README.md`): `game_advance` clears the inbox until match day or an
     **inbox blocker**, `game_inbox_open_action`, `game_tactic_create` and `game_set_pieces_setup`
     clear the induction, and `game_match_play` plays a match by instant result and reads the score;
-    `game_state` reports `in_match` during one. **Still open:** watching a match or giving a
-    team talk, the score's orientation at a neutral venue, adding a tactic with every slot full;
+    `game_state` reports `in_match` during one. **Still open:** giving a team talk (its
+    statements do not show to the bridge), the score's orientation at a neutral venue;
     the lineup's clear action (the
     dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.
