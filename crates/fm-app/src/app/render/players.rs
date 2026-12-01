@@ -84,9 +84,7 @@ impl FmScoutr {
             summary
         };
         let profile_popup = self
-            .player_profile
-            .as_ref()
-            .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id))
+            .profile_drawer_shown()
             .then(|| self.render_player_profile(window, cx));
         let compare_popup = self
             .player_comparison
@@ -174,6 +172,17 @@ impl FmScoutr {
             .when_some(profile_popup, |pane, popup| pane.child(popup))
             .when_some(compare_popup, |pane, popup| pane.child(popup))
             .into_any_element()
+    }
+
+    /// Whether the profile drawer is drawn. The comparison covers it: the drawer is not drawn
+    /// beneath it, so a tooltip of the drawer's Compare button cannot outlive the click that
+    /// opened the comparison. Its state stays, and closing the comparison returns to it.
+    pub(crate) fn profile_drawer_shown(&self) -> bool {
+        self.player_comparison.is_none()
+            && self
+                .player_profile
+                .as_ref()
+                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id))
     }
 
     pub(crate) fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -415,6 +424,9 @@ impl FmScoutr {
                 .clone()
                 .expect("the player table state was just created");
             let height = self.data_table_height(window, true);
+            // The table's scrollbars paint on a layer of their own, above an overlay drawn over
+            // the table; while the drawer or the comparison covers it, they are not drawn.
+            let covered = self.player_comparison.is_some() || self.player_profile.is_some();
             body = v_flex()
                 .flex_1()
                 .min_h(px(0.))
@@ -424,7 +436,7 @@ impl FmScoutr {
                         Table::new(&table)
                             .stripe(true)
                             .bordered(false)
-                            .scrollbar_visible(true, true),
+                            .scrollbar_visible(!covered, !covered),
                     ),
                 )
                 .into_any_element();
