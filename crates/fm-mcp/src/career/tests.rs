@@ -1314,3 +1314,42 @@ fn a_page_of_headlines_is_placed_by_its_run_of_titles_not_by_one_title() {
     assert_eq!(page_start(&page(&["Lista"]), &messages, 4), Some(4));
     assert_eq!(page_start(&page(&["Outro"]), &messages, 0), None);
 }
+
+#[test]
+fn a_confirmation_dialog_reads_its_question_and_its_two_buttons() {
+    let text = |name: &str, text: &str, ancestors: &[&str]| {
+        Element::parse(&json!({
+            "path": format!("0/14/{text}"), "name": name, "text": text, "shown": true,
+            "ancestors": ancestors,
+        }))
+    };
+    let frame = ["frame", "notifications-modal-dialog-default-default"];
+    let button = |label: &str, visible: &str| {
+        text(
+            "text",
+            label,
+            &["buttons-button-default", "buttons-button-default", visible],
+        )
+    };
+    let texts = vec![
+        text(DIALOG_TITLE, "Usar equipa sugerida", &frame),
+        text(
+            DIALOG_QUESTION,
+            "Tem a certeza que pretende utilizar a equipa sugerida por <link=\"0\">Juan Guerra</link>?",
+            &frame,
+        ),
+        button("", DIALOG_NO),
+        button("Não", DIALOG_NO),
+        button("Sim", DIALOG_YES),
+    ];
+    let dialog = parse_dialog(&texts).expect("a dialog");
+    assert_eq!(dialog.title.as_deref(), Some("Usar equipa sugerida"));
+    assert_eq!(
+        dialog.question.as_deref(),
+        Some("Tem a certeza que pretende utilizar a equipa sugerida por Juan Guerra?")
+    );
+    assert_eq!(dialog.yes.and_then(|yes| yes.text).as_deref(), Some("Sim"));
+    assert_eq!(dialog.no.and_then(|no| no.text).as_deref(), Some("Não"));
+    // Before its buttons bind, there is nothing to answer.
+    assert_eq!(parse_dialog(&texts[..2]), None);
+}
