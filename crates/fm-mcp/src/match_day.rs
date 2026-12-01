@@ -300,6 +300,21 @@ fn read_screen() -> Result<Screen, ToolError> {
     Ok(Screen { stage, flow_state })
 }
 
+/// Poll until the stage is any other than `from`, never a frame in transit, within `tries`.
+fn wait_off(step: &str, from: Stage, tries: u32) -> Result<Screen, ToolError> {
+    let screen = wait_tries(
+        step,
+        &format!("the flow moving on from {}", from.name()),
+        tries,
+        || {
+            let screen = read_screen()?;
+            Ok((screen.stage != from && screen.stage != Stage::Between).then_some(screen))
+        },
+    )?;
+    dismiss_tutorials()?;
+    Ok(screen)
+}
+
 /// Poll until the stage is past `from`, within `tries`.
 fn wait_past(step: &str, from: Stage, tries: u32) -> Result<Screen, ToolError> {
     let screen = wait_tries(
@@ -384,7 +399,19 @@ fn press_continue(
     Ok(screen)
 }
 
-/// Put the instant result on: open the match settings, switch "Resultado Instantâneo" on, which
+/// The team selection's own "Resultado Instantâneo" button: the `label` text under the element
+/// named `InstantResultEnabled` in `TeamSelectionTitleBar`, beside "Ir para o Jogo".
+///
+/// Live (2026-12-01) it opens `InstantResultPanel` over the team selection; confirming it brings
+/// the start dialog ("Continuar com a simulação de jogo?"), and "Sim" simulates the match in
+/// seconds with no match screen at all: no loading, team news, team talk or match.
+fn selection_instant_result() -> Result<Option<Element>, ToolError> {
+    Ok(shown(json!({ "type": "SIText", "name": "label" }))?
+        .into_iter()
+        .find(|label| label.under(INSTANT_RESULT_TOGGLE) && label.under(SELECTION_ANCESTORS[0])))
+}
+
+/// Put the instant result on from the match screen: open the match settings, switch "Resultado Instantâneo" on, which
 /// opens its confirmation panel, and confirm it. The toggle's own state is not trusted: if the
 /// first press does not open the panel (the switch was on and went off), it is pressed again.
 fn instant_result(log: &mut Log) -> Result<Screen, ToolError> {
@@ -767,6 +794,7 @@ pub fn play(arguments: &Value) -> ToolResult {
         ));
     }
     let mut repicked = false;
+    let mut simulating = false;
     for _ in 0..MAX_STEPS {
         let stage = screen.stage;
         screen = match stage {
@@ -779,13 +807,32 @@ pub fn play(arguments: &Value) -> ToolResult {
                     return finish(log, stage, &screen, json!({}));
                 }
                 pick_team(options.quick_pick, &mut log)?;
-                press_continue(stage, &SELECTION_ANCESTORS, WAIT_TRIES, &mut log)?
+                match selection_instant_result()? {
+                    Some(button) if !options.watch && options.until == Until::Result => {
+                        press(&button)?;
+                        simulating = true;
+                        let screen = wait_past(stage.name(), stage, WAIT_TRIES)?;
+                        log.push(
+                            stage,
+                            "asked for the instant result from the team selection",
+                        );
+                        screen
+                    }
+                    _ => press_continue(stage, &SELECTION_ANCESTORS, WAIT_TRIES, &mut log)?,
+                }
             }
             Stage::StartDialog => match start_dialog_button(stage.name())? {
                 DialogButton::Start(yes) => {
                     press(&yes)?;
                     let screen = wait_past(stage.name(), stage, WAIT_TRIES)?;
-                    log.push(stage, "confirmed the start of the match");
+                    log.push(
+                        stage,
+                        if simulating {
+                            "confirmed the simulation of the match"
+                        } else {
+                            "confirmed the start of the match"
+                        },
+                    );
                     screen
                 }
                 DialogButton::Warning(ok, warning) => {
@@ -849,8 +896,10 @@ pub fn play(arguments: &Value) -> ToolResult {
                     WAIT_TRIES,
                 )?;
                 press(&confirm)?;
-                let screen = wait_past("simulation", stage, SIMULATE_TRIES)?;
-                log.push(stage, "confirmed; the game simulated the match");
+                // Asked for from the team selection, the panel gives way to the start dialog, an
+                // earlier stage: any stage but this one shows the press landed.
+                let screen = wait_off("simulation", stage, SIMULATE_TRIES)?;
+                log.push(stage, "confirmed the instant result");
                 screen
             }
             Stage::Busy | Stage::Between => wait_tries(
@@ -1087,6 +1136,84 @@ mod tests {
             .filter(|request| request["op"] == json!("ui_press"))
             .count();
         assert_eq!(presses, 2);
+    }
+
+    #[test]
+    fn the_instant_result_is_asked_for_from_the_team_selection_without_a_match_screen() {
+        let element = |name: &str, kind: &str, ancestors: &[&str]| {
+            json!({"path": "0/9", "type": kind, "name": name, "text": "",
+                   "shown": true, "enabled": true, "ancestors": ancestors})
+        };
+        let fixture = |text: &str, under: &str| {
+            json!({"path": "0/1", "type": "SIText", "name": "primary-text", "text": text,
+                   "shown": true, "enabled": true, "ancestors": [under, FIXTURES_LIST]})
+        };
+        let mut selection = continue_found("TeamSelectionTitleBar");
+        selection.as_array_mut().unwrap().push(element(
+            "label",
+            "SIText",
+            &[INSTANT_RESULT_TOGGLE, "TeamSelectionTitleBar"],
+        ));
+        let in_game = |panels: &[&str], flow: &str| json!({"phase": "in_game", "flow_state": flow, "open_panels": panels});
+        let frames = [
+            json!({"state": in_game(&[TEAM_SELECTION], "SubmitTeam"), "find": selection}),
+            json!({"state": in_game(&[TEAM_SELECTION, INSTANT_RESULT], "SubmitTeam"),
+                   "find": [element(PRIMARY_LABEL, "SIText", &[INSTANT_RESULT])]}),
+            json!({"state": in_game(&[TEAM_SELECTION, START_DIALOG], "SubmitTeam"),
+                   "find": [element(PRIMARY_LABEL, "SIText", &[START_DIALOG])]}),
+            json!({"state": in_game(&[], "CanContinue"),
+                   "find": [fixture("Austin FC", "ClubLink"), fixture("C", "View"),
+                            fixture("1 - 2", "CellButton")]}),
+        ];
+        let mut frame = 0usize;
+        let eleven: Vec<Value> = (0..11)
+            .map(|slot| json!({"person": format!("p{slot}"), "selection_index": slot}))
+            .collect();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let current = &frames[frame.min(frames.len() - 1)];
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => current["state"].clone(),
+                "ui_find" => json!({"matches": current["find"].clone()}),
+                "squad_read" => json!({"people": eleven.clone()}),
+                "ui_press" => {
+                    frame += 1;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = play(&json!({})).unwrap();
+        assert_eq!(reply["stopped_at"], json!("finished"), "{reply}");
+        assert_eq!(reply["outcome"], json!("loss"));
+        let stages: Vec<&str> = reply["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["stage"].as_str().unwrap())
+            .collect();
+        assert!(
+            stages
+                .iter()
+                .all(|stage| !["loading", "team_news", "team_talk", "match"].contains(stage)),
+            "{stages:?}"
+        );
+        assert!(
+            reply["stages"]
+                .to_string()
+                .contains("instant result from the team selection"),
+            "{reply}"
+        );
+        let presses: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|request| request["op"] == json!("ui_press"))
+            .map(|request| request.to_string())
+            .collect();
+        assert_eq!(presses.len(), 3, "{presses:?}");
+        assert!(!presses[0].contains(CONTINUE_BUTTON), "{}", presses[0]);
     }
 
     #[test]

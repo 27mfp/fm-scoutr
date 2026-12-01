@@ -60,11 +60,14 @@ pub fn list() -> Vec<Value> {
             "game_match_play",
             "Play the match due today through the game's own screens, without a click, resuming \
              from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
-             pick), the start confirmation, loading, team news, the team talk (skipped), the \
-             lineup cutscene and the match screen, where the instant result is asked for. Every \
-             step is confirmed by a read; an error names the step. Returns the stages done, the \
-             score, opponent, venue and outcome when found, and the final flow state. Refuses when no match-day \
-             screen is open: use game_continue to reach the fixtures first. Takes minutes.",
+             pick), then, by default, the team selection's own instant result, which simulates \
+             the match in seconds without opening any match screen. With mode watch or until \
+             team_talk it walks the start confirmation, loading, team news, the team talk \
+             (skipped) and the lineup cutscene to the match screen instead; a run resumed on the \
+             match screen asks for the instant result there. Every step is confirmed by a read; \
+             an error names the step. Returns the stages done, the score, opponent, venue and \
+             outcome when found, and the final flow state. Refuses when no match-day screen is \
+             open: use game_continue to reach the fixtures first.",
             json!({
                 "quick_pick": {
                     "type": "string", "enum": ["if_empty", "always", "never"], "default": "if_empty",
