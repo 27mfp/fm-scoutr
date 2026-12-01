@@ -136,10 +136,144 @@ pub(crate) fn attribute_label(key: &str) -> String {
     }
 }
 
+/// One line of the drawer's **All fields** view: a key written as words, at its nesting depth,
+/// and its value as text. A group heading (a nested object, or a list of them) has no value; a
+/// key the record holds as `null` has `None` and is drawn dimmed, so every archived key is still
+/// listed without the word "null".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProfileField {
+    pub depth: usize,
+    pub label: String,
+    pub value: FieldValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FieldValue {
+    Heading,
+    Text(String),
+    Missing,
+}
+
+/// Every key of an archived record, in the record's order, for the All fields view.
+pub(crate) fn profile_fields(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<ProfileField> {
+    let mut out = Vec::new();
+    push_fields(object, 0, &mut out);
+    out
+}
+
+fn push_fields(
+    object: &serde_json::Map<String, serde_json::Value>,
+    depth: usize,
+    out: &mut Vec<ProfileField>,
+) {
+    use serde_json::Value;
+    for (key, value) in object {
+        let label = crate::labels::label(key);
+        match value {
+            Value::Object(nested) if !nested.is_empty() => {
+                out.push(ProfileField {
+                    depth,
+                    label,
+                    value: FieldValue::Heading,
+                });
+                push_fields(nested, depth + 1, out);
+            }
+            Value::Array(items) if items.iter().any(Value::is_object) => {
+                out.push(ProfileField {
+                    depth,
+                    label: format!("{label} · {}", items.len()),
+                    value: FieldValue::Heading,
+                });
+                for (index, item) in items.iter().enumerate() {
+                    match item {
+                        Value::Object(nested) => {
+                            out.push(ProfileField {
+                                depth: depth + 1,
+                                label: format!("#{}", index + 1),
+                                value: FieldValue::Heading,
+                            });
+                            push_fields(nested, depth + 2, out);
+                        }
+                        other => out.push(ProfileField {
+                            depth: depth + 1,
+                            label: format!("#{}", index + 1),
+                            value: field_text(key, other),
+                        }),
+                    }
+                }
+            }
+            other => out.push(ProfileField {
+                depth,
+                label,
+                value: field_text(key, other),
+            }),
+        }
+    }
+}
+
+fn field_text(key: &str, value: &serde_json::Value) -> FieldValue {
+    use serde_json::Value;
+    let text = match value {
+        Value::Null => return FieldValue::Missing,
+        Value::Bool(true) => String::from("Yes"),
+        Value::Bool(false) => String::from("No"),
+        Value::String(text) if text.trim().is_empty() => return FieldValue::Missing,
+        Value::String(text) => crate::labels::value(key, text),
+        Value::Number(number) => number.to_string(),
+        Value::Array(items) if items.is_empty() => return FieldValue::Missing,
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => crate::labels::value(key, text),
+                Value::Null => String::from("—"),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(_) => return FieldValue::Missing,
+    };
+    FieldValue::Text(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn all_fields_reads_as_words_and_marks_null_as_missing() {
+        let object: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"uid":7,"nation_id":null,"on_loan":false,"positions":["ST","AM (C)"],
+                "contract":{"wage":1000,"end":null},
+                "chain":[{"club_name":"Benfica"}],"traits":[]}"#,
+        )
+        .unwrap();
+        let fields = profile_fields(&object);
+        let line = |depth, label: &str, value| ProfileField {
+            depth,
+            label: label.into(),
+            value,
+        };
+        let text = |value: &str| FieldValue::Text(value.into());
+        assert_eq!(
+            fields,
+            [
+                line(0, "UID", text("7")),
+                line(0, "Nation ID", FieldValue::Missing),
+                line(0, "On Loan", text("No")),
+                line(0, "Positions", text("ST, AM (C)")),
+                line(0, "Contract", FieldValue::Heading),
+                line(1, "Wage", text("1000")),
+                line(1, "End", FieldValue::Missing),
+                line(0, "Chain · 1", FieldValue::Heading),
+                line(1, "#1", FieldValue::Heading),
+                line(2, "Club Name", text("Benfica")),
+                line(0, "Traits", FieldValue::Missing),
+            ]
+        );
+    }
 
     #[test]
     fn all_52_reader_attributes_belong_to_one_correct_group() {
