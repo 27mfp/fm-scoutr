@@ -228,8 +228,11 @@ a bound on a field drops rows that do not carry it.
 **Player comparison** is a read-only overlay inside the Players pane. The profile drawer's
 **Compare** button stores the decoded profile; opening another player and pressing **Compare
 with …** builds the pair. The overlay shows identity, age, CA/PA, position, contract, height,
-preferred foot and all five visible attribute groups, with the higher value marked on each row.
-**Swap** and **Close** are in the header. No worker, catalog query or save read is involved: both
+preferred foot and all five visible attribute groups, with the higher value marked on each row
+— except age, which is shown without a verdict. The two players' names stay pinned above the
+scrolling rows, aligned with their values, so a row far down still says whose column is whose.
+**Swap** and **Close** are in the header; the comparison covers the drawer while it is open, and
+closing it returns to the drawer. No worker, catalog query or save read is involved: both
 profiles were already decoded for their drawers.
 
 **Player editing** keeps the same rule as the CLI: the source save is never replaced. The profile

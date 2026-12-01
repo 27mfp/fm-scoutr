@@ -248,3 +248,66 @@ fn sorting_and_filtering_scroll_back_to_the_first_row(cx: &mut TestAppContext) {
     assert!(top(cx) > 0., "an unchanged row set moved the table");
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn the_comparison_covers_the_drawer_and_keeps_its_names_in_view(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("comparison-cover");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(4));
+    let table = table(&view, cx);
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(1, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-profile-popup").is_some());
+
+    let player = |uid: i64, name: &str| crate::player_compare::ComparePlayer {
+        uid,
+        unique_id: None,
+        name: name.into(),
+        club_uid: None,
+        club: None,
+        age: Some(24),
+        current_ability: 100,
+        potential_ability: Some(150),
+        position: String::from("ST"),
+        attributes: std::collections::BTreeMap::new(),
+        wage: None,
+        contract_end: None,
+        transfer_value: None,
+        height_cm: None,
+        preferred_foot: None,
+    };
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_comparison = Some(crate::player_compare::PlayerComparison::new(
+                player(1, "Left"),
+                player(2, "Right"),
+            ));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("player-comparison-popup").is_some());
+    // Debug bounds outlive the frame that drew them, so ask the window rather than the frame.
+    assert!(
+        !cx.update(|_, app| view.read(app).profile_drawer_shown()),
+        "the drawer (and its Compare tooltip) was drawn under the comparison"
+    );
+    let columns = cx
+        .debug_bounds("player-comparison-columns")
+        .expect("the comparison's column names");
+    let close = cx
+        .debug_bounds("player-comparison-close")
+        .expect("comparison close");
+    assert!(
+        columns.top() > close.top(),
+        "the names sit under the header"
+    );
+
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.update(|_, app| view.read(app).profile_drawer_shown()),
+        "closing the comparison did not return to the drawer"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
