@@ -142,6 +142,8 @@ pub struct FmScoutr {
     remove_running: Option<PathBuf>,
     remove_message: Option<Result<String, String>>,
     sidebar_collapsed: bool,
+    /// Where the save list was scrolled, kept while the sidebar is folded away.
+    sidebar_scroll: gpui::ScrollHandle,
     sidebar_animation: sidebar_animation::SidebarAnimation,
     show_settings: bool,
     show_advanced_settings: bool,
@@ -273,6 +275,7 @@ impl FmScoutr {
             remove_running: None,
             remove_message: None,
             sidebar_collapsed: false,
+            sidebar_scroll: gpui::ScrollHandle::default(),
             sidebar_animation: sidebar_animation::SidebarAnimation::default(),
             show_settings: false,
             show_advanced_settings: false,

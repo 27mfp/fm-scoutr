@@ -49,7 +49,9 @@ The sidebar narrows from 340 px to 280 px below 1050 px and 220 px below 780 px.
 save stays visibly marked, and the first-run screen explains that saves appear automatically
 and offers **Choose save folder** to search one folder for the session.
 An upper-right toggle collapses it to a 60 px icon rail with an expand control, saves shortcut
-and Settings. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
+and Settings, which stays highlighted while the Settings screen is open. Folding the sidebar away
+and back keeps the save list where it was scrolled. With no saves found, the sidebar shows no count
+and leaves the explanation to the main pane. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
 table's available width now accounts for the rail instead of an always-open sidebar.
@@ -92,8 +94,10 @@ visible, and the column dividers can be dragged to override starting widths. Sea
 graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
 where it can: the seven tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
-(`before-logos.fm`, not `Carlos Silva - Benfica-before-logos.fm`) and their two dates wrap instead
-of being cut, the filter bar wraps, and the squad list adapts from seven to five, three, or two
+(`before-logos.fm`, not `Carlos Silva - Benfica-before-logos.fm`) — a file named for its career
+alone, such as `123.fm` in the career `123`, keeps its whole name — career and save names wrap
+rather than being cut, dates in the sidebar and the identity line wrap between facts but never
+inside a date or its time, the filter bar wraps, and the squad list adapts from seven to five, three, or two
 columns based on the width left after the sidebar, always keeping the player's name and age.
 
 The **Players** tab reads the `managed-clubs` identity of the selected save on a worker thread,
