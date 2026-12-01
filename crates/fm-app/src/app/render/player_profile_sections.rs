@@ -39,6 +39,9 @@ impl FmScoutr {
                         button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.player_profile_section = section;
                             this.player_profile_all_fields = false;
+                            if section == ProfileSection::History {
+                                this.load_player_history(cx);
+                            }
                             cx.notify();
                         })),
                     ),
@@ -75,6 +78,7 @@ impl FmScoutr {
                     ProfileSection::Info => self.render_profile_info(object, cx),
                     ProfileSection::Traits => self.render_profile_traits(object, cx),
                     ProfileSection::Contract => self.render_profile_contract(object, cx),
+                    ProfileSection::History => self.render_profile_history(cx),
                 },
                 _ => div()
                     .p_3()
@@ -125,6 +129,48 @@ impl FmScoutr {
             body = body.child(attribute_card(group.label, values, columns, true, cx));
         }
         body.into_any_element()
+    }
+
+    /// The seasons the catalog archived for this player, one line per club and competition.
+    fn render_profile_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let intro = section_intro(
+            "Season history",
+            "Past seasons from the snapshot's player-season-history table",
+            cx,
+        );
+        let uid = self.player_profile.as_ref().map(|profile| profile.row.uid);
+        let load = self
+            .player_history
+            .as_ref()
+            .filter(|history| Some(history.uid) == uid)
+            .map(|history| &history.load);
+        let body: AnyElement = match load {
+            None | Some(HistoryLoad::Loading) => empty_section("Reading the season history…", cx),
+            Some(HistoryLoad::NotImported) => empty_section(
+                "This snapshot was imported without the player-season-history table, so there \
+                 is no season history to show. Import the save again with that table to read it.",
+                cx,
+            ),
+            Some(HistoryLoad::Failed(error)) => div()
+                .p_4()
+                .rounded_md()
+                .bg(cx.theme().group_box)
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Could not read the season history: {error}"))
+                .into_any_element(),
+            Some(HistoryLoad::Ready(lines)) if lines.is_empty() => {
+                empty_section("The snapshot holds no past seasons for this player.", cx)
+            }
+            Some(HistoryLoad::Ready(lines)) => season_table(lines, cx),
+        };
+        v_flex()
+            .debug_selector(|| String::from("player-history"))
+            .gap_3()
+            .pb_3()
+            .child(intro)
+            .child(body)
+            .into_any_element()
     }
 
     fn render_profile_traits(
@@ -749,6 +795,65 @@ fn section_intro(title: &str, description: &str, cx: &App) -> AnyElement {
                 .child(description.to_owned()),
         )
         .into_any_element()
+}
+
+/// The history as a small table: numbers right-aligned under their headings, and a value the
+/// row does not carry shown as a dash rather than a zero.
+fn season_table(lines: &[crate::app::player_profile_data::SeasonLine], cx: &App) -> AnyElement {
+    let number = |value: Option<i64>| value.map_or_else(|| String::from("—"), |v| v.to_string());
+    let row = |cells: [String; 7], heading: bool| {
+        let widths = [52., 0., 92., 40., 36., 36., 40.];
+        let mut line = h_flex()
+            .gap_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for (index, (cell, width)) in cells.into_iter().zip(widths).enumerate() {
+            let mut cell = div().text_xs().truncate().child(cell);
+            cell = if width == 0. {
+                cell.flex_1().min_w(px(0.))
+            } else {
+                cell.w(px(width)).flex_shrink_0()
+            };
+            if index >= 3 {
+                cell = cell.text_right();
+            }
+            if heading {
+                cell = cell.text_color(cx.theme().muted_foreground);
+            }
+            line = line.child(cell);
+        }
+        line
+    };
+    let mut table = v_flex().child(row(
+        [
+            "Season",
+            "Club",
+            "Competition",
+            "Apps",
+            "Gls",
+            "Ast",
+            "Rating",
+        ]
+        .map(String::from),
+        true,
+    ));
+    for line in lines {
+        table = table.child(row(
+            [
+                number(line.season),
+                line.club.clone().unwrap_or_else(|| String::from("—")),
+                line.kind.to_owned(),
+                number(line.appearances),
+                number(line.goals),
+                number(line.assists),
+                line.rating
+                    .map_or_else(|| String::from("—"), |rating| format!("{rating:.2}")),
+            ],
+            false,
+        ));
+    }
+    table.into_any_element()
 }
 
 fn empty_section(message: &str, cx: &App) -> AnyElement {

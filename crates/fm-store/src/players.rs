@@ -178,6 +178,61 @@ impl Catalog {
     pub fn search_players(&self, save_id: i64, name: &str, limit: u32) -> Result<Vec<i64>> {
         self.search_kind(save_id, "players", name, limit)
     }
+
+    /// One player's `player-season-history` rows in one snapshot, in the reader's order, or
+    /// `None` when that snapshot was imported without the table.
+    ///
+    /// The rows are found by the projected `player_uid` column, so only this player's payloads
+    /// are decompressed; the table has no index on it, which costs one scan of the snapshot's
+    /// projected rows rather than a decode of all of them.
+    pub fn player_season_history(
+        &self,
+        save_id: i64,
+        player_uid: i64,
+    ) -> Result<Option<Vec<String>>> {
+        const NAME: &str = "player-season-history";
+        let table = schema::table(NAME)?;
+        self.require_snapshot(save_id)?;
+        let dictionary: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT dictionary FROM imported_tables WHERE save_id = ?1 AND name = ?2",
+                params![save_id, NAME],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(dictionary) = dictionary else {
+            return Ok(None);
+        };
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+        let sql = format!(
+            "SELECT payload, payload_bytes FROM {} WHERE save_id = ?1 AND player_uid = ?2
+             ORDER BY ordinal",
+            table.sql,
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query(params![save_id, player_uid])?;
+        let mut decoded = Vec::new();
+        while let Some(row) = rows.next()? {
+            let compressed: &[u8] = row.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?;
+            let size: i64 = row.get(1)?;
+            if !(1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                return Err(Error::WrongCatalog(format!(
+                    "{NAME}: invalid row length ({size} bytes)"
+                )));
+            }
+            let bytes = decoder.decompress(compressed, size as usize)?;
+            if bytes.len() != size as usize {
+                return Err(Error::WrongCatalog(format!(
+                    "{NAME}: decoded row length differs from its catalog entry"
+                )));
+            }
+            decoded.push(String::from_utf8(bytes).map_err(|error| {
+                Error::WrongCatalog(format!("{NAME}: decoded row is not UTF-8: {error}"))
+            })?);
+        }
+        Ok(Some(decoded))
+    }
 }
 
 /// Natural position codes out of an archived player row.
@@ -324,6 +379,49 @@ mod tests {
     use crate::ingest::insert_table;
     use crate::schema;
     use rusqlite::Connection;
+
+    #[test]
+    fn a_players_season_history_is_his_rows_alone_and_none_when_not_imported() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut connection).unwrap();
+        let mut catalog = Catalog { connection };
+        let transaction = catalog.connection.transaction().unwrap();
+        let snapshot = |transaction: &rusqlite::Transaction| -> i64 {
+            transaction
+                .execute(
+                    "INSERT INTO snapshots(source, save_name, game, build, size_bytes)
+                     VALUES ('synthetic.fm', 'Sample', 'FM27', 'test', 1)",
+                    [],
+                )
+                .map(|_| transaction.last_insert_rowid())
+                .unwrap()
+        };
+        let with = snapshot(&transaction);
+        let without = snapshot(&transaction);
+        let season = |player: u32, year: u32, goals: u32| {
+            format!(
+                r#"{{"player_uid":{player},"club_uid":7,"season_year":{year},"kind":"league","goals":{goals}}}"#
+            )
+        };
+        let rows = [season(1, 2026, 3), season(2, 2026, 9), season(1, 2027, 5)];
+        insert_table(
+            &transaction,
+            schema::table("player-season-history").unwrap(),
+            with,
+            &rows,
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+
+        let history = catalog.player_season_history(with, 1).unwrap();
+        assert_eq!(history, Some(vec![rows[0].clone(), rows[2].clone()]));
+        assert_eq!(
+            catalog.player_season_history(with, 3).unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(catalog.player_season_history(without, 1).unwrap(), None);
+        assert!(catalog.player_season_history(999, 1).is_err());
+    }
 
     #[test]
     fn rows_carry_their_club_positions_and_only_players_match_the_name_search() {

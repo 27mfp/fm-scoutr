@@ -115,7 +115,7 @@ just that row using the imported table's zstd dictionary. The panel shows a grap
 when available, club and key stats. Its own navigation switches between **Attributes**
 (Technical, Mental, Physical, Goalkeeping, Set Pieces in the FM taxonomy),
 **Info** (player, club, eligibility, foot ratings, hidden attributes and personality),
-**Traits**, and **Contract** (readable terms, loan, clauses and registration history).
+**Traits**, **Contract** (readable terms, loan, clauses and registration history) and **History**.
 Each category has compact, readable rows; lower-priority hidden ratings stay outside visible
 attribute categories. Monetary amounts retain raw save units rather than assuming a currency
 or wage period, and contract calendar dates use the app's date preference. **All fields** is a
@@ -128,6 +128,16 @@ would be too narrow to read, the drawer takes the whole pane. Closing via Back o
 to the same table position, filters, sort and column widths. Missing profiles and read errors
 are shown without blocking the window. A stale worker response for another selected player,
 closed panel or snapshot cannot replace the active profile; no save file is modified.
+
+**History** lists the player's past seasons from the snapshot's `player-season-history` **catalog
+table**: one line per season, club and kind of competition (league, cup, continental,
+international, friendly), newest season first, with appearances (starts plus substitute
+appearances), goals, assists and average rating; a value the row does not carry is a dash, not a
+zero. It is read when the tab is first shown, on a worker, by `Catalog::player_season_history`,
+which finds the player's rows by the projected `player_uid` column and decompresses only those.
+A snapshot imported without that table says so instead of showing an empty list. A reply for
+another player or snapshot, or a second reply for the same one, is dropped; a failed read is
+tried again the next time the tab is shown.
 
 Images are optional and local. A graphics worker scans the user's configured FM `graphics`
 folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
