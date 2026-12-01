@@ -36,6 +36,14 @@ Every document in the repository, by the job it does. Start at the root
 | [`agents/triage-labels.md`](agents/triage-labels.md) | The five triage labels and who may apply them |
 | [`agents/domain.md`](agents/domain.md) | Where the vocabulary and the decisions live, and the rules for using them |
 
+## Contribute and report
+
+| File | What is in it |
+|---|---|
+| [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | How to propose a change, what to read first, and the checks it must pass |
+| [`../SECURITY.md`](../SECURITY.md) | How to report a vulnerability, and what the tools expose on the network |
+| [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | Code and assets from other projects, and their licences |
+
 ## Tool notes
 
 These stay beside the code they describe, because they change with it:

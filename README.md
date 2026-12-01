@@ -8,6 +8,14 @@ tables the game exports, and a window that browses them. Everything it shows com
 in front of you, and every number in it has been checked against a reference implementation field
 by field.
 
+It also plays a career: `fm-mcp` is an [MCP](https://modelcontextprotocol.io) server that reads the
+save on disk and, through a plugin running inside the game, drives the live game — the inbox,
+transfers, tactics, the team selection and matches — for an MCP client such as an AI assistant.
+
+> **Status:** personal project, under active development. The save reader and the window are
+> stable and verified; the game bridge is experimental and tracks one game build at a time. Linux
+> only. Expect breaking changes between versions.
+
 ## What it does
 
 **Scoutr** (`fm-scoutr`) lists the saves it finds, grouped by career, and browses them through
@@ -48,6 +56,21 @@ seven tabs:
 Any ported table name also works as a command: `fm clubs <save> --json` is `fm table <save> clubs
 --json`. `fm help` prints the full usage.
 
+**The MCP server** (`fm-mcp`) exposes three families of tools over stdio:
+
+| Prefix | Backend | Needs |
+|---|---|---|
+| `save_*` | the save reader: squads, tactics, finances, fixtures, transfer targets | a save on disk |
+| `game_*` | the FmAgent plugin inside the running game, over a loopback TCP bridge | the game with the plugin installed |
+| `desktop_*` | screenshots and input on the game window, a fallback where no bridge op exists | a Hyprland session (`hyprctl`, `wtype`, `grim`) |
+
+The plugin (`plugin/`) is a BepInEx 6 IL2CPP plugin. Installing it, launching the game and the
+live-test rules are in [`docs/game/README.md`](docs/game/README.md).
+
+> **Warning:** the plugin injects code into the game process. That is unsupported by Sports
+> Interactive and may break the game's terms of use; use it offline, on careers you can afford to
+> lose, and back up your saves first. The bridge listens on `127.0.0.1` only.
+
 ## What it never does
 
 This tool is built around one rule: **it does not edit a save in place, ever.**
@@ -62,7 +85,8 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
   undo. A save newer than its imported snapshot must be updated before it can be edited.
 - `fm restore` refuses a backup from another career, refuses a save the game has played past
   unless you pass `--force`, and keeps a copy of the save it replaces.
-- Nothing is uploaded. There is no telemetry and no network code in the binary.
+- Nothing is uploaded. There is no telemetry; the only network traffic is `fm-mcp` talking to the
+  game's plugin on `127.0.0.1`.
 - The app writes its own SQLite catalog under `~/.local/share/fm-scoutr/` and, if you choose a
   graphics folder, one small preference file under `~/.config/fm-scoutr/`.
 
@@ -257,7 +281,7 @@ normally.
 Command-line equivalents:
 
 ```sh
-fm info  "~/Games/FM27-test/saves/Miguel Paulo - Benfica.fm"
+fm info  "~/saves/My Career - Benfica.fm"
 fm table "…/Benfica.fm" players --json --limit 5
 fm import "…/Benfica.fm" ~/.local/share/fm-scoutr/catalog.sqlite3
 fm compare ~/.local/share/fm-scoutr/catalog.sqlite3 1 2
@@ -298,9 +322,15 @@ python3 tools/harness/differential_tables.py --table clubs <save>
 They compare this reader against `fmsave`, field by field, and need a Python virtualenv with
 `fmsave` installed (`FM27_SCOUT_VENV`).
 
+## Contributing and security
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md).
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The plugin's inbox reader is ported from
+[MadDogFG/fm27-assistant-mcp](https://github.com/MadDogFG/fm27-assistant-mcp) (MIT); its notice is in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Not affiliated with Sports Interactive or Sega. Football Manager is their trademark. This project
 ships no game data and no save files.
