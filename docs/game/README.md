@@ -190,8 +190,9 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   advice card ("Conselho táctico", 11 items read live) names the team as the subject of its
   mentality and team-instruction items (`text` under `TeamVisible`) and players for its
   opposition instructions; its actions, "Aplicar no próximo jogo" (`text` under
-  `SuggestionActionButtonVisible`/`TacticsCategorySwitch`), are listed with
-  `applies_at_once: false` and not pressed.
+  `SuggestionActionButtonVisible`/`TacticsCategorySwitch`), apply at once too: pressed live
+  (2026-12-01, before Minnesota) the row gave way to "Instrução adicionada", and `game_advice_apply` on the mentality item
+  turned the tactics screen's mentality from "Positiva" to "Equilibrada" ("Alterar Mentalidade").
 - `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
   `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
