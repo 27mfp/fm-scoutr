@@ -211,6 +211,17 @@ pub struct SquadView {
     sort: Sort,
     /// The list's scroll position, so opening a player does not scroll the list away.
     pub list_scroll: gpui::ScrollHandle,
+    /// A club picked from the Clubs tab, for the save it was picked in; `None` is the club the
+    /// save's human manager runs.
+    chosen: Option<Chosen>,
+}
+
+/// A club the reader asked to see the squad of, rather than the manager's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    pub save: PathBuf,
+    pub club_uid: u32,
+    pub name: String,
 }
 
 /// A team slot as the list writes it: the senior team by name, any other team by its slot, so
@@ -328,6 +339,41 @@ impl SquadView {
         self.rows = rows;
         self.summary = summary;
         self.profile = None;
+    }
+
+    /// Show another club's squad in this save, or the manager's own again with `None`. The pane
+    /// forgets what it read, so the next [`SquadView::begin`] reads the chosen club.
+    pub fn choose(&mut self, chosen: Option<Chosen>) {
+        if self.chosen == chosen {
+            return;
+        }
+        self.chosen = chosen;
+        self.save = None;
+        self.reading = false;
+        self.club = None;
+        self.rows.clear();
+        self.summary.clear();
+        self.error = None;
+        self.profile = None;
+        self.sort = Sort::default();
+    }
+
+    /// The club picked from Clubs for `save`, if one is. A club picked in another save is not
+    /// carried over, because a club uid belongs to the save it was read from.
+    pub fn chosen_for(&self, save: &Path) -> Option<&Chosen> {
+        self.chosen.as_ref().filter(|chosen| chosen.save == save)
+    }
+
+    /// The uid of the picked club whatever the save, which is what a read's outcome is checked
+    /// against.
+    pub fn chosen_uid(&self) -> Option<u32> {
+        self.chosen.as_ref().map(|chosen| chosen.club_uid)
+    }
+
+    /// Whether an outcome read for `chosen` (a club uid, or the manager's club) is still the one
+    /// the pane is waiting for.
+    pub fn wants(&self, chosen: Option<u32>) -> bool {
+        self.chosen_uid() == chosen
     }
 
     pub fn failed(&mut self, save: &Path, error: String) {
@@ -609,6 +655,39 @@ mod tests {
         assert_eq!(
             phase_line(Some(Phase::ReadingBack)),
             "Step 4 of 4 · Reading the copy back…"
+        );
+    }
+
+    #[test]
+    fn choosing_a_club_rereads_and_its_outcome_is_the_only_one_taken() {
+        let save = Path::new("/saves/a.fm");
+        let mut pane = SquadView::new();
+        assert!(pane.begin(save));
+        pane.finish(
+            save,
+            Some(String::from("Own FC")),
+            Vec::new(),
+            String::new(),
+        );
+        assert!(!pane.begin(save), "the manager's squad is held");
+
+        let porto = Chosen {
+            save: save.to_path_buf(),
+            club_uid: 7,
+            name: String::from("FC Porto"),
+        };
+        pane.choose(Some(porto.clone()));
+        assert_eq!(pane.chosen_for(save), Some(&porto));
+        assert_eq!(pane.chosen_for(Path::new("/saves/b.fm")), None);
+        assert!(pane.wants(Some(7)));
+        assert!(!pane.wants(None), "the manager's read is stale now");
+        assert!(pane.begin(save), "a chosen club is read");
+
+        pane.choose(None);
+        assert!(pane.wants(None));
+        assert!(
+            pane.begin(save),
+            "going back reads the manager's club again"
         );
     }
 }

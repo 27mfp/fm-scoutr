@@ -22,9 +22,32 @@ impl FmScoutr {
         if !summary.is_empty() {
             heading = heading.child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(summary),
+            );
+        }
+        // A club picked in Clubs: say so, and offer the way back to the manager's own.
+        let picked = self
+            .selected_entry()
+            .and_then(|entry| self.squad.chosen_for(&entry.path))
+            .is_some();
+        if picked {
+            heading = heading.child(
+                div()
+                    .debug_selector(|| String::from("squad-own-club"))
+                    .child(
+                        Button::new("squad-own-club")
+                            .small()
+                            .outline()
+                            .icon(Glyph::ArrowLeft)
+                            .label("Back to my club")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_own_squad(cx);
+                            })),
+                    ),
             );
         }
         let body: AnyElement = match (error, reading, club) {
@@ -54,7 +77,11 @@ impl FmScoutr {
             .min_h(px(0.))
             .gap_2()
             .child(heading)
-            .child(self.render_squad_actions(cx))
+            // Squad actions write the manager's own players; a club picked from Clubs is shown
+            // to be read, not edited in bulk.
+            .when(!picked || self.bulk_running, |pane| {
+                pane.child(self.render_squad_actions(cx))
+            })
             .child(body)
             .into_any_element()
     }
