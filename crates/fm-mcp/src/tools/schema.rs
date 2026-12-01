@@ -194,7 +194,9 @@ pub fn list() -> Vec<Value> {
              approached through advice or a player whose transfer was agreed: read the person, \
              what they ask, the terms and the staff counts; optionally set the wage; then sign \
              (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
-             decision may follow in the inbox.",
+             decision may follow in the inbox. A player's agent negotiates in stages, promises \
+             (Finalizar Promessas) before the contract: signing a stage opens the next one and \
+             returns its terms, so call sign again to agree them.",
             json!({
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
@@ -1071,7 +1073,8 @@ pub fn output(name: &str) -> Value {
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
-            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed, cancelled} after cancel."},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed, cancelled} after cancel."},
+            "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({
