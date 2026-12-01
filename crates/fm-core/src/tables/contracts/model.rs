@@ -1,3 +1,5 @@
+//! The decoded contract types: registration, clauses, terms, loans and the contract itself.
+
 use crate::info::Date;
 use crate::json::{self, JsonObject, push_json_string};
 

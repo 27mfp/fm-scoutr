@@ -1,3 +1,5 @@
+//! JSON-line export of the staff list and of one staff member.
+
 use crate::info::Date;
 use crate::json::{self, push_json_string};
 

@@ -1,3 +1,5 @@
+//! The catalog commands (`catalog`, `catalog-tables`, `catalog-table`, `search`, `compare`, `catalog-prune`).
+
 use std::process::ExitCode;
 
 use fm_core::names::CompetitionNames;

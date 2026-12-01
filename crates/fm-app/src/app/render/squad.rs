@@ -1,3 +1,5 @@
+//! Renders the Squad view: its actions and the squad rows.
+
 use super::super::*;
 
 impl FmScoutr {

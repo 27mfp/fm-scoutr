@@ -1,3 +1,5 @@
+//! Renders the Compare view: the two save pickers, the table list and the keyed differences.
+
 use super::super::*;
 
 impl FmScoutr {

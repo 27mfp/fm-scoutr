@@ -1,3 +1,5 @@
+//! Renders the Players view: the filter bar, the player table and the profile drawer.
+
 use super::super::*;
 
 impl FmScoutr {
