@@ -2,7 +2,9 @@
 //!
 //! It is the reader's own list, not the game's: it lives in a file of its own under the data
 //! directory and is never written into a save. A career is the name the save's container stores,
-//! so every save and snapshot of one playthrough shares a shortlist, and the player uid is the
+//! so every save and snapshot of one playthrough shares a shortlist — and two playthroughs saved
+//! under the same name share one too, since the name is the only career identity a save exposes
+//! (see the Shortlist paragraph of `docs/app.md`) — and the player uid is the
 //! game's own key, which outlives a re-import. The file is replaced atomically: a crash mid-write
 //! leaves the previous list rather than half of a new one.
 

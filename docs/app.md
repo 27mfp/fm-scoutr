@@ -296,7 +296,13 @@ a bound on a field drops rows that do not carry it.
 star a player in the selected **career**'s **shortlist**; a click on a row's star does not open
 the drawer. `Shortlist only` in the filter bar keeps the starred players, and unstarring one under
 it drops his row at once. The list is keyed by career name and player uid, so every save and
-snapshot of one career shares it and a re-import keeps it. It is written to
+snapshot of one career shares it and a re-import keeps it. Two playthroughs the game stores under
+the same name share one list: the container's name is the only career identity a save exposes —
+the sidebar groups by it and backups and restores match on it — and the one candidate beside it,
+the human manager read out of `managed-clubs`, is not known to be unique across playthroughs (its staff
+uid is assigned from the database the career starts from) and is not known until a save read
+finishes. Naming a new career
+distinctly in the game keeps its shortlist apart. It is written to
 `~/.local/share/fm-scoutr/shortlist.json` (or under `$XDG_DATA_HOME`) through a temporary file and a
 rename, so an interrupted write leaves the previous list; a failed write is said above the table.
 Nothing about it is written into a save or the catalog.
