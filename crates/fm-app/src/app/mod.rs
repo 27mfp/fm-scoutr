@@ -37,6 +37,8 @@ use gpui_component::{
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod players_tests;
+#[cfg(test)]
 mod ui_tests;
 
 mod edit;

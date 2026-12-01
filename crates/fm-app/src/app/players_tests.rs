@@ -1,0 +1,250 @@
+//! Headless tests of the Players tab: its table, filters, profile drawer and the reader's own
+//! lists beside them. They follow `ui_tests.rs`: a fabricated save and snapshot, rows put in
+//! place of the catalog read, and clicks on real element bounds.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::{FmScoutr, LoadState};
+use crate::filters::PlayerView;
+
+fn scratch_catalog(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "fm-scoutr-players-{name}-{}.sqlite3",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScoutr>, &mut VisualTestContext) {
+    app.update(gpui_component::init);
+    let (view, cx) = app.add_window_view(move |window, cx| {
+        FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
+    });
+    let weak = view.downgrade();
+    cx.update(|_, app| super::bind_switcher_keys(app, weak));
+    // Let discovery and the snapshot list settle, so a late empty result cannot replace the
+    // fixture below.
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !cx.update(|_, app| view.read(app).scanning) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (view, cx)
+}
+
+/// One player row; `uid` doubles as the ordinal-independent identity the tests follow.
+pub(super) fn row(uid: i64, name: &str, club: (i64, &str), age: i64) -> fm_store::PlayerRow {
+    fm_store::PlayerRow {
+        uid,
+        unique_id: None,
+        name: name.into(),
+        club_uid: Some(club.0),
+        club: Some(club.1.into()),
+        nation_id: None,
+        age: Some(age),
+        current_ability: 100 + uid % 50,
+        potential_ability: Some(150),
+        wage: None,
+        contract_end: None,
+        transfer_value: None,
+        positions: vec!["ST".into(), "AM (C)".into()],
+        position_ratings: Vec::new(),
+    }
+}
+
+/// A selected save of the career `Synthetic`, its snapshot 17, and these rows loaded from it.
+pub(super) fn load(
+    view: &Entity<FmScoutr>,
+    cx: &mut VisualTestContext,
+    rows: Vec<fm_store::PlayerRow>,
+) {
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![crate::saves::SaveEntry {
+                path: PathBuf::from("/nonexistent/synthetic.fm"),
+                name: String::from("Synthetic"),
+                file_name: String::from("synthetic.fm"),
+                size_bytes: 0,
+                modified: None,
+                info: None,
+                error: None,
+                read_ms: 0.0,
+            }];
+            this.selected = Some(0);
+            this.snapshots = vec![fm_store::Snapshot {
+                id: 17,
+                source: "/nonexistent/synthetic.fm".into(),
+                save_name: "Synthetic".into(),
+                game: "FM27".into(),
+                build: "test".into(),
+                game_date: None,
+                size_bytes: 42,
+                imported_at: "2026-11-26 00:00:00".into(),
+            }];
+            this.loaded_for = Some(17);
+            this.players_state = LoadState::Ready;
+            this.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
+            this.table = None;
+            this.refilter(cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn roster(count: i64) -> Vec<fm_store::PlayerRow> {
+    (0..count)
+        .map(|uid| {
+            let club = if uid % 2 == 0 {
+                (1487, "SL Benfica")
+            } else {
+                (9000, "FC Porto")
+            };
+            row(uid, &format!("Player {uid:03}"), club, 18 + uid % 20)
+        })
+        .collect()
+}
+
+fn table(
+    view: &Entity<FmScoutr>,
+    cx: &mut VisualTestContext,
+) -> Entity<crate::players_table::PlayerTableState> {
+    cx.update(|_, app| {
+        view.read(app)
+            .table
+            .clone()
+            .expect("the players table was built")
+    })
+}
+
+fn set_input(
+    cx: &mut VisualTestContext,
+    input: &Entity<gpui_component::input::InputState>,
+    text: &str,
+) {
+    cx.update(|window, app| {
+        input.update(app, |state, cx| {
+            state.set_value(text.to_owned(), window, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_selection_follows_the_player_through_a_filter_and_a_sort(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("selection-uid");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(6));
+    let table = table(&view, cx);
+
+    // Row 3 is uid 3 in the catalog's order: Player 003, at FC Porto.
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(3, cx)));
+    cx.run_until_parked();
+    let selected = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            let state = table.read(app);
+            let delegate = state.delegate();
+            (
+                delegate.selected_uid(),
+                delegate.selected_row(),
+                state.selected_row(),
+            )
+        })
+    };
+    assert_eq!(selected(cx), (Some(3), Some(3), Some(3)));
+
+    // Keep FC Porto only: uids 1, 3, 5. The player moves to row 1; the table's own highlight,
+    // which would now sit on uid 5, is dropped.
+    let club = cx.update(|_, app| view.read(app).inputs.club.clone());
+    set_input(cx, &club, "Porto");
+    let (uid, row, table_row) = selected(cx);
+    assert_eq!((uid, row), (Some(3), Some(1)));
+    assert_eq!(
+        table_row, None,
+        "the row-position highlight survived the filter"
+    );
+
+    // Close the drawer and sort by name, descending: 5, 3, 1 — still row 1, by uid.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_profile = None;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let name = cx.debug_bounds("sort-name").expect("name header");
+    cx.simulate_click(name.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(name.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(selected(cx), (Some(3), Some(1), None));
+
+    // A filter that drops the player keeps the uid but shows no row for it.
+    set_input(cx, &club, "Benfica");
+    assert_eq!(selected(cx), (Some(3), None, None));
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn sorting_and_filtering_scroll_back_to_the_first_row(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("scroll-reset");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(900.)));
+    load(&view, cx, roster(300));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.managed_club = Some((1487, String::from("SL Benfica")));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let table = table(&view, cx);
+    let top = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            // A pending scroll counts as where the table is going; otherwise the offset says
+            // how far below the first row the table is (zero at the top).
+            let handle = &table.read(app).vertical_scroll_handle;
+            let state = handle.0.borrow();
+            match &state.deferred_scroll_to_item {
+                Some(deferred) => deferred.item_index as f32,
+                None => -f32::from(state.base_handle.offset().y),
+            }
+        })
+    };
+    let scroll_down = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| table.update(app, |state, cx| state.scroll_to_row(200, cx)));
+        cx.run_until_parked();
+    };
+
+    scroll_down(cx);
+    assert!(top(cx) > 0., "the fixture did not scroll");
+    let my_club = cx.debug_bounds("my-club-filter").expect("my club filter");
+    cx.simulate_click(my_club.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).visible.len()), 150);
+    assert_eq!(top(cx), 0., "My club only kept the old scroll position");
+
+    scroll_down(cx);
+    let age = cx.debug_bounds("sort-age").expect("age header");
+    cx.simulate_click(age.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(top(cx), 0., "a sort kept the old scroll position");
+
+    // A refilter that keeps the same rows (a name search result arriving, say) is not a
+    // change, and leaves the reader where they were.
+    scroll_down(cx);
+    cx.update(|_, app| view.update(app, |this, cx| this.refilter(cx)));
+    cx.run_until_parked();
+    assert!(top(cx) > 0., "an unchanged row set moved the table");
+    let _ = std::fs::remove_file(&catalog);
+}

@@ -349,8 +349,7 @@ impl FmScoutr {
             let visible = self.visible.clone();
             table.update(cx, |state, cx| {
                 // The delegate keeps the sort it holds: a filter reorders what it keeps.
-                state.delegate_mut().show(visible);
-                cx.notify();
+                players_table::show_rows(state, visible, cx);
             });
         }
         cx.notify();

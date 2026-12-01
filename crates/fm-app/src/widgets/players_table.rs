@@ -30,6 +30,12 @@ pub struct PlayerTable {
     highlight_club_uid: Option<u32>,
     columns: Vec<Column>,
     sort: Sort,
+    /// The player the reader last clicked, by row uid. A row position names a different player
+    /// after every filter or sort, so the selection is kept by uid and found again.
+    selected_uid: Option<i64>,
+    /// Whether the table's own row highlight was cleared by a reorder, so the delegate draws
+    /// the selection itself on whichever row now holds that player.
+    draws_selection: bool,
 }
 
 impl PlayerTable {
@@ -89,7 +95,40 @@ impl PlayerTable {
             visible,
             columns,
             sort: Sort::default(),
+            selected_uid: None,
+            draws_selection: false,
         }
+    }
+
+    /// Remember the clicked player; the table's own highlight is on his row until a reorder.
+    pub fn select_uid(&mut self, uid: i64) {
+        self.selected_uid = Some(uid);
+        self.draws_selection = false;
+    }
+
+    /// The selected player's uid, wherever the current filter and sort put him.
+    pub fn selected_uid(&self) -> Option<i64> {
+        self.selected_uid
+    }
+
+    /// The row the selected player is shown on now, if the filter still keeps him.
+    pub fn selected_row(&self) -> Option<usize> {
+        let uid = self.selected_uid?;
+        self.visible.iter().position(|&index| {
+            self.players
+                .get(index as usize)
+                .is_some_and(|player| player.row.uid == uid)
+        })
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        self.draws_selection
+            && self.selected_uid.is_some_and(|uid| {
+                self.visible
+                    .get(row)
+                    .and_then(|&index| self.players.get(index as usize))
+                    .is_some_and(|player| player.row.uid == uid)
+            })
     }
 
     /// The rows a filter keeps, in the order the current sort asks for. Every filter change
@@ -212,6 +251,7 @@ impl TableDelegate for PlayerTable {
                     .border_l_2()
                     .border_color(cx.theme().primary)
             })
+            .when(self.is_selected(row), |row| row.bg(cx.theme().table_active))
     }
 
     /// The column's name and the arrow saying where it stands, as one click target: the header
@@ -232,6 +272,7 @@ impl TableDelegate for PlayerTable {
             .cursor_pointer()
             .on_click(cx.listener(move |state, _: &ClickEvent, _window, cx| {
                 state.delegate_mut().sort_by(col_ix);
+                reordered(state, cx);
                 // The header cell would otherwise take the click as a column selection.
                 cx.stop_propagation();
                 cx.notify();
@@ -344,6 +385,34 @@ pub fn state(
     )
     .sortable(false)
     .col_movable(false)
+}
+
+/// Show the rows a filter keeps. When they differ from the rows shown, the table goes back to
+/// its first row — the best matches of a sort are at the top — and the selection follows the
+/// player rather than the row position.
+pub fn show_rows(
+    state: &mut PlayerTableState,
+    visible: Rc<Vec<u32>>,
+    cx: &mut Context<PlayerTableState>,
+) {
+    let unchanged = state.delegate().filtered == visible;
+    state.delegate_mut().show(visible);
+    if !unchanged {
+        reordered(state, cx);
+    }
+    cx.notify();
+}
+
+/// After a sort or a new filter: the table's own selection names a row position, which now
+/// holds someone else, so it is dropped and the delegate highlights the selected player's new
+/// row; the view returns to the top so the first results are not hidden above the fold.
+fn reordered(state: &mut PlayerTableState, cx: &mut Context<PlayerTableState>) {
+    if state.selected_row().is_some() {
+        state.clear_selection(cx);
+    }
+    let delegate = state.delegate_mut();
+    delegate.draws_selection = delegate.selected_uid.is_some();
+    state.scroll_to_row(0, cx);
 }
 
 /// A row count for the section header.

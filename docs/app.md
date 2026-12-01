@@ -146,7 +146,10 @@ output is `club/<uid>.png` and `person/<uid>.png`, so no third-party pack is req
 
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always
-last in either direction. Machine names are written as words where the window shows them
+last in either direction. In **Players**, a sort or a filter that changes the rows returns the
+table to its first row, so the best matches are not left above the fold, and the selected player
+stays selected by uid on whatever row he now holds — or on none, if the filter dropped him —
+rather than the highlight staying on a row position that now shows someone else. Machine names are written as words where the window shows them
 (`head_physio` reads as *Head Physio*, `player-season-history` as *Player Season History*), while
 a value a reader checks against the file keeps the file's own spelling.
 
