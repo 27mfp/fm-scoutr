@@ -263,6 +263,13 @@ _(`fm_core::patch::builtin_presets`)_
 The check that refuses a **patch** on a **borrowed layout** until the caller acknowledges it.
 _(`--allow-borrowed-layout`)_
 
+**Apply phase**:
+One of the four steps a **patch** or **preset** goes through — reading players, writing the copy,
+**verify**, **read-back** — named to a caller as each starts, so a window can say where a
+seconds-long write stands.
+_Avoid_: stage, progress step
+_(`fm_core::patch::Phase`, `apply_with_progress`)_
+
 ## The window
 
 **Human manager**:

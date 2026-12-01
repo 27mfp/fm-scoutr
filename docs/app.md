@@ -276,8 +276,13 @@ which players that is — `Applies to 26 first-team players of the 105 in the sq
 and the squad's never read as two answers to one question. A preset is
 staged behind a confirmation that names the preset, the player count and the fields it changes
 in words, then runs on a worker
-with the same gate, verification and journal as a player edit. The result keeps its journal and
-offers the same undo.
+with the same gate, verification and journal as a player edit. While it runs the card names the
+**apply phase** it has reached — `Step 3 of 4 · Verifying the copy…` — as
+`fm_core::patch::apply_preset_with_progress` reports it: reading players, writing the copy,
+verifying it, reading it back. A phase from a preset or player edit the window has moved on from
+is dropped. A player edit reports its phases the same way through `apply_with_progress`; the
+window keeps the open player's phase for the edit panel. The CLI still calls `apply` and
+`apply_preset`, which report nothing. The result keeps its journal and offers the same undo.
 
 **Settings** now carries appearance, money and automatic imports beside dates and time. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and

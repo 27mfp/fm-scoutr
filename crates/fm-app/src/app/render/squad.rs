@@ -270,9 +270,15 @@ impl FmScoutr {
         if self.bulk_running {
             card = card.child(
                 div()
+                    .debug_selector(|| String::from("squad-bulk-phase"))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Writing and verifying the bulk copy…"),
+                    .child(if self.bulk_outcome.is_some() {
+                        // An undo keeps the outcome it reverses on screen and names no phases.
+                        String::from("Restoring the fields through the journal…")
+                    } else {
+                        squad_view::phase_line(self.bulk_phase)
+                    }),
             );
         }
         if let Some(outcome) = &self.bulk_outcome {

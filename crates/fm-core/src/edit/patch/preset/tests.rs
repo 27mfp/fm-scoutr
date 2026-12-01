@@ -162,3 +162,32 @@ fn a_potential_range_code_is_skipped() {
         "the range code was replaced"
     );
 }
+
+#[test]
+fn a_preset_names_each_phase_once_in_order() {
+    let scratch = Scratch::new("preset-phases");
+    let save = scratch.save("source.fm", REGISTERED_BUILD);
+    let out = scratch.path().join("patched.fm");
+    let preset = preset("Condition", &[("condition", PresetOp::Set(5000))]);
+    let mut phases = Vec::new();
+    apply_preset_with_progress(
+        &save,
+        &out,
+        &[1000],
+        &preset,
+        false,
+        None,
+        false,
+        &mut |phase| phases.push(phase),
+    )
+    .expect("the preset applies");
+    assert_eq!(
+        phases,
+        [
+            Phase::ReadingPlayers,
+            Phase::Writing,
+            Phase::Verifying,
+            Phase::ReadingBack
+        ]
+    );
+}
