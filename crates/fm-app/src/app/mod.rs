@@ -149,6 +149,11 @@ pub struct FmScoutr {
     sidebar_collapsed: bool,
     /// Where the save list was scrolled, kept while the sidebar is folded away.
     sidebar_scroll: gpui::ScrollHandle,
+    /// The window size and rem size the sidebar was last drawn at: a change scrolls the
+    /// selected save back into view.
+    sidebar_layout: Option<(f32, f32, f32)>,
+    /// Frames left in which to scroll the selected save into view after such a change.
+    sidebar_follow: u8,
     sidebar_animation: sidebar_animation::SidebarAnimation,
     show_settings: bool,
     show_advanced_settings: bool,
@@ -325,6 +330,8 @@ impl FmScoutr {
             remove_message: None,
             sidebar_collapsed: false,
             sidebar_scroll: gpui::ScrollHandle::default(),
+            sidebar_layout: None,
+            sidebar_follow: 0,
             sidebar_animation: sidebar_animation::SidebarAnimation::default(),
             show_settings: false,
             show_advanced_settings: false,

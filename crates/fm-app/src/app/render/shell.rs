@@ -123,11 +123,16 @@ impl FmScoutr {
         let career_count = groups.len();
         let sidebar_width = sidebar_width(window, false);
         let mut blocks: Vec<AnyElement> = Vec::new();
+        // Which of the list's children is the selected save, for keeping it in view.
+        let mut selected_block = None;
         for (position, group) in groups.iter().enumerate() {
             let open = !self.collapsed.contains(&group.name);
             blocks.push(self.render_group_header(position, group, open, cx));
             if open {
                 for index in &group.saves {
+                    if selected == Some(*index) {
+                        selected_block = Some(blocks.len());
+                    }
                     let entry = &self.saves[*index];
                     blocks.push(self.render_save_row(
                         *index,
@@ -139,38 +144,76 @@ impl FmScoutr {
                 }
             }
         }
-        let list: AnyElement = if blocks.is_empty() {
-            v_flex()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(cx.theme().group_box)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if self.scanning {
-                            "Finding saves…"
-                        } else {
-                            "No saves yet"
-                        }),
-                )
-                // The main pane explains where Scoutr looked and how to choose a folder; the
-                // sidebar only says why its list is empty.
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.scanning {
-                            "Checking your Football Manager save folders."
-                        } else {
-                            "New saves appear here automatically."
-                        }),
-                )
-                .into_any_element()
+        let list: Vec<AnyElement> = if blocks.is_empty() {
+            vec![
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(cx.theme().group_box)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(if self.scanning {
+                                "Finding saves…"
+                            } else {
+                                "No saves yet"
+                            }),
+                    )
+                    // The main pane explains where Scoutr looked and how to choose a folder; the
+                    // sidebar only says why its list is empty.
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if self.scanning {
+                                "Checking your Football Manager save folders."
+                            } else {
+                                "New saves appear here automatically."
+                            }),
+                    )
+                    .into_any_element(),
+            ]
         } else {
-            v_flex().gap_1().children(blocks).into_any_element()
+            // Each block keeps its height: the column scrolls rather than squeezing rows.
+            blocks
+                .into_iter()
+                .enumerate()
+                .map(|(position, block)| {
+                    div()
+                        .flex_shrink_0()
+                        .when(position > 0, |block| block.mt_1())
+                        .child(block)
+                        .into_any_element()
+                })
+                .collect()
         };
+        // A resize or a new interface scale rewraps the rows above the selected save and moves
+        // it while the scroll offset stays put; scroll just enough to bring it back into view.
+        let layout = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+            f32::from(window.rem_size()),
+        );
+        // The scroll is asked for on this frame and the next: this frame measures against the
+        // list's previous height, the next against the height the new size gave it.
+        if self
+            .sidebar_layout
+            .replace(layout)
+            .is_some_and(|before| before != layout)
+        {
+            self.sidebar_follow = 2;
+        }
+        if self.sidebar_follow > 0 {
+            self.sidebar_follow -= 1;
+            if let Some(block) = selected_block {
+                self.sidebar_scroll.scroll_to_item(block);
+            }
+            if self.sidebar_follow > 0 {
+                window.request_animation_frame();
+            }
+        }
         v_flex()
             .w(px(sidebar_width))
             .h_full()
@@ -291,12 +334,14 @@ impl FmScoutr {
             )
             // The handle outlives the list, so folding the sidebar away and back keeps the place.
             .child(
-                div()
+                // The rows are the scrolled element's own children, so the handle knows where
+                // each one is and can scroll the selected save into view.
+                v_flex()
                     .id("saves")
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
-                    .child(list),
+                    .children(list),
             )
             .child(self.render_settings_access(cx))
             .into_any_element()

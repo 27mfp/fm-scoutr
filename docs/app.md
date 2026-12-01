@@ -63,7 +63,9 @@ save stays visibly marked, and the first-run screen explains that saves appear a
 and offers **Choose save folder** to search one folder for the session.
 An upper-right toggle collapses it to a 60 px icon rail with an expand control, saves shortcut
 and Settings, which stays highlighted while the Settings screen is open. Folding the sidebar away
-and back keeps the save list where it was scrolled. With no saves found, the sidebar shows no count
+and back keeps the save list where it was scrolled, and resizing the window or changing the
+interface scale — which rewraps the rows above the selected save — scrolls just enough to keep that
+save in view. With no saves found, the sidebar shows no count
 and leaves the explanation to the main pane. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
