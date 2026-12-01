@@ -218,6 +218,16 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   but hides it, and the tool refuses with "every tactic slot is in use". The picker's other
   dropdown (`tactics-picker-focusser`) is the tactic's own menu ("Definir como Principal…",
   "Gravar", "Carregar…"); it is not the add control.
+- `game_tactic_choose` makes one of the three tactic slots the **active tactic** by pressing its
+  number in the `tactics-picker`. The active slot sits under `active`: its number under `number`,
+  its label the SIText `text` under `text-icon`; every other slot is a button whose SIText holds
+  only its number, and inactive slots show no label, so choosing by name presses the slots in turn
+  and makes the first one active again when none matches. Live (2026-12-01, Houston): slot 3 held
+  "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while training ran on slot 1's
+  "4-3-3 MD Com Extremos Positivo - Controlo da Posse de Bola", and the Minnesota report named
+  the 4-3-3 MD Com Extremos as a shape that troubles them; choosing "posse" moved the header and
+  the starting XI (11 filled) to slot 1. The tactics screen opens from the menu bar's
+  `ClubTacticsButton`.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
   suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
   follows.

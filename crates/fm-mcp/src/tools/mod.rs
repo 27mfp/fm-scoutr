@@ -14,6 +14,7 @@ use crate::lineup;
 use crate::match_day;
 use crate::profile;
 use crate::reply::{self, Backend, ToolResult};
+use crate::tactics;
 use crate::validate;
 
 mod bridge;
@@ -161,6 +162,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: career::tactic_create,
+    },
+    Tool {
+        name: "game_tactic_choose",
+        title: "Choose active tactic",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::tactic_choose,
     },
     Tool {
         name: "game_set_pieces_setup",

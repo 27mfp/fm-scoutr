@@ -412,6 +412,13 @@ One of the positions on the team selection screen, numbered by the game's team-s
 tactic.
 _Avoid_: slot (alone), position, lineup slot
 
+**Active tactic**:
+The one of the club's three tactics (slots 1 to 3 on the tactics screen's picker) that the team
+selection fields and the match is played with; `game_tactic_choose` sets it. It is not the main
+tactic the training is built on ("Principal Táctica Treinada", set from the tactic's own menu with
+"Definir como Principal…"), though the two should agree.
+_Avoid_: current tactic, selected tactic
+
 **Desktop fallback**:
 The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through
 `desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
