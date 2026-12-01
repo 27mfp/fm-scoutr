@@ -426,19 +426,31 @@ impl FmScoutr {
             return;
         };
         let save = entry.path.clone();
+        // A club picked in another save does not follow the selection.
+        if self.squad.chosen_uid().is_some() && self.squad.chosen_for(&save).is_none() {
+            self.squad.choose(None);
+        }
         if !self.squad.begin(&save) {
             return;
         }
+        let picked = self
+            .squad
+            .chosen_for(&save)
+            .map(|chosen| (chosen.club_uid, chosen.name.clone()));
+        let chosen = picked.as_ref().map(|(uid, _)| *uid);
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
             let read = fm_core::SaveFile::open(&save).and_then(|opened| {
                 let (container, info) = (opened.container(), opened.info());
-                let named = opened.table_limited("managed-clubs", 1)?;
-                let club = named
-                    .as_ref()
-                    .and_then(|read| read.rows.first())
-                    .and_then(|row| squad_view::club(row));
+                let club = match picked {
+                    Some(picked) => Some(picked),
+                    None => opened
+                        .table_limited("managed-clubs", 1)?
+                        .as_ref()
+                        .and_then(|read| read.rows.first())
+                        .and_then(|row| squad_view::club(row)),
+                };
                 let Some((club_uid, club_name)) = club else {
                     return Ok((None, Vec::new(), String::new()));
                 };
@@ -452,6 +464,7 @@ impl FmScoutr {
             let event = match read {
                 Ok((club, rows, summary)) => Worker::Squad {
                     save,
+                    chosen,
                     club,
                     rows,
                     summary,
@@ -459,11 +472,52 @@ impl FmScoutr {
                 },
                 Err(error) => Worker::SquadFailed {
                     save,
+                    chosen,
                     error: error.to_string(),
                 },
             };
             let _ = sender.send(event);
         });
         cx.notify();
+    }
+
+    /// Show the squad of a club picked in the Clubs tab, through the same Squad view and the
+    /// same `players::read_club` read as the manager's own.
+    pub(super) fn show_club_squad(&mut self, club_uid: u32, name: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        self.squad.choose(Some(squad_view::Chosen {
+            save,
+            club_uid,
+            name,
+        }));
+        self.set_view(View::Squad, cx);
+    }
+
+    /// A click on a Clubs or Staff row: a club opens its squad.
+    pub(super) fn catalog_row_clicked(
+        &mut self,
+        row: fm_store::CatalogRow,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view == View::Catalog(fm_store::View::Clubs) {
+            let name = row
+                .cells
+                .first()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| format!("club {}", row.uid));
+            if let Ok(uid) = u32::try_from(row.uid) {
+                self.show_club_squad(uid, name, cx);
+            }
+        }
+    }
+
+    /// Go back from a picked club to the squad the save's human manager runs.
+    pub(super) fn show_own_squad(&mut self, cx: &mut Context<Self>) {
+        self.squad.choose(None);
+        self.start_squad(cx);
     }
 }

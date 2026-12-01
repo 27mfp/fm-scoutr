@@ -167,6 +167,8 @@ pub struct FmScoutr {
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
     player_table_subscription: Option<Subscription>,
+    /// Row clicks on the Clubs and Staff tables.
+    catalog_table_subscription: Option<Subscription>,
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
@@ -299,6 +301,7 @@ impl FmScoutr {
             visible: Rc::new(Vec::new()),
             table: None,
             player_table_subscription: None,
+            catalog_table_subscription: None,
             player_profile: None,
             player_profile_all_fields: false,
             player_profile_section: ProfileSection::default(),

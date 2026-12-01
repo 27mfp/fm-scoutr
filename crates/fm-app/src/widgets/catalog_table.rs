@@ -139,6 +139,12 @@ impl CatalogTableDelegate {
         self.visible = self.sorted();
     }
 
+    /// The row a table line shows, by the line's place in the current order: what a click on
+    /// that line is about.
+    pub fn row_at(&self, line: usize) -> Option<&CatalogRow> {
+        self.rows.get(*self.visible.get(line)? as usize)
+    }
+
     pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
         self.graphics = graphics;
     }

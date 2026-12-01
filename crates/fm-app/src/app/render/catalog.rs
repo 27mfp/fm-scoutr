@@ -173,7 +173,7 @@ impl FmScoutr {
                 let graphics = self.graphics.clone();
                 let noun = self.view.row_noun();
                 let sidebar_collapsed = self.sidebar_collapsed;
-                self.catalog_table = Some(cx.new(|cx| {
+                let table = cx.new(|cx| {
                     catalog_table::state(
                         headers,
                         rows,
@@ -184,7 +184,18 @@ impl FmScoutr {
                         window,
                         cx,
                     )
-                }));
+                });
+                self.catalog_table_subscription =
+                    Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        let TableEvent::SelectRow(line) = event else {
+                            return;
+                        };
+                        let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
+                            return;
+                        };
+                        this.catalog_row_clicked(row, cx);
+                    }));
+                self.catalog_table = Some(table);
             }
             let table = self
                 .catalog_table

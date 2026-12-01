@@ -28,6 +28,7 @@ the tabs above them or by `Alt+1` to `Alt+7`:
 - **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order. The save
   stores no nation names and the window has no name list for them, so the nation stays a number;
   its header's tooltip says it is the nation's position in the save's own nations table.
+  Clicking a club opens its squad in the Squad tab.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
   last so the first screen is not a run of empty names.
 
@@ -199,6 +200,10 @@ instead of all 77,205 — with each player's age, position, ability and value in
 whole row one click below it. On the machine's save the club is SL Benfica and the read is 107
 players in 1.9 s, of which 1.2 s is the players decode the Players tab pays anyway; the list
 carries its team slot because the club field holds every team it runs, youth and loans included.
+A club clicked in the Clubs tab takes the manager's club's place: the same read runs for that
+club's UID, its name heads the list, and **Back to my club** returns to the manager's own. Squad
+actions are not offered for a club picked this way, since a preset is meant for the squad being
+managed. A read that finishes after another club was chosen is dropped.
 The slot reads as *First team* or *Team slot 2* rather than a bare number, the value uses the
 Settings money format, and every column sorts on a header click like the other lists. The list
 and the open player's fields share the pane's height, and the open player is marked with the

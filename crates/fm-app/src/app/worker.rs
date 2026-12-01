@@ -88,12 +88,16 @@ pub(super) enum Worker {
     /// The squad of the club the save's human manager runs, read out of the save file.
     Squad {
         save: PathBuf,
+        /// The club picked from Clubs the read was for, `None` for the manager's own.
+        chosen: Option<u32>,
         club: Option<String>,
         rows: Vec<squad_view::SquadRow>,
         summary: String,
         ms: f64,
     },
     SquadFailed {
+        /// The club picked from Clubs the read was for, `None` for the manager's own.
+        chosen: Option<u32>,
         save: PathBuf,
         error: String,
     },
@@ -570,11 +574,15 @@ impl FmScoutr {
                 }
                 Worker::Squad {
                     save,
+                    chosen,
                     club,
                     rows,
                     summary,
                     ms,
                 } => {
+                    if !self.squad.wants(chosen) {
+                        continue;
+                    }
                     println!(
                         "fm-scoutr: read {} players of {} from {} in {ms:.0} ms: {summary}",
                         rows.len(),
@@ -583,7 +591,14 @@ impl FmScoutr {
                     );
                     self.squad.finish(&save, club, rows, summary);
                 }
-                Worker::SquadFailed { save, error } => {
+                Worker::SquadFailed {
+                    save,
+                    chosen,
+                    error,
+                } => {
+                    if !self.squad.wants(chosen) {
+                        continue;
+                    }
                     println!(
                         "fm-scoutr: reading the squad from {} failed: {error}",
                         save.display()

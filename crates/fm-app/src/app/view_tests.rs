@@ -452,3 +452,73 @@ fn the_squad_tab_names_the_step_a_running_preset_has_reached(cx: &mut TestAppCon
 
     std::fs::remove_file(&catalog).ok();
 }
+
+/// Open the Clubs tab on the fabricated save with the rows given, as the catalog read would.
+fn with_clubs(
+    view: &gpui::Entity<super::FmScoutr>,
+    cx: &mut gpui::VisualTestContext,
+    rows: Vec<fm_store::CatalogRow>,
+) {
+    with_players(view, cx);
+    // Set as the catalog read leaves them; the fabricated save has no snapshot to read.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.view = View::Catalog(fm_store::View::Clubs);
+            this.catalog_headers = &["Name", "Short name", "Nation id", "Reputation"];
+            this.catalog_visible = std::rc::Rc::new((0..rows.len() as u32).collect());
+            this.catalog_rows = std::rc::Rc::new(rows);
+            this.catalog_table = None;
+            this.catalog_state = super::LoadState::Ready;
+            cx.notify();
+        })
+    });
+    redraw(view, cx);
+}
+
+#[gpui::test]
+fn clicking_a_club_shows_its_squad_and_the_way_back(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("club-squad");
+    let (view, cx) = open(cx, catalog.clone());
+    let club = |uid: i64, name: &str| fm_store::CatalogRow {
+        uid,
+        cells: vec![
+            Some(name.into()),
+            None,
+            Some("3".into()),
+            Some("5000".into()),
+        ],
+    };
+    with_clubs(&view, cx, vec![club(7, "FC Porto"), club(9, "Sporting CP")]);
+    let table = cx
+        .update(|_, app| view.read(app).catalog_table.clone())
+        .expect("the Clubs table drew");
+    cx.update(|_, app| {
+        table.update(app, |_, cx| {
+            cx.emit(gpui_component::table::TableEvent::SelectRow(1))
+        })
+    });
+    cx.run_until_parked();
+
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            let this = view.read(app);
+            (this.view, this.squad.chosen_uid())
+        })
+    };
+    assert_eq!(state(cx), (View::Squad, Some(9)));
+    // The fabricated save does not open, and that read's failure is the chosen club's.
+    assert!(wait_for(cx, |cx| cx
+        .update(|_, app| { view.read(app).squad.error().is_some() })));
+    let back = cx
+        .debug_bounds("squad-own-club")
+        .expect("a picked club offers the way back");
+    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(state(cx), (View::Squad, None));
+    // gpui keeps a selector's last bounds once drawn, so the way back is checked in the state
+    // the heading draws from rather than by its absence.
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    assert!(cx.update(|_, app| view.read(app).squad.chosen_for(&save).is_none()));
+
+    std::fs::remove_file(&catalog).ok();
+}
