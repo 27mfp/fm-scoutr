@@ -186,7 +186,12 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   `SuggestionActionButtonServerProcess`) and confirms each by the row's `SuggestionActionedText`
   ("Treino definido", "Tarefa adicionada"; for a trait to train the game shows the action's own
   label again). Live (2026-12-01) the training advice set Héctor Herrera's individual focus to
-  "Resistência", as the training screen's `TeamIndividualTrainingTool` then showed.
+  "Resistência", as the training screen's `TeamIndividualTrainingTool` then showed. A tactical
+  advice card ("Conselho táctico", 11 items read live) names the team as the subject of its
+  mentality and team-instruction items (`text` under `TeamVisible`) and players for its
+  opposition instructions; its actions, "Aplicar no próximo jogo" (`text` under
+  `SuggestionActionButtonVisible`/`TacticsCategorySwitch`), are listed with
+  `applies_at_once: false` and not pressed.
 - `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
   `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
