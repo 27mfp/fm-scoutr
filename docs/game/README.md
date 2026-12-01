@@ -167,6 +167,41 @@ Benfica", the world was ready in under a minute, and `game_save` wrote `Vasco Pe
 (45 MB). A wrong label is refused with the game's options, but the wizard stays open on that
 page: the game has to be restarted, or the wizard closed by hand, before the next profile.
 
+### Named saves for repeatable tests
+
+`game_save_as` writes the open career to a new save through the FM menu's "Gravar Jogo Como": it
+sets the save browser's name field, presses "Gravar" and returns once the browser and the
+`ApplicationProgressPanel` are gone and the file is on disk. It refuses a name any save on this
+machine already has, because the overwrite question is not mapped and the folders hold other
+careers' saves. `game_load_save` goes through "Carregar Jogo". When there is progress since the last
+save, the game first asks "Deseja gravar o jogo antes de carregar outro jogo?" and the tool answers
+"Não". "Sim" does not save in place; it opens the save browser on the career's own name, which would
+be a save over an existing file and is not mapped. To keep the progress, call `game_save` first. The
+tool then selects the row whose name is exactly the one asked for
+("Tiago Ramos - Houston" is part of "Tiago Ramos - Houston teste"), and requires the details pane
+(`FileSummaryDetails`) to name that row before it presses "Carregar". The load passes through
+`LoadGameLoadingScreen`, then `in_game` for a moment (the old career), then `main_menu`, then
+`in_game`, so the tool waits for the phase to leave `in_game` before it trusts it again. At the main
+menu it refuses and points to `game_load_career`.
+
+The load list is a `StreamedTable`, and its rows take neither a press nor a submit event. `ui_press` on
+a row's `SelectionCell` calls the table's own `StreamedListView.SetListSelection` with the cell's
+`SelectionIndex`, and that enables "Carregar".
+
+A loaded save is also where the career's saves go, `game_save_as` included. Observed on this install
+with its autosave settings: autosaves wrote to the loaded save's name and shifted the older copies to
+`(v02)` and `(v03)` (**save rotation**), so a fixture that is played on did not survive three
+autosaves. Load the fixture, then `game_save_as` a working name before you advance; a `game_save`
+after that wrote the working file and left the fixture as it was. If the row is not among the bound
+rows, the tool scrolls the list, but that path has not run live yet (every save loaded so far was in
+the first twelve rows); the details-pane check makes a wrong row fail rather than load.
+
+Live (2026-12-01, Houston): `game_save_as` wrote "Tiago Ramos - Houston fixture" (78 MB, in-game
+date 2026-05-10) and refused the same name again. `game_load_save` loaded "Tiago Ramos - Houston
+teste" (2026-06-21) from it in 10 s and loaded the fixture back. The title bar read 10/5/2026, and
+with progress unsaved the reply carried the save question and its "Não". "auto save (v03)" was
+selected from row 5 the same way.
+
 ### Playing on: the inbox, the induction and match day
 
 Composed in Rust on the same primitives: `crates/fm-mcp/src/game/career.rs` (`game_advance`,
