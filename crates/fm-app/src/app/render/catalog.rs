@@ -208,6 +208,10 @@ impl FmScoutr {
                 });
                 self.catalog_table_subscription =
                     Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        if let TableEvent::ColumnWidthsChanged(_) = event {
+                            table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
+                            return;
+                        }
                         let TableEvent::SelectRow(line) = event else {
                             return;
                         };
@@ -222,6 +226,14 @@ impl FmScoutr {
                 .catalog_table
                 .clone()
                 .expect("the catalog table state was just created");
+            // The last text column takes the room the others leave, at any window width, so the
+            // table ends at its right edge rather than in an empty strip that reads as a column.
+            let available = table_available_width(window, self.sidebar_collapsed);
+            table.update(cx, |state, cx| {
+                if state.delegate_mut().fit_to(available) {
+                    state.refresh(cx);
+                }
+            });
             let height = self.data_table_height(window, false);
             body = v_flex()
                 .flex_1()
@@ -229,8 +241,10 @@ impl FmScoutr {
                 .w_full()
                 .child(
                     div().h(height).w_full().child(
+                        // The delegate stripes its own rows: the component's stripe also draws
+                        // blank filler rows under a short result, which read as data.
                         Table::new(&table)
-                            .stripe(true)
+                            .stripe(false)
                             .bordered(false)
                             .scrollbar_visible(true, true),
                     ),
