@@ -241,8 +241,8 @@ internal static class UiControl
     /// <summary>
     /// Press the game's own control for <paramref name="element"/>, through the control's own API
     /// and never a synthetic pointer event (a synthetic <c>ClickEvent</c> crashed the game natively
-    /// on a button). The control is the element or its nearest ancestor that is an
-    /// <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c> or a submittable <c>NavigatableVisualElement</c>
+    /// on a button). The control is the element or its nearest ancestor that is a table row's
+    /// <c>SelectionCell</c> (the row is selected), an <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c> or a submittable <c>NavigatableVisualElement</c>
     /// (dropdown rows, menu tiles); failing that, the element's only <c>SIButton</c> descendant.
     /// Returns how it pressed, or null when there is no such control.
     /// </summary>
@@ -252,6 +252,19 @@ internal static class UiControl
         for (var current = element; current != null && depth < 16; current = current.parent, depth++)
         {
             var where = depth == 0 ? "self" : "ancestor";
+            var cell = current.TryCast<StreamedTable.SelectionCell>();
+            if (cell != null)
+            {
+                // A table row's selection cell (the save list's radio mark): neither its toggle
+                // nor a submit event selects the row; its table's SetListSelection with the cell's
+                // own SelectionIndex does, as a click would (live 2026-12-01, the load list).
+                var table = Ancestor<StreamedListView>(cell);
+                if (table != null)
+                {
+                    table.SetListSelection(cell.SelectionIndex);
+                    return ("StreamedListView.SetListSelection", where);
+                }
+            }
             var radio = current.TryCast<SIRadioButton>();
             if (radio != null)
             {
@@ -312,6 +325,16 @@ internal static class UiControl
             throw new InvalidOperationException("the element holds more than one button; ui_find a narrower path");
         }
         return found.Count == 1 ? (PressButton(found[0]), "descendant") : (null, null);
+    }
+
+    private static T Ancestor<T>(VisualElement element) where T : VisualElement
+    {
+        for (var current = element.parent; current != null; current = current.parent)
+        {
+            var found = current.TryCast<T>();
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static void SendSubmit(VisualElement element)

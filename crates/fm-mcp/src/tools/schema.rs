@@ -299,6 +299,32 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool_requiring(
+            "game_save_as",
+            "Save the open career to a new save named name, through the FM menu's \"Gravar Jogo \
+             Como\" and the save browser, without a click. It refuses a name a save on this machine \
+             already has (save_list), so it never overwrites one, and returns once the file is on \
+             disk. The career then goes on in the new save: the game's autosaves write to its name \
+             and keep the older copies as (v02) and (v03), so save a fixture under one name and \
+             play on under another.",
+            json!({
+                "name": {"type": "string", "description": "The new save's file name without .fm, e.g. \"Tiago Ramos - Houston teste\"."}
+            }),
+            json!(["name"]),
+        ),
+        tool_requiring(
+            "game_load_save",
+            "Load the save named name in place of the open career, through the FM menu's \
+             \"Carregar Jogo\" and the load browser, without a click: the row whose name is \
+             exactly name is selected, the details pane must name it, and only then is it loaded. \
+             Progress since the last save is lost: when the game asks whether to save it, the \
+             answer is no, so call game_save first to keep it. Needs a career open; at the main \
+             menu use game_load_career. Returns once the loaded career is open, after tens of seconds.",
+            json!({
+                "name": {"type": "string", "description": "The save's file name without .fm, exactly as the game lists it (save_list)."}
+            }),
+            json!(["name"]),
+        ),
+        tool_requiring(
             "game_manager_profile_create",
             "Create a manager profile through the game's profile screens, without a click, from \
              the main menu or the profiles screen, and return to the profiles screen with it \
@@ -1112,6 +1138,16 @@ pub fn output(name: &str) -> Value {
             "asking_price": {"type": ["object", "null"], "description": "{euros, shows} when set."},
             "dialog": {"type": ["object", "null"]},
             "confirmed": {"type": "boolean"},
+            "next_step": {"type": "string"}
+        }),
+        "game_save_as" => json!({
+            "name": {"type": "string"},
+            "paths": {"type": "array", "items": {"type": "string"}, "description": "Where the new save was written."},
+            "next_step": {"type": "string"}
+        }),
+        "game_load_save" => json!({
+            "name": {"type": "string", "description": "The save the details pane named before the load."},
+            "dialog": {"type": ["object", "null"], "description": "The game's save-first question and the answer given, when it asked."},
             "next_step": {"type": "string"}
         }),
         "game_trade_offer" => json!({
