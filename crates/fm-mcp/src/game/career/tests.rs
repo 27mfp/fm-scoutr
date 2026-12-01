@@ -1433,3 +1433,24 @@ fn a_confirmation_dialog_reads_its_question_and_its_two_buttons() {
     // Before its buttons bind, there is nothing to answer.
     assert_eq!(parse_dialog(&texts[..2]), None);
 }
+
+#[test]
+fn a_blocker_follows_its_message_when_a_new_one_shifts_the_inbox() {
+    let injury = Message {
+        id: Some("injury".into()),
+        ..message(0, true, true, false)
+    };
+    let found = blocker(&injury, "no silent answer", &[], &[]);
+    let cancelled = Message {
+        id: Some("cancelled".into()),
+        ..message(0, false, false, false)
+    };
+    let shifted = Message {
+        index: 1,
+        ..injury.clone()
+    };
+    let found = reindexed(found, &[cancelled, shifted], &[]);
+    assert_eq!(found["index"], json!(1));
+    assert!(found.get("id").is_none());
+    assert!(found["next_step"].as_str().unwrap().contains("index 1"));
+}
