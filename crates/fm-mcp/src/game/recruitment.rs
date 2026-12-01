@@ -955,7 +955,11 @@ fn press_action(root: &str, n: usize) -> Result<String, ToolError> {
 /// A card that did not answer in time after its main action was pressed: the offer or the terms
 /// went out all the same, so saying so keeps the caller from sending them twice.
 fn already_sent(error: ToolError) -> ToolError {
-    let mut details = error.details.clone().unwrap_or_else(|| json!({}));
+    let mut details = error
+        .details
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     details["submitted"] = json!(true);
     let mut error = error
         .next("The action was sent: wait for the answer in the inbox (game_advance, then game_inbox_list) instead of sending it again.")
