@@ -16,7 +16,7 @@
 //! rather than typed cells keeps one table widget: the alternative is a delegate per view, and
 //! these views sort by nothing and sum nothing.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::{Catalog, Error, Result, schema};
 
@@ -215,6 +215,26 @@ impl Catalog {
             rows: staff,
         })
     }
+
+    /// One staff member's whole archived row, decoded with the staff table's dictionary, or
+    /// `None` when the snapshot holds no staff member with that uid.
+    pub fn staff_profile(&self, save_id: i64, uid: i64) -> Result<Option<String>> {
+        self.require_snapshot(save_id)?;
+        schema::table("staff")?;
+        let record: Option<(Vec<u8>, i64)> = self
+            .connection
+            .query_row(
+                "SELECT payload, payload_bytes FROM staff WHERE save_id = ?1 AND uid = ?2",
+                params![save_id, uid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((payload, size)) = record else {
+            return Ok(None);
+        };
+        let mut archive = Archive::open(self, save_id, "staff")?;
+        Ok(Some(archive.row(&payload, size)?.to_owned()))
+    }
 }
 
 /// The view a name asked for, so the window and the store cannot disagree about which table a
@@ -326,6 +346,18 @@ mod tests {
         assert_eq!(bo.cells[1], None);
         assert_eq!(bo.cells[2], None);
         assert_eq!(bo.cells[5], None);
+    }
+
+    #[test]
+    fn a_staff_profile_is_the_whole_archived_row_of_that_uid() {
+        let (catalog, save) = catalog();
+        let json = catalog.staff_profile(save, 11).unwrap().unwrap();
+        assert!(
+            json.starts_with(r#"{"uid":11,"name":"Ana Silva""#),
+            "{json}"
+        );
+        assert!(json.contains(r#""ability":{"current":120,"potential":140}"#));
+        assert_eq!(catalog.staff_profile(save, 404).unwrap(), None);
     }
 
     #[test]

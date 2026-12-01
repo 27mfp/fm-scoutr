@@ -139,6 +139,12 @@ impl CatalogTableDelegate {
         self.visible = self.sorted();
     }
 
+    /// The row a table line shows, by the line's place in the current order: what a click on
+    /// that line is about.
+    pub fn row_at(&self, line: usize) -> Option<&CatalogRow> {
+        self.rows.get(*self.visible.get(line)? as usize)
+    }
+
     pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
         self.graphics = graphics;
     }
@@ -222,8 +228,14 @@ impl TableDelegate for CatalogTableDelegate {
     ) -> impl IntoElement {
         let heading = self.sort.heading(col_ix, &self.columns[col_ix].name);
         let key = self.columns[col_ix].key.clone();
+        let note = crate::nations::column_note(&self.columns[col_ix].key);
         div()
             .id(("catalog-sort", col_ix))
+            .when_some(note, |cell, note| {
+                cell.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(note).build(window, cx)
+                })
+            })
             .debug_selector(move || format!("sort-{key}"))
             .size_full()
             .truncate()

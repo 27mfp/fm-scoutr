@@ -23,7 +23,7 @@ use crate::saves::SaveEntry;
 
 /// A catalog path of its own, which nothing writes to: the window opens it as empty, the state
 /// a first launch has.
-fn scratch_catalog(name: &str) -> PathBuf {
+pub(super) fn scratch_catalog(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "fm-scoutr-ui-{name}-{}.sqlite3",
         std::process::id()
@@ -34,7 +34,10 @@ fn scratch_catalog(name: &str) -> PathBuf {
 
 /// The window, mounted headlessly, with the same key bindings `main` installs. Discovery gets no
 /// roots, so a test never depends on (or waits for) the save folders this machine happens to hold.
-fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScoutr>, &mut VisualTestContext) {
+pub(super) fn open(
+    app: &mut TestAppContext,
+    catalog: PathBuf,
+) -> (Entity<FmScoutr>, &mut VisualTestContext) {
     app.update(gpui_component::init);
     let (view, cx) = app.add_window_view(move |window, cx| {
         FmScoutr::with_save_roots(catalog, Instant::now(), window, cx, Vec::new)
@@ -46,7 +49,7 @@ fn open(app: &mut TestAppContext, catalog: PathBuf) -> (Entity<FmScoutr>, &mut V
 
 /// Put one save in the list and select it, which is what the window's own discovery does with
 /// the first save it finds. Without a selection the window shows one line and no tabs.
-fn select_a_save(view: &Entity<FmScoutr>, cx: &mut VisualTestContext) {
+pub(super) fn select_a_save(view: &Entity<FmScoutr>, cx: &mut VisualTestContext) {
     cx.update(|_, app| {
         view.update(app, |this, cx| {
             this.saves.push(SaveEntry {
@@ -638,7 +641,7 @@ fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
     );
 
     let wage = cx
-        .debug_bounds("wage-period-2")
+        .debug_bounds("wage-period-3")
         .expect("yearly wage choice");
     cx.simulate_click(wage.center(), gpui::Modifiers::none());
     cx.run_until_parked();

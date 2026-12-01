@@ -40,6 +40,8 @@ mod edit_tests;
 mod players_tests;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod view_tests;
 
 mod edit;
 mod import;
@@ -52,6 +54,7 @@ mod shortlist;
 mod sidebar_animation;
 mod snapshot;
 mod state;
+mod table_fit;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -79,6 +82,7 @@ use crate::saves::{self, SaveEntry};
 use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
 use crate::squad_view;
+use crate::staff_profile::StaffProfile;
 use crate::tables_view::{self, TableState, TablesView};
 
 /// The tables share a viewport with the save sidebar. Using the full window width makes the
@@ -143,6 +147,8 @@ pub struct FmScoutr {
     remove_running: Option<PathBuf>,
     remove_message: Option<Result<String, String>>,
     sidebar_collapsed: bool,
+    /// Where the save list was scrolled, kept while the sidebar is folded away.
+    sidebar_scroll: gpui::ScrollHandle,
     sidebar_animation: sidebar_animation::SidebarAnimation,
     show_settings: bool,
     show_advanced_settings: bool,
@@ -166,6 +172,8 @@ pub struct FmScoutr {
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
     player_table_subscription: Option<Subscription>,
+    /// Row clicks on the Clubs and Staff tables.
+    catalog_table_subscription: Option<Subscription>,
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
@@ -183,6 +191,10 @@ pub struct FmScoutr {
     bulk_first_team_only: bool,
     bulk_outcome: Option<Result<EditOutcome, String>>,
     bulk_running: bool,
+    /// The step the running squad preset has reached, as its worker names them.
+    bulk_phase: Option<fm_core::patch::Phase>,
+    /// The step the running player edit has reached, and the player it is for.
+    player_edit_phase: Option<(u32, fm_core::patch::Phase)>,
     bulk_save: Option<PathBuf>,
     players_state: LoadState,
     loaded_for: Option<i64>,
@@ -199,6 +211,8 @@ pub struct FmScoutr {
     catalog_loaded: Option<(i64, CatalogView)>,
     compare: compare_view::CompareView,
     squad: squad_view::SquadView,
+    /// The staff member a Staff row click opened, read-only.
+    staff_profile: Option<StaffProfile>,
     saves_pane: SavesView,
     tables: TablesView,
     inputs: Inputs,
@@ -227,6 +241,8 @@ pub struct FmScoutr {
     events: Receiver<Worker>,
     sender: Sender<Worker>,
     _subscriptions: Vec<Subscription>,
+    /// The measured height of the Players and Clubs/Staff tables; see [`table_fit`].
+    table_fit: Rc<table_fit::TableFit>,
 }
 
 impl FmScoutr {
@@ -309,6 +325,7 @@ impl FmScoutr {
             remove_running: None,
             remove_message: None,
             sidebar_collapsed: false,
+            sidebar_scroll: gpui::ScrollHandle::default(),
             sidebar_animation: sidebar_animation::SidebarAnimation::default(),
             show_settings: false,
             show_advanced_settings: false,
@@ -328,6 +345,7 @@ impl FmScoutr {
             visible: Rc::new(Vec::new()),
             table: None,
             player_table_subscription: None,
+            catalog_table_subscription: None,
             player_profile: None,
             player_profile_all_fields: false,
             player_profile_section: ProfileSection::default(),
@@ -342,6 +360,8 @@ impl FmScoutr {
             bulk_first_team_only: true,
             bulk_outcome: None,
             bulk_running: false,
+            bulk_phase: None,
+            player_edit_phase: None,
             bulk_save: None,
             players_state: LoadState::Empty,
             loaded_for: None,
@@ -356,6 +376,7 @@ impl FmScoutr {
             catalog_loaded: None,
             compare: compare_view::CompareView::new(),
             squad: squad_view::SquadView::new(),
+            staff_profile: None,
             saves_pane: SavesView::new(),
             tables: TablesView::new(),
             inputs,
@@ -380,6 +401,7 @@ impl FmScoutr {
             events,
             sender,
             _subscriptions: subscriptions,
+            table_fit: Rc::default(),
         };
         this.start_snapshots_scan();
         this.start_graphics_scan();
@@ -440,15 +462,21 @@ impl FmScoutr {
 }
 
 /// The summary table's column widths: the table's name, then its eight counts.
-const COMPARE_WIDTHS: [f32; 9] = [168., 86., 86., 86., 86., 86., 86., 86., 86.];
+const COMPARE_WIDTHS: [f32; 9] = [210., 86., 86., 86., 86., 86., 86., 86., 86.];
 
-/// One cell of the Compare pane's summary table, in its column's width and alignment.
+/// One cell of the Compare pane's summary table, in its column's width and alignment. The
+/// columns do not shrink: a window too narrow for them scrolls the table sideways. A table name
+/// longer than its column wraps rather than losing its tail.
 fn compare_cell(text: impl Into<SharedString>, column: usize) -> Div {
     let cell = div()
         .w(px(COMPARE_WIDTHS[column]))
-        .truncate()
+        .flex_shrink_0()
         .child(text.into());
-    if column == 0 { cell } else { cell.text_right() }
+    if column == 0 {
+        cell
+    } else {
+        cell.truncate().text_right()
+    }
 }
 
 /// One section's line for its action: what it is doing, what it refused, or what it did.

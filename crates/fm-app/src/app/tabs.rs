@@ -66,7 +66,7 @@ impl FmScoutr {
     /// the pane, so a click that arrives while another read is in flight still asks for the
     /// pair on screen rather than for the pickers' next move.
     pub(super) fn start_compare_keys(&mut self, table: &'static str, cx: &mut Context<Self>) {
-        let Some((old, new)) = self.compare.select_table(table) else {
+        let Some((old, new, columns)) = self.compare.select_table(table) else {
             cx.notify();
             return;
         };
@@ -80,7 +80,12 @@ impl FmScoutr {
                 Ok(rows) => Worker::Compared {
                     old,
                     new,
-                    read: CompareRead::Keys { table, rows },
+                    // Formatting the lines here keeps a value of tens of thousands of
+                    // characters off the UI thread; the pane only ever renders their previews.
+                    read: CompareRead::Keys {
+                        table,
+                        lines: compare_view::key_lines(&rows, columns),
+                    },
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 },
                 Err(error) => Worker::CompareFailed {
@@ -421,19 +426,31 @@ impl FmScoutr {
             return;
         };
         let save = entry.path.clone();
+        // A club picked in another save does not follow the selection.
+        if self.squad.chosen_uid().is_some() && self.squad.chosen_for(&save).is_none() {
+            self.squad.choose(None);
+        }
         if !self.squad.begin(&save) {
             return;
         }
+        let picked = self
+            .squad
+            .chosen_for(&save)
+            .map(|chosen| (chosen.club_uid, chosen.name.clone()));
+        let chosen = picked.as_ref().map(|(uid, _)| *uid);
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
             let read = fm_core::SaveFile::open(&save).and_then(|opened| {
                 let (container, info) = (opened.container(), opened.info());
-                let named = opened.table_limited("managed-clubs", 1)?;
-                let club = named
-                    .as_ref()
-                    .and_then(|read| read.rows.first())
-                    .and_then(|row| squad_view::club(row));
+                let club = match picked {
+                    Some(picked) => Some(picked),
+                    None => opened
+                        .table_limited("managed-clubs", 1)?
+                        .as_ref()
+                        .and_then(|read| read.rows.first())
+                        .and_then(|row| squad_view::club(row)),
+                };
                 let Some((club_uid, club_name)) = club else {
                     return Ok((None, Vec::new(), String::new()));
                 };
@@ -441,15 +458,13 @@ impl FmScoutr {
                 let json = fm_core::players::read_club(&container, &info, club_uid)?;
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 let rows = squad_view::rows(&json);
-                let summary = format!(
-                    "{} players of club {club_uid}, read out of the save in {ms:.0} ms",
-                    rows.len()
-                );
+                let summary = squad_view::summary(rows.len(), &club_name, club_uid, ms);
                 Ok((Some(club_name), rows, summary))
             });
             let event = match read {
                 Ok((club, rows, summary)) => Worker::Squad {
                     save,
+                    chosen,
                     club,
                     rows,
                     summary,
@@ -457,11 +472,89 @@ impl FmScoutr {
                 },
                 Err(error) => Worker::SquadFailed {
                     save,
+                    chosen,
                     error: error.to_string(),
                 },
             };
             let _ = sender.send(event);
         });
         cx.notify();
+    }
+
+    /// Show the squad of a club picked in the Clubs tab, through the same Squad view and the
+    /// same `players::read_club` read as the manager's own.
+    pub(super) fn show_club_squad(&mut self, club_uid: u32, name: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        self.squad.choose(Some(squad_view::Chosen {
+            save,
+            club_uid,
+            name,
+        }));
+        self.set_view(View::Squad, cx);
+    }
+
+    /// A click on a Clubs or Staff row: a club opens its squad.
+    pub(super) fn catalog_row_clicked(
+        &mut self,
+        row: fm_store::CatalogRow,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view == View::Catalog(fm_store::View::Clubs) {
+            let name = row
+                .cells
+                .first()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| format!("club {}", row.uid));
+            if let Ok(uid) = u32::try_from(row.uid) {
+                self.show_club_squad(uid, name, cx);
+            }
+        } else if self.view == View::Catalog(fm_store::View::Staff) {
+            self.open_staff_profile(row, cx);
+        }
+    }
+
+    /// Open the read-only staff drawer on a row and read that staff member's archived row on a
+    /// worker; only the read for the drawer still open is shown.
+    pub(super) fn open_staff_profile(&mut self, row: fm_store::CatalogRow, cx: &mut Context<Self>) {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            return;
+        };
+        let uid = row.uid;
+        let name = row
+            .cells
+            .first()
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| format!("Unnamed staff member {uid}"));
+        self.staff_profile = Some(StaffProfile::opening(save_id, uid, name));
+        cx.notify();
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.staff_profile(save_id, uid))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::StaffProfile {
+                save_id,
+                uid,
+                result,
+            });
+        });
+    }
+
+    /// Close the staff drawer, leaving the table where it was.
+    pub(super) fn close_staff_profile(&mut self, cx: &mut Context<Self>) {
+        self.staff_profile = None;
+        cx.notify();
+    }
+
+    /// Go back from a picked club to the squad the save's human manager runs.
+    pub(super) fn show_own_squad(&mut self, cx: &mut Context<Self>) {
+        self.squad.choose(None);
+        self.start_squad(cx);
     }
 }

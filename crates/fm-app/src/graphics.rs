@@ -340,18 +340,21 @@ fn placeholder(label: &str, size: f32, background: Hsla, foreground: Hsla) -> An
         .into_any_element()
 }
 
+/// Two characters for a badge without art: the first and last words' leading letters, or the
+/// first two of a single word. Digits count, so `1860 München` is `1M` and `Schalke 04` is `S0`
+/// rather than a lone letter or `?`.
 fn initials(name: &str) -> String {
     let parts: Vec<&str> = name.split_whitespace().collect();
+    let lead = |part: &str| part.chars().find(|ch| ch.is_alphanumeric());
     let mut result = String::new();
-    if parts.len() == 1 {
-        for ch in parts[0].chars().filter(|ch| ch.is_alphabetic()).take(2) {
+    let words: Vec<char> = parts.iter().filter_map(|part| lead(part)).collect();
+    if words.len() >= 2 {
+        for ch in [words[0], words[words.len() - 1]] {
             result.extend(ch.to_uppercase());
         }
     } else {
-        for word in [parts.first().copied(), parts.last().copied()] {
-            if let Some(ch) = word.and_then(|part| part.chars().find(|ch| ch.is_alphabetic())) {
-                result.extend(ch.to_uppercase());
-            }
+        for ch in name.chars().filter(|ch| ch.is_alphanumeric()).take(2) {
+            result.extend(ch.to_uppercase());
         }
     }
     if result.is_empty() {
@@ -425,5 +428,11 @@ mod tests {
         assert_eq!(initials("João Silva"), "JS");
         assert_eq!(initials("Benfica"), "BE");
         assert_eq!(initials(""), "?");
+        assert_eq!(initials("Schalke 04"), "S0");
+        assert_eq!(initials("1860 München"), "1M");
+        assert_eq!(initials("1. FC Köln"), "1K");
+        assert_eq!(initials("PSV"), "PS");
+        assert_eq!(initials("04"), "04");
+        assert_eq!(initials("- -"), "?");
     }
 }

@@ -10,8 +10,10 @@ impl FmScoutr {
         let reading = self.tables.is_reading();
         let summary = match self.tables.state() {
             TableState::Ready { data } => data.summary.clone(),
-            TableState::Reading { table } => format!("reading {table} out of the save file…"),
-            TableState::Idle | TableState::Failed { .. } => String::new(),
+            // The body says what is being read; the summary line waits for the read's own.
+            TableState::Reading { .. } | TableState::Idle | TableState::Failed { .. } => {
+                String::new()
+            }
         };
         let open = self.tables.picker_open();
         let mut picker = v_flex()
@@ -106,7 +108,10 @@ impl FmScoutr {
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("Reading {table} from the save…"))
+                .child(format!(
+                    "Reading {} from the save file…",
+                    labels::label(table)
+                ))
                 .into_any_element(),
             TableState::Failed { error, .. } => div()
                 .p_3()
@@ -143,13 +148,14 @@ impl FmScoutr {
             )
             .child(picker)
             .when_some(season_picker, |pane, row| pane.child(row))
-            .child(
-                div()
-                    .text_xs()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(summary),
-            )
+            .when(!summary.is_empty(), |pane| {
+                pane.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(summary),
+                )
+            })
             .child(body)
             .into_any_element()
     }
@@ -213,7 +219,7 @@ impl FmScoutr {
     /// clicked: every field it holds, in the JSON's own order.
     pub(crate) fn render_table_rows(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         data: Rc<tables_view::TableData>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -243,20 +249,23 @@ impl FmScoutr {
         // with: a click orders the rows by one of them, the same click the other tables take.
         let fields = data.headers();
         let sort = self.tables.sort();
-        // The first 52px belong to the row numbers below, so the header names start where
-        // the first field of a line starts.
+        // The first 52px belong to the row numbers below, and every field has the width of its
+        // column in both the header and the rows, so a value stands under its own name.
         let mut headers = h_flex()
             .gap_2()
             .items_center()
             .px_2()
             .py_1()
-            .child(div().w(px(52.)));
+            .child(div().w(px(52.)).flex_shrink_0());
         for (column, field) in fields.iter().enumerate() {
             let heading = sort.heading(column, &labels::label(field));
+            let width = data.widths.get(column).copied().unwrap_or(80.);
             headers = headers.child(
                 div()
                     .id(("table-sort", column))
                     .debug_selector(move || format!("table-sort-{column}"))
+                    .w(px(width))
+                    .flex_shrink_0()
                     .text_xs()
                     .truncate()
                     .cursor_pointer()
@@ -272,6 +281,39 @@ impl FmScoutr {
             let row = &data.rows[position];
             let index = row.index;
             let open = selected == Some(index);
+            let mut cells = h_flex().gap_2().items_center().child(
+                div()
+                    .text_xs()
+                    .w(px(52.))
+                    .flex_shrink_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child((row.index + 1).to_string()),
+            );
+            match data.cells.get(position).filter(|_| row.note.is_none()) {
+                Some(values) if !fields.is_empty() => {
+                    for (column, value) in values.iter().enumerate() {
+                        let width = data.widths.get(column).copied().unwrap_or(80.);
+                        cells = cells.child(
+                            div()
+                                .text_xs()
+                                .w(px(width))
+                                .flex_shrink_0()
+                                .truncate()
+                                .child(value.clone()),
+                        );
+                    }
+                }
+                _ => {
+                    cells = cells.child(
+                        div()
+                            .text_xs()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(row.line.clone()),
+                    );
+                }
+            }
             let mut line = v_flex()
                 .id(("table-row", index))
                 .gap_0p5()
@@ -283,26 +325,7 @@ impl FmScoutr {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     this.select_table_row(index, cx);
                 }))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .w(px(52.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(row.index.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .child(row.line.clone()),
-                        ),
-                );
+                .child(cells);
             if let Some(note) = &row.note {
                 line = line.child(
                     div()
@@ -316,7 +339,7 @@ impl FmScoutr {
             }
             list = list.child(line);
         }
-        let cap = tables_view::cap_note(data.rows.len(), tables_view::ROW_CAP);
+        let cap = tables_view::cap_note(data.rows.len(), tables_view::ROW_CAP, data.counted());
         let detail: AnyElement = match selected.and_then(|index| data.row(index)) {
             None => div()
                 .p_3()
@@ -330,7 +353,7 @@ impl FmScoutr {
                         .text_xs()
                         .pb_1()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("row {} of {}", row.index, data.rows.len())),
+                        .child(format!("row {} of {}", row.index + 1, data.rows.len())),
                 );
                 if let Some(note) = &row.note {
                     detail = detail.child(
@@ -360,21 +383,36 @@ impl FmScoutr {
                 detail.into_any_element()
             }
         };
-        // The list is given a pixel height, as every scroll container in this window is: a
-        // percentage height leaves it with no viewport until the next layout.
-        let height = (window.viewport_size().height - px(560.)).max(px(180.));
+        // The list and the detail share the room below the chooser: an open chooser or a long
+        // summary takes from both rather than pushing the detail below the window. The header
+        // scrolls sideways with the rows, so a narrow window keeps them lined up.
         v_flex()
             .flex_1()
             .min_h(px(0.))
             .gap_2()
-            .when(!fields.is_empty(), |body| body.child(headers))
             .child(
                 div()
-                    .id("table-rows")
-                    .h(height)
+                    .id("table-rows-x")
+                    .debug_selector(|| String::from("table-rows"))
+                    .flex_1()
+                    .min_h(px(120.))
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(list),
+                    .overflow_x_scroll()
+                    .child(
+                        v_flex()
+                            .h_full()
+                            .min_w_full()
+                            .when(!fields.is_empty(), |body| body.child(headers))
+                            .child(
+                                div()
+                                    .id("table-rows")
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.tables.rows_scroll)
+                                    .child(list),
+                            ),
+                    ),
             )
             .when_some(cap, |body, note| {
                 body.child(
@@ -387,8 +425,9 @@ impl FmScoutr {
             .child(
                 div()
                     .id("table-detail")
+                    .debug_selector(|| String::from("table-detail"))
                     .flex_1()
-                    .min_h(px(0.))
+                    .min_h(px(120.))
                     .w_full()
                     .rounded_md()
                     .bg(cx.theme().group_box)
