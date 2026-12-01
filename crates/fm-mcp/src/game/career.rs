@@ -395,6 +395,9 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     if open(TACTIC_TOOL) {
         return Some("game_tactic_create");
     }
+    if open(crate::game::recruitment::TRADE_TOOL) {
+        return Some("game_trade_offer");
+    }
     if open(SET_PIECES_TOOL) {
         return Some("game_set_pieces_setup");
     }
@@ -513,10 +516,18 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
 /// label matches the heading of the portal's own messages tile.
 fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
     if !open_panels()?.iter().any(|panel| panel == PORTAL) {
+        // The label, or the button itself when the menu bar shows icons only (from a player
+        // report, live 2026-12-01: its TextVisible is hidden and no SIText is shown).
         let portal_button = || -> Result<Option<Element>, ToolError> {
-            Ok(shown_under(PORTAL_BUTTON, "SIText")?
-                .into_iter()
-                .find(|element| element.under(MENU_BAR)))
+            for kind in ["SIText", "SIButton"] {
+                if let Some(button) = shown_under(PORTAL_BUTTON, kind)?
+                    .into_iter()
+                    .find(|element| element.under(MENU_BAR))
+                {
+                    return Ok(Some(button));
+                }
+            }
+            Ok(None)
         };
         let mut button = portal_button()?;
         if button.is_none() {
@@ -532,33 +543,44 @@ fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
         press(&button)?;
         wait_for_panel(step, PORTAL)?;
     }
-    let heading = wait_for(
+    // A narrow window draws the portal without its messages tile (live 2026-12-01, the window
+    // tiled beside another): the messages tab is then the second, after the overview.
+    let heading = wait_tries(
         step,
         "the portal's messages tile showing its heading",
+        OPEN_TRIES,
         || {
             Ok(shown_under(PORTAL_MESSAGES_TILE, "SIText")?
                 .into_iter()
                 .find(|element| element.under(HEADING) && element.under(PORTAL))
                 .and_then(|element| element.text.map(|text| strip_markup(&text).to_lowercase())))
         },
-    )?;
-    // The tile's heading is upper-cased, the tab's label is not.
-    let tab = shown_under(SECONDARY_TABS, "SIText")?
-        .into_iter()
-        .find(|element| {
+    )
+    .ok();
+    let tabs = shown_under(SECONDARY_TABS, "SIText")?;
+    let tab = match &heading {
+        // The tile's heading is upper-cased, the tab's label is not.
+        Some(heading) => tabs.into_iter().find(|element| {
             element
                 .text
                 .as_deref()
                 .map(|text| strip_markup(text).to_lowercase())
                 .as_deref()
-                == Some(&*heading)
-        })
-        .ok_or_else(|| {
-            not_confirmed(
-                step,
-                format!("no secondary tab reads {heading:?}, the messages tile's heading"),
-            )
-        })?;
+                == Some(heading.as_str())
+        }),
+        None => tabs.into_iter().nth(1),
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            step,
+            match &heading {
+                Some(heading) => {
+                    format!("no secondary tab reads {heading:?}, the messages tile's heading")
+                }
+                None => "the portal shows neither its messages tile nor a second tab".to_string(),
+            },
+        )
+    })?;
     press(&tab)?;
     wait_for_panel(step, INBOX)
 }

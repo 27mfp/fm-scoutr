@@ -1324,7 +1324,10 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
 }
 
 mod selling;
+mod trade;
 pub use selling::transfer_status;
+pub(crate) use trade::TRADE_TOOL;
+pub use trade::trade_offer;
 
 #[cfg(test)]
 mod tests;
