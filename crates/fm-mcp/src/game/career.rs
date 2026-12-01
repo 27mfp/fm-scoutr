@@ -733,6 +733,16 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         first["others"] = json!(blockers.len() - 1);
         return Ok(Outcome::Blocked(first));
     }
+    // Nothing to name: live (2026-12-01) the game still reported `Messages` just after a match day
+    // and moved on a moment later, so give it the mark-read wait before calling it held.
+    if pending.is_empty() {
+        for _ in 0..MARK_READ_TRIES {
+            pause();
+            if Flow::read()?.state.as_deref() != Some(state.as_str()) {
+                return Ok(Outcome::Moved);
+            }
+        }
+    }
     Ok(Outcome::Blocked(match holding(&pending) {
         Some(message) => blocker(
             message,
