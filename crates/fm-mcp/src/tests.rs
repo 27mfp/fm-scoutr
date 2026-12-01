@@ -119,6 +119,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_continue",
             "game_advance",
             "game_inbox_open_action",
+            "game_inbox_view",
+            "game_advice_apply",
             "game_meeting",
             "game_tactic_create",
             "game_set_pieces_setup",

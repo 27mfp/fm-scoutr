@@ -16,6 +16,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// request is answered with [`PROTOCOL_VERSION`], as the specification asks.
 pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
+mod advice;
 pub mod bridge;
 mod career;
 mod game;

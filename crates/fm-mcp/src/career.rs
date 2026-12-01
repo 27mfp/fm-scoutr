@@ -274,10 +274,10 @@ fn decide(flow: &Flow, presses_left: u64) -> Move {
 
 /// One inbox row, as `inbox_list` reports it.
 #[derive(Clone, Debug, PartialEq)]
-struct Message {
-    index: i64,
+pub(crate) struct Message {
+    pub(crate) index: i64,
     id: Option<String>,
-    title: String,
+    pub(crate) title: String,
     read: bool,
     can_respond: bool,
     responded: bool,
@@ -821,11 +821,10 @@ fn open_inbox() -> Result<(), ToolError> {
     }
 }
 
-/// The `game_inbox_open_action` tool: open one message in the inbox and press one of its action
-/// buttons, the ones the silent answer cannot reach (`needs_navigation`).
-pub fn inbox_open_action(arguments: &Value) -> ToolResult {
+/// Open one message in the inbox screen: the one at `index`, else the first unread one, else the
+/// first waiting for an answer. Returns it and its action buttons (none for a message without).
+pub(crate) fn open_message(index: Option<i64>) -> Result<(Message, Vec<Element>), ToolError> {
     let messages = parse_messages(&bridge::inbox_list(false, false)?);
-    let index = arguments.get("index").and_then(Value::as_i64);
     let message = pick_message(&messages, index)
         .map(|position| messages[position].clone())
         .ok_or_else(|| {
@@ -877,6 +876,14 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
         Err(error) if error.code == Code::NotConfirmed => Vec::new(),
         Err(error) => return Err(error),
     };
+    Ok((message, actions))
+}
+
+/// The `game_inbox_open_action` tool: open one message in the inbox and press one of its action
+/// buttons, the ones the silent answer cannot reach (`needs_navigation`).
+pub fn inbox_open_action(arguments: &Value) -> ToolResult {
+    let index = arguments.get("index").and_then(Value::as_i64);
+    let (message, actions) = open_message(index)?;
     let labels = action_labels(&actions);
     let panels_before = open_panels()?;
 

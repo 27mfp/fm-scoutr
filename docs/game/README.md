@@ -160,7 +160,8 @@ page: the game has to be restarted, or the wizard closed by hand, before the nex
 
 Composed in Rust on the same primitives: `crates/fm-mcp/src/career.rs` (`game_advance`,
 `game_inbox_open_action`, `game_meeting`, `game_tactic_create`, `game_set_pieces_setup`) and
-`crates/fm-mcp/src/match_day.rs` (`game_match_play`). Shared moves (find, press, wait, strip the
+`crates/fm-mcp/src/match_day.rs` (`game_match_play`) and `crates/fm-mcp/src/advice.rs`
+(`game_inbox_view`, `game_advice_apply`). Shared moves (find, press, wait, strip the
 labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
 
 - `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
@@ -173,6 +174,19 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   holds the game in its own flow state, `PressConference`, which counts as a message state: its
   message answers silently ("Enviar Adjunto"), and the inbox is opened by its tab, because the
   title-bar button then reads "Ir à Conferência de Imprensa" and would open the conference.
+- `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
+  `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
+  record of the message instead, which holds only the first paragraph; the substance is in the
+  attachments: a post-match analysis (xG per side, the summary, "Conclusões Importantes", the top
+  performer), a scouting update (33 recommended players with age, club, position, estimated value
+  and grade), a report. A **staff advice** card is parsed into items: the card's `TopicLabelText`
+  and provider, then per `ActionsList` a group heading, and per item the subject (`primary-text`
+  under `IsPlayer` or `IsNonPlayer`), its description, the advice and the action
+  (`SuggestionActionButtonLabel`). `game_advice_apply` presses the actions that apply at once (under
+  `SuggestionActionButtonServerProcess`) and confirms each by the row's `SuggestionActionedText`
+  ("Treino definido", "Tarefa adicionada"; for a trait to train the game shows the action's own
+  label again). Live (2026-12-01) the training advice set Héctor Herrera's individual focus to
+  "Resistência", as the training screen's `TeamIndividualTrainingTool` then showed.
 - `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
   `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel

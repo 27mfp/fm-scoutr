@@ -89,7 +89,9 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     **inbox blocker**, `game_inbox_open_action`, `game_tactic_create` and `game_set_pieces_setup`
     clear the induction, and `game_match_play` plays a match by the team selection's instant result, without opening a
     match screen, and reads the score;
-    `game_state` reports `in_match` during one. **Still open:** giving a team talk (its
+    `game_state` reports `in_match` during one. `game_inbox_view` reads a message's attachments
+    (match analyses, scouting lists, reports) and its **staff advice**, and `game_advice_apply`
+    takes the advice's actions. **Still open:** giving a team talk (its
     statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
     blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
     the lineup's clear action (the

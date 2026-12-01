@@ -121,6 +121,34 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_inbox_view",
+            "Open one message in the inbox screen and read it as the screen shows it: the sender, \
+             the body and every text of its attachments in screen order (a match analysis with \
+             xG and key findings, a scouting list, a report), and the staff advice cards it \
+             carries, each item numbered with its subject, advice and action. Opening the message \
+             marks it read; nothing is pressed in it. complete is false when an attachment held \
+             more texts than one read returns.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."}
+            }),
+        ),
+        tool(
+            "game_advice_apply",
+            "Take the actions of chosen staff advice items of one message (a coach's training \
+             advice: individual training, a player trait to train, a coaching task), pressing \
+             each item's action button and confirming it by the row's actioned text. Only \
+             actions that apply at once are pressed; one that would open a screen is skipped \
+             and reported. Returns one result per item: applied, already_done, skipped or \
+             not_found.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list."},
+                "items": {
+                    "type": ["array", "string"], "items": {"type": "integer", "minimum": 0},
+                    "description": "Item numbers as game_inbox_view lists them, or \"all\" for every item still to be acted on."
+                }
+            }),
+        ),
+        tool(
             "game_meeting",
             "Hold the team meeting that is open (TeamSpeakToDynamicCard), round by round: each \
              round picks one option of the groups shown, then the meeting is ended with its end \
@@ -832,6 +860,22 @@ pub fn output(name: &str) -> Value {
             "actions": {"type": "array", "items": {"type": "string"}},
             "open_panels": {"type": "array"},
             "opened": {"type": "array", "description": "Panels the press opened."},
+            "next_step": {"type": "string"}
+        }),
+        "game_inbox_view" => json!({
+            "message": {"type": "object"},
+            "sender": {"type": ["string", "null"]},
+            "body": {"type": ["string", "null"]},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "texts": {"type": "array", "items": {"type": "object"}, "description": "{name, text} in screen order; name is the game's element name and tells a title from a value."},
+            "complete": {"type": "boolean"},
+            "advice": {"type": "array", "items": {"type": "object"}, "description": "One card per advice list: topic, provider, role, items [{index, group, subject, detail, advice, action, applies_at_once, done}], complete."},
+            "next_step": {"type": "string"}
+        }),
+        "game_advice_apply" => json!({
+            "message": {"type": "object"},
+            "results": {"type": "array", "items": {"type": "object"}, "description": "{index, subject, action, result, done}; result is applied, already_done, skipped or not_found."},
+            "pending": {"type": "integer", "description": "Items still to be acted on after the run."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({
