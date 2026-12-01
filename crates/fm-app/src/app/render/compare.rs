@@ -157,23 +157,21 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// The summary table, then the picked table's differing keys. The two share the pane's
-    /// height; the summary's header stays put while its rows scroll beneath it, and a window too
-    /// narrow for the nine columns scrolls them sideways instead of clipping a count.
+    /// The summary table, then the picked table's differing keys. The summary takes the pane's
+    /// height until a table is picked, then shares it with the keys. Its header stays put while
+    /// its rows scroll beneath it, and in a window too narrow for the nine columns the counts
+    /// scroll sideways under a pinned table name, the way the Players table pins its names.
     pub(crate) fn render_compare_tables(
         &self,
         diff: &Rc<fm_store::SnapshotDiff>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut header = h_flex().gap_2().px_2().py_1();
-        for (column, label) in compare_view::TABLE_HEADERS.iter().enumerate() {
-            header = header.child(
-                compare_cell(*label, column)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            );
+        let mut count_header = h_flex().gap_2().pr_2();
+        for (column, label) in compare_view::TABLE_HEADERS.iter().enumerate().skip(1) {
+            count_header = count_header.child(compare_cell(*label, column));
         }
-        let mut rows = v_flex().gap_1().p_1();
+        let mut names = v_flex();
+        let mut counts = v_flex().min_w(px(compare_counts_width()));
         for (index, table) in diff
             .tables
             .iter()
@@ -182,57 +180,109 @@ impl FmScoutr {
         {
             let name = table.table;
             let selected = self.compare.selected() == Some(name);
-            let mut cells = h_flex().gap_2().items_start();
-            for (column, text) in compare_view::table_cells(table).into_iter().enumerate() {
-                cells = cells.child(compare_cell(text, column));
+            let note = compare_view::table_note(table);
+            // Both halves of a row are one height, so the pinned names line up with the counts
+            // they belong to; a row with a note holds it under its counts.
+            let height = if note.is_some() {
+                COMPARE_NOTE_ROW_HEIGHT
+            } else {
+                COMPARE_ROW_HEIGHT
+            };
+            let cells = compare_view::table_cells(table);
+            let mut numbers = h_flex().gap_2().pr_2();
+            for (column, text) in cells.iter().enumerate().skip(1) {
+                numbers = numbers.child(compare_cell(text.clone(), column));
             }
-            let row = v_flex()
-                .id(("compare-table", index))
-                .gap_1()
-                .px_1()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|style| style.bg(cx.theme().list_hover))
-                .child(cells)
-                .when_some(compare_view::table_note(table), |row, note| {
+            let half = |id: (&'static str, usize)| {
+                div()
+                    .id(id)
+                    .h(gpui::rems(height))
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().list_hover))
+                    .when(selected, |row| row.bg(cx.theme().list_active))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.start_compare_keys(name, cx);
+                    }))
+            };
+            names = names.child(
+                half(("compare-table", index))
+                    .w(px(COMPARE_WIDTHS[0] + 8.))
+                    .px_2()
+                    .child(div().truncate().child(cells[0].clone())),
+            );
+            counts = counts.child(half(("compare-counts", index)).child(numbers).when_some(
+                note,
+                |row, note| {
                     row.child(
                         div()
                             .text_xs()
+                            .truncate()
                             .text_color(cx.theme().muted_foreground)
                             .child(note),
                     )
-                })
-                .when(selected, |row| row.bg(cx.theme().list_active))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.start_compare_keys(name, cx);
-                }));
-            rows = rows.child(row);
+                },
+            ));
         }
         v_flex()
             .flex_1()
             .min_h(px(0.))
             .gap_3()
             .child(
-                div()
-                    .id("compare-tables-x")
+                v_flex()
                     .debug_selector(|| String::from("compare-tables"))
                     .flex_1()
                     .min_h(px(120.))
-                    .overflow_x_scroll()
+                    .w_full()
+                    .text_sm()
                     .child(
-                        v_flex()
-                            .h_full()
-                            .min_w(px(compare_table_width()))
-                            .child(header)
+                        h_flex()
+                            .py_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
                             .child(
                                 div()
-                                    .id("compare-tables")
+                                    .w(px(COMPARE_WIDTHS[0] + 8.))
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .child(compare_view::TABLE_HEADERS[0]),
+                            )
+                            .child(
+                                div()
+                                    .id("compare-header-x")
                                     .flex_1()
-                                    .min_h(px(0.))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.compare.tables_scroll)
-                                    .child(rows),
+                                    .min_w(px(0.))
+                                    .overflow_x_scroll()
+                                    .track_scroll(&self.compare.counts_scroll)
+                                    .child(count_header),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("compare-tables")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.compare.tables_scroll)
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .w_full()
+                                    .child(
+                                        names
+                                            .flex_shrink_0()
+                                            .border_r_1()
+                                            .border_color(cx.theme().border),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("compare-tables-x")
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_x_scroll()
+                                            .track_scroll(&self.compare.counts_scroll)
+                                            .child(counts),
+                                    ),
                             ),
                     ),
             )
@@ -248,10 +298,11 @@ impl FmScoutr {
         diff: &fm_store::SnapshotDiff,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Until a table is picked the keys area is one line, so the summary above keeps the
+        // pane's height rather than half of it.
         let note = |text: String, colour| {
             div()
-                .flex_1()
-                .min_h(px(0.))
+                .flex_shrink_0()
                 .p_3()
                 .text_sm()
                 .text_color(colour)
@@ -440,8 +491,13 @@ impl FmScoutr {
     }
 }
 
-/// The summary table's full width: its columns and the gaps between them, so a narrow window
-/// scrolls the table sideways rather than squeezing a count out of its cell.
-fn compare_table_width() -> f32 {
-    COMPARE_WIDTHS.iter().sum::<f32>() + 8. * (COMPARE_WIDTHS.len() as f32 - 1.) + 24.
+/// The counts' full width: their eight columns and the gaps between them, so a narrow window
+/// scrolls them sideways rather than squeezing a count out of its cell.
+fn compare_counts_width() -> f32 {
+    COMPARE_WIDTHS[1..].iter().sum::<f32>() + 8. * (COMPARE_WIDTHS.len() as f32 - 2.) + 8.
 }
+
+/// One line of the summary table, and one with a note under its counts, in rems so a larger
+/// interface scale grows the row with its text.
+const COMPARE_ROW_HEIGHT: f32 = 1.75;
+const COMPARE_NOTE_ROW_HEIGHT: f32 = 3.;
