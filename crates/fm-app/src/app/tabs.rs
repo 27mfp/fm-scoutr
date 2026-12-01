@@ -446,10 +446,7 @@ impl FmScoutr {
                 let json = fm_core::players::read_club(&container, &info, club_uid)?;
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 let rows = squad_view::rows(&json);
-                let summary = format!(
-                    "{} players of club {club_uid}, read out of the save in {ms:.0} ms",
-                    rows.len()
-                );
+                let summary = squad_view::summary(rows.len(), &club_name, club_uid, ms);
                 Ok((Some(club_name), rows, summary))
             });
             let event = match read {

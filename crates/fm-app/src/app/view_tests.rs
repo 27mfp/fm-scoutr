@@ -330,3 +330,74 @@ fn the_players_table_ends_inside_the_window_whatever_sits_above_it(cx: &mut Test
     assert!(region.bottom() <= window.height);
     let _ = std::fs::remove_file(&catalog);
 }
+
+fn squad_row(uid: u64, name: &str, age: &str, slot: &str) -> crate::squad_view::SquadRow {
+    crate::squad_view::SquadRow {
+        uid,
+        name: String::from(name),
+        cells: vec![
+            String::from(name),
+            String::from(age),
+            String::from("ST"),
+            String::from("130"),
+            String::from("152"),
+            String::from("42422572"),
+            String::from(slot),
+        ],
+        json: format!(r#"{{"uid":{uid},"name":"{name}"}}"#),
+    }
+}
+
+/// Fill the Squad tab with a fabricated read and open it.
+pub(super) fn with_squad(view: &gpui::Entity<super::FmScoutr>, cx: &mut gpui::VisualTestContext) {
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.squad.begin(&save);
+            this.squad.finish(
+                &save,
+                Some(String::from("Synthetic FC")),
+                vec![
+                    squad_row(1, "Bruno", "31", "0"),
+                    squad_row(2, "Ana", "9", "1"),
+                    squad_row(3, "Caio", "10", "0"),
+                ],
+                String::from("3 players"),
+            );
+            this.set_view(View::Squad, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn clicking_a_squad_header_sorts_the_list(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("squad-sort");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    with_squad(&view, cx);
+    let order = |cx: &mut gpui::VisualTestContext| cx.update(|_, app| view.read(app).squad.order());
+    assert_eq!(order(cx), [0, 1, 2]);
+    let age = cx.debug_bounds("squad-sort-1").expect("the Age header");
+    cx.simulate_click(age.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    // Ages as numbers: 9, 10, 31.
+    assert_eq!(order(cx), [1, 2, 0]);
+    // The rows are drawn in that order, top to bottom.
+    let top = |cx: &mut gpui::VisualTestContext, index: usize| {
+        cx.debug_bounds(match index {
+            0 => "squad-row-0",
+            1 => "squad-row-1",
+            _ => "squad-row-2",
+        })
+        .expect("a squad row")
+        .top()
+    };
+    assert!(top(cx, 1) < top(cx, 2) && top(cx, 2) < top(cx, 0));
+    let age = cx.debug_bounds("squad-sort-1").expect("the Age header");
+    cx.simulate_click(age.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(order(cx), [0, 2, 1]);
+    let _ = std::fs::remove_file(&catalog);
+}

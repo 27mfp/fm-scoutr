@@ -191,6 +191,10 @@ instead of all 77,205 — with each player's age, position, ability and value in
 whole row one click below it. On the machine's save the club is SL Benfica and the read is 107
 players in 1.9 s, of which 1.2 s is the players decode the Players tab pays anyway; the list
 carries its team slot because the club field holds every team it runs, youth and loans included.
+The slot reads as *First team* or *Team slot 2* rather than a bare number, the value uses the
+Settings money format, and every column sorts on a header click like the other lists. The list
+and the open player's fields share the pane's height, and the open player is marked with the
+same filled row and accent rule as the selected save.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
@@ -252,8 +256,11 @@ than the imported snapshot, and a borrowed layout needs an explicit acknowledgem
 
 **Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
 (condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
-scope is first team only by default; the toggle includes every team the club runs. A preset is
-staged behind a confirmation that names the preset and the player count, then runs on a worker
+scope is first team only by default; the toggle includes every team the club runs. The card says
+which players that is — `Applies to 26 first-team players of the 105 in the squad` — so its count
+and the squad's never read as two answers to one question. A preset is
+staged behind a confirmation that names the preset, the player count and the fields it changes
+in words, then runs on a worker
 with the same gate, verification and journal as a player edit. The result keeps its journal and
 offers the same undo.
 
