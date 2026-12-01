@@ -192,9 +192,12 @@ A loaded save is also where the career's saves go, `game_save_as` included. Obse
 with its autosave settings: autosaves wrote to the loaded save's name and shifted the older copies to
 `(v02)` and `(v03)` (**save rotation**), so a fixture that is played on did not survive three
 autosaves. Load the fixture, then `game_save_as` a working name before you advance; a `game_save`
-after that wrote the working file and left the fixture as it was. If the row is not among the bound
-rows, the tool scrolls the list, but that path has not run live yet (every save loaded so far was in
-the first twelve rows); the details-pane check makes a wrong row fail rather than load.
+after that wrote the working file and "last save overwrite backup", and left the fixture as it was. If the row is not among the bound
+rows, the tool scrolls the list, but that path has not run live yet. With twelve saves the list
+scrolls (its `SIScrollView` max read 208) yet binds all twelve rows, so the row is found without a
+scroll: "auto save (v02)", row 7 of 12 and below the fold, loaded that way (title bar 17/5/2026).
+The details-pane check makes a wrong row fail rather than load. The load browser has no
+"Cancelar". When it is already open the tool opens it again from the FM menu, and that works.
 
 Live (2026-12-01, Houston): `game_save_as` wrote "Tiago Ramos - Houston fixture" (78 MB, in-game
 date 2026-05-10) and refused the same name again. `game_load_save` loaded "Tiago Ramos - Houston
@@ -517,8 +520,10 @@ The screens, in order:
    "ofertas" test save): Stoke's offer for Ennali and Miami FC's for Miller were accepted. QPR's
    and Millwall's for Ennali, FC Twente's for Herrera and UCV's for Correa were rejected. Each
    reported `closed: true` and left the message answered. Both accepted sales were then
-   cancelled by the game ("Negócio de … cancelado", the agreement message showing "Cancelada"),
-   with no reason given.
+   cancelled, and not by the game. The sale's agreement message ("Ennali certo no Stoke") offers
+   "Cancelar" as its first silent option, and `game_advance` answered it that way. Its log
+   showed `{"action": "answer", "option": "Cancelar", "title": "Ennali certo no Stoke"}` on a
+   replay from the same fork. A completed sale has not been seen yet.
 
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
