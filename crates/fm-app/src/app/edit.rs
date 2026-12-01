@@ -294,7 +294,6 @@ impl FmScoutr {
 
     /// The step a running player edit has reached, as a line for the edit panel, or `None` when
     /// no edit of the open player is being applied.
-    #[allow(dead_code)] // The edit panel belongs to the Players drawer, which shows it next.
     pub(crate) fn player_edit_phase_line(&self) -> Option<String> {
         let edit = self.player_edit.as_ref()?;
         if !matches!(edit.status, EditStatus::Applying) {
