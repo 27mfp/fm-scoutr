@@ -1,3 +1,5 @@
+//! Renders the Saves view, and the empty state shown when no save is found.
+
 use super::super::*;
 
 impl FmScoutr {

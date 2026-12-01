@@ -1,3 +1,5 @@
+//! Imports a save's tables into the catalog as one snapshot, reporting progress.
+
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};

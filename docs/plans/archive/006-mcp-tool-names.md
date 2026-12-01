@@ -8,8 +8,8 @@ live list; the text below is the proposal as written.
 
 Source of truth for the inventory: `TOOLS` in `crates/fm-mcp/src/tools/mod.rs`. Vocabulary from
 `GLOSSARY.md` ("The agent surface"); boundary rules from `docs/architecture.md` and
-[ADR 0006](../adr/0006-save-first-game-second-clicks-last.md); ops are generic per
-[ADR 0007](../adr/0007-generic-bridge-protocol.md).
+[ADR 0006](../../adr/0006-save-first-game-second-clicks-last.md); ops are generic per
+[ADR 0007](../../adr/0007-generic-bridge-protocol.md).
 
 ## 0. The real count
 

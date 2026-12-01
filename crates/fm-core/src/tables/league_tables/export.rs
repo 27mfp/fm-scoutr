@@ -1,3 +1,5 @@
+//! JSON export of a league table group: standings, splits and matches.
+
 use crate::clubs::{Club, ClubIndex};
 use crate::json::{self, JsonObject};
 use crate::layouts::LeagueTableLayout;
