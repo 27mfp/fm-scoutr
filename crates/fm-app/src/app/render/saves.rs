@@ -45,7 +45,9 @@ impl FmScoutr {
     /// holds, and the catalog's prune. Every action here runs on a worker thread, so the pane
     /// starts one, disables its own buttons while it runs, and reports what came back.
     pub(crate) fn render_saves(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let copies = self.saves_pane.copies_label();
         let folder = self.saves_pane.folder_label();
+        let shows_paths = self.saves_pane.shows_paths();
         let folder_error = self.saves_pane.folder_error().map(String::from);
         let backups = self.saves_pane.backups().to_vec();
         let backup_action = self.saves_pane.backup_action().clone();
@@ -54,7 +56,12 @@ impl FmScoutr {
         let confirm = self.saves_pane.confirm().cloned();
         let prunable = self.saves_pane.prunable().to_vec();
         let prunable_error = self.saves_pane.prunable_error().map(String::from);
-        let prunable_bytes = saves_view::prunable_bytes(&prunable);
+        // The catalog file's size, a metadata read: what a prune shrinks.
+        let catalog_bytes = std::fs::metadata(&self.catalog_path)
+            .ok()
+            .map(|meta| meta.len());
+        let catalog_heading =
+            saves_view::catalog_heading(self.snapshots.len(), catalog_bytes, prunable.len());
         let restoring = restore_action.running();
 
         let mut rows = v_flex().gap_1();
@@ -149,12 +156,27 @@ impl FmScoutr {
                     )
                     .child(
                         div()
+                            .debug_selector(|| String::from("backup-copies"))
                             .text_xs()
-                            .truncate()
                             .flex_1()
                             .min_w(px(0.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(folder),
+                            .child(copies),
+                    )
+                    .child(
+                        Button::new("backup-paths")
+                            .small()
+                            .ghost()
+                            .icon(Glyph::Info)
+                            .label(if shows_paths {
+                                "Hide technical details"
+                            } else {
+                                "Show technical details"
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.saves_pane.toggle_paths();
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("backup")
@@ -173,6 +195,15 @@ impl FmScoutr {
                     .text_color(cx.theme().muted_foreground)
                     .child(saves_view::backup_effect(backup::DEFAULT_KEEP)),
             )
+            .when(shows_paths, |section| {
+                section.child(
+                    div()
+                        .debug_selector(|| String::from("backup-folder"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(folder),
+                )
+            })
             .when_some(folder_error, |section, error| {
                 section.child(div().text_xs().text_color(cx.theme().danger).child(error))
             })
@@ -183,12 +214,16 @@ impl FmScoutr {
                 cx,
             ))
             .child(list)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(saves_view::RESTORE_EFFECT),
-            )
+            // There is nothing to restore before the first copy, so the hint waits for one.
+            .when(!backups.is_empty(), |section| {
+                section.child(
+                    div()
+                        .debug_selector(|| String::from("restore-hint"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(saves_view::RESTORE_EFFECT),
+                )
+            })
             .child(action_line(
                 &restore_action,
                 "Restoring: replacing the save with the copy…",
@@ -223,15 +258,12 @@ impl FmScoutr {
                     )
                     .child(
                         div()
+                            .debug_selector(|| String::from("prune-heading"))
                             .text_xs()
                             .flex_1()
                             .min_w(px(0.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{}  ·  {} of rows across every save",
-                                saves_view::count_of(prunable.len(), "snapshot"),
-                                saves_view::bytes_label(prunable_bytes),
-                            )),
+                            .child(catalog_heading),
                     )
                     .child(
                         Button::new("prune")
@@ -261,7 +293,6 @@ impl FmScoutr {
                     .child(saves_view::prune_effect(
                         saves_view::PRUNE_KEEP,
                         prunable.len(),
-                        prunable_bytes,
                     )),
             )
             .when_some(prunable_error, |section, error| {
