@@ -311,3 +311,49 @@ fn the_comparison_covers_the_drawer_and_keeps_its_names_in_view(cx: &mut TestApp
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn edit_is_disabled_with_its_reason_before_the_click(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("edit-refusal");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1320.), gpui::px(1000.)));
+    load(&view, cx, roster(2));
+    // The file was written after the snapshot was imported.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves[0].modified = Some(std::time::SystemTime::now());
+            this.player_profile = Some(super::OpenPlayerProfile {
+                save_id: 17,
+                ordinal: 0,
+                row: this.players[0].row.clone(),
+                detail: super::PlayerProfileLoad::Ready(r#"{"uid":0,"attributes":{}}"#.into()),
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let refusal = cx.update(|_, app| view.read(app).player_edit_refusal());
+    assert_eq!(refusal, Some(super::edit::WRITTEN_BEFORE_EDITING));
+    assert!(cx.debug_bounds("player-edit-refusal").is_some());
+    let edit = cx.debug_bounds("player-edit-toggle").expect("edit button");
+    cx.simulate_click(edit.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.update(|_, app| view.read(app).player_edit.is_none()),
+        "a disabled Edit opened the editor"
+    );
+
+    // Once the snapshot is current again, the same button opens the editor.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves[0].modified = None;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| view.read(app).player_edit_refusal()),
+        None
+    );
+    let _ = std::fs::remove_file(&catalog);
+}

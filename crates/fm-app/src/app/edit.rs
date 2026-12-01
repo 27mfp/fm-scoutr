@@ -48,6 +48,8 @@ impl EditKind {
 }
 
 pub(super) const NO_SAVE_SELECTED: &str = "Select a save before editing.";
+pub(super) const WRITTEN_BEFORE_EDITING: &str = "The save was written after this snapshot. Update \
+     the catalog before editing, so the staged values come from the file on disk.";
 pub(super) const IDENTITY_UNREAD: &str =
     "This save's identity could not be read, so it cannot be edited.";
 pub(super) const BORROWED_UNACKNOWLEDGED: &str =
@@ -147,10 +149,7 @@ impl FmScoutr {
             return;
         };
         if self.written_since_snapshot(entry) {
-            self.edit_error = Some(String::from(
-                "The save was written after this snapshot. Update the catalog before editing, so \
-                 the staged values come from the file on disk.",
-            ));
+            self.edit_error = Some(String::from(WRITTEN_BEFORE_EDITING));
             cx.notify();
             return;
         }
@@ -167,6 +166,16 @@ impl FmScoutr {
             Err(error) => self.edit_error = Some(error),
         }
         cx.notify();
+    }
+
+    /// Why the drawer's **Edit** cannot open, known before the click: no save is selected, or
+    /// the save was written after its snapshot. The button is disabled and says so.
+    pub(super) fn player_edit_refusal(&self) -> Option<&'static str> {
+        match self.selected_entry() {
+            None => Some(NO_SAVE_SELECTED),
+            Some(entry) if self.written_since_snapshot(entry) => Some(WRITTEN_BEFORE_EDITING),
+            Some(_) => None,
+        }
     }
 
     /// Whether the selected save was written after the snapshot its rows came from, which is

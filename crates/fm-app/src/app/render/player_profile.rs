@@ -203,6 +203,9 @@ impl FmScoutr {
             .is_some_and(|edit| edit.uid == profile.row.uid as u32);
         let edit_ready = matches!(&profile.detail, PlayerProfileLoad::Ready(_));
         let edit_uid = profile.row.uid as u32;
+        // A refusal known before the click disables the button and is said beside it, rather
+        // than a click that seems to do nothing.
+        let edit_refusal = (!editing).then(|| self.player_edit_refusal()).flatten();
         let edit_action: AnyElement = if edit_ready || editing {
             div()
                 .debug_selector(|| String::from("player-edit-toggle"))
@@ -212,7 +215,10 @@ impl FmScoutr {
                         .outline()
                         .icon(Glyph::FileText)
                         .label(if editing { "Stop editing" } else { "Edit" })
-                        .tooltip("Stage fixed-width changes and write them to a verified copy")
+                        .disabled(edit_refusal.is_some())
+                        .tooltip(edit_refusal.unwrap_or(
+                            "Stage fixed-width changes and write them to a verified copy",
+                        ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if this
                                 .player_edit
@@ -232,6 +238,12 @@ impl FmScoutr {
             div().into_any_element()
         };
         let edit_note: AnyElement = match (&self.edit_error, &self.player_edit) {
+            (None, _) if edit_ready && edit_refusal.is_some() => div()
+                .debug_selector(|| String::from("player-edit-refusal"))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(edit_refusal.unwrap_or_default())
+                .into_any_element(),
             (Some(error), _) => div()
                 .text_xs()
                 .text_color(cx.theme().danger)

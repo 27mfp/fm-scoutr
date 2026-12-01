@@ -244,7 +244,8 @@ original → staged, and Apply sends the changed `(uid, Field, value)` triples t
 journal under the catalog's `edits/` folder, verifies every unedited section, and reads every
 field back before the window shows the result. The drawer then offers **Undo this edit**, which
 calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
-than the imported snapshot, and a borrowed layout needs an explicit acknowledgement.
+than the imported snapshot — the **Edit** button is disabled before any click, with the reason
+written under it — and a borrowed layout needs an explicit acknowledgement.
 
 **Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
 (condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
