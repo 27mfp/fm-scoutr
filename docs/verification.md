@@ -17,12 +17,11 @@ python3 tools/harness/differential_tables.py --discover $(printf -- '--table %s 
 `--names` hands the same map to both readers, so the name column is checked field by field
 against the reference rather than assumed.
 
-A push to `master` runs `.github/workflows/ci.yml`: the three crates that need no display, their
-tests and clippy's deny-level lints, then the window's own build on a runner with X11 headers. Two
-checks are deliberately not gated: `cargo fmt` (the tree is not rustfmt-formatted, and formatting it
-would cost a 300-hunk diff for no behaviour) and the differential harnesses, which need `fmsave`, a
-Python venv and the eight saves this machine holds. `rust-toolchain.toml` pins the compiler, so the
-lint set the gate runs with is the same one this file's numbers were measured under.
+A push to `master` or a pull request that touches Rust runs `.github/workflows/ci.yml`: one job
+that checks formatting, tests and builds the whole workspace, and runs clippy's deny-level lints.
+The differential harnesses are deliberately not gated: they need `fmsave`, a Python venv and the
+eight saves this machine holds. `rust-toolchain.toml` pins the compiler, so the lint set the gate
+runs with is the same one this file's numbers were measured under.
 
 `cargo test --release` covers the comparison without a save: one snapshot against itself, a
 changed row and the fields it names, a field only one side holds, a nested value that moved
