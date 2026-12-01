@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use fm_core::SaveInfo;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::{BulkEditOutcome, FmScoutr, Worker};
+use super::{EditOutcome, FmScoutr, Worker};
 use crate::player_edit::{EditStatus, PlayerEdit};
 use crate::saves::SaveEntry;
 use crate::squad_view::SquadRow;
@@ -595,7 +595,7 @@ fn a_squad_undo_follows_the_last_outcome_s_journal(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, scratch.catalog());
     let entry = not_a_save(&scratch.saves(), None);
     let save = entry.path.clone();
-    let outcome = |journal: Option<PathBuf>| BulkEditOutcome {
+    let outcome = |journal: Option<PathBuf>| EditOutcome {
         output: save.clone(),
         journal,
         edits: 2,
