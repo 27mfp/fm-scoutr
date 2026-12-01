@@ -73,7 +73,8 @@ impl ComparePlayer {
         player.age = row.age;
         player.current_ability = row.current_ability;
         player.potential_ability = row.potential_ability;
-        player.position = row.positions.first().cloned().unwrap_or_default();
+        // Every position the player is rated for, as the drawer lists them.
+        player.position = row.positions.join(", ");
         Ok(player)
     }
 
@@ -190,6 +191,25 @@ pub fn choose(candidate: Option<ComparePlayer>, player: ComparePlayer) -> Select
     }
 }
 
+/// The drawer's Compare button: its label and a tooltip that says what a click will do in the
+/// current selection state. `candidate` is the player already chosen, if any, as (uid, name).
+pub fn compare_button_text(candidate: Option<(i64, &str)>, uid: i64) -> (String, String) {
+    match candidate {
+        Some((chosen, _)) if chosen == uid => (
+            String::from("Selected · Compare"),
+            String::from("Selected for comparison; click to clear the selection"),
+        ),
+        Some((_, name)) => (
+            format!("Compare with {name}"),
+            format!("Open a side-by-side comparison of {name} and this player"),
+        ),
+        None => (
+            String::from("Compare"),
+            String::from("Select this player for a side-by-side comparison"),
+        ),
+    }
+}
+
 /// Which side holds the higher value, for the renderer's emphasis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Higher {
@@ -242,6 +262,20 @@ mod tests {
         player.uid = if right_wing { 2 } else { 1 };
         player.name = if right_wing { "Right" } else { "Left" }.into();
         player
+    }
+
+    #[test]
+    fn the_compare_tooltip_follows_the_selection_state() {
+        let (label, tooltip) = compare_button_text(None, 1);
+        assert_eq!(label, "Compare");
+        assert!(tooltip.starts_with("Select this player"));
+        let (label, tooltip) = compare_button_text(Some((1, "Left")), 1);
+        assert_eq!(label, "Selected · Compare");
+        assert!(tooltip.contains("clear"), "{tooltip}");
+        assert!(!tooltip.starts_with("Select this player"));
+        let (label, tooltip) = compare_button_text(Some((1, "Left")), 2);
+        assert_eq!(label, "Compare with Left");
+        assert!(tooltip.contains("Left"), "{tooltip}");
     }
 
     #[test]
