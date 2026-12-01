@@ -135,7 +135,9 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_advice_apply",
             "Take the actions of chosen staff advice items of one message (a coach's training \
-             advice: individual training, a player trait to train, a coaching task), pressing \
+             advice: individual training, a player trait to train, a coaching task; the \
+             assistant's tactical advice for the next match; a director's recruitment focus or \
+             coaching course), pressing \
              each item's action button and confirming it by the row's actioned text. Only \
              actions that apply at once are pressed; one that would open a screen is skipped \
              and reported. Returns one result per item: applied, already_done, skipped or \

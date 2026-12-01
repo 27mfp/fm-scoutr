@@ -18,8 +18,8 @@
 //! A tactical advice card ("Conselho táctico", from the assistant manager) has a team as the
 //! subject of its mentality and team-instruction items (`text` under `ClubButton`/`TeamVisible`)
 //! and players for its opposition instructions; every action is "Aplicar no próximo jogo", a plain
-//! `text` under `SuggestionActionButtonVisible`/`TacticsCategorySwitch`, not the server-process
-//! kind, so it is listed and not pressed.
+//! `text` under `SuggestionActionButtonVisible`/`TacticsCategorySwitch`. It applies at once as
+//! well: live (2026-12-01) pressing one gave way to "Instrução adicionada" with no screen opened.
 
 use serde_json::{Map, Value, json};
 
@@ -53,6 +53,8 @@ const ACTION_LABEL: &str = "SuggestionActionButtonLabel";
 const ACTION_FRAME: &str = "SuggestionActionButtonVisible";
 /// The action that applies at once; another kind would open a screen.
 const APPLIES_AT_ONCE: &str = "SuggestionActionButtonServerProcess";
+/// A tactical action (a mentality, a team or an opposition instruction for the next match).
+const TACTICAL_ACTION: &str = "TacticsCategorySwitch";
 const ACTIONED: &str = "SuggestionActionedText";
 /// Polls for an attachment to bind and settle.
 const BIND_TRIES: u32 = 20;
@@ -144,7 +146,7 @@ pub(crate) fn parse_items(texts: &[Element]) -> Vec<Item> {
                 || (named(text, TEAM_TEXT) && text.under(ACTION_FRAME))
             {
                 item.action = Some((content, text.path.clone()));
-                item.applies_at_once = text.under(APPLIES_AT_ONCE);
+                item.applies_at_once = text.under(APPLIES_AT_ONCE) || text.under(TACTICAL_ACTION);
             } else if named(text, ACTIONED) {
                 item.done = Some(content);
             }
@@ -478,7 +480,7 @@ mod tests {
     #[test]
     fn a_tactical_card_has_the_team_as_subject_and_actions_for_the_next_match() {
         let heading = ["View", ACTIONS_LIST, "ActionsListVariables"];
-        let action = ["button", "TacticsCategorySwitch", ACTION_FRAME, "View"];
+        let action = ["button", TACTICAL_ACTION, ACTION_FRAME, "View"];
         let texts = vec![
             text(None, "Mentalidade (1)", &heading),
             text(
@@ -512,7 +514,7 @@ mod tests {
         for item in &items {
             let (label, _) = item.action.as_ref().expect("an action");
             assert_eq!(label, "Aplicar no próximo jogo");
-            assert!(!item.applies_at_once, "a tactical action is not pressed");
+            assert!(item.applies_at_once, "a tactical action applies at once");
         }
     }
 
