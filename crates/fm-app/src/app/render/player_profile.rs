@@ -52,6 +52,7 @@ impl FmScoutr {
                     .child(format!("Player ID · {}", player.uid)),
             );
         if let Some(club) = &player.club {
+            let filter_club = club.clone();
             info = info.child(
                 h_flex()
                     .gap_2()
@@ -63,7 +64,28 @@ impl FmScoutr {
                         cx.theme().muted,
                         cx.theme().muted_foreground,
                     ))
-                    .child(div().text_sm().truncate().child(club.clone())),
+                    // The club name is a link to the Players table filtered to that club.
+                    .child(
+                        div()
+                            .id("player-profile-club")
+                            .debug_selector(|| String::from("player-profile-club"))
+                            .min_w(px(0.))
+                            .text_sm()
+                            .truncate()
+                            .text_color(cx.theme().link)
+                            .cursor_pointer()
+                            .hover(|link| link.underline())
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new(
+                                    "Show this club's players in the table",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.filter_by_club(&filter_club, window, cx);
+                            }))
+                            .child(club.clone()),
+                    ),
             );
         }
         let mut stats = h_flex().gap_2().flex_wrap();
