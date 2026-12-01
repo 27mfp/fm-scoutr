@@ -12,6 +12,11 @@
 //! - A name is a `<link="0">` text: following the link opens `PlayerReport`, whose title bar names
 //!   the player short (`PlayerName` "O. Larraz") and whose `PlayerAttributesBlock` holds the
 //!   attribute rows, positions, roles, feet, height, reputation, personality and traits.
+//! - A player the scout reports lack is found in the player database (`PlayerSearchReport`, the
+//!   recruitment screen's "Base de dados de Jogadores" tab): "Editar Pesquisa" opens
+//!   `PlayerSearchConditionFiltersCard`, whose "Adicionar Condição" adds a "Nome" condition with a
+//!   `TextField`; "Aplicar" filters the virtualised table. It lists only players the club's
+//!   scouting knows.
 //! - The report's "Transferência" tab is a dropdown (`FloatingElement`) of `ActionEntry` rows that
 //!   depend on the player. No element name tells the rows apart, so the offer entries are matched
 //!   by the game's labels, and the caller can name another.
@@ -38,6 +43,8 @@ const PLAYER_REPORT: &str = "PlayerReport";
 const OFFER_TOOL: &str = "TransferOfferTool";
 const CONTRACT_TOOL: &str = "ContractNegotiationTool";
 const CONFIRM_DIALOG: &str = "GenericModalDialog";
+const PLAYER_DATABASE: &str = "PlayerSearchReport";
+const SEARCH_CARD: &str = "PlayerSearchConditionFiltersCard";
 
 const TILE_LABEL: &str = "action-name-large-text";
 const TILE_VALUE: &str = "action-secondary-text";
@@ -103,9 +110,26 @@ const STAFF_DEPARTMENTS: [(&str, &str); 3] = [
     ("medical", "Medical"),
 ];
 
+/// The recruitment screen's secondary tab that opens the player database, as the game labels it.
+const DATABASE_TAB: &str = "Base de dados de Jogadores";
+/// The database's filters block; its primary button ("Editar Pesquisa") opens the search card.
+const SEARCH_FILTERS: &str = "PersonSearchFiltersBlock";
+const PRIMARY_LABEL: &str = "button-primary-label";
+/// The search card's "Adicionar Condição" combobox and a condition row's label.
+const ADD_CONDITION: &str = "add-condition-variables";
+const CONDITION_NAME: &str = "condition-name-text";
+/// The condition that matches a player's name, as the game labels it.
+const NAME_CONDITION: &str = "Nome";
+const TEXT_FIELD: &str = "TextField";
+/// The search card's confirm buttons; the primary one applies the search.
+const CONFIRM_BUTTONS: &str = "confirm-cancel-buttons";
+const PRIMARY_ICON_LABEL: &str = "button-primary-leading-icon-label";
+
 /// Pages scrolled at most through the scout reports.
 const SCOUT_SCROLLS: u32 = 20;
 const SCROLL_STEP: f64 = 400.0;
+/// Polls for the filtered player database to bind the wanted name.
+const DATABASE_TRIES: u32 = 10;
 /// Polls for a submitted offer or contract to show its answer.
 const ANSWER_TRIES: u32 = 30;
 
@@ -450,20 +474,177 @@ fn open_player(name: &str) -> Result<String, ToolError> {
         });
     let link = match on_screen {
         Some(link) => link,
-        None => read_scout_reports(Some(name))?.1.ok_or_else(|| {
-            ToolError::new(
-                Code::NotFound,
-                Backend::GameBridge,
-                format!("no link to {name:?} is on screen and the scout reports do not list the player"),
-                "Call game_recruitment_read for the names the scout reports hold, or open a screen that lists the player.",
-            )
-        })?,
+        None => match read_scout_reports(Some(name))?.1 {
+            Some(link) => link,
+            None => search_database(name)?.ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!(
+                        "no player named {name:?} is on screen, in the scout reports or in the player database"
+                    ),
+                    "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
+                )
+            })?,
+        },
     };
     let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
     bridge::ui_follow_link(&link.path, None, id)?;
     wait_for("player", &format!("{name}'s player report opening"), || {
         Ok(report_player()?.filter(|shown_name| same_player(shown_name, name)))
     })
+}
+
+/// The text field of the condition row labelled `condition`: of the card's fields, the one that
+/// shares the longest path with the label, since each row holds its label and its field.
+pub(crate) fn condition_field<'a>(
+    labels: &[Element],
+    fields: &'a [Element],
+    condition: &str,
+) -> Option<&'a Element> {
+    let label = labels
+        .iter()
+        .find(|label| plain(label).is_some_and(|text| text.eq_ignore_ascii_case(condition)))?;
+    let shared = |field: &Element| {
+        common_prefix([label.path.as_str(), field.path.as_str()].into_iter())
+            .split('/')
+            .count()
+    };
+    fields.iter().max_by_key(|field| shared(field))
+}
+
+/// What the name condition is given: the full name, or the last name when the caller passed a
+/// short one ("O. Larraz"), which the database's names do not contain.
+pub(crate) fn search_text(name: &str) -> String {
+    let words = name.split_whitespace().collect::<Vec<_>>();
+    if words.iter().any(|word| word.ends_with('.')) {
+        words
+            .last()
+            .map_or_else(String::new, |word| word.to_string())
+    } else {
+        words.join(" ")
+    }
+}
+
+/// The search card's name condition field, adding the condition when the card has none.
+fn name_condition_field() -> Result<Element, ToolError> {
+    let field = || -> Result<Option<Element>, ToolError> {
+        let labels = shown(json!({ "name": CONDITION_NAME }))?;
+        let fields = shown(json!({ "type": TEXT_FIELD }))?;
+        Ok(condition_field(&labels, &fields, NAME_CONDITION).cloned())
+    };
+    if let Some(field) = field()? {
+        return Ok(field);
+    }
+    let add = shown(json!({ "type": "SIText", "name": "fixed-text" }))?
+        .into_iter()
+        .find(|text| text.under(ADD_CONDITION))
+        .ok_or_else(|| not_confirmed("search", "the search card shows no add-condition list"))?;
+    press(&add)?;
+    let entry = wait_for("search", "the condition list opening", || {
+        let Some(menu) = element_named(MENU)? else {
+            return Ok(None);
+        };
+        Ok(texts_under(&menu.path)?
+            .into_iter()
+            .find(|text| plain(text).as_deref() == Some(NAME_CONDITION)))
+    })?;
+    press(&entry)?;
+    wait_for("search", "the name condition showing", field)
+}
+
+/// Find `name` through the player database: open it from the recruitment screen, give the search
+/// a name condition, apply it, and return the shown name link that is the player, if any. The
+/// full name goes first; the game may hold a longer one ("Daniel Aguirre" is not in every name
+/// that player has), so the last name follows, and its longer list is scrolled.
+fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
+    if !panel_open(PLAYER_DATABASE)? {
+        open_recruitment()?;
+        let tab = shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
+            .into_iter()
+            .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB))
+            .ok_or_else(|| {
+                not_confirmed(
+                    "search",
+                    "the recruitment screen shows no player database tab",
+                )
+            })?;
+        press(&tab)?;
+        wait_for_panel("search", PLAYER_DATABASE)?;
+    }
+    let mut queries = vec![search_text(name)];
+    let last = words(name).pop().unwrap_or_default();
+    if !last.is_empty() && !queries[0].eq_ignore_ascii_case(&last) {
+        queries.push(last);
+    }
+    for query in queries {
+        apply_name_search(&query)?;
+        if let Some(link) = database_link(name)? {
+            return Ok(Some(link));
+        }
+    }
+    Ok(None)
+}
+
+/// Give the database's search card the name condition `query` and apply it.
+fn apply_name_search(query: &str) -> Result<(), ToolError> {
+    let edit = wait_for("search", "the database's edit-search button", || {
+        Ok(shown(json!({ "type": "SIText", "name": "label" }))?
+            .into_iter()
+            .find(|text| text.under(SEARCH_FILTERS) && text.under(PRIMARY_LABEL)))
+    })?;
+    press(&edit)?;
+    wait_for_panel("search", SEARCH_CARD)?;
+    let field = name_condition_field()?;
+    bridge::ui_set_value(&field.path, json!(query))?;
+    let apply = shown(json!({ "type": "SIText", "name": "label" }))?
+        .into_iter()
+        .find(|text| text.under(CONFIRM_BUTTONS) && text.under(PRIMARY_ICON_LABEL))
+        .ok_or_else(|| not_confirmed("search", "the search card shows no apply button"))?;
+    press(&apply)?;
+    wait_for_panel_closed("search", SEARCH_CARD)
+}
+
+/// The filtered database's name link that is `name`, scrolling its table: it binds only the rows
+/// in view.
+fn database_link(name: &str) -> Result<Option<Element>, ToolError> {
+    let names = || shown(json!({ "type": "SIText", "name": TERM_LABEL }));
+    let is_player = |text: &Element| {
+        text.under(PLAYER_NAME_CELL) && plain(text).is_some_and(|label| same_player(&label, name))
+    };
+    // The table rebinds over a few frames after a search.
+    let mut cells = Vec::new();
+    for _ in 0..DATABASE_TRIES {
+        pause();
+        cells = names()?;
+        if cells.iter().any(|text| text.under(PLAYER_NAME_CELL)) {
+            break;
+        }
+    }
+    let Some(first) = cells.iter().find(|text| text.under(PLAYER_NAME_CELL)) else {
+        return Ok(None);
+    };
+    let scroll = scroll_of(first)?;
+    let max = match &scroll {
+        Some(scroll) => bridge::ui_set_value(scroll, json!(0))?["max"]
+            .as_f64()
+            .unwrap_or(0.0),
+        None => 0.0,
+    };
+    let mut offset = 0.0;
+    for _ in 0..SCOUT_SCROLLS {
+        pause();
+        if let Some(link) = names()?.into_iter().find(|text| is_player(text)) {
+            return Ok(Some(link));
+        }
+        let Some(scroll) = &scroll else { break };
+        if offset >= max {
+            break;
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(scroll, json!(offset))?;
+    }
+    Ok(None)
 }
 
 /// The report's attribute sections, positions, roles and the profile beside them.

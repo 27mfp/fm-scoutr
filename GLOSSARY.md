@@ -426,6 +426,14 @@ age, club, positions and role, a transfer value range, a grade and the game's re
 _Avoid_: shortlist (the game's "Lista Preferencial" is a different list), scouting list, target
 _(`crates/fm-mcp/src/recruitment.rs`)_
 
+**Player database**:
+The recruitment screen's "Base de dados de Jogadores" (`PlayerSearchReport`): every player the
+club's scouting knows, filtered by the conditions of its search card. `game_player_read` and
+`game_transfer_offer` use its "Nome" condition to reach a player who is not in the scout reports.
+It is narrower than the save, which `save_transfers_search` reads whole.
+_Avoid_: player search, scouting database
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
 **Transfer offer**:
 A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
 a fee or the **director of football's advice**, as a transfer or a loan. `game_transfer_offer`
