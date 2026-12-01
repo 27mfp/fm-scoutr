@@ -129,7 +129,7 @@ fn open_trade(index: i64) -> Result<String, ToolError> {
                 ),
                 "Pass the index of a message offering a trade or a transfer (game_inbox_list); an answered offer no longer shows one.",
             );
-            error.details = Some(json!({ "actions": labels }));
+            error.details = Some(Box::new(json!({ "actions": labels })));
             error
         })?;
     press(view)?;
@@ -192,7 +192,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 format!("the offer shows no {label:?} action"),
                 "Read the offer and pick one of its actions.",
             );
-            error.details = Some(json!({ "actions": before["actions"] }));
+            error.details = Some(Box::new(json!({ "actions": before["actions"] })));
             error
         })?;
     let pressed = plain(button);

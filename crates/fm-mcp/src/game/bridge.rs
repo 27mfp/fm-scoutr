@@ -653,7 +653,7 @@ pub(crate) mod tests {
         let error = dump_ui().unwrap_err();
         assert_eq!(error.message, "the UI tree is not ready");
         assert_eq!(error.code, Code::BackendError);
-        assert_eq!(error.details, Some(json!({"op": "dump_ui"})));
+        assert_eq!(error.details.as_deref(), Some(&json!({"op": "dump_ui"})));
     }
 
     #[test]
