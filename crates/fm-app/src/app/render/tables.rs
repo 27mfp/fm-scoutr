@@ -6,6 +6,7 @@ impl FmScoutr {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use gpui_component::Selectable as _;
         let table = self.tables.table();
         let reading = self.tables.is_reading();
         let summary = match self.tables.state() {
@@ -45,14 +46,18 @@ impl FmScoutr {
                         div()
                             .debug_selector(|| String::from("tables-picker-toggle"))
                             .child(
+                                // One label in both states, like the Players filter toggles:
+                                // the chevron and the selected style say whether it is open.
                                 Button::new("toggle-table-picker")
                                     .outline()
                                     .small()
-                                    .label(if open {
-                                        "Hide tables ▴"
+                                    .icon(if open {
+                                        Glyph::ChevronDown
                                     } else {
-                                        "Choose table ▾"
+                                        Glyph::ChevronRight
                                     })
+                                    .label(tables_view::PICKER_LABEL)
+                                    .selected(open)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.tables.toggle_picker();
                                         cx.notify();
@@ -384,7 +389,7 @@ impl FmScoutr {
             }
         };
         // The list and the detail share the room below the chooser: an open chooser or a long
-        // summary takes from both rather than pushing the detail below the window. The header
+        // summary takes from the list rather than pushing the detail below the window. The header
         // scrolls sideways with the rows, so a narrow window keeps them lined up.
         v_flex()
             .flex_1()
@@ -422,12 +427,14 @@ impl FmScoutr {
                         .child(note),
                 )
             })
+            // The detail is sized to what it holds, up to two fifths of the room, so the list
+            // keeps the larger share and a short row does not leave a tall empty box.
             .child(
                 div()
                     .id("table-detail")
                     .debug_selector(|| String::from("table-detail"))
-                    .flex_1()
-                    .min_h(px(120.))
+                    .flex_shrink_0()
+                    .max_h(relative(0.4))
                     .w_full()
                     .rounded_md()
                     .bg(cx.theme().group_box)

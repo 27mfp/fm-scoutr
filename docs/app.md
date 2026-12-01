@@ -188,7 +188,8 @@ a value a reader checks against the file keeps the file's own spelling.
 
 **Tables** is the sixth tab (`Alt+6`) and it is the one that reads the save file rather than the
 catalog: the compact **Choose table** control expands to show all 32 tables and folds away after
-a selection. The selected table decodes straight out of the save, showing the
+a selection. Its words stay the same either way; a chevron and the selected style say whether the
+list is open, as the Players filter toggles do. The selected table decodes straight out of the save, showing the
 first 200 rows, the read's own summary — `77205 rows decoded in 2.20 s; the first 200 of them
 kept` — and, for the row clicked, **every field it holds**, in the JSON's order, nested objects
 indented a level per depth. That is the answer to "can I see everything": no import, no catalog,
@@ -198,7 +199,8 @@ under their own headers. Where a read stops decoding once it holds the 200 rows 
 the season history narrowed to one season does — its summary counts those 200, and the note
 under the list says the table may hold more rather than claiming the summary counts every row.
 The list and the detail share the room below the chooser, so opening it does not push the detail
-off the window.
+off the window: the list takes what is left, and the detail is as tall as the row it shows, up to
+two fifths of the room, so a short row does not leave a tall empty box under a ten-row list.
 
 The one table that reads slowly is the season history, and the pane gives it a season row: the
 save's own in-game year first, then every season the archive holds, then *all seasons* — 2028,

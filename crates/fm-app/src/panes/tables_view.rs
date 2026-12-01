@@ -74,6 +74,9 @@ pub struct Row {
     pub raw: Option<String>,
 }
 
+/// The chooser's label, the same whether the table list is open or folded.
+pub const PICKER_LABEL: &str = "Choose table";
+
 /// What one read produced: the summary `read_limited` wrote, and the rows it kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableData {
