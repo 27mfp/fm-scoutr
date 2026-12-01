@@ -755,7 +755,9 @@ pub fn list() -> Vec<Value> {
              state when known. Its filled count covers the pitch records only. The top-level \
              slots and counts come from the tactic's property channels and may cover a different \
              set of slots. A null count means the read could not determine it. This call is \
-             read-only and requires a bound tactic.",
+             read-only and requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection); it refuses otherwise. game_team_sheet reads the same \
+             lineup by name.",
             json!({}),
         ),
         tool_requiring(
