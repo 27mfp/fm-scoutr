@@ -26,6 +26,12 @@ The `.fm` the game writes while a career is open (`state/current.fm` in the scou
 opposed to a **snapshot** in the catalog. It is a file, not a catalog import.
 _Avoid_: live snapshot, current save (when the catalog sense is meant)
 
+**Save rotation**:
+What the game's autosave does to the **save** a career was loaded from or last saved as. It writes
+that save's name and shifts the older copies to `(v02)` and `(v03)`, so a fixture that is played on
+is gone after three autosaves.
+_Avoid_: autosave overwrite, backup (the game's own "last save overwrite backup" is another file)
+
 **Save identity**:
 The handful of facts read from two metadata sections without decoding any table — game, **build**,
 database version and **in-game date**.

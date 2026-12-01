@@ -133,6 +133,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_set_pieces_setup",
             "game_match_play",
             "game_save",
+            "game_save_as",
+            "game_load_save",
             "game_open_panel",
             "game_inbox_list",
             "game_inbox_read",
@@ -246,6 +248,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_squad_register",
             "game_advance",
             "game_save",
+            "game_load_save",
         ]
         .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");

@@ -15,6 +15,7 @@ use crate::game::match_day;
 use crate::game::profile;
 use crate::game::recruitment;
 use crate::game::registration;
+use crate::game::save_load;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::reply::{self, Backend, ToolResult};
@@ -245,6 +246,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
         run: bridge::save_game,
+    },
+    Tool {
+        name: "game_save_as",
+        title: "Save game as",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: save_load::save_as,
+    },
+    Tool {
+        name: "game_load_save",
+        title: "Load named save",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: save_load::load_save,
     },
     Tool {
         name: "game_open_panel",
