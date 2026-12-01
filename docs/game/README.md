@@ -185,6 +185,13 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   holds the game in its own flow state, `PressConference`, which counts as a message state: its
   message answers silently ("Enviar Adjunto"), and the inbox is opened by its tab, because the
   title-bar button then reads "Ir à Conferência de Imprensa" and would open the conference.
+  In `NeedAction` and `PressConference` the message holding the game may already be read, so read
+  messages still count as pending there; the blocker named is the one with `priority` (an injury,
+  a press conference), a flag the plugin binds only in detailed rows. Just after a match day the
+  game can report `Messages` with nothing pending and move on a moment later, so that state gets
+  the mark-read wait before it is reported as a hold. An incoming offer (a message whose options
+  include "Ver Prop.") is never answered silently, though its "Rejeitar" and "Aceitar" are silent
+  replies: it is a blocker that names `game_trade_offer` with the message's index.
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the
@@ -218,7 +225,10 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   event opens nothing and the title-bar button would continue the game, so the inbox tools open
   it as a manager does: the menu bar's `PortalButton`, then the secondary tab (under
   `SecondaryTabsList`, nameless) whose label matches the heading of the portal's `Messages` tile,
-  compared without case ("MENSAGENS" against "Mensagens"). The headline list is virtualised (about
+  compared without case ("MENSAGENS" against "Mensagens"). From a player report the menu bar shows
+  icons only, so the button's `SIButton` is pressed instead of its hidden label; a narrow window
+  draws the portal without the `Messages` tile, and the messages tab is then the second, after the
+  overview (live 2026-12-01). The headline list is virtualised (about
   14 rows drawn, in the inbox's order): the drawn window is placed by its run of titles, since one
   title can repeat ("Lista de Dispensados da MLS" weekly), and the list's `SIScrollView` is scrolled
   until the window holds the message. Live (2026-12-01) this opened message 20 of 40 and the older
@@ -335,12 +345,15 @@ button). For both, `game_advance` stops on a `needs_navigation` "Responder" opti
 
 ### Transfers and staff hiring
 
-Four tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on the primitives:
+Six tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on the primitives:
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
-`game_player_read` (a player report by name, found on screen, in the scout reports or through the
-player database), `game_transfer_offer` (a fee, the director of
-football's suggestion, or a loan; `submit: false` reads the card and leaves by `BackButton`) and
-`game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation).
+`game_player_read` (a player report by name, found on screen, in the scout reports, through the
+player database or, for the club's own players, on the squad screen), `game_transfer_offer` (a fee,
+the director of football's suggestion, or a loan; `submit: false` reads the card and leaves by
+`BackButton`), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
+`game_transfer_status` (an own player's transfer list, loan list and asking price, in
+`recruitment/selling.rs`) and `game_trade_offer` (read, accept or reject an incoming offer for an
+own player, in `recruitment/trade.rs`).
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
@@ -407,6 +420,52 @@ The screens, in order:
    the wage combobox ("2 900 € p/s"), the start date and duration, bonuses and clauses, and the
    staff counts per department (for example "Preparadores 11/15"). "Cancelar negociações" asks for
    confirmation in `GenericModalDialog`, and the primary button ("Confirmar") closes the screen.
+5. **`ContractNegotiationTool`, for a player's renewal.** The report's "Contrato" menu holds
+   "Iniciar negociações contratuais"; its `GenericModalDialog` recommends talking to the agent
+   first, and "Sim" opens the card. "Discutir novo contrato com agente" opens
+   `QuickChatDynamicCard` instead, whose reply options do not show in the tree `ui_find` walks. The
+   agent negotiates in stages: "Finalizar Promessas" agrees the promises (playing time, start
+   date) and the card answers with the contract terms and "Finalizar Acordo";
+   `game_contract_negotiate` sign reports that as `stage_agreed` with `next_terms`. Cancelled
+   talks take the start entry out of the menu for a while. A minimum-wage contract ("Salário Mínimo
+   Sénior") keeps its wage whatever is set. Verified live (2026-12-01): Logan Erb's renewal went
+   through both stages to "Finalizar Acordo", and the agent answers in the inbox. On a "Sénior"
+   contract the wage is set (Lawrence Ennali, 11 000 € asked down from 12 250 €): the first action
+   becomes "Sugerir Termos", and sign puts the terms to the agent, who agreed them and offered
+   "Finalizar Acordo".
+6. **`TransferStatus`, an own player's transfer status.** The report's "Transferência" menu holds,
+   besides its `ActionEntry` rows, the `NavEntry` "Situação de transferência", which opens this
+   page in document `0/6/0`. The left frame's tiles show the transfer value, the transfer and loan
+   status ("Listado", "Indefinido") and the interested clubs ("Propostas (n)", "Interesse activo",
+   "Interesse falado"). The bottom frame has a transfer tab and a loan tab: `SetTransferStatusDropdown`
+   ("Sem estatuto definido", "Na lista de transferências") with the asking price, and
+   `SetLoanStatusDropdown` ("Sem estatuto definido", "Disponível para empréstimo", "Indisponível
+   para empréstimo"); the tab behind keeps its dropdown's text empty. Their options are menu rows
+   under `0/19`, and choosing the one shown closes the menu without a change. The asking price is an
+   `FMCombobox` that refuses a typed amount; its display button opens presets (the estimated value,
+   then steps from 10m € to 349M €) and −/+ step it. Nothing is kept until `ConfirmButton`.
+   Verified live (2026-12-01): Agustín Resch was listed at 500m €, read back from another screen,
+   and unlisted.
+7. **`TradeOfferTool`, an incoming offer for an own player.** The inbox message ("Inter Miami propõe
+   troca com o Houston") has the actions "Ver Prop.", "Rejeitar" and "Aceitar"; "Ver Prop." opens
+   this card in document `0/6/0`. The Director of Football speaks in its bubbles (the General
+   Allocation Money left and, after "Pedir opinião do Director desportivo", a verdict), and its
+   actions are "Aceitar Proposta", "Pedir opinião do Director desportivo" and "Rejeitar Proposta"
+   (`TitleFrame` under `StandardButton`). The items sit in two sections, `items-to-be-received-text`
+   then `items-offered-text`: each the club's name, then rows of a kind (`primary-text`: "Nome",
+   "Alocação do Draft", "Atribuição Geral de Fundos") and its value (a `SelectionField` text or an
+   unnamed amount). Between them, `assistant-recommendation-label` and `entire-offer-text` hold the
+   recommendation and the whole-offer controls. "Rejeitar Proposta" redraws the card without its
+   actions, then closes it; the message is then answered and keeps no action. Verified live
+   (2026-12-01): Inter Miami's offer of two 2027 first-round picks for Felipe Andrade and 97m € of
+   General Allocation Money was read, the director advised accepting, and it was rejected. Over
+   the following weeks five more trades (NYCFC, Inter Miami twice, and CF Montréal twice with
+   the money on the received side) were read and rejected, each reporting `closed: true` and
+   leaving the message answered. A plain cash offer has not arrived yet (the MLS regular season,
+   outside a transfer window), so it is not mapped.
+
+A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
+title bar's `BackButton` closes it, and leaves the report too.
 
 ## Desktop fallback
 

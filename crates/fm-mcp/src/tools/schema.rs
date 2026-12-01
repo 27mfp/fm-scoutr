@@ -165,8 +165,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_player_read",
-            "Open a player's report by name (an open report, a name link on screen, or a scout \
-             report row) and read it: positions, roles, attributes by section, feet, height, \
+            "Open a player's report by name (an open report, a name link on screen, a scout \
+             report row, the player database or the club's first-team squad) and read it: positions, roles, attributes by section, feet, height, \
              reputation, personality and traits.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it, full (\"Oliver Larraz\") or short (\"O. Larraz\")."}
@@ -194,10 +194,39 @@ pub fn list() -> Vec<Value> {
              approached through advice or a player whose transfer was agreed: read the person, \
              what they ask, the terms and the staff counts; optionally set the wage; then sign \
              (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
-             decision may follow in the inbox.",
+             decision may follow in the inbox. A player's agent negotiates in stages, promises \
+             (Finalizar Promessas) before the contract: signing a stage opens the next one and \
+             returns its terms, so call sign again to agree them.",
             json!({
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
+            }),
+        ),
+        tool(
+            "game_transfer_status",
+            "Read or set one of the club's own players' transfer status on the player report's \
+             transfer status page: the transfer list (\"Na lista de transferências\" or \"Sem \
+             estatuto definido\"), the loan list (\"Disponível para empréstimo\", \"Indisponível \
+             para empréstimo\" or \"Sem estatuto definido\") and the asking price; also counts the \
+             clubs interested (offers, active and rumoured interest). With no change it reads the \
+             page and lists the options; a change is confirmed on the page.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the squad shows it."},
+                "transfer_status": {"type": "string", "description": "The transfer status to set, exactly as the game labels it (see options)."},
+                "loan_status": {"type": "string", "description": "The loan status to set, exactly as the game labels it (see options)."},
+                "asking_price": {"type": "integer", "minimum": 0, "description": "The asking price in euros, set with the transfer status."}
+            }),
+        ),
+        tool(
+            "game_trade_offer",
+            "Read an incoming offer for one of the club's own players (TradeOfferTool), opened from \
+             its inbox message's \"Ver Prop.\" action: what the other club gives and asks for, \
+             the Director of Football's advice and the actions; optionally answer it. accept and \
+             reject cannot be taken back; advice asks the Director of Football first and keeps \
+             the offer open.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open."},
+                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice"], "description": "read (default), accept or reject the offer, or advice to ask the Director of Football."}
             }),
         ),
         tool(
@@ -1071,7 +1100,32 @@ pub fn output(name: &str) -> Value {
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
-            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed, cancelled} after cancel."},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed, cancelled} after cancel."},
+            "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
+            "next_step": {"type": "string"}
+        }),
+        "game_transfer_status" => json!({
+            "player": {"type": "string"},
+            "status": {"type": "object", "description": "{transfer_value, transfer_status, loan_status, asking_price {shows, euros}, interest {offers, active, rumoured}}; after a change, as the page then shows it."},
+            "before": {"type": "object", "description": "After a change: the status before it."},
+            "options": {"type": "object", "description": "When reading: the transfer_status and loan_status options the page offers."},
+            "asking_price": {"type": ["object", "null"], "description": "{euros, shows} when set."},
+            "dialog": {"type": ["object", "null"]},
+            "confirmed": {"type": "boolean"},
+            "next_step": {"type": "string"}
+        }),
+        "game_trade_offer" => json!({
+            "title": {"type": ["string", "null"]},
+            "speaker": {"type": ["string", "null"]},
+            "role": {"type": ["string", "null"]},
+            "advice": {"type": "array", "items": {"type": "string"}},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
+            "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
+            "pressed": {"type": ["string", "null"]},
+            "dialog": {"type": ["object", "null"]},
+            "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
+            "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({
