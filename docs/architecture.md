@@ -36,9 +36,9 @@ places them.
 | Desktop window | `crates/fm-app` | GPUI window over the readers and the catalog; the `fm-scoutr` binary |
 | Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
-| MCP server | `crates/fm-mcp` | stdio JSON-RPC in `lib.rs`; the tool registry, schemas and per-domain handlers in `tools/` |
+| MCP server | `crates/fm-mcp` | stdio JSON-RPC in `lib.rs`; the tool registry and schemas in `tools/`; one folder per backend: `save/` (save reader), `game/` (game bridge and the flows composed on it), `desktop.rs` (desktop fallback) |
 | Save reader | `crates/fm-core` | container, metadata, tables and players straight from a `.fm` file |
-| Game bridge client | `crates/fm-mcp/src/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
+| Game bridge client | `crates/fm-mcp/src/game/bridge.rs` | TCP client; `FM_BRIDGE_ADDR`, default `127.0.0.1:27127` |
 | Game bridge host | BepInEx 6 plugin (C#) | runs inside the game's managed runtime, on the game's own thread |
 | Desktop driver | `desktop/linux_ui.py`, `desktop/vptr.c` | screenshot, click, key and type on the Linux desktop |
 | API map | `docs/game/API-MAP.md` | managed members, names and offsets, resolved from IL2CPP metadata |

@@ -16,9 +16,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 /// Screens, as `game_state` lists them in `open_panels`.
 const INBOX: &str = "PortalMessagesTool";

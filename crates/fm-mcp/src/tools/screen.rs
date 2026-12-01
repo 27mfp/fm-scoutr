@@ -4,8 +4,8 @@
 
 use serde_json::Value;
 
+use crate::desktop;
 use crate::reply::ToolResult;
-use crate::screen;
 
 const WINDOW: &str = "Football Manager";
 
@@ -21,18 +21,18 @@ fn text<'a>(arguments: &'a Value, name: &str) -> &'a str {
 }
 
 pub fn windows(_: &Value) -> ToolResult {
-    screen::windows()
+    desktop::windows()
 }
 
 pub fn capture(arguments: &Value) -> ToolResult {
-    screen::capture(
+    desktop::capture(
         window(arguments),
         arguments.get("out").and_then(Value::as_str),
     )
 }
 
 pub fn click(arguments: &Value) -> ToolResult {
-    screen::click(
+    desktop::click(
         window(arguments),
         arguments.get("x").and_then(Value::as_i64).unwrap_or(-1),
         arguments.get("y").and_then(Value::as_i64).unwrap_or(-1),
@@ -40,7 +40,7 @@ pub fn click(arguments: &Value) -> ToolResult {
 }
 
 pub fn key(arguments: &Value) -> ToolResult {
-    screen::key(
+    desktop::key(
         window(arguments),
         text(arguments, "key"),
         text(arguments, "mods"),
@@ -48,5 +48,5 @@ pub fn key(arguments: &Value) -> ToolResult {
 }
 
 pub fn type_text(arguments: &Value) -> ToolResult {
-    screen::type_text(window(arguments), text(arguments, "text"))
+    desktop::type_text(window(arguments), text(arguments, "text"))
 }

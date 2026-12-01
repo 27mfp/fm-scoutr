@@ -16,14 +16,14 @@
 
 use serde_json::{Value, json};
 
-use crate::bridge;
-use crate::career::answer_dialog;
-use crate::recruitment::same_player;
-use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::{
+use crate::game::bridge;
+use crate::game::career::answer_dialog;
+use crate::game::recruitment::same_player;
+use crate::game::ui::{
     Element, find, labels, not_confirmed, open_panels, pause, press, scroll_of, shown,
     strip_markup, wait_for, wait_for_panel_closed,
 };
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// The registration card a signing's "Inscrição do Plantel" opens.
 const REGISTRATION: &str = "SquadRegistrationCard";

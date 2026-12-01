@@ -2,9 +2,9 @@
 
 use serde_json::{Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
 use crate::reply::ToolResult;
-use crate::saves;
+use crate::save::saves;
 
 /// Changes nothing and never fails: an unreachable bridge is reported, not raised.
 pub fn run(_: &Value) -> ToolResult {

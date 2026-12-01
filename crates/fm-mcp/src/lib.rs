@@ -16,24 +16,11 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// request is answered with [`PROTOCOL_VERSION`], as the specification asks.
 pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
-mod advice;
-pub mod bridge;
-mod career;
-mod game;
-mod lineup;
-mod match_day;
-mod profile;
-mod recruitment;
-mod registration;
+mod desktop;
+pub mod game;
 mod reply;
-mod saves;
-mod screen;
-mod squad;
-mod tactics;
-mod team_sheet;
+mod save;
 mod tools;
-mod transfers;
-mod ui;
 mod validate;
 
 const SERVER_NAME: &str = "fm-mcp";

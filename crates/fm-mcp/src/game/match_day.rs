@@ -15,10 +15,10 @@
 
 use serde_json::{Value, json};
 
-use crate::bridge;
-use crate::lineup;
+use crate::game::bridge;
+use crate::game::lineup;
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 /// Panels, as `game_state` lists them in `open_panels`.
 const INSTANT_RESULT: &str = "InstantResultPanel";
@@ -1050,7 +1050,7 @@ pub fn play(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
     fn panels(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
