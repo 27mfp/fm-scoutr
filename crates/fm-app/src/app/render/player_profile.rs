@@ -180,16 +180,12 @@ impl FmScoutr {
         let compare_uid = compare_row.uid;
         let candidate = self.compare_candidate.clone();
         let compare_action = compare_ready.map(|json| {
-            let selected = candidate
-                .as_ref()
-                .is_some_and(|candidate| candidate.uid == compare_row.uid);
-            let label = if selected {
-                String::from("Selected · Compare")
-            } else if let Some(candidate) = &candidate {
-                format!("Compare with {}", candidate.name)
-            } else {
-                String::from("Compare")
-            };
+            let (label, tooltip) = crate::player_compare::compare_button_text(
+                candidate
+                    .as_ref()
+                    .map(|candidate| (candidate.uid, candidate.name.as_str())),
+                compare_row.uid,
+            );
             div()
                 .debug_selector(|| String::from("player-compare-select"))
                 .child(
@@ -198,7 +194,7 @@ impl FmScoutr {
                         .outline()
                         .icon(Glyph::Compare)
                         .label(label)
-                        .tooltip("Select this player for a side-by-side comparison")
+                        .tooltip(tooltip)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.select_for_comparison(compare_row.clone(), json.clone(), cx);
                         })),
