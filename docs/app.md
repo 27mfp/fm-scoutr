@@ -273,8 +273,10 @@ the pane keeps what it read, so leaving the tab and coming back costs nothing: t
 built on the worker that read them, and a value longer than 120 characters — a league table's
 `rows` is one JSON array of tens of thousands — is cut with a count of what it left out. Clicking
 it shows up to 4,000 characters, and **Copy value** puts the whole `old -> new` on the clipboard.
-The summary's header stays put over its scrolling rows, a window too narrow for its nine columns
-scrolls them sideways, counts carry thousands separators, a key with no indexed name is titled
+The summary takes the pane's height until a table is picked, then shares it with that table's
+keys. Its header stays put over its scrolling rows, and a window too narrow for its nine columns
+scrolls the counts sideways under a pinned table name, as the Players table pins its names; counts
+carry thousands separators, a key with no indexed name is titled
 by its key, and both lists keep their scroll position across clicks and visits.
 
 Measured on a scratch catalog holding `current.fm` and a save two seasons earlier: the window

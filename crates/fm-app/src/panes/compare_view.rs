@@ -143,6 +143,9 @@ pub struct CompareView {
     /// The two lists' scroll positions, kept here so a click, a key read or a visit to another
     /// tab does not put either list back at its top.
     pub tables_scroll: gpui::ScrollHandle,
+    /// The summary's counts scroll sideways under a pinned table name; their header and their
+    /// rows share this one handle, so the two move together.
+    pub counts_scroll: gpui::ScrollHandle,
     pub keys_scroll: gpui::ScrollHandle,
 }
 
@@ -162,6 +165,7 @@ impl CompareView {
             keys: KeysState::None,
             expanded: Default::default(),
             tables_scroll: gpui::ScrollHandle::new(),
+            counts_scroll: gpui::ScrollHandle::new(),
             keys_scroll: gpui::ScrollHandle::new(),
         }
     }
