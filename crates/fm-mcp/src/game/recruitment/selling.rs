@@ -302,7 +302,7 @@ pub fn transfer_status(arguments: &Value) -> ToolResult {
         if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
             dialog = Some(answer_dialog(true)?);
         }
-        Ok(status_root(&name)?)
+        status_root(&name)
     })?;
     show_tab(&root, TRANSFER_STATUS_TAB)?;
     let mut after = parse_transfer_status(&status_texts(&root)?);
