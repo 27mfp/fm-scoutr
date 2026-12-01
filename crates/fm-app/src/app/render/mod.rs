@@ -11,4 +11,5 @@ pub(crate) mod saves;
 pub(crate) mod settings;
 pub(crate) mod shell;
 pub(crate) mod squad;
+pub(crate) mod staff_profile;
 pub(crate) mod tables;

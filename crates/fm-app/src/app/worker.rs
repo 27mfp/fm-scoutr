@@ -55,6 +55,11 @@ pub(super) enum Worker {
         save_id: i64,
         error: String,
     },
+    StaffProfile {
+        save_id: i64,
+        uid: i64,
+        result: Result<Option<String>, String>,
+    },
     Compared {
         old: i64,
         new: i64,
@@ -541,6 +546,17 @@ impl FmScoutr {
                         && self.catalog_loaded == Some((save_id, view))
                     {
                         self.catalog_state = LoadState::Failed(error);
+                    }
+                }
+                Worker::StaffProfile {
+                    save_id,
+                    uid,
+                    result,
+                } => {
+                    if let Some(profile) = self.staff_profile.as_mut()
+                        && profile.finish(save_id, uid, result)
+                    {
+                        cx.notify();
                     }
                 }
                 Worker::Compared { old, new, read, ms } => {
