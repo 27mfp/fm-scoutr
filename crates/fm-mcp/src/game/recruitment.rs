@@ -1234,7 +1234,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
             Code::PreconditionFailed,
             Backend::GameBridge,
             "no contract negotiation is open",
-            "Open one first: game_advice_apply on staff advice that approaches someone, or the reply to an accepted transfer offer.",
+            "Open one first: game_advice_apply on staff advice that approaches someone, the reply to an accepted transfer offer, or for a renewal the player report's Contrato menu entry \"Iniciar negociações contratuais\" (answer its dialog Sim).",
         ));
     }
     let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
@@ -1322,6 +1322,9 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     }
     Ok(reply)
 }
+
+mod selling;
+pub use selling::transfer_status;
 
 #[cfg(test)]
 mod tests;

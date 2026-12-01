@@ -165,8 +165,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_player_read",
-            "Open a player's report by name (an open report, a name link on screen, or a scout \
-             report row) and read it: positions, roles, attributes by section, feet, height, \
+            "Open a player's report by name (an open report, a name link on screen, a scout \
+             report row, the player database or the club's first-team squad) and read it: positions, roles, attributes by section, feet, height, \
              reputation, personality and traits.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it, full (\"Oliver Larraz\") or short (\"O. Larraz\")."}
@@ -200,6 +200,21 @@ pub fn list() -> Vec<Value> {
             json!({
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
+            }),
+        ),
+        tool(
+            "game_transfer_status",
+            "Read or set one of the club's own players' transfer status on the player report's \
+             transfer status page: the transfer list (\"Na lista de transferências\" or \"Sem \
+             estatuto definido\"), the loan list (\"Disponível para empréstimo\", \"Indisponível \
+             para empréstimo\" or \"Sem estatuto definido\") and the asking price; also counts the \
+             clubs interested (offers, active and rumoured interest). With no change it reads the \
+             page and lists the options; a change is confirmed on the page.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the squad shows it."},
+                "transfer_status": {"type": "string", "description": "The transfer status to set, exactly as the game labels it (see options)."},
+                "loan_status": {"type": "string", "description": "The loan status to set, exactly as the game labels it (see options)."},
+                "asking_price": {"type": "integer", "minimum": 0, "description": "The asking price in euros, set with the transfer status."}
             }),
         ),
         tool(
@@ -1075,6 +1090,16 @@ pub fn output(name: &str) -> Value {
             "dialog": {"type": ["object", "null"]},
             "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed, cancelled} after cancel."},
             "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
+            "next_step": {"type": "string"}
+        }),
+        "game_transfer_status" => json!({
+            "player": {"type": "string"},
+            "status": {"type": "object", "description": "{transfer_value, transfer_status, loan_status, asking_price {shows, euros}, interest {offers, active, rumoured}}; after a change, as the page then shows it."},
+            "before": {"type": "object", "description": "After a change: the status before it."},
+            "options": {"type": "object", "description": "When reading: the transfer_status and loan_status options the page offers."},
+            "asking_price": {"type": ["object", "null"], "description": "{euros, shows} when set."},
+            "dialog": {"type": ["object", "null"]},
+            "confirmed": {"type": "boolean"},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({

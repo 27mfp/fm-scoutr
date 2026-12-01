@@ -125,6 +125,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_player_read",
             "game_transfer_offer",
             "game_contract_negotiate",
+            "game_transfer_status",
             "game_meeting",
             "game_tactic_create",
             "game_tactic_choose",

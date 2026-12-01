@@ -183,6 +183,14 @@ pub const TOOLS: &[Tool] = &[
         run: recruitment::contract_negotiate,
     },
     Tool {
+        name: "game_transfer_status",
+        title: "Set a player's transfer status",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: recruitment::transfer_status,
+    },
+    Tool {
         name: "game_meeting",
         title: "Hold team meeting",
         backend: Backend::GameBridge,

@@ -434,3 +434,88 @@ fn a_short_name_is_searched_by_its_last_name() {
     assert_eq!(search_text("O. Larraz"), "Larraz");
     assert_eq!(search_text("  Hugo   Lloris "), "Hugo Lloris");
 }
+
+#[test]
+fn a_tab_title_counts_its_rows() {
+    assert_eq!(selling::title_count("Propostas (2)"), Some(2));
+    assert_eq!(selling::title_count("Interesse activo (0)"), Some(0));
+    assert_eq!(selling::title_count("Propostas"), None);
+}
+
+#[test]
+fn a_transfer_status_page_reads_its_tiles_dropdowns_and_interest() {
+    let tile = |tile: &'static str| ["Frame", tile, "Transfer", "LeftFrame"];
+    let texts = [
+        text("s/0", Some("value"), "500m €", &tile("TransferValue")),
+        text("s/1", Some("text"), "Listado", &tile("TransferStatus")),
+        text("s/2", Some("text"), "Indisponível", &tile("LoanStatus")),
+        text(
+            "s/3",
+            Some("Title"),
+            "Propostas (1)",
+            &["Offers", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/4",
+            Some("Title"),
+            "Interesse activo (2)",
+            &["ActiveInterests", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/5",
+            Some("Title"),
+            "Interesse falado (0)",
+            &["RumouredInterests", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/6",
+            Some("text"),
+            "Na lista de transferências",
+            &[
+                "BindingExpect",
+                "SelectionField",
+                "SetTransferStatusDropdown",
+            ],
+        ),
+        text(
+            "s/7",
+            Some("text"),
+            "",
+            &["BindingExpect", "SelectionField", "SetLoanStatusDropdown"],
+        ),
+        text(
+            "s/8",
+            Some("text"),
+            "Preço Exigido",
+            &["AskingPrice", "TransferStatus"],
+        ),
+        text(
+            "s/9",
+            None,
+            "500m €",
+            &[
+                "combobox",
+                "inputs-combobox-controls-default",
+                "AskingPrice",
+            ],
+        ),
+    ];
+    let status = selling::parse_transfer_status(&texts);
+    assert_eq!(status["transfer_value"], json!("500m €"));
+    assert_eq!(status["transfer_tile"], json!("Listado"));
+    assert_eq!(status["loan_tile"], json!("Indisponível"));
+    assert_eq!(
+        status["transfer_status"],
+        json!("Na lista de transferências")
+    );
+    // The tab behind leaves its dropdown's text empty.
+    assert_eq!(status["loan_status"], json!(null));
+    assert_eq!(
+        status["asking_price"],
+        json!({"shows": "500m €", "euros": 500_000})
+    );
+    assert_eq!(
+        status["interest"],
+        json!({"offers": 1, "active": 2, "rumoured": 0})
+    );
+}
