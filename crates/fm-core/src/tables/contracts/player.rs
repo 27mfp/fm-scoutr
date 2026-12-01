@@ -1,3 +1,5 @@
+//! Finds a player's contract records and selects the one in force at the save's clock.
+
 use std::cmp::Reverse;
 
 use crate::bytes::{find_bytes, slice, starts_with, u32_at};

@@ -1,3 +1,5 @@
+//! Renders the Tables view: the season picker and the decoded table rows.
+
 use super::super::*;
 
 impl FmScoutr {

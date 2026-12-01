@@ -1,3 +1,5 @@
+//! Command-line option parsing: which options each command accepts, and its positionals.
+
 /// `--limit=200` and `--limit 200` mean the same thing.
 ///
 /// A joined flag is expanded before any command parses its arguments, so every flag accepts both

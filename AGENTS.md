@@ -6,8 +6,10 @@ that runs inside the game.
 ## Layout
 
 `fm-core` save reader and writer · `fm-store` SQLite catalog · `fm-cli` (the `fm` binary) ·
-`fm-app` (the GPUI window, `fm-scoutr`) · `fm-mcp` MCP server. The component diagram and the
-boundary rules for choosing a backend are in `docs/architecture.md`.
+`fm-app` (the GPUI window, `fm-scoutr`) · `fm-mcp` MCP server. Beside them: `plugin/` the C#
+plugin · `desktop/` the desktop fallback driver · `tools/` harnesses, generators and live-test
+scripts · `vendor/xattr` a patched dependency. The component diagram and the boundary rules for
+choosing a backend are in `docs/architecture.md`; `docs/README.md` maps every doc.
 
 ## Before you build, test, or read a save
 
