@@ -77,7 +77,8 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     A cold start runs through MCP alone — `game_launch`, `game_state`, `game_load_career`,
     `game_open_panel` — and on the team selection screen `game_quick_pick`, `game_people` (the eleven
     and the bench, with identities) and `game_lineup_set` (a person into a slot by its
-    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). The **team sheet** (`game_team_sheet`), **squad
+    `TeamSelectionIndex`, the slot dropdown's own pick event) and `game_lineup_clear` (the dropdown's
+    clear, event 843400759) are proven live (#21). The **team sheet** (`game_team_sheet`), **squad
     registration** (`game_squad_register`) and **squad numbers** (`game_squad_numbers_set`) are
     composed on the `ui_*` primitives and proven live on the Houston career (2026-12-01). Both writes now
     run in Rust on the `send_event` primitive and confirm themselves by reading the selection
@@ -96,6 +97,5 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one. **Still open:** giving a team talk (its
     statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
     blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
-    the lineup's clear action (the
-    dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
+    the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.

@@ -321,6 +321,17 @@ internal static class EventLog
                 try { record.TryGetValue(key, out value); } catch { }
                 var row = new Dictionary<string, object> { ["key"] = key };
                 try { row["data_type"] = value?.DataType?.FullName; } catch { }
+                // A scalar's own string form, as SquadRead reports it: the clear's record carries
+                // its action and slot as numbers, and a key list without them settles nothing.
+                try
+                {
+                    if (value?.DataType?.FullName is "SI.Core.DynamicNumber" or "System.String" or "System.Boolean" or "System.Int32")
+                    {
+                        var text = value.AsString();
+                        row["value"] = text == null || text.Length <= 80 ? text : text[..80];
+                    }
+                }
+                catch { }
                 try
                 {
                     var item = value == null ? null : Inbox.Raw(value);

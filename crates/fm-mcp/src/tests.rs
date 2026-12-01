@@ -138,6 +138,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_inbox_respond",
             "game_lineup_read",
             "game_lineup_set",
+            "game_lineup_clear",
             "game_quick_pick",
             "game_team_sheet",
             "game_squad_register",

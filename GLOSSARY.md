@@ -426,6 +426,11 @@ The record a **selection slot**'s dropdown sends to pick a player. It names an a
 and the slot the player goes into.
 _Avoid_: pick payload, option, slot record
 
+**Clear record**:
+The record a **selection slot**'s dropdown sends to empty the slot ("Retirar da Posição"): the
+action and the slot, no player. `game_lineup_clear` sends it.
+_Avoid_: clear payload, unpick
+
 **Selection slot**:
 One of the positions on the team selection screen, numbered by the game's team-selection index
 (0 is the goalkeeper, then up to 10). It is not a **team slot** and not a position in a stored
