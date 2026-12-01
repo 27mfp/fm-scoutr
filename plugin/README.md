@@ -4,6 +4,17 @@ Minimal bridge plugin for Football Manager 27: a loopback TCP socket whose
 requests run on the game's main thread (`Update`), never on a foreign thread.
 No Harmony hooks and no compile-time game types.
 
+## Layout
+
+| Folder | What is in it |
+|---|---|
+| `Bridge/` | The plugin entry point, the loopback socket and op dispatch (`TcpBridge.cs`), runtime type lookups, structured strings |
+| `Primitives/` | The bridge primitives of ADR 0011: `send_event` and `ui_find` / `ui_press` / `ui_set_value` |
+| `Ops/` | One file per named bridge op: `continue_game`, `game_state`, `load_last_save`, `open_tab`, `save_game`, `squad_read` |
+| `Discovery/` | Instruments that find what the game exposes: the UI probe and dump, `reference_fields`, the event log |
+| `Inbox/` | The `Inbox` class and its partials: the inbox ops plus `board_requests`, `club_values`, `tactics_set`, `lineup_read` (with its pitch reader, `PitchLineup.cs`) |
+| `tests/` | The standalone structured-string test project |
+
 ## Build
 Requires the .NET 6 SDK and an installed FM27 with BepInEx in `BepInEx/core/`.
 ```sh
@@ -624,7 +635,7 @@ menu is the picker's entry point.
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
-Inbox reading (`Inbox.cs` and its `Inbox.*.cs` partials) is ported from **MadDogFG/fm27-assistant-mcp**
+Inbox reading (`Inbox/Inbox.cs` and its `Inbox.*.cs` partials) is ported from **MadDogFG/fm27-assistant-mcp**
 (<https://github.com/MadDogFG/fm27-assistant-mcp>), MIT-licensed: the property
 channel/subscription model (`LiveTools.cs`), inbox enumeration and field names
 (`NewsCommands.cs`, `InboxManagement.cs`) and the client contracts
