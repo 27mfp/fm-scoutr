@@ -309,6 +309,78 @@ fn the_exit_is_the_response_button_without_a_title_frame() {
     assert_eq!(parse_card(&texts)["actions"], json!(["Finalizar Acordo"]));
 }
 
+fn agent_card(says: &str, actions: &[&str], exit: Option<&str>) -> Vec<Element> {
+    let action = [
+        "TitleFrame",
+        "StandardButton",
+        "View",
+        "NewsResponseOptionalButtons",
+    ];
+    let mut texts = vec![text("c/0", Some("text"), says, &["NPCBubbleFrame"])];
+    for (i, label) in actions.iter().enumerate() {
+        texts.push(text(&format!("c/a{i}"), Some("text"), label, &action));
+    }
+    if let Some(exit) = exit {
+        texts.push(text(
+            "c/x",
+            Some("text"),
+            exit,
+            &["StandardButton", "View", "NewsResponseOptionalButtons"],
+        ));
+    }
+    texts
+}
+
+#[test]
+fn a_card_has_not_answered_while_its_bubble_is_unchanged() {
+    let promises = agent_card(
+        "Estas são as condições preliminares.",
+        &["Finalizar Promessas", "Cancelar negociações"],
+        None,
+    );
+    let before = parse_card(&promises);
+    assert!(card_answer(&promises, &before).is_none());
+}
+
+#[test]
+fn an_agreed_stage_answers_with_the_next_actions() {
+    let before = parse_card(&agent_card(
+        "Estas são as condições preliminares.",
+        &["Finalizar Promessas", "Cancelar negociações"],
+        None,
+    ));
+    let contract = agent_card(
+        "Aqui estão as exigências contratuais.",
+        &["Finalizar Acordo", "Cancelar negociações"],
+        None,
+    );
+    let (exit, says, actions) = card_answer(&contract, &before).expect("answered");
+    assert!(exit.is_none());
+    assert_eq!(says, json!(["Aqui estão as exigências contratuais."]));
+    assert_eq!(actions, ["Finalizar Acordo", "Cancelar negociações"]);
+}
+
+#[test]
+fn a_final_answer_offers_the_exit() {
+    let before = parse_card(&agent_card(
+        "Aqui estão as exigências contratuais.",
+        &["Finalizar Acordo", "Cancelar negociações"],
+        None,
+    ));
+    let done = agent_card("Temos acordo.", &[], Some("Sair"));
+    let (exit, says, actions) = card_answer(&done, &before).expect("answered");
+    assert_eq!(exit.as_ref().and_then(plain).as_deref(), Some("Sair"));
+    assert_eq!(says, json!(["Temos acordo."]));
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn a_new_bubble_with_the_same_actions_is_still_waiting() {
+    let actions = ["Finalizar Acordo", "Cancelar negociações"];
+    let before = parse_card(&agent_card("Primeira.", &actions, None));
+    assert!(card_answer(&agent_card("Segunda.", &actions, None), &before).is_none());
+}
+
 #[test]
 fn a_contract_card_reads_the_staff_counts() {
     let texts = [
@@ -361,4 +433,221 @@ fn a_short_name_is_searched_by_its_last_name() {
     assert_eq!(search_text("Michael Hoyos"), "Michael Hoyos");
     assert_eq!(search_text("O. Larraz"), "Larraz");
     assert_eq!(search_text("  Hugo   Lloris "), "Hugo Lloris");
+}
+
+#[test]
+fn a_tab_title_counts_its_rows() {
+    assert_eq!(selling::title_count("Propostas (2)"), Some(2));
+    assert_eq!(selling::title_count("Interesse activo (0)"), Some(0));
+    assert_eq!(selling::title_count("Propostas"), None);
+}
+
+#[test]
+fn a_transfer_status_page_reads_its_tiles_dropdowns_and_interest() {
+    let tile = |tile: &'static str| ["Frame", tile, "Transfer", "LeftFrame"];
+    let texts = [
+        text("s/0", Some("value"), "500m €", &tile("TransferValue")),
+        text("s/1", Some("text"), "Listado", &tile("TransferStatus")),
+        text("s/2", Some("text"), "Indisponível", &tile("LoanStatus")),
+        text(
+            "s/3",
+            Some("Title"),
+            "Propostas (1)",
+            &["Offers", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/4",
+            Some("Title"),
+            "Interesse activo (2)",
+            &["ActiveInterests", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/5",
+            Some("Title"),
+            "Interesse falado (0)",
+            &["RumouredInterests", "TabButtons", "LeftFrame"],
+        ),
+        text(
+            "s/6",
+            Some("text"),
+            "Na lista de transferências",
+            &[
+                "BindingExpect",
+                "SelectionField",
+                "SetTransferStatusDropdown",
+            ],
+        ),
+        text(
+            "s/7",
+            Some("text"),
+            "",
+            &["BindingExpect", "SelectionField", "SetLoanStatusDropdown"],
+        ),
+        text(
+            "s/8",
+            Some("text"),
+            "Preço Exigido",
+            &["AskingPrice", "TransferStatus"],
+        ),
+        text(
+            "s/9",
+            None,
+            "500m €",
+            &[
+                "combobox",
+                "inputs-combobox-controls-default",
+                "AskingPrice",
+            ],
+        ),
+    ];
+    let status = selling::parse_transfer_status(&texts);
+    assert_eq!(status["transfer_value"], json!("500m €"));
+    assert_eq!(status["transfer_tile"], json!("Listado"));
+    assert_eq!(status["loan_tile"], json!("Indisponível"));
+    assert_eq!(
+        status["transfer_status"],
+        json!("Na lista de transferências")
+    );
+    // The tab behind leaves its dropdown's text empty.
+    assert_eq!(status["loan_status"], json!(null));
+    assert_eq!(
+        status["asking_price"],
+        json!({"shows": "500m €", "euros": 500_000})
+    );
+    assert_eq!(
+        status["interest"],
+        json!({"offers": 1, "active": 2, "rumoured": 0})
+    );
+}
+
+/// The Inter Miami trade for Felipe Andrade, as the card drew it live (2026-12-01).
+fn trade_card() -> Vec<Element> {
+    let bubble = ["BubbleBackground", "NPCBubbleFrame"];
+    let action = [
+        "TitleFrame",
+        "StandardButton",
+        "SpeakToOptionalActionButton",
+    ];
+    let row = ["SelectionField", "inputs-combobox-default-default"];
+    let kind = ["primary-text-visible", "text-frame"];
+    let control = ["dropdown-secondary-leading-icon-trailing-icon-label"];
+    let rows: [(Option<&str>, &str, &[&str]); 25] = [
+        (Some("Name"), "Pat Onstad", &["PrimarySender"]),
+        (Some("Job"), "Director de Futebol", &["PrimarySender"]),
+        (
+            Some("text"),
+            "Responder à proposta do Inter Miami.",
+            &bubble,
+        ),
+        (
+            Some("text"),
+            "Houston tem 2,82M € restantes em Atribuição Geral de Fundos",
+            &bubble,
+        ),
+        (Some("text"), "Aceitar Proposta", &action),
+        (
+            Some("text"),
+            "Pedir opinião do Director desportivo",
+            &action,
+        ),
+        (Some("text"), "Rejeitar Proposta", &action),
+        (
+            Some("mls-trade-offer-text"),
+            "Proposta de Troca",
+            &["top-bar-frame"],
+        ),
+        (
+            Some("items-to-be-received-text"),
+            "Itens a Ser Recebidos",
+            &["Frame"],
+        ),
+        (
+            Some("text"),
+            "Inter Miami",
+            &["data_display-cell-standard-small-7"],
+        ),
+        (Some("label"), "Adicionar", &control),
+        (Some("primary-text"), "Alocação do Draft", &kind),
+        (
+            Some("text"),
+            "'Superdraft' de 2027 1ºª ronda - Escolha do Chigaco Fire na MLS",
+            &row,
+        ),
+        (Some("primary-text"), "Alocação do Draft", &kind),
+        (
+            Some("text"),
+            "'Superdraft' de 2029 1ºª ronda - Escolha do Inter Miami na MLS",
+            &row,
+        ),
+        (
+            Some("assistant-recommendation-label"),
+            "Recomendado",
+            &["dof-recommendation-visible"],
+        ),
+        (None, "0 €", &["combobox"]),
+        (Some("label"), "Confirmar", &["dof-recommendation-visible"]),
+        (
+            Some("entire-offer-text"),
+            "Proposta completa",
+            &["entire-offer-negotiable-visible"],
+        ),
+        (Some("items-offered-text"), "Itens Oferecidos", &["Frame"]),
+        (
+            Some("text"),
+            "Houston",
+            &["data_display-cell-standard-small-4"],
+        ),
+        (Some("label"), "Adicionar", &control),
+        (Some("primary-text"), "Nome", &kind),
+        (Some("text"), "Felipe Andrade", &row),
+        (Some("primary-text"), "Atribuição Geral de Fundos", &kind),
+    ];
+    let mut texts: Vec<Element> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (name, shown, ancestors))| text(&format!("t/{i}"), *name, shown, ancestors))
+        .collect();
+    texts.push(text("t/money", None, "73m €", &["combobox"]));
+    texts
+}
+
+#[test]
+fn a_trade_offer_reads_both_sides_the_advice_and_the_actions() {
+    let offer = trade::parse_trade_offer(&trade_card());
+    assert_eq!(offer["title"], json!("Proposta de Troca"));
+    assert_eq!(offer["speaker"], json!("Pat Onstad"));
+    assert_eq!(offer["advice"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        offer["actions"],
+        json!([
+            "Aceitar Proposta",
+            "Pedir opinião do Director desportivo",
+            "Rejeitar Proposta"
+        ])
+    );
+    assert_eq!(
+        offer["receive"],
+        json!({"club": "Inter Miami", "items": [
+            {"kind": "Alocação do Draft", "value": "'Superdraft' de 2027 1ºª ronda - Escolha do Chigaco Fire na MLS"},
+            {"kind": "Alocação do Draft", "value": "'Superdraft' de 2029 1ºª ronda - Escolha do Inter Miami na MLS"},
+        ]})
+    );
+    assert_eq!(
+        offer["give"],
+        json!({"club": "Houston", "items": [
+            {"kind": "Nome", "value": "Felipe Andrade"},
+            {"kind": "Atribuição Geral de Fundos", "value": "73m €"},
+        ]})
+    );
+}
+
+#[test]
+fn a_trade_item_without_a_value_is_kept() {
+    let mut texts = trade_card();
+    texts.pop();
+    let offer = trade::parse_trade_offer(&texts);
+    assert_eq!(
+        offer["give"]["items"][1],
+        json!({"kind": "Atribuição Geral de Fundos", "value": null})
+    );
 }

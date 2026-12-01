@@ -22,7 +22,43 @@ fn message(index: i64, read: bool, can_respond: bool, responded: bool) -> Messag
         read,
         can_respond,
         responded,
+        priority: false,
     }
+}
+
+#[test]
+fn the_priority_message_is_the_one_holding_the_game() {
+    let update = message(1, true, true, false);
+    let injury = Message {
+        priority: true,
+        ..message(18, true, true, false)
+    };
+    let pending = [&update, &injury];
+    assert_eq!(holding(&pending).map(|message| message.index), Some(18));
+    assert_eq!(holding(&pending[..1]).map(|message| message.index), Some(1));
+    assert!(holding(&[]).is_none());
+}
+
+#[test]
+fn the_priority_message_leads_the_blockers() {
+    let update = message(5, true, true, false);
+    let report = message(6, true, true, false);
+    let injury = Message {
+        priority: true,
+        ..message(7, true, true, false)
+    };
+    let found = |message: &Message, reason: &str| blocker(message, reason, &[], &[]);
+    let mut blockers = vec![
+        found(&update, "no silent answer"),
+        found(&report, NEEDS_NAVIGATION),
+        found(&injury, "no silent answer"),
+    ];
+    order_blockers(&mut blockers, &[&update, &report, &injury]);
+    let order: Vec<&Value> = blockers.iter().map(|found| &found["index"]).collect();
+    assert_eq!(order, [&json!(7), &json!(6), &json!(5)]);
+
+    order_blockers(&mut blockers, &[&update, &report]);
+    assert_eq!(blockers[0]["index"], json!(6));
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -86,6 +122,7 @@ fn only_waiting_messages_are_answered() {
     };
     assert_eq!(indexes("Messages"), [0]);
     assert_eq!(indexes("NeedAction"), [0, 2]);
+    assert_eq!(indexes("PressConference"), [0, 2]);
 }
 
 #[test]
@@ -119,6 +156,36 @@ fn the_first_silent_option_is_answered() {
     );
     assert_eq!(plan_answer(&options[..1]), Plan::Blocked(NEEDS_NAVIGATION));
     assert_eq!(plan_answer(&[]), Plan::Blocked(NO_OPTIONS));
+}
+
+#[test]
+fn an_offer_is_never_answered_silently() {
+    // New England's trade, live 2026-12-01: "Rejeitar" and "Aceitar" are silent replies.
+    let options = vec![
+        json!({"index": 0, "label": "Ver Prop.", "dispatchable": false, "needs_navigation": true}),
+        json!({"index": 1, "label": "Rejeitar", "dispatchable": true}),
+        json!({"index": 2, "label": "Aceitar", "dispatchable": true}),
+    ];
+    assert_eq!(plan_answer(&options), Plan::Blocked(AN_OFFER));
+    assert_eq!(
+        tool_for(
+            &[],
+            &[
+                "New England propõe troca com o Houston",
+                "Ver Prop.",
+                "Rejeitar"
+            ]
+        ),
+        Some("game_trade_offer")
+    );
+    assert_eq!(
+        tool_for(&[], &["New England propõe troca com o Houston"]),
+        Some("game_trade_offer")
+    );
+    assert!(
+        blocker_next_step(Some("game_trade_offer"), &[], Some(23))
+            .starts_with("Call game_trade_offer with index 23")
+    );
 }
 
 #[test]

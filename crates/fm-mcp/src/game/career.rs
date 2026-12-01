@@ -300,6 +300,8 @@ pub(crate) struct Message {
     read: bool,
     can_respond: bool,
     responded: bool,
+    /// The game's priority flag: the message that holds the calendar (an injury to decide on).
+    priority: bool,
 }
 
 fn parse_messages(list: &Value) -> Vec<Message> {
@@ -316,6 +318,7 @@ fn parse_messages(list: &Value) -> Vec<Message> {
                     read: message["read"].as_bool().unwrap_or(false),
                     can_respond: message["can_respond"].as_bool().unwrap_or(false),
                     responded: message["responded"].as_bool().unwrap_or(false),
+                    priority: message["priority"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })
@@ -330,13 +333,38 @@ fn same_message(left: &Message, right: &Message) -> bool {
 }
 
 /// The messages waiting for an answer: ones that can be answered and were not, unread, or any
-/// while the game says `NeedAction` (the message it needs an action on may have been read).
+/// while the game says `NeedAction` or `PressConference` (the message holding it may have been
+/// read: live 2026-12-01 a read press conference held the game while a trade offer was named).
 fn respondable<'a>(messages: &'a [Message], state: &str) -> Vec<&'a Message> {
     messages
         .iter()
         .filter(|message| message.can_respond && !message.responded)
-        .filter(|message| !message.read || state == "NeedAction")
+        .filter(|message| !message.read || ["NeedAction", PRESS_CONFERENCE].contains(&state))
         .collect()
+}
+
+/// Put first the blocker the game waits on: the priority message (an injury), then one that
+/// needs a screen. Live (2026-12-01) a recruitment update with no silent answer was named while an
+/// injury held the game.
+fn order_blockers(blockers: &mut [Value], pending: &[&Message]) {
+    let held = holding(pending).filter(|message| message.priority);
+    blockers.sort_by_key(|found| {
+        (
+            held.is_none_or(|message| found["title"] != json!(message.title)),
+            found["reason"] != json!(NEEDS_NAVIGATION),
+        )
+    });
+}
+
+/// The message that holds the game once every message is read: the priority one, else the first
+/// still waiting. Live (2026-12-01) an injury ("Guilherme lesionado", priority) held it while a
+/// recruitment update with nothing to answer was listed first.
+fn holding<'a>(pending: &[&'a Message]) -> Option<&'a Message> {
+    pending
+        .iter()
+        .find(|message| message.priority)
+        .or_else(|| pending.first())
+        .copied()
 }
 
 /// The message `game_inbox_open_action` opens: the one asked for, else the first unread one, else
@@ -358,6 +386,10 @@ fn pick_message(messages: &[Message], index: Option<i64>) -> Option<usize> {
 const NO_OPTIONS: &str = "the inbox lists no response options for it; its action is on screen";
 const NEEDS_NAVIGATION: &str =
     "none of its options can be answered silently; each needs a screen or a popup";
+const AN_OFFER: &str = "it is an offer for one of your players: accepting or rejecting it is a decision, not a silent answer";
+/// The option that opens an incoming offer ("Ver Prop."): its message's "Rejeitar" and "Aceitar"
+/// are silent replies (live 2026-12-01), which the first-silent rule would otherwise send.
+const VIEW_OFFER: &str = "ver prop";
 
 /// What to do with one message's options.
 #[derive(Debug, PartialEq)]
@@ -366,10 +398,19 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// The first option the inbox can answer silently (`dispatchable`, not disabled).
+/// The first option the inbox can answer silently (`dispatchable`, not disabled), unless the
+/// message holds an offer.
 fn plan_answer(options: &[Value]) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
+    }
+    let views_offer = |option: &Value| {
+        option["label"]
+            .as_str()
+            .is_some_and(|label| label.to_lowercase().starts_with(VIEW_OFFER))
+    };
+    if options.iter().any(views_offer) {
+        return Plan::Blocked(AN_OFFER);
     }
     options
         .iter()
@@ -395,6 +436,9 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     if open(TACTIC_TOOL) {
         return Some("game_tactic_create");
     }
+    if open(crate::game::recruitment::TRADE_TOOL) {
+        return Some("game_trade_offer");
+    }
     if open(SET_PIECES_TOOL) {
         return Some("game_set_pieces_setup");
     }
@@ -406,7 +450,9 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     }
     let text = texts.join(" ").to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
+    if has(&[VIEW_OFFER, "propõe troca"]) {
+        Some("game_trade_offer")
+    } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
         Some("game_set_pieces_setup")
     } else if has(&["táctic", "tactic"]) {
         Some("game_tactic_create")
@@ -437,12 +483,23 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
         None => "game_inbox_open_action".to_string(),
     };
     let screen_open = |name: &str| panels.iter().any(|panel| panel == name);
+    let trade_open = screen_open(crate::game::recruitment::TRADE_TOOL);
     match tool {
         Some(tool)
-            if screen_open(MEETING) || screen_open(TACTIC_TOOL) || screen_open(SET_PIECES_TOOL) =>
+            if screen_open(MEETING)
+                || screen_open(TACTIC_TOOL)
+                || screen_open(SET_PIECES_TOOL)
+                || trade_open =>
         {
             format!("Call {tool}.")
         }
+        // game_trade_offer opens the message itself.
+        Some(tool @ "game_trade_offer") => match index {
+            Some(index) => format!(
+                "Call {tool} with index {index} to read the offer, then answer it with action accept or reject."
+            ),
+            None => format!("Call {tool} with the offer message's index (game_inbox_list)."),
+        },
         Some(tool) => format!("Call {open_it} to open the message's action, then {tool}."),
         None => format!(
             "Call {open_it} to open the message's action (it lists the actions when none is named), then continue with game_advance."
@@ -513,10 +570,18 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
 /// label matches the heading of the portal's own messages tile.
 fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
     if !open_panels()?.iter().any(|panel| panel == PORTAL) {
+        // The label, or the button itself when the menu bar shows icons only (from a player
+        // report, live 2026-12-01: its TextVisible is hidden and no SIText is shown).
         let portal_button = || -> Result<Option<Element>, ToolError> {
-            Ok(shown_under(PORTAL_BUTTON, "SIText")?
-                .into_iter()
-                .find(|element| element.under(MENU_BAR)))
+            for kind in ["SIText", "SIButton"] {
+                if let Some(button) = shown_under(PORTAL_BUTTON, kind)?
+                    .into_iter()
+                    .find(|element| element.under(MENU_BAR))
+                {
+                    return Ok(Some(button));
+                }
+            }
+            Ok(None)
         };
         let mut button = portal_button()?;
         if button.is_none() {
@@ -532,33 +597,44 @@ fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
         press(&button)?;
         wait_for_panel(step, PORTAL)?;
     }
-    let heading = wait_for(
+    // A narrow window draws the portal without its messages tile (live 2026-12-01, the window
+    // tiled beside another): the messages tab is then the second, after the overview.
+    let heading = wait_tries(
         step,
         "the portal's messages tile showing its heading",
+        OPEN_TRIES,
         || {
             Ok(shown_under(PORTAL_MESSAGES_TILE, "SIText")?
                 .into_iter()
                 .find(|element| element.under(HEADING) && element.under(PORTAL))
                 .and_then(|element| element.text.map(|text| strip_markup(&text).to_lowercase())))
         },
-    )?;
-    // The tile's heading is upper-cased, the tab's label is not.
-    let tab = shown_under(SECONDARY_TABS, "SIText")?
-        .into_iter()
-        .find(|element| {
+    )
+    .ok();
+    let tabs = shown_under(SECONDARY_TABS, "SIText")?;
+    let tab = match &heading {
+        // The tile's heading is upper-cased, the tab's label is not.
+        Some(heading) => tabs.into_iter().find(|element| {
             element
                 .text
                 .as_deref()
                 .map(|text| strip_markup(text).to_lowercase())
                 .as_deref()
-                == Some(&*heading)
-        })
-        .ok_or_else(|| {
-            not_confirmed(
-                step,
-                format!("no secondary tab reads {heading:?}, the messages tile's heading"),
-            )
-        })?;
+                == Some(heading.as_str())
+        }),
+        None => tabs.into_iter().nth(1),
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            step,
+            match &heading {
+                Some(heading) => {
+                    format!("no secondary tab reads {heading:?}, the messages tile's heading")
+                }
+                None => "the portal shows neither its messages tile nor a second tab".to_string(),
+            },
+        )
+    })?;
     press(&tab)?;
     wait_for_panel(step, INBOX)
 }
@@ -603,7 +679,8 @@ enum Outcome {
 /// rest read. Stops with a blocker when a message needs a screen.
 fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
     let state = flow.state.clone().unwrap_or_default();
-    let messages = parse_messages(&bridge::inbox_list(false, false)?);
+    // Detail, because the plugin binds the priority flag (`holding`) only in the detailed rows.
+    let messages = parse_messages(&bridge::inbox_list(true, false)?);
     let pending = respondable(&messages, &state);
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
@@ -676,13 +753,23 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         run.log.push(json!({ "action": "all_read_already" }));
     }
     // Still held back: a message that needs a screen is the blocker, else what is left to answer.
-    blockers.sort_by_key(|found| found["reason"] != json!(NEEDS_NAVIGATION));
+    order_blockers(&mut blockers, &pending);
     if let Some(first) = blockers.first() {
         let mut first = first.clone();
         first["others"] = json!(blockers.len() - 1);
         return Ok(Outcome::Blocked(first));
     }
-    Ok(Outcome::Blocked(match pending.first() {
+    // Nothing to name: live (2026-12-01) the game still reported `Messages` just after a match day
+    // and moved on a moment later, so give it the mark-read wait before calling it held.
+    if pending.is_empty() {
+        for _ in 0..MARK_READ_TRIES {
+            pause();
+            if Flow::read()?.state.as_deref() != Some(state.as_str()) {
+                return Ok(Outcome::Moved);
+            }
+        }
+    }
+    Ok(Outcome::Blocked(match holding(&pending) {
         Some(message) => blocker(
             message,
             "it still waits for an answer after every message was marked read",
