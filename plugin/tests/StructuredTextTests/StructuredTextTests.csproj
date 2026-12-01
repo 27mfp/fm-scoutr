@@ -10,6 +10,6 @@
   <!-- The helper is dependency-free by design, so the tests compile it straight from the
        plugin directory instead of referencing the game-typed plugin assembly. -->
   <ItemGroup>
-    <Compile Include="../../StructuredText.cs" />
+    <Compile Include="../../Bridge/StructuredText.cs" />
   </ItemGroup>
 </Project>

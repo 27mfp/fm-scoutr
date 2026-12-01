@@ -116,7 +116,7 @@ Revisit once the plugin exposes a live tactics read. Transfers and contracts hav
 
 ## 4. Rename impact
 
-Bridge op names stay as they are (ADR 0007), so the plugin's op dispatch in `plugin/TcpBridge.cs` does
+Bridge op names stay as they are (ADR 0007), so the plugin's op dispatch in `plugin/Bridge/TcpBridge.cs` does
 not change. Plugin files below mention tool names only in comments/docs and need a read-through, because
 several op names are identical to old tool names (`lineup_set`, `inbox_list`, `quick_pick`) and must
 not be renamed by a blind find-replace.

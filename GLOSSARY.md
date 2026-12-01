@@ -376,7 +376,7 @@ What the game's continue button waits on before it advances the calendar (`Conti
 reports it in `flow_state`. Only `CanContinue` advances; every other state is something to clear
 first.
 _Avoid_: game state (that is the whole `game_state` read), continue state
-_(`plugin/Continue.cs`, `game_continue`, `game_advance`)_
+_(`plugin/Ops/Continue.cs`, `game_continue`, `game_advance`)_
 
 **Inbox blocker**:
 A message that holds the **continue flow state** and that `game_advance` cannot clear itself: none
