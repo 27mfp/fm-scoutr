@@ -333,12 +333,13 @@ fn same_message(left: &Message, right: &Message) -> bool {
 }
 
 /// The messages waiting for an answer: ones that can be answered and were not, unread, or any
-/// while the game says `NeedAction` (the message it needs an action on may have been read).
+/// while the game says `NeedAction` or `PressConference` (the message holding it may have been
+/// read: live 2026-12-01 a read press conference held the game while a trade offer was named).
 fn respondable<'a>(messages: &'a [Message], state: &str) -> Vec<&'a Message> {
     messages
         .iter()
         .filter(|message| message.can_respond && !message.responded)
-        .filter(|message| !message.read || state == "NeedAction")
+        .filter(|message| !message.read || ["NeedAction", PRESS_CONFERENCE].contains(&state))
         .collect()
 }
 

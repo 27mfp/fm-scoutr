@@ -122,6 +122,7 @@ fn only_waiting_messages_are_answered() {
     };
     assert_eq!(indexes("Messages"), [0]);
     assert_eq!(indexes("NeedAction"), [0, 2]);
+    assert_eq!(indexes("PressConference"), [0, 2]);
 }
 
 #[test]
