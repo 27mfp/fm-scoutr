@@ -415,6 +415,22 @@ impl TableData {
         data
     }
 
+    /// The summary as the pane shows it: the reader's own words, with its leading row count
+    /// grouped like every other count in the window (`77,205 rows decoded in …`).
+    pub fn summary_text(&self) -> String {
+        match self.counted() {
+            Some(count) => {
+                let digits = self.summary.trim_start();
+                let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+                format!(
+                    "{}{rest}",
+                    crate::preferences::group_thousands(count as i64)
+                )
+            }
+            None => self.summary.clone(),
+        }
+    }
+
     /// How many rows the read counted, where its summary says so: `77205 rows decoded in …`.
     /// A reader that stops once it holds the rows the pane keeps counts only those.
     pub fn counted(&self) -> Option<usize> {
@@ -900,6 +916,14 @@ mod tests {
             note.contains("200"),
             "the note does not name the cap: {note}"
         );
+    }
+
+    #[test]
+    fn the_summary_groups_its_row_count() {
+        let data = TableData::new(String::from("77137 rows decoded in 2.20 s"), &[]);
+        assert_eq!(data.summary_text(), "77,137 rows decoded in 2.20 s");
+        let data = TableData::new(String::from("season 2028 only"), &[]);
+        assert_eq!(data.summary_text(), "season 2028 only");
     }
 
     #[test]

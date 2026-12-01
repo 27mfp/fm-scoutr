@@ -9,7 +9,7 @@ impl FmScoutr {
         let table = self.tables.table();
         let reading = self.tables.is_reading();
         let summary = match self.tables.state() {
-            TableState::Ready { data } => data.summary.clone(),
+            TableState::Ready { data } => data.summary_text(),
             // The body says what is being read; the summary line waits for the read's own.
             TableState::Reading { .. } | TableState::Idle | TableState::Failed { .. } => {
                 String::new()
