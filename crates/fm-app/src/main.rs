@@ -9,6 +9,7 @@ mod graphics;
 mod icons;
 mod labels;
 mod names;
+mod nations;
 mod panes;
 mod player_compare;
 mod player_edit;
