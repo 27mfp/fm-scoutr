@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// Replace the generic next step of a refusal from the game, and keep transport failures as they

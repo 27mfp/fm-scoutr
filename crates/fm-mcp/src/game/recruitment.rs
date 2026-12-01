@@ -33,10 +33,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::bridge;
-use crate::career::answer_dialog;
+use crate::game::bridge;
+use crate::game::career::answer_dialog;
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 const RECRUITMENT: &str = "RecruitmentScreen";
 const PLAYER_REPORT: &str = "PlayerReport";

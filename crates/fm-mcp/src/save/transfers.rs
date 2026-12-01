@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use crate::reply::ToolError;
-use crate::saves::save_failed;
+use crate::save::saves::save_failed;
 use serde_json::{Value, json};
 
 /// The schema's position names and the save's position codes.

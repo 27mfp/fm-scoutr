@@ -2,7 +2,7 @@
 
 Status: implemented on 2026-11-30 in `crates/fm-mcp/src/reply.rs` and `validate.rs`, except the
 bridge extension of section 3.5. The read-back (`not_confirmed`) runs in `game_quick_pick` and
-`game_lineup_set` since the lineup pilot (`crates/fm-mcp/src/lineup.rs`); the other writes still
+`game_lineup_set` since the lineup pilot (`crates/fm-mcp/src/game/lineup.rs`); the other writes still
 report their dispatch.
 Decided: the payload goes into `structuredContent` as-is (a non-object under `value`); an unknown
 tool is JSON-RPC `-32602`. The text below is the proposal as written.

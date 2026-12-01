@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::bridge::tests::{BridgeEnv, TestServer, id_of};
+use crate::game::bridge::tests::{BridgeEnv, TestServer, id_of};
 
 /// Send one line through the server and decode its single response.
 fn respond(line: &str) -> Value {

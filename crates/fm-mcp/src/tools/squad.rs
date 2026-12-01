@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::reply::{ToolError, ToolResult};
-use crate::squad::{self, Squad};
+use crate::save::squad::{self, Squad};
 
 /// The squad the arguments name: the managed club unless a club or save is given.
 fn read(arguments: &Value) -> Result<Squad, ToolError> {

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
 use crate::reply::{Backend, Code, ToolError};
 
 /// The first-visit tutorial dialog, as `game_state` lists it in `open_panels`.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
 // ---------------------------------------------------------------------------------------------
 // Pure logic
