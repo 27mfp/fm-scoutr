@@ -274,5 +274,11 @@ and carries the same virtualized `Table` and `Input`. `gpui 0.2.2` is also the l
 `xattr`, so the vendored patch above is what makes this pair build on Linux.
 
 The virtualized table needs a pixel-tall parent: a percentage height leaves its uniform list
-with no viewport until the next layout, so the players table is given the viewport height less
-the fixed header, filter bar and identity above it.
+with no viewport until the next layout. The Players, Clubs and Staff tables get theirs measured
+rather than guessed: the pane is laid out in the room below the tabs, its region and its content
+are read back as they paint, and the difference corrects the next frame's height. Every filter
+row, error line, warning banner, wrap at a narrow width and interface scale above the table is
+counted that way, so the last rows and the horizontal scrollbar stay inside the window; a window
+too short even for the shortest table (140 px) scrolls the pane instead of cutting it off. The
+other panes' lists — Compare, Tables, Squad — share the column's height through flex layout
+rather than a fixed cap.

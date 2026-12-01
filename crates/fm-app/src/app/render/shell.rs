@@ -1,10 +1,23 @@
 use super::super::*;
 
 impl FmScoutr {
-    /// Reserve room for the save identity, navigation and filters before sizing a virtual table.
-    /// The table itself needs a pixel height in GPUI; narrow windows wrap the filter controls,
-    /// and an active import adds a progress panel above the tabs.
+    /// The pixel height a virtual table gets. GPUI's table widget needs one, so it is measured:
+    /// the pane holding the table is drawn in a region whose height and content are read back as
+    /// they paint (see [`table_fit`]), which accounts for every filter row, error line, banner,
+    /// wrap and interface scale above the table. Before the first measurement it falls back to
+    /// an estimate of that chrome; the next frame corrects it.
     pub(crate) fn data_table_height(&self, window: &Window, player_filters: bool) -> gpui::Pixels {
+        let viewport = f32::from(window.viewport_size().height);
+        let height = self
+            .table_fit
+            .height(self.view, viewport)
+            .unwrap_or_else(|| self.estimated_table_height(window, player_filters));
+        self.table_fit.requested(height);
+        px(height)
+    }
+
+    /// The first frame's guess, before the pane has been measured once.
+    fn estimated_table_height(&self, window: &Window, player_filters: bool) -> f32 {
         let width = window.viewport_size().width;
         let filter_wrap = if player_filters {
             let narrow = if width < px(780.) {
@@ -18,11 +31,58 @@ impl FmScoutr {
         } else {
             0.
         };
-        // Leave an extra footer margin so the table's horizontal scrollbar remains visible
-        // instead of landing beneath the bottom of the OS window in a narrow layout.
         let base = if player_filters { 402. } else { 362. };
         let import_panel = if self.import.is_some() { 145. } else { 0. };
-        (window.viewport_size().height - px(base + filter_wrap + import_panel)).max(px(140.))
+        (f32::from(window.viewport_size().height) - (base + filter_wrap + import_panel))
+            .max(table_fit::MIN_TABLE_HEIGHT)
+    }
+
+    /// Lay a table pane out in the room left below the tabs, and measure it as it paints. The
+    /// region fills the column; the content inside it takes its natural height, so the two
+    /// heights differ by exactly what the table must give up or may take.
+    fn fit_table_pane(&self, body: AnyElement, window: &Window) -> AnyElement {
+        let view = self.view;
+        let viewport = f32::from(window.viewport_size().height);
+        let region = self.table_fit.clone();
+        let content = self.table_fit.clone();
+        // A window too short for the chrome and the shortest table scrolls the pane rather than
+        // cutting its bottom off; otherwise the content fits and there is nothing to scroll.
+        div()
+            .id("table-pane")
+            .debug_selector(|| String::from("table-pane"))
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| region.region(f32::from(bounds.size.height)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .debug_selector(|| String::from("table-pane-content"))
+                    .relative()
+                    .w_full()
+                    .child(body)
+                    .child(
+                        gpui::canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                if content.content(view, viewport, f32::from(bounds.size.height)) {
+                                    window.on_next_frame(|window, _| window.refresh());
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -624,9 +684,16 @@ impl FmScoutr {
         if import_here {
             content = content.child(self.render_import(cx));
         }
+        self.table_fit.begin();
         let body: AnyElement = match self.view {
-            View::Players => self.render_players(window, cx),
-            View::Catalog(_) => self.render_catalog_view(window, cx),
+            View::Players => {
+                let body = self.render_players(window, cx);
+                self.fit_table_pane(body, window)
+            }
+            View::Catalog(_) => {
+                let body = self.render_catalog_view(window, cx);
+                self.fit_table_pane(body, window)
+            }
             View::Compare => self.render_compare(cx),
             View::Saves => self.render_saves(cx),
             View::Tables => self.render_tables(window, cx),

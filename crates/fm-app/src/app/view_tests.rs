@@ -169,3 +169,164 @@ fn compare_keys_with_huge_values_draw_without_freezing(cx: &mut TestAppContext) 
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+/// Put a snapshot with one decoded player behind the selected save, the state a finished
+/// players read leaves, so the Players tab draws its table.
+pub(super) fn with_players(view: &gpui::Entity<super::FmScoutr>, cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.saves = vec![crate::saves::SaveEntry {
+                path: std::path::PathBuf::from("/nonexistent/synthetic.fm"),
+                name: String::from("A career with a long name that wraps in a narrow window"),
+                file_name: String::from("synthetic.fm"),
+                size_bytes: 148_000_000,
+                modified: None,
+                info: None,
+                error: Some(String::from("fabricated for the test")),
+                read_ms: 0.0,
+            }];
+            this.selected = Some(0);
+            let mut first = snapshot(17);
+            first.source = String::from("/nonexistent/synthetic.fm");
+            this.snapshots = vec![first];
+            this.loaded_for = Some(17);
+            this.players_state = super::LoadState::Ready;
+            let rows = (0..60)
+                .map(|uid| {
+                    crate::filters::PlayerView::new(fm_store::PlayerRow {
+                        uid,
+                        unique_id: None,
+                        name: format!("Synthetic Player {uid}"),
+                        club_uid: Some(1487),
+                        club: Some("SL Benfica".into()),
+                        nation_id: None,
+                        age: Some(23),
+                        current_ability: 130,
+                        potential_ability: Some(152),
+                        wage: None,
+                        contract_end: None,
+                        transfer_value: None,
+                        positions: vec!["ST".into()],
+                        position_ratings: Vec::new(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            this.visible = std::rc::Rc::new((0..rows.len() as u32).collect());
+            this.players = std::rc::Rc::new(rows);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// Redraw a few times, as the window does on the frames after a measurement moved the table.
+fn redraw(view: &gpui::Entity<super::FmScoutr>, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|_, app| view.update(app, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    }
+}
+
+/// The table pane's content ends inside the room the window gives it, so the last rows and the
+/// horizontal scrollbar can be reached.
+fn assert_table_fits(cx: &mut gpui::VisualTestContext, case: &str) {
+    let region = cx
+        .debug_bounds("table-pane")
+        .expect("the table pane laid out");
+    let content = cx
+        .debug_bounds("table-pane-content")
+        .expect("the table pane's content laid out");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(
+        content.bottom() <= region.bottom() + gpui::px(1.),
+        "{case}: the pane's content ends at {:?}, below its region's {:?}",
+        content.bottom(),
+        region.bottom()
+    );
+    assert!(
+        region.bottom() <= window.height,
+        "{case}: the pane ends at {:?}, below the window's {:?}",
+        region.bottom(),
+        window.height
+    );
+    // The table fills the room rather than stopping short of it.
+    assert!(
+        content.bottom() >= region.bottom() - gpui::px(2.),
+        "{case}: the content stops at {:?}, short of {:?}",
+        content.bottom(),
+        region.bottom()
+    );
+}
+
+#[gpui::test]
+fn the_players_table_ends_inside_the_window_whatever_sits_above_it(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("table-fit");
+    let (view, cx) = open(cx, catalog.clone());
+    settle(&view, cx);
+    with_players(&view, cx);
+    redraw(&view, cx);
+    assert!(cx.update(|_, app| view.read(app).table.is_some()));
+    assert_table_fits(cx, "default filters");
+
+    for (case, change) in [
+        ("ability filters", 0),
+        ("more filters", 1),
+        ("a filter error line", 2),
+    ] {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                match change {
+                    0 => this.show_ability_filters = true,
+                    1 => this.show_more_filters = true,
+                    _ => {
+                        this.filter_error = Some(String::from(
+                            "A fabricated error long enough to need its own line under the filters",
+                        ))
+                    }
+                }
+                cx.notify();
+            })
+        });
+        redraw(&view, cx);
+        assert_table_fits(cx, case);
+    }
+
+    // A narrow window wraps the identity and the filter bar onto more lines.
+    cx.update(|_, app| {
+        view.update(app, |this, _| {
+            this.show_ability_filters = false;
+            this.show_more_filters = false;
+            this.filter_error = None;
+        })
+    });
+    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(900.)));
+    redraw(&view, cx);
+    assert_table_fits(cx, "760 px wide");
+    // Larger text takes more lines again.
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(900.)));
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.display_preferences.ui_scale = 1.25;
+            super::apply_appearance(&this.display_preferences, window, cx);
+            cx.notify();
+        })
+    });
+    redraw(&view, cx);
+    assert_table_fits(cx, "1100 px wide at 125%");
+    // Every filter row open in that window leaves less room than the shortest table: the pane
+    // scrolls instead of cutting the table's bottom off below the window.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.show_ability_filters = true;
+            this.show_more_filters = true;
+            cx.notify();
+        })
+    });
+    redraw(&view, cx);
+    let region = cx
+        .debug_bounds("table-pane")
+        .expect("the table pane laid out");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(region.bottom() <= window.height);
+    let _ = std::fs::remove_file(&catalog);
+}
