@@ -448,3 +448,101 @@ fn the_shortlist_is_read_back_when_the_window_opens(cx: &mut TestAppContext) {
     let _ = std::fs::remove_file(&file);
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn a_filter_saved_under_a_name_is_applied_deleted_and_kept_in_its_file(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("saved-filters");
+    let file = catalog.with_extension("saved-filters.json");
+    let _ = std::fs::remove_file(&file);
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(6));
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let visible = |cx: &mut VisualTestContext| cx.update(|_, app| view.read(app).visible.len());
+
+    // FC Porto holds uids 1, 3, 5 with CA 101, 103, 105: CA from 103 keeps two of them.
+    let (club, ca_min, name) = cx.update(|_, app| {
+        let this = view.read(app);
+        (
+            this.inputs.club.clone(),
+            this.inputs.ca_min.clone(),
+            this.saved_filter_name.clone(),
+        )
+    });
+    set_input(cx, &club, "Porto");
+    set_input(cx, &ca_min, "103");
+    assert_eq!(visible(cx), 2);
+    click(cx, "saved-filter-toggle");
+    set_input(cx, &name, "Porto regulars");
+    click(cx, "save-player-filter");
+    let stored = crate::saved_filters::load_from(&file);
+    assert_eq!(stored.filters.len(), 1);
+    assert_eq!(stored.filters[0].name, "Porto regulars");
+    assert_eq!(stored.filters[0].fields.len(), 2);
+
+    click(cx, "clear-player-filters");
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.show_ability_filters = false;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(visible(cx), 6);
+
+    // Applying puts the text back, opens the group holding a value and filters again.
+    click(cx, "apply-saved-filter-0");
+    let (club_text, ca_text, abilities_open) = cx.update(|_, app| {
+        let this = view.read(app);
+        (
+            this.inputs.club.read(app).value().to_string(),
+            this.inputs.ca_min.read(app).value().to_string(),
+            this.show_ability_filters,
+        )
+    });
+    assert_eq!((club_text.as_str(), ca_text.as_str()), ("Porto", "103"));
+    assert!(
+        abilities_open,
+        "the group holding the CA bound stayed folded"
+    );
+    assert_eq!(visible(cx), 2);
+
+    click(cx, "delete-saved-filter-0");
+    assert!(crate::saved_filters::load_from(&file).filters.is_empty());
+    assert!(cx.update(|_, app| view.read(app).saved_filters.filters.is_empty()));
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn saved_filters_are_read_back_when_the_window_opens(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("saved-filters-reload");
+    let file = catalog.with_extension("saved-filters.json");
+    let mut stored = crate::saved_filters::SavedFilters::default();
+    let mut texts: [String; 13] = Default::default();
+    texts[1] = String::from("Benfica");
+    stored.save(crate::saved_filters::SavedFilter::new(
+        "Benfica", &texts, false, false,
+    ));
+    crate::saved_filters::save_to(&file, &stored).expect("write the saved filters");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(6));
+    assert_eq!(
+        cx.update(|_, app| view.read(app).saved_filters.clone()),
+        stored
+    );
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.apply_saved_filter("Benfica", window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).visible.len()), 3);
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(&catalog);
+}

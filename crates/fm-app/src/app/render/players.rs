@@ -24,6 +24,12 @@ impl FmScoutr {
                 .text_color(cx.theme().danger)
                 .child(error.clone())
                 .into_any_element()
+        } else if let Some(error) = &self.saved_filters_error {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element()
         } else if let Some(error) = &self.search_error {
             div()
                 .text_xs()
@@ -201,6 +207,7 @@ impl FmScoutr {
         let more_active = texts[7..13].iter().filter(|text| !text.is_empty()).count();
         let show_abilities = self.show_ability_filters;
         let show_more = self.show_more_filters;
+        let show_saved = self.show_saved_filters;
         let my_club_filter = self.my_club_filter;
         let shortlist_filter = self.shortlist_filter;
         let has_managed_club = self.managed_club.is_some();
@@ -284,6 +291,16 @@ impl FmScoutr {
                                 cx.notify();
                             }),
                         ))
+                        .child(filter_group_toggle(
+                            "saved-filter-toggle",
+                            "Saved filters",
+                            show_saved,
+                            self.saved_filters.filters.len(),
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_saved_filters = !this.show_saved_filters;
+                                cx.notify();
+                            }),
+                        ))
                         .child(
                             div()
                                 .debug_selector(|| String::from("clear-player-filters"))
@@ -313,6 +330,9 @@ impl FmScoutr {
                         ),
                 ),
         );
+        if show_saved {
+            bar = bar.child(self.render_saved_filters(cx));
+        }
         if show_abilities {
             bar = bar.child(
                 h_flex()
@@ -383,6 +403,87 @@ impl FmScoutr {
             );
         }
         bar.into_any_element()
+    }
+
+    /// The saved-filter group: a name and Save for the filter as it stands, then one chip per
+    /// saved filter that applies it, with a button beside it that deletes it.
+    fn render_saved_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let name_empty = self.saved_filter_name.read(cx).value().trim().is_empty();
+        let mut row = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(
+                div()
+                    .debug_selector(|| String::from("saved-filter-name"))
+                    .child(gpui_component::input::Input::new(&self.saved_filter_name).w(px(180.))),
+            )
+            .child(
+                div()
+                    .debug_selector(|| String::from("save-player-filter"))
+                    .child(
+                        Button::new("save-player-filter")
+                            .small()
+                            .outline()
+                            .label("Save filter")
+                            .tooltip("Keep the filters and toggles as they stand under this name")
+                            .disabled(name_empty)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save_current_filter(window, cx);
+                            })),
+                    ),
+            );
+        if self.saved_filters.filters.is_empty() {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No saved filters yet."),
+            );
+        }
+        for (index, saved) in self.saved_filters.filters.iter().enumerate() {
+            let apply = saved.name.clone();
+            let delete = saved.name.clone();
+            row = row.child(
+                h_flex()
+                    .debug_selector(move || format!("saved-filter-{index}"))
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .debug_selector(move || format!("apply-saved-filter-{index}"))
+                            .child(
+                                Button::new(("apply-saved-filter", index))
+                                    .small()
+                                    .ghost()
+                                    .label(saved.name.clone())
+                                    .tooltip("Apply this saved filter")
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.apply_saved_filter(&apply, window, cx);
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("delete-saved-filter-{index}"))
+                            .child(
+                                Button::new(("delete-saved-filter", index))
+                                    .small()
+                                    .ghost()
+                                    .icon(Glyph::Trash)
+                                    .tooltip("Delete this saved filter")
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.delete_saved_filter(&delete, cx);
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        row.into_any_element()
     }
 
     pub(crate) fn render_table(
