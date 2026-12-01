@@ -326,7 +326,8 @@ button). For both, `game_advance` stops on a `needs_navigation` "Responder" opti
 
 Four tools in `crates/fm-mcp/src/recruitment.rs` compose these screens on the primitives:
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
-`game_player_read` (a player report by name), `game_transfer_offer` (a fee, the director of
+`game_player_read` (a player report by name, found on screen, in the scout reports or through the
+player database), `game_transfer_offer` (a fee, the director of
 football's suggestion, or a loan; `submit: false` reads the card and leaves by `BackButton`) and
 `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation).
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
@@ -340,6 +341,15 @@ hire has the same "certo no" message, then "concretiza transferência". "Transfe
 asks whether to postpone a transfer that cannot complete now: "Não" cancels it. Live, an offer over
 the transfer budget with the Designated Player slots full was cancelled that way, so read the body
 before answering.
+
+A player missing from the scout reports is found through the player database, the recruitment
+screen's "Base de dados de Jogadores" tab (`PlayerSearchReport`). It has no name box. Instead, its
+"Editar Pesquisa" button opens `PlayerSearchConditionFiltersCard`, where "Adicionar Condição" adds a
+"Nome" condition with a `TextField`. "Aplicar" filters the table. The full name is tried first,
+then the last name, because the game may hold a longer name than the save's ("Daniel Aguirre").
+The table binds only the rows in view, so it is scrolled. The database lists only players the
+club's scouting knows. Live, LAFC's Hugo Lloris was found this way, but Guadalajara's Daniel
+Aguirre was not listed at all. The condition stays on the card, and the next search reuses it.
 
 Two things the tools rely on and the screens do not name. The menu entries and the transfer tab are
 matched by the game's Portuguese labels. On both speak-to cards the actions and the exit share

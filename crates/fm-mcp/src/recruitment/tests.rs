@@ -337,3 +337,28 @@ fn a_rounded_amount_is_close_to_the_one_set() {
     assert!(close_to(165_000, 165_000));
     assert!(!close_to(1_600_000, 1_900_000));
 }
+
+#[test]
+fn the_name_condition_field_is_the_one_in_its_row() {
+    let labels = [
+        text("0/8/1/4/0/0", Some("condition-name-text"), "Posição", &[]),
+        text("0/8/2/4/0/0", Some("condition-name-text"), "Nome", &[]),
+    ];
+    let fields = [
+        text("0/8/1/8/0/0/0/0", None, "", &["EditBox"]),
+        text("0/8/2/8/0/0/0/0", None, "", &["EditBox"]),
+    ];
+    assert_eq!(
+        condition_field(&labels, &fields, "Nome").map(|field| field.path.as_str()),
+        Some("0/8/2/8/0/0/0/0")
+    );
+    assert_eq!(condition_field(&labels, &fields, "Clube"), None);
+    assert_eq!(condition_field(&labels, &[], "Nome"), None);
+}
+
+#[test]
+fn a_short_name_is_searched_by_its_last_name() {
+    assert_eq!(search_text("Michael Hoyos"), "Michael Hoyos");
+    assert_eq!(search_text("O. Larraz"), "Larraz");
+    assert_eq!(search_text("  Hugo   Lloris "), "Hugo Lloris");
+}
