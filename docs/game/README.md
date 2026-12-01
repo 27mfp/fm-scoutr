@@ -333,6 +333,14 @@ football's suggestion, or a loan; `submit: false` reads the card and leaves by `
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
 
+The answers arrive in the inbox from the director of football over the next days, and the player's
+personal terms are agreed without a negotiation card. "<Name> certo no Houston" ("X chegou a acordo
+para juntar-se ao clube") asks for "Aceitar"; after it comes "<Name> assina pelo Houston". A staff
+hire has the same "certo no" message, then "concretiza transferência". "Transferência de X … adiada?"
+asks whether to postpone a transfer that cannot complete now: "Não" cancels it. Live, an offer over
+the transfer budget with the Designated Player slots full was cancelled that way, so read the body
+before answering.
+
 Two things the tools rely on and the screens do not name. The menu entries and the transfer tab are
 matched by the game's Portuguese labels. On both speak-to cards the actions and the exit share
 `NewsResponseOptionalButtons`; the actions carry a `TitleFrame` and the exit ("Sair", shown once
