@@ -401,3 +401,54 @@ fn clicking_a_squad_header_sorts_the_list(cx: &mut TestAppContext) {
     assert_eq!(order(cx), [0, 2, 1]);
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn the_squad_tab_names_the_step_a_running_preset_has_reached(cx: &mut TestAppContext) {
+    use super::worker::{EditTarget, Worker};
+    use fm_core::patch::Phase;
+
+    let catalog = scratch_catalog("squad-phase");
+    let (view, cx) = open(cx, catalog.clone());
+    select_a_save(&view, cx);
+    with_squad(&view, cx);
+    let save = cx.update(|_, app| view.read(app).saves[0].path.clone());
+    let phase = |cx: &mut gpui::VisualTestContext| cx.update(|_, app| view.read(app).bulk_phase);
+    let send = |cx: &mut gpui::VisualTestContext, target: EditTarget, phase: Phase| {
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                this.apply(vec![Worker::EditPhase { target, phase }], cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+
+    // A phase with nothing running is dropped.
+    send(cx, EditTarget::Bulk(save.clone()), Phase::Writing);
+    assert_eq!(phase(cx), None);
+
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.bulk_running = true;
+            this.bulk_save = Some(save.clone());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("squad-bulk-phase").is_some());
+
+    send(cx, EditTarget::Bulk(save.clone()), Phase::Verifying);
+    assert_eq!(phase(cx), Some(Phase::Verifying));
+    // A phase from another save's preset leaves this one's alone.
+    send(
+        cx,
+        EditTarget::Bulk(std::path::PathBuf::from("/elsewhere.fm")),
+        Phase::ReadingBack,
+    );
+    assert_eq!(phase(cx), Some(Phase::Verifying));
+    // A player edit's phase is not the preset's.
+    send(cx, EditTarget::Player(1), Phase::ReadingBack);
+    assert_eq!(phase(cx), Some(Phase::Verifying));
+    assert_eq!(cx.update(|_, app| view.read(app).player_edit_phase), None);
+
+    std::fs::remove_file(&catalog).ok();
+}

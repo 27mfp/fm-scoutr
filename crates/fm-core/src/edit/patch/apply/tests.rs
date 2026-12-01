@@ -153,3 +153,49 @@ fn an_apply_writes_a_verified_candidate_and_journals_only_the_changed_edits() {
         assert_eq!(field.value_from_bytes(&record.after).unwrap(), edit.after);
     }
 }
+
+#[test]
+fn an_apply_names_its_phases_once_each_in_order() {
+    let scratch = Scratch::new("phases");
+    let save = scratch.save("source.fm", REGISTERED_BUILD);
+    let out = scratch.path().join("patched.fm");
+    let mut phases = Vec::new();
+    apply_with_progress(
+        &save,
+        &out,
+        &[(1000, field("ability.current"), 180)],
+        false,
+        None,
+        false,
+        &mut |phase| phases.push(phase),
+    )
+    .expect("the apply writes");
+    assert_eq!(
+        phases,
+        [
+            Phase::ReadingPlayers,
+            Phase::Writing,
+            Phase::Verifying,
+            Phase::ReadingBack
+        ]
+    );
+}
+
+#[test]
+fn a_refused_apply_stops_naming_phases_where_it_stopped() {
+    let scratch = Scratch::new("phases-refused");
+    let save = scratch.borrowed_save("source.fm");
+    let out = scratch.path().join("patched.fm");
+    let mut phases = Vec::new();
+    apply_with_progress(
+        &save,
+        &out,
+        &[(1000, field("ability.current"), 180)],
+        false,
+        None,
+        false,
+        &mut |phase| phases.push(phase),
+    )
+    .unwrap_err();
+    assert_eq!(phases, [Phase::ReadingPlayers]);
+}

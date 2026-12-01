@@ -10,8 +10,7 @@ use std::path::Path;
 use crate::container::{Container, Error, Result};
 use crate::info::SaveInfo;
 
-use super::apply::apply as apply_edits;
-use super::apply::{self, ApplyReport};
+use super::apply::{self, ApplyReport, Phase};
 use super::{Field, FieldValue, GameDb};
 
 /// What a preset does to one field, relative to the value the save already holds.
@@ -117,12 +116,38 @@ pub fn apply_preset(
     journal: Option<&Path>,
     allow_borrowed_layout: bool,
 ) -> Result<ApplyReport> {
+    apply_preset_with_progress(
+        save,
+        output,
+        uids,
+        preset,
+        force,
+        journal,
+        allow_borrowed_layout,
+        &mut |_| {},
+    )
+}
+
+/// [`apply_preset`], naming each [`Phase`] to `progress` as it starts, each once: the read that
+/// chooses the edits is the reading phase, and the apply that follows does not name it again.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_preset_with_progress(
+    save: &Path,
+    output: &Path,
+    uids: &[u32],
+    preset: &Preset,
+    force: bool,
+    journal: Option<&Path>,
+    allow_borrowed_layout: bool,
+    progress: &mut dyn FnMut(Phase),
+) -> Result<ApplyReport> {
     if uids.is_empty() {
         return Err(Error::Patch(format!(
             "preset {:?} needs at least one uid",
             preset.name
         )));
     }
+    progress(Phase::ReadingPlayers);
     let container = Container::open(save)?;
     let info = SaveInfo::read(&container)?;
     apply::gate(&info, allow_borrowed_layout)?;
@@ -155,7 +180,19 @@ pub fn apply_preset(
             uids.len()
         )));
     }
-    apply_edits(save, output, &edits, force, journal, allow_borrowed_layout)
+    apply::apply_with_progress(
+        save,
+        output,
+        &edits,
+        force,
+        journal,
+        allow_borrowed_layout,
+        &mut |phase| {
+            if phase != Phase::ReadingPlayers {
+                progress(phase);
+            }
+        },
+    )
 }
 
 #[cfg(test)]

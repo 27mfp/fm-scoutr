@@ -183,6 +183,10 @@ pub struct FmScoutr {
     bulk_first_team_only: bool,
     bulk_outcome: Option<Result<EditOutcome, String>>,
     bulk_running: bool,
+    /// The step the running squad preset has reached, as its worker names them.
+    bulk_phase: Option<fm_core::patch::Phase>,
+    /// The step the running player edit has reached, and the player it is for.
+    player_edit_phase: Option<(u32, fm_core::patch::Phase)>,
     bulk_save: Option<PathBuf>,
     players_state: LoadState,
     loaded_for: Option<i64>,
@@ -308,6 +312,8 @@ impl FmScoutr {
             bulk_first_team_only: true,
             bulk_outcome: None,
             bulk_running: false,
+            bulk_phase: None,
+            player_edit_phase: None,
             bulk_save: None,
             players_state: LoadState::Empty,
             loaded_for: None,

@@ -261,6 +261,22 @@ pub fn players_text(players: usize, first_team_only: bool) -> String {
     }
 }
 
+/// Where a running edit stands, as one line: which of the apply's four steps it is on. Before
+/// the worker names its first step the edit is only starting.
+pub fn phase_line(phase: Option<fm_core::patch::Phase>) -> String {
+    use fm_core::patch::Phase;
+    let Some(phase) = phase else {
+        return String::from("Starting the edit…");
+    };
+    let step = match phase {
+        Phase::ReadingPlayers => 1,
+        Phase::Writing => 2,
+        Phase::Verifying => 3,
+        Phase::ReadingBack => 4,
+    };
+    format!("Step {step} of 4 · {}…", phase.label())
+}
+
 /// Whether a row is in the senior team, which is what "first team only" keeps.
 pub fn first_team(row: &SquadRow) -> bool {
     row.cells.get(TEAM).is_some_and(|slot| slot == "0")
@@ -580,5 +596,19 @@ mod tests {
         let row = r#"{"club_uid":1487,"club_name":"SL Benfica","manager_staff_uid":99}"#;
         assert_eq!(club(row), Some((1487, String::from("SL Benfica"))));
         assert_eq!(club("{}"), None);
+    }
+
+    #[test]
+    fn a_running_edit_names_its_step() {
+        use fm_core::patch::Phase;
+        assert_eq!(phase_line(None), "Starting the edit…");
+        assert_eq!(
+            phase_line(Some(Phase::ReadingPlayers)),
+            "Step 1 of 4 · Reading players…"
+        );
+        assert_eq!(
+            phase_line(Some(Phase::ReadingBack)),
+            "Step 4 of 4 · Reading the copy back…"
+        );
     }
 }

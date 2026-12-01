@@ -46,6 +46,32 @@ pub struct ApplyReport {
     pub read_back: Duration,
 }
 
+/// Which step of an apply is running, in the order an apply reaches them. A window shows this
+/// while an apply runs, because the whole sequence takes seconds and is silent otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Opening the save and decoding its players, then writing each field in memory.
+    ReadingPlayers,
+    /// Rewriting the section and writing the candidate beside the source.
+    Writing,
+    /// Checking that only the edited ranges of the candidate moved.
+    Verifying,
+    /// Reopening the candidate and reading every edited field back.
+    ReadingBack,
+}
+
+impl Phase {
+    /// The phase as a reader sees it named, without a trailing ellipsis.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadingPlayers => "Reading players",
+            Self::Writing => "Writing the copy",
+            Self::Verifying => "Verifying the copy",
+            Self::ReadingBack => "Reading the copy back",
+        }
+    }
+}
+
 /// Write `edits` into a copy of `save` at `output`, then verify and read the copy back.
 ///
 /// The output is never the source: a candidate is written beside it, checked against the source
@@ -63,11 +89,34 @@ pub fn apply(
     journal: Option<&Path>,
     allow_borrowed_layout: bool,
 ) -> Result<ApplyReport> {
+    apply_with_progress(
+        save,
+        output,
+        edits,
+        force,
+        journal,
+        allow_borrowed_layout,
+        &mut |_| {},
+    )
+}
+
+/// [`apply`], naming each [`Phase`] to `progress` as it starts. A phase is named once, in the
+/// order the enum lists them; an apply that fails stops naming phases where it failed.
+pub fn apply_with_progress(
+    save: &Path,
+    output: &Path,
+    edits: &[(u32, Field, u32)],
+    force: bool,
+    journal: Option<&Path>,
+    allow_borrowed_layout: bool,
+    progress: &mut dyn FnMut(Phase),
+) -> Result<ApplyReport> {
     if edits.is_empty() {
         return Err(Error::Patch(
             "apply needs at least one edit: there is nothing to write".into(),
         ));
     }
+    progress(Phase::ReadingPlayers);
     let container = Container::open(save)?;
     let info = SaveInfo::read(&container)?;
     gate(&info, allow_borrowed_layout)?;
@@ -123,6 +172,7 @@ pub fn apply(
     } else {
         Existing::Refuse
     };
+    progress(Phase::Writing);
     let rewriting = Instant::now();
     let mut verified = Duration::ZERO;
     let mut read_back = Duration::ZERO;
@@ -132,11 +182,13 @@ pub fn apply(
         std::slice::from_ref(&section),
         existing,
         |candidate| {
+            progress(Phase::Verifying);
             let checking = Instant::now();
             rewrite::verify(save, candidate, &ranges)
                 .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
             verified = checking.elapsed();
 
+            progress(Phase::ReadingBack);
             let rereading = Instant::now();
             reread(candidate, &changed)
                 .map_err(|error| rewrite::Error::Mismatch(error.to_string()))?;
