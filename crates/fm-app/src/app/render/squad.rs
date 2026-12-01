@@ -227,14 +227,11 @@ impl FmScoutr {
                             )),
                     )
                     .when(borrowed, |confirm| {
-                        confirm.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(
-                                    "This build has no registered layout. Confirm you have a backup before writing.",
-                                ),
-                        )
+                        confirm.child(super::shell::warning_notice(
+                            "squad-bulk-borrowed-warning",
+                            "This build has no registered layout. Confirm you have a backup before writing.",
+                            cx,
+                        ))
                     })
                     .child(
                         h_flex()
@@ -533,14 +530,9 @@ impl FmScoutr {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("{} · every field the save holds", row.name)),
                     );
-                for line in squad_view::profile_lines(&row.json) {
-                    block = block.child(
-                        div()
-                            .text_xs()
-                            .pl(px(12. * line.depth as f32))
-                            .child(line.text),
-                    );
-                }
+                block = block.child(super::player_profile_sections::all_fields_table(
+                    &row.json, cx,
+                ));
                 block.into_any_element()
             }
             None => div()

@@ -234,7 +234,9 @@ managed. A read that finishes after another club was chosen is dropped.
 The slot reads as *First team* or *Team slot 2* rather than a bare number, the value uses the
 Settings money format, and every column sorts on a header click like the other lists. The list
 and the open player's fields share the pane's height, and the open player is marked with the
-same filled row and accent rule as the selected save.
+same filled row and accent rule as the selected save. His fields are drawn as the profile
+drawer's **All fields** table — keys in words, values right-aligned, an empty field as a dim
+"—" — from the same code, so the two never disagree about how a record reads.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
@@ -322,7 +324,8 @@ journal under the catalog's `edits/` folder, verifies every unedited section, an
 field back before the window shows the result. The drawer then offers **Undo this edit**, which
 calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
 than the imported snapshot — the **Edit** button is disabled before any click, with the reason
-written under it — and a borrowed layout needs an explicit acknowledgement.
+written under it — and a borrowed layout needs an explicit acknowledgement, said in the same
+warning notice the identity uses.
 
 **Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
 (condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The

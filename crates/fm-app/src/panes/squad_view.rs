@@ -42,14 +42,6 @@ pub struct SquadRow {
     pub json: String,
 }
 
-/// One line of a player's profile: a field's name and value, or a nested object's own line with
-/// the fields under it indented one level further.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldLine {
-    pub depth: usize,
-    pub text: String,
-}
-
 /// The club the manager runs, from the one `managed-clubs` row.
 pub fn club(row: &str) -> Option<(u32, String)> {
     let value: Value = serde_json::from_str(row).ok()?;
@@ -142,55 +134,6 @@ fn value_of(object: &Map<String, Value>) -> String {
         Some(Value::Number(number)) => number.to_string(),
         Some(Value::Null) | None => String::from("not for sale"),
         Some(_) => String::from("?"),
-    }
-}
-
-/// A player's whole profile, every field the reader wrote, in the row's own order, with nested
-/// objects on their own line and their fields indented under them.
-pub fn profile_lines(json: &str) -> Vec<FieldLine> {
-    let mut lines = Vec::new();
-    match serde_json::from_str::<Value>(json) {
-        Ok(Value::Object(object)) => push_fields(&object, 0, &mut lines),
-        Ok(other) => lines.push(FieldLine {
-            depth: 0,
-            text: format!("the row is {}, not an object", compact(&other)),
-        }),
-        Err(error) => lines.push(FieldLine {
-            depth: 0,
-            text: format!("the row did not parse as JSON: {error}"),
-        }),
-    }
-    lines
-}
-
-fn push_fields(object: &Map<String, Value>, depth: usize, out: &mut Vec<FieldLine>) {
-    for (key, value) in object {
-        match value {
-            Value::Object(nested) if !nested.is_empty() => {
-                out.push(FieldLine {
-                    depth,
-                    text: format!("{}:", crate::labels::label(key)),
-                });
-                push_fields(nested, depth + 1, out);
-            }
-            other => out.push(FieldLine {
-                depth,
-                text: format!(
-                    "{}={}",
-                    crate::labels::label(key),
-                    crate::labels::value(key, &compact(other))
-                ),
-            }),
-        }
-    }
-}
-
-/// A value as one line: a string as itself, everything else as compact JSON.
-fn compact(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Null => String::from("null"),
-        other => other.to_string(),
     }
 }
 
@@ -555,27 +498,6 @@ mod tests {
         // A player with no name is still a player, and says which one he is.
         let rows = rows(&[String::from(r#"{"uid":9,"team_slot":0}"#)]);
         assert_eq!(rows[0].name, "unnamed (uid 9)");
-    }
-
-    #[test]
-    fn a_profile_lists_every_field_in_order_with_objects_indented() {
-        let lines = profile_lines(&player(1, "Prestianni", 0, Value::from(180)));
-        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(texts[0], "UID=1");
-        assert_eq!(texts[1], "Name=Prestianni");
-        assert!(texts.contains(&"Ability:"));
-        let ability_at = texts.iter().position(|text| *text == "Ability:").unwrap();
-        assert_eq!(lines[ability_at + 1].depth, 1);
-        assert_eq!(lines[ability_at + 1].text, "Current=162");
-        // The profile names fields as words, and keeps their order.
-        assert!(texts.contains(&"Transfer Value=174000000"), "{texts:?}");
-    }
-
-    #[test]
-    fn a_profile_of_a_row_that_does_not_parse_says_so_rather_than_showing_nothing() {
-        let lines = profile_lines("{oops");
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].text.starts_with("the row did not parse"));
     }
 
     #[test]
