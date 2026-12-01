@@ -221,8 +221,10 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
 14052`.
 
-**Advanced filters** extend the Players bar without a new catalog query. `Ability filters` holds
-CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
+**Advanced filters** extend the Players bar without a new catalog query. Each group folds behind
+a button whose words do not change: the open group's button is shown selected, and a folded group
+holding values says how many (`Ability filters · 2`). The toggles wrap together as one group.
+`Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
 The values are read from the archived player JSON at import time (`wage`, `contract.end`,

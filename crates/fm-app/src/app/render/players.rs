@@ -191,8 +191,8 @@ impl FmScoutr {
     pub(crate) fn render_filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let inputs = &self.inputs;
         let texts = inputs.texts(cx);
-        let abilities_active = texts[3..7].iter().any(|text| !text.is_empty());
-        let more_active = texts[7..13].iter().any(|text| !text.is_empty());
+        let abilities_active = texts[3..7].iter().filter(|text| !text.is_empty()).count();
+        let more_active = texts[7..13].iter().filter(|text| !text.is_empty()).count();
         let show_abilities = self.show_ability_filters;
         let show_more = self.show_more_filters;
         let my_club_filter = self.my_club_filter;
@@ -204,92 +204,83 @@ impl FmScoutr {
                 .items_end()
                 .child(labeled_input("Search by name", &inputs.search, 210., cx))
                 .child(labeled_input("Club", &inputs.club, 190., cx))
-                .child(labeled_input("Position", &inputs.position, 100., cx))
-                .when(has_managed_club, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(|| String::from("my-club-filter"))
-                            .child({
-                                let button = Button::new("toggle-my-club-filter")
-                                    .small()
-                                    .icon(Glyph::Shield)
-                                    .label("My club only");
-                                let button = if my_club_filter {
-                                    button.primary()
-                                } else {
-                                    button.outline()
-                                };
-                                button
-                                    .tooltip("Keep only players at the club your manager runs")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.my_club_filter = !this.my_club_filter;
-                                        this.refilter(cx);
-                                    }))
+                .child(labeled_input("Position", &inputs.position, 120., cx))
+                // The toggles wrap as one group, so a narrow window moves them to a line of their
+                // own together instead of leaving one stranded beside the inputs.
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .when(has_managed_club, |row| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| String::from("my-club-filter"))
+                                    .child({
+                                        let button = Button::new("toggle-my-club-filter")
+                                            .small()
+                                            .icon(Glyph::Shield)
+                                            .label("My club only");
+                                        let button = if my_club_filter {
+                                            button.primary()
+                                        } else {
+                                            button.outline()
+                                        };
+                                        button
+                                            .tooltip(
+                                                "Keep only players at the club your manager runs",
+                                            )
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.my_club_filter = !this.my_club_filter;
+                                                this.refilter(cx);
+                                            }))
+                                    }),
+                            )
+                        })
+                        .child(filter_group_toggle(
+                            "ability-filter-toggle",
+                            "Ability filters",
+                            show_abilities,
+                            abilities_active,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_ability_filters = !this.show_ability_filters;
+                                cx.notify();
                             }),
-                    )
-                })
-                .child(
-                    div()
-                        .debug_selector(|| String::from("ability-filter-toggle"))
+                        ))
+                        .child(filter_group_toggle(
+                            "more-filter-toggle",
+                            "More filters",
+                            show_more,
+                            more_active,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_more_filters = !this.show_more_filters;
+                                cx.notify();
+                            }),
+                        ))
                         .child(
-                            Button::new("toggle-ability-filters")
-                                .small()
-                                .outline()
-                                .icon(Glyph::Filter)
-                                .label(if show_abilities {
-                                    "Hide abilities"
-                                } else if abilities_active {
-                                    "Abilities active"
-                                } else {
-                                    "Ability filters"
-                                })
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.show_ability_filters = !this.show_ability_filters;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| String::from("more-filter-toggle"))
-                        .child(
-                            Button::new("toggle-more-filters")
-                                .small()
-                                .outline()
-                                .icon(Glyph::Filter)
-                                .label(if show_more {
-                                    "Hide more"
-                                } else if more_active {
-                                    "More active"
-                                } else {
-                                    "More filters"
-                                })
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.show_more_filters = !this.show_more_filters;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| String::from("clear-player-filters"))
-                        .child(
-                            Button::new("clear-player-filters")
-                                .small()
-                                .ghost()
-                                .label("Clear filters")
-                                .disabled(
-                                    texts.iter().all(|text| text.is_empty()) && !my_club_filter,
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    for input in this.inputs.states() {
-                                        input.update(cx, |state, cx| {
-                                            state.set_value("", window, cx);
-                                        });
-                                    }
-                                    this.my_club_filter = false;
-                                    this.refilter(cx);
-                                })),
+                            div()
+                                .debug_selector(|| String::from("clear-player-filters"))
+                                .child(
+                                    Button::new("clear-player-filters")
+                                        .small()
+                                        .ghost()
+                                        .label("Clear filters")
+                                        .disabled(
+                                            texts.iter().all(|text| text.is_empty())
+                                                && !my_club_filter,
+                                        )
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                for input in this.inputs.states() {
+                                                    input.update(cx, |state, cx| {
+                                                        state.set_value("", window, cx);
+                                                    });
+                                                }
+                                                this.my_club_filter = false;
+                                                this.refilter(cx);
+                                            },
+                                        )),
+                                ),
                         ),
                 ),
         );
@@ -446,4 +437,38 @@ impl FmScoutr {
         }
         div().flex_1().min_h(px(0.)).child(body).into_any_element()
     }
+}
+
+/// A button that folds a group of filters away. Its words never change: a chevron and the
+/// selected style say the group is open, and a count says how many of its fields hold a value while it is
+/// folded away.
+fn filter_group_toggle(
+    selector: &'static str,
+    label: &'static str,
+    expanded: bool,
+    active: usize,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    use gpui_component::Selectable as _;
+    let label = if active > 0 {
+        format!("{label} · {active}")
+    } else {
+        String::from(label)
+    };
+    div()
+        .debug_selector(move || String::from(selector))
+        .child(
+            Button::new(selector)
+                .small()
+                .outline()
+                .icon(if expanded {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::Filter
+                })
+                .label(label)
+                .selected(expanded)
+                .on_click(on_click),
+        )
+        .into_any_element()
 }

@@ -148,7 +148,7 @@ impl Inputs {
         Self {
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search by name")),
             club: cx.new(|cx| InputState::new(window, cx).placeholder("Any club")),
-            position: cx.new(|cx| InputState::new(window, cx).placeholder("ST, DC…")),
+            position: cx.new(|cx| InputState::new(window, cx).placeholder("ST, DC")),
             ca_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
             ca_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
             pa_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
@@ -156,9 +156,7 @@ impl Inputs {
             age_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
             age_max: cx.new(|cx| InputState::new(window, cx).placeholder("max")),
             wage_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
-            contract_before: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Contract ends before YYYY-MM-DD")
-            }),
+            contract_before: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD")),
             value_max: cx.new(|cx| InputState::new(window, cx).placeholder("raw max")),
             familiarity_min: cx.new(|cx| InputState::new(window, cx).placeholder("1–20")),
         }
