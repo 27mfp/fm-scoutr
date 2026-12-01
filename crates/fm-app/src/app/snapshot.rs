@@ -51,6 +51,7 @@ impl FmScoutr {
         self.table = None;
         self.player_table_subscription = None;
         self.player_profile = None;
+        self.player_history = None;
         self.compare_candidate = None;
         self.player_comparison = None;
         self.compare_error = None;
@@ -149,6 +150,40 @@ impl FmScoutr {
             let _ = sender.send(Worker::PlayerProfile {
                 save_id,
                 ordinal,
+                uid,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    /// Read the open player's season history on a worker, once per player and snapshot; a
+    /// failed read is tried again the next time the tab is shown.
+    pub(super) fn load_player_history(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = &self.player_profile else {
+            return;
+        };
+        let (save_id, uid) = (profile.save_id, profile.row.uid);
+        if self.player_history.as_ref().is_some_and(|history| {
+            (history.save_id, history.uid) == (save_id, uid)
+                && !matches!(history.load, HistoryLoad::Failed(_))
+        }) {
+            return;
+        }
+        self.player_history = Some(PlayerHistory {
+            save_id,
+            uid,
+            load: HistoryLoad::Loading,
+        });
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.player_season_history(save_id, uid))
+                .map(|rows| rows.map(|rows| player_profile_data::season_lines(&rows)))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::PlayerHistory {
+                save_id,
                 uid,
                 result,
             });

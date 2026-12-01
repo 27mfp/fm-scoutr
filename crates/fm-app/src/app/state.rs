@@ -118,6 +118,21 @@ pub(super) struct OpenPlayerProfile {
     pub(super) detail: PlayerProfileLoad,
 }
 
+/// The open player's season history, read from the catalog on a worker when its tab is shown.
+pub(super) struct PlayerHistory {
+    pub(super) save_id: i64,
+    pub(super) uid: i64,
+    pub(super) load: HistoryLoad,
+}
+
+pub(super) enum HistoryLoad {
+    Loading,
+    /// The snapshot was imported without the `player-season-history` table.
+    NotImported,
+    Ready(Vec<super::player_profile_data::SeasonLine>),
+    Failed(String),
+}
+
 #[derive(Clone)]
 pub(super) enum PlayerProfileLoad {
     Loading,

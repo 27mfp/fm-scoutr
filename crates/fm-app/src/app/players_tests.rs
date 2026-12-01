@@ -546,3 +546,129 @@ fn saved_filters_are_read_back_when_the_window_opens(cx: &mut TestAppContext) {
     let _ = std::fs::remove_file(&file);
     let _ = std::fs::remove_file(&catalog);
 }
+
+/// The open player's history load, in words the assertions can compare.
+fn history_state(view: &Entity<FmScoutr>, cx: &mut VisualTestContext) -> Option<(i64, String)> {
+    cx.update(|_, app| {
+        view.read(app).player_history.as_ref().map(|history| {
+            let state = match &history.load {
+                super::HistoryLoad::Loading => String::from("loading"),
+                super::HistoryLoad::NotImported => String::from("not imported"),
+                super::HistoryLoad::Ready(lines) => format!("{} lines", lines.len()),
+                super::HistoryLoad::Failed(_) => String::from("failed"),
+            };
+            (history.uid, state)
+        })
+    })
+}
+
+#[gpui::test]
+fn season_history_loads_on_its_tab_and_a_late_reply_is_discarded(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("season-history");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(4));
+    let table = table(&view, cx);
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(1, cx)));
+    cx.run_until_parked();
+    // The profile read needs a real catalog; give the drawer a decoded record instead.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            if let Some(profile) = this.player_profile.as_mut() {
+                profile.detail = super::PlayerProfileLoad::Ready(String::from(r#"{"uid":1}"#));
+            }
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        history_state(&view, cx),
+        None,
+        "history was read before its tab"
+    );
+
+    // The History tab starts a read on a worker; the window keeps drawing while it runs. The
+    // scratch catalog has no snapshot 17, so this read ends in an error.
+    let tab = cx.debug_bounds("profile-tab-4").expect("the History tab");
+    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    assert_eq!(
+        history_state(&view, cx).map(|(uid, _)| uid),
+        Some(1),
+        "the tab started no read for the open player"
+    );
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if history_state(&view, cx).is_some_and(|(_, state)| state != "loading") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(history_state(&view, cx), Some((1, String::from("failed"))));
+
+    // Another player's drawer: a reply still in flight for player 1 is late and dropped, and
+    // the answer for player 3 fills the tab once.
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(3, cx)));
+    cx.run_until_parked();
+    let line = crate::app::player_profile_data::SeasonLine {
+        season: Some(2026),
+        club: Some(String::from("Benfica")),
+        kind: "League",
+        appearances: Some(30),
+        goals: Some(12),
+        assists: Some(4),
+        rating: Some(7.2),
+    };
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_history = Some(super::PlayerHistory {
+                save_id: 17,
+                uid: 3,
+                load: super::HistoryLoad::Loading,
+            });
+            this.apply(
+                vec![
+                    super::Worker::PlayerHistory {
+                        save_id: 17,
+                        uid: 1,
+                        result: Ok(Some(vec![line.clone(), line.clone()])),
+                    },
+                    super::Worker::PlayerHistory {
+                        save_id: 99,
+                        uid: 3,
+                        result: Ok(Some(vec![line.clone(), line.clone()])),
+                    },
+                ],
+                cx,
+            );
+        })
+    });
+    assert_eq!(
+        history_state(&view, cx),
+        Some((3, String::from("loading"))),
+        "a reply for another player or snapshot filled the tab"
+    );
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.apply(
+                vec![
+                    super::Worker::PlayerHistory {
+                        save_id: 17,
+                        uid: 3,
+                        result: Ok(None),
+                    },
+                    super::Worker::PlayerHistory {
+                        save_id: 17,
+                        uid: 3,
+                        result: Ok(Some(vec![line.clone()])),
+                    },
+                ],
+                cx,
+            );
+        })
+    });
+    assert_eq!(
+        history_state(&view, cx),
+        Some((3, String::from("not imported"))),
+        "a second reply replaced the first"
+    );
+    let _ = std::fs::remove_file(&catalog);
+}

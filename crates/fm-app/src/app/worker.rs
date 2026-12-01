@@ -38,6 +38,12 @@ pub(super) enum Worker {
         uid: i64,
         result: Result<Option<String>, String>,
     },
+    /// One player's season history, `None` when the snapshot has no history table.
+    PlayerHistory {
+        save_id: i64,
+        uid: i64,
+        result: Result<Option<Vec<super::player_profile_data::SeasonLine>>, String>,
+    },
     /// The human manager's club in the selected save; read independently of catalog imports.
     ManagedClub {
         save: PathBuf,
@@ -460,6 +466,28 @@ impl FmScoutr {
                                 "This player no longer exists in the imported snapshot.".into(),
                             ),
                             Err(error) => PlayerProfileLoad::Failed(error),
+                        };
+                        cx.notify();
+                    }
+                }
+                Worker::PlayerHistory {
+                    save_id,
+                    uid,
+                    result,
+                } => {
+                    // A reply for another snapshot or player, or one already answered, is late:
+                    // the reader has moved on, and it must not fill the drawer now shown.
+                    if self.selected_snapshot_id() != Some(save_id) {
+                        continue;
+                    }
+                    if let Some(history) = self.player_history.as_mut()
+                        && (history.save_id, history.uid) == (save_id, uid)
+                        && matches!(history.load, HistoryLoad::Loading)
+                    {
+                        history.load = match result {
+                            Ok(Some(lines)) => HistoryLoad::Ready(lines),
+                            Ok(None) => HistoryLoad::NotImported,
+                            Err(error) => HistoryLoad::Failed(error),
                         };
                         cx.notify();
                     }

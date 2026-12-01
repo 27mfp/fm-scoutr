@@ -169,6 +169,7 @@ pub struct FmScoutr {
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
+    player_history: Option<PlayerHistory>,
     /// The player chosen for a comparison, and the pair once the second one is picked.
     compare_candidate: Option<ComparePlayer>,
     player_comparison: Option<PlayerComparison>,
@@ -330,6 +331,7 @@ impl FmScoutr {
             player_profile: None,
             player_profile_all_fields: false,
             player_profile_section: ProfileSection::default(),
+            player_history: None,
             compare_candidate: None,
             player_comparison: None,
             compare_error: None,
