@@ -207,9 +207,16 @@ same filled row and accent rule as the selected save.
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
 the date it holds, restore one, or prune the catalog. A copy older than the save asks before it
 is put back — the question names both dates, and *Restore anyway* is the `--force` path — and a
-refused restore keeps the list it came from. Pruning always shows what it would delete and how
-much of the catalog that is, with a dry run beside the button, because the vacuum is the one
-action here that cannot be undone. Each of the three runs on a worker thread and disables only
+refused restore keeps the list it came from, and the line about what Restore does appears only
+once there is a copy to restore. The copies are counted in words; the backup folder's path sits
+behind *Show technical details*, and an outcome names the copy's file rather than its whole path.
+Pruning always shows what it would delete, with a dry run beside the button, because the vacuum
+is the one action here that cannot be undone. Its heading counts the snapshots in the whole
+catalog, the catalog file's size and how many a prune would take, so a catalog with nothing to
+prune never reads as an empty one. A snapshot records the size of the save it came from, not of
+its rows, so a listed snapshot says *148 MB save* and no byte count is promised before a prune;
+the outcome names the catalog's size before and after the vacuum. The list is counted again
+whenever the catalog's snapshots change, after an import as after a prune. Each of the three runs on a worker thread and disables only
 its own buttons.
 
 **Compare** is the fourth tab (`Alt+4`), and it reads what `fm compare` reads: one row per table

@@ -31,17 +31,38 @@ pub fn backup_effect(keep: usize) -> String {
     )
 }
 
-/// What a Prune click deletes, and what it leaves alone.
-pub fn prune_effect(keep: u32, count: usize, bytes: u64) -> String {
+/// What a Prune click deletes, and what it leaves alone. A snapshot records the size of the
+/// save it was imported from, not of its rows, so no byte count is promised here: the outcome
+/// names the catalog's size before and after.
+pub fn prune_effect(keep: u32, count: usize) -> String {
     if count == 0 {
         return format!("Nothing to prune: every save keeps its newest {keep} snapshots.");
     }
     format!(
-        "Prune deletes these {}, about {} of rows, and vacuums the catalog so the disk sees the \
-         space. Backups and save files are not touched.",
+        "Prune deletes these {} and vacuums the catalog so the disk sees the space. Backups and \
+         save files are not touched.",
         count_of(count, "snapshot"),
-        bytes_label(bytes),
     )
+}
+
+/// The line beside "Prune catalog": what the catalog holds now, across every save, and how much
+/// of it a prune would take. `catalog_bytes` is the catalog file's size, where it could be read.
+pub fn catalog_heading(snapshots: usize, catalog_bytes: Option<u64>, prunable: usize) -> String {
+    if snapshots == 0 {
+        return String::from("The catalog holds no snapshots yet");
+    }
+    let mut parts = vec![format!(
+        "{} in the catalog",
+        count_of(snapshots, "snapshot")
+    )];
+    if let Some(bytes) = catalog_bytes {
+        parts.push(format!("{} on disk", bytes_label(bytes)));
+    }
+    parts.push(match prunable {
+        0 => String::from("nothing to prune"),
+        count => format!("{count} to prune"),
+    });
+    parts.join("  ·  ")
 }
 
 /// The outcome of one action, as its section shows it: the line that names what happened, and
@@ -166,6 +187,9 @@ pub struct SavesView {
     /// The snapshots a prune would delete, oldest first, and why the catalog could not be read.
     prunable: Vec<Snapshot>,
     prunable_error: Option<String>,
+    /// Whether the backup folder's path is shown; it is a technical detail the copies do not
+    /// need to be used.
+    show_paths: bool,
 }
 
 impl Default for SavesView {
@@ -188,7 +212,16 @@ impl SavesView {
             confirm: None,
             prunable: Vec::new(),
             prunable_error: None,
+            show_paths: false,
         }
+    }
+
+    pub fn shows_paths(&self) -> bool {
+        self.show_paths
+    }
+
+    pub fn toggle_paths(&mut self) {
+        self.show_paths = !self.show_paths;
     }
 
     /// Point the pane at a save. Returns whether it moved, which is when the caller has to read
@@ -283,7 +316,16 @@ impl SavesView {
         self.confirm.as_ref()
     }
 
-    /// Where this save's copies are and how many, in one line.
+    /// How many copies this save has, in words.
+    pub fn copies_label(&self) -> String {
+        match self.backups.len() {
+            0 => String::from("no copies yet"),
+            1 => String::from("1 copy"),
+            count => format!("{count} copies"),
+        }
+    }
+
+    /// Where this save's copies are and how many, in one line, for the technical details.
     pub fn folder_label(&self) -> String {
         folder_line(backup_folder(&self.backups), &self.root, self.backups.len())
     }
@@ -318,11 +360,11 @@ impl SavesView {
         self.folder_error = None;
         let details = evicted
             .iter()
-            .map(|path| format!("evicted {}", path.display()))
+            .map(|path| format!("evicted {}", file_label(path)))
             .collect();
         self.backups.insert(0, made.clone());
         self.backup = Action::Done(Report {
-            summary: format!("Backed up to {}", made.path.display()),
+            summary: format!("Backed up as {}", file_label(&made.path)),
             details,
         });
         line
@@ -445,18 +487,12 @@ impl SavesView {
             self.prune = Action::Failed(error.clone());
             return format!("counting what a prune would delete failed: {error}");
         }
-        let bytes = prunable_bytes(&self.prunable);
         let count = self.prunable.len();
-        let line = format!(
-            "a dry run found {} to prune, about {} of rows",
-            count_of(count, "snapshot"),
-            bytes_label(bytes)
-        );
+        let line = format!("a dry run found {} to prune", count_of(count, "snapshot"));
         self.prune = Action::Done(Report {
             summary: format!(
-                "Would prune {}, about {} of rows; the catalog is untouched.",
+                "Would prune {}; the catalog is untouched.",
                 count_of(count, "snapshot"),
-                bytes_label(bytes),
             ),
             details: snapshot_lines(&self.prunable),
         });
@@ -530,15 +566,6 @@ fn scaled(value: f64) -> String {
     }
 }
 
-/// The bytes a prune would free, as the snapshots it deletes report their own size. A catalog
-/// keeps the rows it deleted until it is vacuumed, so this is what the disk gets back.
-pub fn prunable_bytes(snapshots: &[Snapshot]) -> u64 {
-    snapshots
-        .iter()
-        .map(|snapshot| snapshot.size_bytes.max(0) as u64)
-        .sum()
-}
-
 /// Every snapshot of a list as one line each, in the order the list holds them: which snapshot,
 /// which save, its in-game date, its size and the file it was imported from.
 pub fn snapshot_lines(snapshots: &[Snapshot]) -> Vec<String> {
@@ -559,7 +586,7 @@ pub fn snapshot_lines_formatted(snapshots: &[Snapshot], display: &Preferences) -
                     .map(|date| display.game_date_text(date))
                     .unwrap_or_else(|| "no date".into()),
                 snapshot.save_name,
-                bytes_label(snapshot.size_bytes.max(0) as u64),
+                save_size(snapshot),
                 snapshot.source,
             )
         })
@@ -572,9 +599,14 @@ pub fn snapshot_line(snapshot: &Snapshot) -> String {
         snapshot.id,
         snapshot.game_date.as_deref().unwrap_or("no date"),
         snapshot.save_name,
-        bytes_label(snapshot.size_bytes.max(0) as u64),
+        save_size(snapshot),
         snapshot.source,
     )
+}
+
+/// The size a snapshot records, which is its save file's, not its rows'.
+fn save_size(snapshot: &Snapshot) -> String {
+    format!("{} save", bytes_label(snapshot.size_bytes.max(0) as u64))
 }
 
 /// A file's own name, for a message that does not need the whole path: the row it names is
@@ -768,12 +800,12 @@ mod tests {
             .backup_action()
             .outcome()
             .expect("a finished backup has an outcome");
-        assert_eq!(outcome.summary, "Backed up to /backups/Benfica/new.fm");
+        assert_eq!(outcome.summary, "Backed up as new.fm");
         assert_eq!(
             outcome.details,
             [
-                String::from("evicted /backups/Benfica/oldest.fm"),
-                String::from("evicted /backups/Benfica/older.fm"),
+                String::from("evicted oldest.fm"),
+                String::from("evicted older.fm"),
             ]
         );
         assert!(!outcome.failed);
@@ -845,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn the_prune_list_names_what_it_would_delete_oldest_first_and_sums_its_bytes() {
+    fn the_prune_list_names_what_it_would_delete_oldest_first() {
         let snapshots = [
             snapshot(3, "/saves/Benfica.fm", 400_000_000),
             snapshot(2, "/saves/Porto.fm", 100_000_000),
@@ -861,13 +893,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 3]
         );
-        assert_eq!(prunable_bytes(listed), 500_000_000);
         let lines = snapshot_lines(listed);
-        assert!(
-            lines[0].starts_with(
-                "snapshot 2  ·  2032-06-30  ·  Benfica  ·  100 MB  ·  /saves/Porto.fm"
-            )
-        );
+        assert!(lines[0].starts_with(
+            "snapshot 2  ·  2032-06-30  ·  Benfica  ·  100 MB save  ·  /saves/Porto.fm"
+        ));
         assert!(lines[1].starts_with("snapshot 3"));
     }
 
@@ -913,12 +942,59 @@ mod tests {
     #[test]
     fn nothing_to_prune_says_so_rather_than_naming_a_deletion() {
         assert_eq!(
-            prune_effect(PRUNE_KEEP, 0, 0),
+            prune_effect(PRUNE_KEEP, 0),
             "Nothing to prune: every save keeps its newest 3 snapshots."
         );
-        let effect = prune_effect(PRUNE_KEEP, 4, 1_400_000_000);
-        assert!(effect.starts_with("Prune deletes these 4 snapshots, about 1.4 GB of rows"));
+        let effect = prune_effect(PRUNE_KEEP, 4);
+        assert!(effect.starts_with("Prune deletes these 4 snapshots and vacuums"));
+        assert!(
+            !effect.contains("GB"),
+            "a save's size is not the rows': {effect}"
+        );
         assert!(effect.contains("Backups and save files are not touched."));
+    }
+
+    #[test]
+    fn the_prune_heading_counts_the_catalog_not_only_what_a_prune_takes() {
+        // A catalog with snapshots and nothing to prune does not read as an empty catalog.
+        assert_eq!(
+            catalog_heading(5, Some(1_400_000_000), 0),
+            "5 snapshots in the catalog  ·  1.4 GB on disk  ·  nothing to prune"
+        );
+        assert_eq!(
+            catalog_heading(7, Some(2_000_000_000), 2),
+            "7 snapshots in the catalog  ·  2 GB on disk  ·  2 to prune"
+        );
+        assert_eq!(
+            catalog_heading(1, None, 0),
+            "1 snapshot in the catalog  ·  nothing to prune"
+        );
+        assert_eq!(
+            catalog_heading(0, Some(40_000), 0),
+            "The catalog holds no snapshots yet"
+        );
+    }
+
+    #[test]
+    fn the_copies_label_names_no_path() {
+        let mut pane = pane();
+        assert_eq!(pane.copies_label(), "no copies yet");
+        pane.folder(
+            Ok(vec![copy("a", Some(date(2033, 6, 30)), 1)]),
+            Path::new("/backups"),
+        );
+        assert_eq!(pane.copies_label(), "1 copy");
+        pane.folder(
+            Ok(vec![
+                copy("a", Some(date(2033, 6, 30)), 1),
+                copy("b", Some(date(2033, 6, 30)), 1),
+            ]),
+            Path::new("/backups"),
+        );
+        assert_eq!(pane.copies_label(), "2 copies");
+        assert!(!pane.shows_paths());
+        pane.toggle_paths();
+        assert!(pane.shows_paths());
     }
 
     #[test]

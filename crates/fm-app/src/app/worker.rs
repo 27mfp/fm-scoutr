@@ -335,6 +335,11 @@ impl FmScoutr {
                 }
                 Worker::Snapshots(snapshots) => {
                     self.snapshots = snapshots;
+                    // An import or a prune changes what a prune would take.
+                    if self.view == View::Saves {
+                        let listing = self.prunable();
+                        self.saves_pane.take_prunable(listing);
+                    }
                     if self.selected.is_some() {
                         self.load_selected_snapshot();
                         // A prune can delete the snapshot a browsable view is showing, which
