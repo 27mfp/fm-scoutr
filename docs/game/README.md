@@ -226,7 +226,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   game can report `Messages` with nothing pending and move on a moment later, so that state gets
   the mark-read wait before it is reported as a hold. An incoming offer (a message whose options
   include "Ver Prop.") is never answered silently, though its "Rejeitar" and "Aceitar" are silent
-  replies: it is a blocker that names `game_trade_offer` with the message's index.
+  replies: it is a blocker that names `game_trade_offer` with the message's index. A blocker's
+  index is read again by the message's id just before the reply. Messages can arrive while the
+  messages are answered and marked read, and they shift the list: live (2026-12-01) "Negócio de
+  Lawrence Ennali cancelado" arrived on top, and the injury the advance had named as message 0
+  was message 1.
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the
@@ -325,7 +329,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   across the screen hit the 200-match cap before the latest rows). Otherwise the result is read
   from a fixtures list (`FixtureSchedule`): the one on screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
   `CompetitionFixturesTool` (whose tab event was ignored from the tactics screen and from the
-  portal). The score is the last `primary-text` under `CellButton` that reads as one; the
+  portal). The score is the last text under `CellButton` (or, in the portal's large fixtures
+  tile `tile_states_fixture_schedule_large`, under `ResultContainer`) that reads as one; the
   opponent the `ClubLink` text before it; the venue the one-letter text between them ("C"/"F"/"N",
   casa, fora, neutro). The list prints the home side first (a 1-3 home loss to St. Louis read
   "1 - 3"), so the tool turns it into `goals_for`, `goals_against` and `outcome` at home and
@@ -496,8 +501,24 @@ The screens, in order:
    General Allocation Money was read, the director advised accepting, and it was rejected. Over
    the following weeks five more trades (NYCFC, Inter Miami twice, and CF Montréal twice with
    the money on the received side) were read and rejected, each reporting `closed: true` and
-   leaving the message answered. A plain cash offer has not arrived yet (the MLS regular season,
-   outside a transfer window), so it is not mapped.
+   leaving the message answered.
+
+   A plain cash offer ("Stoke faz oferta de 500m € por Ennali") opens `TransferOfferTool`
+   instead, the card our own transfer offers use, so `game_trade_offer` waits for either card. It
+   counts that card as an incoming offer only if its actions answer an offer ("Aceitar
+   Proposta", "Rejeitar Proposta"; ours are "Apresentar Proposta", …), and reads it with
+   `parse_offer`: `kind: "transfer"`, the club, the player, the terms (fee, instalments, add-ons,
+   sell-on percentage), the fee and total, the director's bubbles as `advice` and the
+   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). It also
+   offers "Adiar Proposta" and "Discutir criação de interesse no mercado". It has no "Pedir
+   opinião", so `advice` is a trade-only action. Accept and reject close the card at once, with no
+   confirmation. A summary message ("Houston: Chegam propostas por Ennali") holds only "Aceitar/Rejeitar todas as
+   propostas restantes" and is refused as no offer to view. Verified live (2026-12-01, the
+   "ofertas" test save): Stoke's offer for Ennali and Miami FC's for Miller were accepted. QPR's
+   and Millwall's for Ennali, FC Twente's for Herrera and UCV's for Correa were rejected. Each
+   reported `closed: true` and left the message answered. Both accepted sales were then
+   cancelled by the game ("Negócio de … cancelado", the agreement message showing "Cancelada"),
+   with no reason given.
 
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
