@@ -13,6 +13,7 @@ mod panes;
 mod player_compare;
 mod player_edit;
 mod preferences;
+mod saved_filters;
 mod saves;
 mod shortlist;
 mod widgets;

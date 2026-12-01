@@ -241,6 +241,14 @@ snapshot of one career shares it and a re-import keeps it. It is written to
 rename, so an interrupted write leaves the previous list; a failed write is said above the table.
 Nothing about it is written into a save or the catalog.
 
+**Saved filters.** The `Saved filters` toggle opens a row with a name field, **Save filter** (or
+Enter) and one chip per saved filter. Saving keeps the text of every filter input that holds some,
+plus `My club only` and `Shortlist only`, under that name; a name already used is replaced where it
+stands. A chip's name applies the filter — inputs it does not hold are cleared, and the groups
+holding its values open — and its bin deletes it. Saved filters are not tied to a career. They are
+written to `~/.config/fm-scoutr/saved-filters.json` (or under `$XDG_CONFIG_HOME`) through a
+temporary file and a rename.
+
 **Player comparison** is a read-only overlay inside the Players pane. The profile drawer's
 **Compare** button stores the decoded profile; opening another player and pressing **Compare
 with …** builds the pair. The overlay shows identity, age, CA/PA, position, contract, height,

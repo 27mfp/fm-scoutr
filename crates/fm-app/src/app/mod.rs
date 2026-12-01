@@ -46,6 +46,7 @@ mod import;
 mod keys;
 pub(crate) mod player_profile_data;
 mod render;
+mod saved_filters;
 mod selection;
 mod shortlist;
 mod sidebar_animation;
@@ -210,6 +211,12 @@ pub struct FmScoutr {
     shortlist_error: Option<String>,
     /// The Players filter that keeps only the selected career's starred players.
     shortlist_filter: bool,
+    /// Named filter combinations, their file, the name being typed and the last write failure.
+    saved_filters: crate::saved_filters::SavedFilters,
+    saved_filters_path: PathBuf,
+    saved_filters_error: Option<String>,
+    saved_filter_name: Entity<InputState>,
+    show_saved_filters: bool,
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
@@ -240,7 +247,7 @@ impl FmScoutr {
     ) -> Self {
         let (sender, events) = mpsc::channel();
         let inputs = Inputs::new(window, cx);
-        let subscriptions = inputs
+        let mut subscriptions: Vec<Subscription> = inputs
             .states()
             .into_iter()
             .map(|state| {
@@ -266,6 +273,25 @@ impl FmScoutr {
         #[cfg(not(test))]
         let shortlist_path = crate::shortlist::data_path();
         let shortlist = crate::shortlist::load_from(&shortlist_path);
+        #[cfg(test)]
+        let saved_filters_path = catalog_path.with_extension("saved-filters.json");
+        #[cfg(not(test))]
+        let saved_filters_path = crate::saved_filters::config_path();
+        let saved_filters = crate::saved_filters::load_from(&saved_filters_path);
+        let saved_filter_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name this filter"));
+        // The Save button follows the name as it is typed, and Enter saves.
+        subscriptions.push(cx.subscribe_in(
+            &saved_filter_name,
+            window,
+            |this, _, event: &gpui_component::input::InputEvent, window, cx| match event {
+                gpui_component::input::InputEvent::Change => cx.notify(),
+                gpui_component::input::InputEvent::PressEnter { .. } => {
+                    this.save_current_filter(window, cx);
+                }
+                _ => {}
+            },
+        ));
         let mut this = Self {
             started,
             catalog_path,
@@ -338,6 +364,11 @@ impl FmScoutr {
             shortlist_path,
             shortlist_error: None,
             shortlist_filter: false,
+            saved_filters,
+            saved_filters_path,
+            saved_filters_error: None,
+            saved_filter_name,
+            show_saved_filters: false,
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,
