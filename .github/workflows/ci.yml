@@ -1,85 +1,58 @@
 name: CI
 
-# Docs do not compile, so they do not need a runner. A push that only touches prose finishes with no
-# job at all instead of warming a cache nobody needed.
+# Only Rust changes need a runner. Prose, and the C# plugin (built against the installed game, so
+# no runner can compile it), finish with no job at all instead of warming a cache nobody needed.
 on:
   push:
     branches: [master]
-    paths-ignore:
+    paths-ignore: &skip
       - "**.md"
       - "docs/**"
+      - "plugin/**"
       - "LICENSE"
   pull_request:
+    # `ready_for_review` so a draft that turns ready gets its first run.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: *skip
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Incremental compilation is for a machine you build on repeatedly. On a fresh VM it only writes
-# artifacts that are thrown away, and `rust-cache` strips them before saving anyway.
 env:
+  # Incremental compilation is for a machine you build on repeatedly. On a fresh VM it only writes
+  # artifacts that are thrown away, and `rust-cache` strips them before saving anyway.
   CARGO_INCREMENTAL: 0
+  # Nobody attaches a debugger to a runner. Without debug info there is less to compile, link and
+  # cache; a failing test still reports its file and line, which come from the panic, not DWARF.
+  CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The crates that need no display and no game: the parser, the catalog, the CLI and the MCP
-  # server. This is the job that decides whether a push is good. The window has its own job,
-  # which also lints the whole workspace because it has the X11 headers to build it.
-  tests:
-    name: tests (fm-core, fm-store, fm-cli, fm-mcp)
+  # One job, one dependency build. Two jobs compiled the shared dependencies twice, kept two caches,
+  # and linted the headless crates twice; the window's X11 headers are a few seconds of apt.
+  ci:
+    name: fmt, test, build, clippy
+    # Drafts wait: `ready_for_review` above starts the run when the author says it is worth one.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # `rust-toolchain.toml` names the version; `rustup show` installs it if the image's copy
-      # differs. Do not call `rustup update stable` here: it would fight the pin, and the pin is
-      # what makes clippy's lint set reproducible.
+      # `rust-toolchain.toml` names the version and its components; with no argument, `rustup
+      # toolchain install` installs exactly that (`rustup show` stopped installing in rustup 1.28).
+      # Do not call `rustup update stable` here: it would fight the pin, and the pin is what makes
+      # clippy's lint set reproducible. The pinned release links with `rust-lld` by default, so a
+      # faster linker would buy nothing.
       - name: Rust toolchain
-        run: rustup show
+        run: rustup toolchain install --no-self-update
 
-      # Caches the dependencies, not this workspace's crates — a fresh checkout gives every source
-      # file a new mtime, so those rebuild regardless. What it saves is the two hundred crates
-      # underneath, which is the expensive half of a cold run.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Every branch reads; only master writes. A cache saved from a branch is invisible to
-          # master's runs, so letting every branch save only fills the 10 GB allowance.
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      # Formatting is checked here rather than in the app job: it needs no headers and fails in
-      # seconds, which is the cheapest signal in the workflow.
+      # First, before apt and the cache: it needs neither and fails in seconds, which makes it the
+      # cheapest signal in the workflow.
       - name: Format
         run: cargo fmt --all -- --check
-
-      # `--locked` makes a Cargo.lock that disagrees with a manifest a failure, not a silent
-      # resolution: this workspace has a vendored `xattr` patch and a fixed dependency line.
-      #
-      # No `--release`: the shipping profile carries `lto = "thin"` and `codegen-units = 1`, which
-      # is most of a cold job's time and none of what a test run needs. The dev profile compiles
-      # this suite in about half the time and runs it in about 30 s instead of 6 s.
-      - name: Test
-        run: cargo test --locked -p fm-core -p fm-store -p fm-cli -p fm-mcp
-
-      # The binaries a user runs, as opposed to the test harness `cargo test` links. Cheap, and
-      # the only step that proves `fm` and `fm-mcp` themselves still link.
-      - name: Build the binaries
-        run: cargo build --locked --bins -p fm-cli -p fm-mcp
-
-      # Clippy's deny-level lints only. The 90-odd warnings are not errors, deliberately:
-      # a style gate nobody has cleaned up is a gate that is red from its first run.
-      - name: Lint
-        run: cargo clippy --locked --all-targets -p fm-core -p fm-store -p fm-cli -p fm-mcp
-
-  # The window needs X11 development headers to build. It is a separate job so that a runner
-  # image change breaks only the GUI build, and the reader can see which half failed.
-  app:
-    name: build (fm-app)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: X11 and input headers
         run: |
@@ -90,25 +63,34 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libxau-dev libxdmcp-dev libx11-xcb-dev
 
-      - name: Rust toolchain
-        run: rustup show
-
+      # Caches the dependencies, not this workspace's crates: a fresh checkout gives every source
+      # file a new mtime, so those rebuild regardless. What it saves is the few hundred crates
+      # underneath, which is most of a cold run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Every branch reads; only master writes. A cache saved from a branch is invisible to
+          # master's runs, so letting every branch save only fills the 10 GB allowance.
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      # The dev profile, for the reason the tests job gives, and it matters twice as much here:
-      # `gpui` in release with LTO took over twenty minutes on a two-core runner, and about two
-      # locally in dev. The suite itself runs in 0.2 s either way.
+      # `--locked` makes a Cargo.lock that disagrees with a manifest a failure, not a silent
+      # resolution: this workspace has a vendored `xattr` patch and a fixed dependency line.
       #
-      # gpui's `test-support` platform needs no display: the app's own tests mount a window with
-      # nothing behind it, which is exactly what a headless runner can do.
-      - name: Test and build the window
+      # The dev profile, not release: `lto = "thin"` and `codegen-units = 1` are most of a cold
+      # build's time and none of what a test run needs; `gpui` in release took over twenty minutes
+      # on a two-core runner. gpui's `test-support` platform needs no display, so the window's
+      # tests run headless like the rest.
+      - name: Test
+        run: cargo test --locked --workspace
+
+      # The binaries a user runs, as opposed to the test harnesses. The workspace-wide test step
+      # unifies features across all five crates; building `fm` and `fm-mcp` on their own proves
+      # they do not lean on a feature only the window turns on.
+      - name: Build the binaries
         run: |
-          cargo test --locked -p fm-app
+          cargo build --locked --bins -p fm-cli -p fm-mcp
           cargo build --locked -p fm-app
 
-      # The only job with the X11 headers, so the only job that can lint the whole workspace.
-      # The tests job lints the headless crates for a faster signal; this one is the backstop.
-      - name: Lint the workspace
+      # Clippy's deny-level lints only. The warnings are not errors, deliberately: a style gate
+      # nobody has cleaned up is a gate that is red from its first run.
+      - name: Lint
         run: cargo clippy --locked --workspace --all-targets
