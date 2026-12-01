@@ -115,11 +115,13 @@ impl PlayerTable {
     }
 
     /// The selected player's uid, wherever the current filter and sort put him.
+    #[cfg(test)]
     pub fn selected_uid(&self) -> Option<i64> {
         self.selected_uid
     }
 
     /// The row the selected player is shown on now, if the filter still keeps him.
+    #[cfg(test)]
     pub fn selected_row(&self) -> Option<usize> {
         let uid = self.selected_uid?;
         self.visible.iter().position(|&index| {
