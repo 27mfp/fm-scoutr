@@ -42,13 +42,13 @@ pub fn list() -> Vec<Value> {
     vec![
         // cycle
         tool(
-            "fm_continue",
+            "game_continue",
             "Advance the running game by pressing Continue, stopping at the next event as the game \
              itself does. Returns the stoppage that ended the advance.",
             json!({
                 "times": {
-                    "type": "integer", "minimum": 1, "maximum": 100, "default": 1,
-                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event."
+                    "type": "integer", "minimum": 1, "maximum": 20, "default": 1,
+                    "description": "How many consecutive Continue actions to perform before returning; 1 stops at the next event. The run stops earlier wherever the game's own flow stops, and a repeat only starts from a CanContinue state."
                 },
                 "stop_on_match_day": {
                     "type": "boolean", "default": true,
@@ -57,26 +57,420 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
-            "fm_status",
+            "game_match_play",
+            "Play the match due today through the game's own screens, without a click, resuming \
+             from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
+             pick), then, by default, the team selection's own instant result, which simulates \
+             the match in seconds without opening any match screen. With mode watch or until \
+             team_talk it walks the start confirmation, loading, team news, the team talk \
+             (skipped) and the lineup cutscene to the match screen instead; a run resumed on the \
+             match screen asks for the instant result there. Every step is confirmed by a read; \
+             an error names the step. Returns the stages done, the score, opponent, venue and \
+             outcome when found, and the final flow state. Refuses when no match-day screen is \
+             open: use game_continue to reach the fixtures first.",
+            json!({
+                "quick_pick": {
+                    "type": "string", "enum": ["if_empty", "always", "never"], "default": "if_empty",
+                    "description": "The game's quick pick on the team selection screen: when the eleven are not all filled, always, or never."
+                },
+                "team_talk": {
+                    "type": "string", "default": "skip",
+                    "description": "What to do with the team talk; only skip is supported: the talk's statements do not show to the bridge. until team_talk stops there to read the groups and the players' reactions."
+                },
+                "mode": {
+                    "type": "string", "enum": ["instant_result", "watch"], "default": "instant_result",
+                    "description": "instant_result simulates the match; watch stops once the match screen is up and reports its clock and score."
+                },
+                "until": {
+                    "type": "string", "enum": ["result", "team_selection", "team_talk"], "default": "result",
+                    "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; team_talk stops on the team talk and lists its choices. Call again to go on."
+                }
+            }),
+        ),
+        tool(
+            "game_advance",
+            "Play the career forward without a click: press Continue, clear the inbox on the way \
+             (answer each message that can be answered silently with its first silent option, \
+             then mark the rest read) and stop where the game needs a decision this tool does \
+             not take: a message that needs a screen, a match day (Fixtures, Tactics, \
+             SubmitTeam), an unknown state, or the press limit. Returns the log of every step, \
+             the final flow_state, the blocker when a message holds the game back, and a \
+             next_step naming the tool to call (game_inbox_open_action, game_meeting, \
+             game_tactic_create, game_set_pieces_setup, game_match_play). Answers cannot be \
+             taken back: pass answer none to answer nothing.",
+            json!({
+                "days_or_times": {
+                    "type": "integer", "minimum": 1, "maximum": 50, "default": 10,
+                    "description": "The most Continue presses to make; the run stops earlier wherever the game needs a decision."
+                },
+                "answer": {
+                    "type": "string", "enum": ["first_silent", "none"], "default": "first_silent",
+                    "description": "first_silent answers each message that can be answered with its first silent option; none answers nothing and only marks messages read."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_open_action",
+            "Open one message in the inbox screen and press one of its action buttons, the ones a \
+             silent answer cannot reach (they open a screen: a team meeting, the tactics wizard, \
+             the set-piece wizard, a suggested team). Without action it presses the only one, or \
+             lists them and presses nothing. When the press asks for confirmation (\"Tem a \
+             certeza…\"), it answers yes, or no with confirm false, and returns the question. \
+             Returns the open panels after the press and the tool to call next.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
+                "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."},
+                "confirm": {"type": "boolean", "description": "How to answer a confirmation dialog the press opens: true (the default) presses its primary button, false its secondary one."}
+            }),
+        ),
+        tool(
+            "game_inbox_view",
+            "Open one message in the inbox screen and read it as the screen shows it: the sender, \
+             the body and every text of its attachments in screen order (a match analysis with \
+             xG and key findings, a scouting list, a report), and the staff advice cards it \
+             carries, each item numbered with its subject, advice and action. Opening the message \
+             marks it read; nothing is pressed in it. complete is false when an attachment held \
+             more texts than one read returns.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."}
+            }),
+        ),
+        tool(
+            "game_advice_apply",
+            "Take the actions of chosen staff advice items of one message (a coach's training \
+             advice: individual training, a player trait to train, a coaching task; the \
+             assistant's tactical advice for the next match; a director's recruitment focus or \
+             coaching course), pressing \
+             each item's action button and confirming it by the row's actioned text. Only \
+             actions that apply at once are pressed; one that would open a screen is skipped \
+             and reported. An action that opens a screen when pressed (approaching a staff member \
+             opens the contract negotiation) stops the run and is reported as opened, with the \
+             panel. Returns one result per item: applied, already_done, skipped, opened or \
+             not_found.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list."},
+                "items": {
+                    "type": ["array", "string"], "items": {"type": "integer", "minimum": 0},
+                    "description": "Item numbers as game_inbox_view lists them, or \"all\" for every item still to be acted on."
+                }
+            }),
+        ),
+        tool(
+            "game_recruitment_read",
+            "Open the recruitment screen and read it: the budget and scouting tiles, the \
+             transfer window, and every scout report row (name, age, nation, club, division, \
+             positions, role, value range in euros, grade, recommendation, status flags), \
+             scrolling the virtualised table.",
+            json!({}),
+        ),
+        tool(
+            "game_player_read",
+            "Open a player's report by name (an open report, a name link on screen, or a scout \
+             report row) and read it: positions, roles, attributes by section, feet, height, \
+             reputation, personality and traits.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, full (\"Oliver Larraz\") or short (\"O. Larraz\")."}
+            }),
+        ),
+        tool(
+            "game_transfer_offer",
+            "Open a player's transfer offer from the report's transfer menu, shape it and send \
+             it: a fee, or the director of football's suggested terms, as a transfer or a loan. \
+             Returns the director's advice, the terms, the costs, the budgets, the player's \
+             transfer status and the answer to the submission. With submit false the card is \
+             read and left without sending.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it."},
+                "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},
+                "use_suggestion": {"type": "boolean", "description": "Take the director of football's suggested terms; excludes fee."},
+                "kind": {"type": "string", "enum": ["transfer", "loan"], "description": "A permanent transfer (default) or a loan."},
+                "submit": {"type": "boolean", "description": "Send the offer (default true); false reads it and leaves without sending."},
+                "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."}
+            }),
+        ),
+        tool(
+            "game_contract_negotiate",
+            "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
+             approached through advice or a player whose transfer was agreed: read the person, \
+             what they ask, the terms and the staff counts; optionally set the wage; then sign \
+             (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
+             decision may follow in the inbox.",
+            json!({
+                "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
+                "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
+            }),
+        ),
+        tool(
+            "game_meeting",
+            "Hold the team meeting that is open (TeamSpeakToDynamicCard), round by round: each \
+             round picks one option of the groups shown, then the meeting is ended with its end \
+             option or its exit and the card's closing is confirmed. Returns the transcript: the \
+             options seen and the one chosen in every round. First options may make promises: \
+             list_only shows the options without choosing.",
+            json!({
+                "choices": {
+                    "type": "array", "items": {"type": ["integer", "string"]},
+                    "description": "One choice per round: an option's number (0 is the first, counted across groups) or its label as the game shows it. After the last the meeting ends; left out, every round takes the first option until the game offers the end."
+                },
+                "list_only": {"type": "boolean", "default": false, "description": "Only list the groups and options now on screen; press nothing."}
+            }),
+        ),
+        tool(
+            "game_tactic_create",
+            "Create a tactic through the new tactic wizard (TacticalPlannerCreateNewTactic): style, \
+             in-possession formation and out-of-possession formation, each the label the game \
+             shows, matched ignoring case; a label it does not offer is refused with the options. \
+             Opens the wizard from the club's tactics button when it is not open. A choice left \
+             out is the first option, or a random one with random. Confirms and verifies the \
+             wizard closed.",
+            json!({
+                "style": {"type": "string", "description": "The style, for example Gegenpress."},
+                "in_possession": {"type": "string", "description": "The in-possession formation, for example 4-3-3 MD com Extremos."},
+                "out_of_possession": {"type": "string", "description": "The out-of-possession formation."},
+                "random": {"type": "boolean", "default": false, "description": "Draw the choices left out at random instead of taking the first option."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random choices; the reply gives the one used."}
+            }),
+        ),
+        tool(
+            "game_tactic_choose",
+            "Make one of the club's tactics (slots 1 to 3) the active one, the tactic the team \
+             selection fields and the match is played with, through the tactics screen's tactic \
+             picker; opens the screen from the menu bar when it is closed. Choose by slot, or by \
+             text the tactic's label contains (\"4-3-3\", \"Posse\"), ignoring case: the slots are \
+             tried in turn and, with no match, the tactic that was active is made active again. \
+             With neither, nothing is pressed and the active tactic and the slots are reported. \
+             Confirms the switch by the picker's header.",
+            json!({
+                "slot": {"type": "integer", "minimum": 1, "maximum": 3, "description": "The tactic slot to make active."},
+                "name": {"type": "string", "description": "Text the tactic's label contains, as the picker shows it."}
+            }),
+        ),
+        tool(
+            "game_set_pieces_setup",
+            "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
+             staff's suggestion on each (the first option when none is marked), then press \
+             Confirmar and stop: nothing is pressed in the set-piece editor that follows. Opens \
+             the set-piece screen when it is not open. Returns what each step offered and chose.",
+            json!({}),
+        ),
+        tool(
+            "game_load_career",
+            "Load the career the game's main menu offers as the most recent one, without a click. \
+             Refuses while a career is already loaded, and refuses while the menu is not ready \
+             (game_state phase is not main_menu) instead of claiming a load it did not start. The \
+             load runs over tens of seconds: poll game_state until phase is in_game.",
+            json!({}),
+        ),
+        tool(
+            "game_save",
+            "Save the career that is open to its own file — the game's \"Guardar\" action without a \
+             click or a keyboard shortcut. It refuses at the main menu, where there is no career to \
+             save, and reports what the game's save module was asked to do; the write itself happens \
+             in the game over a few seconds. Use save_list afterwards to see the file it wrote.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_manager_profile_create",
+            "Create a manager profile through the game's profile screens, without a click, from \
+             the main menu or the profiles screen, and return to the profiles screen with it \
+             selected. Every choice left out is drawn at random from what the screen offers \
+             (seed replays a draw); a given choice is the label the game shows, in the game's \
+             language, matched ignoring case, and one the screen does not offer is refused with \
+             the options. The \
+             reply lists every choice made and the coaching and mental attributes the summary \
+             screen shows for them. Runs for one to two minutes.",
+            json!({
+                "first_name": {"type": "string", "minLength": 1, "description": "The manager's first name; the profiles screen lists profiles by it."},
+                "last_name": {"type": "string", "minLength": 1, "description": "The manager's last name."},
+                "pronoun": {"type": "string", "enum": ["he", "she"], "description": "Random when left out."},
+                "birth_date": {"type": "string", "description": "YYYY-MM-DD, within the years the calendar offers; random between 1950 and 2000 when left out."},
+                "favourite_club": {"type": "string", "description": "As the favourite club list shows it, for example Benfica. Needs favourite_club_nation; random when left out."},
+                "favourite_club_nation": {"type": "string", "description": "The favourite club's nation as the list shows it, for example Portugal."},
+                "favourite_club_continent": {"type": "string", "description": "Narrows the search for favourite_club_nation, for example Europa."},
+                "no_favourite_club": {"type": "boolean", "default": false, "description": "Leave the favourite club unset."},
+                "appearance": {"type": "integer", "minimum": 0, "description": "Index of a preset look on the appearance screen (24 in FM27)."},
+                "nationality": {"type": "string", "description": "As the list shows it: an adjective that agrees with the pronoun, for example Brasileiro or Brasileira."},
+                "language": {"type": "string", "description": "As the list shows it, for example Português."},
+                "birthplace_country": {"type": "string", "description": "The birthplace list's country, for example Argentina."},
+                "birthplace": {"type": "string", "description": "The city as the list shows it, for example Balcarce (BA). Needs birthplace_country."},
+                "playing_career": {"type": "string", "description": "A playing career option, for example Campeão Nacional."},
+                "technical_role": {"type": "string", "description": "A technical role area, for example Técnica, or the none option (---)."},
+                "technical_job": {"type": "string", "description": "The job within the area, for example Treinador Adjunto; random when left out. Ignored for the none option."},
+                "technical_recognition": {"type": "string", "description": "How well known the manager was for it, for example Reconhecido Localmente; random when left out."},
+                "qualification": {"type": "string", "description": "A coaching qualification, for example Licença Nacional B."},
+                "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Up to three management styles, for example Ofensivo; random three when left out."},
+                "personality": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "Up to two personality traits; random two when left out."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random choices; the reply gives the one used."}
+            }),
+            json!(["first_name", "last_name"]),
+        ),
+        tool(
+            "game_new_career",
+            "Start a new career with a manager profile, without a click, from the main menu or \
+             the profiles screen, through the quick start, and stop on the team choice screen \
+             (GameCreationQuickStart) with nothing chosen there. Uses the selected profile, or \
+             selects the one whose first name is profile.",
+            json!({
+                "profile": {"type": "string", "description": "A profile's first name as the profiles screen lists it; left out, the selected profile."}
+            }),
+        ),
+        tool(
+            "game_new_career_club",
+            "On the team choice screen game_new_career stops on, choose the club, without a click: \
+             the nation and league named (or drawn, or left as the screen shows them), then the \
+             club named or one drawn at random from that league. Confirms the \
+             club on the game setup screen once the database has loaded (up to a few minutes), \
+             keeps the selected profile, and presses start game, so the game begins creating the \
+             world. Returns while it does; next, game_new_career_begin.",
+            json!({
+                "continent": {"type": "string", "description": "The nation dropdown's continent, for example Europa; narrows the search for nation."},
+                "nation": {"type": "string", "description": "A nation as the dropdown lists it, for example Portugal; left out, the nation on screen. Searched in every continent unless continent is given."},
+                "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
+                "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
+                "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
+                "club": {"type": "string", "description": "A club as the team choice screen lists it for the league, for example Austin FC; left out, a random one."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random club; the reply gives the one used."}
+            }),
+        ),
+        tool(
+            "game_new_career_begin",
+            "Once the world game_new_career_club started is created, press the game's start career \
+             button, without a click, and wait for the career to open (phase in_game). Refuses \
+             while the world is still being created, after waiting wait_seconds for it; creating \
+             it took one to five minutes on FM27. Next: game_save writes the career's first save.",
+            json!({
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 900, "default": 0, "description": "How long to wait in the call for the world to be created."}
+            }),
+        ),
+        tool(
+            "server_status",
             "Report the server build and which backends (live game bridge, save files, SQLite \
              catalog) are configured. Diagnostic only; changes nothing.",
             json!({}),
         ),
         // bridge
         tool(
-            "game_bridge_ping",
-            "Ping the in-process bridge inside the running game and return its answer. Read-only: \
-             the bridge only reports its own state.",
+            "game_launch",
+            "Start Football Manager through Steam and wait until the in-game bridge answers. If the \
+             bridge already answers, nothing is launched. The game opens on the desktop of this \
+             server's environment when Steam is started by the call. Next: poll game_state until \
+             phase is main_menu, then game_load_career.",
+            json!({
+                "wait_seconds": {
+                    "type": "integer", "minimum": 10, "maximum": 900, "default": 240,
+                    "description": "How long to wait for the bridge after starting Steam."
+                }
+            }),
+        ),
+        tool(
+            "game_state",
+            "Report where the game is without acting: phase is in_game (a career is open, with its \
+             continue flow_state and is_processing), in_match (a match screen is open; match_panel \
+             names it), main_menu (ready to load; \
+             last_save_loadable says whether game_load_career has a save to load) or not_ready \
+             (booting, loading or between scenes — poll again). open_panels lists the game \
+             screens open now. Read-only: unlike game_continue it never advances the game.",
             json!({}),
         ),
         tool(
-            "game_ui_dump",
+            "game_ui_tree",
             "Dump the running game's UI as a JSON tree of windows, panels and controls, as the \
              in-process bridge sees it. Read-only.",
             json!({}),
         ),
         tool(
-            "saves_list",
+            "game_ui_find",
+            "Find elements of the running game's live UI without acting: every element whose \
+             text contains text (ignoring case), whose name or type equals name or type, below \
+             the under path. Each match has the path game_ui_press and game_ui_set_value take \
+             (good until the screen changes), its type, text, value, enabled and shown state \
+             and the names of up to 12 ancestors, nearest first. complete is false when the \
+             search stopped at limit. Read-only.",
+            json!({
+                "text": {"type": "string", "description": "Text the element shows (or a text field holds), contained, ignoring case."},
+                "name": {"type": "string", "description": "The element's name, exactly."},
+                "type": {"type": "string", "description": "The element's type name, exactly, for example SIButton, SIRadioButton, TextField, DropdownRow or SIScrollView."},
+                "under": {"type": "string", "description": "Search only below this path from an earlier match."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "At most this many matches."}
+            }),
+        ),
+        tool_requiring(
+            "game_ui_press",
+            "Press one live UI element the way the game's own control does, through the \
+             control's API and never a pointer event: the element's (or its nearest \
+             ancestor's) radio button, checkbox, button or dropdown, or its only button below. \
+             A dropdown row takes the controller's submit; a nested dropdown opens. The reply \
+             is the press only, so read the effect back with game_state or game_ui_find.",
+            json!({
+                "path": {"type": "string", "description": "The element's path from game_ui_find."},
+                "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of pressing something else."},
+                "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."},
+                "link": {"type": "integer", "minimum": 0, "description": "Follow the text's <link=\"n\"> tag with this id instead of pressing a control, as a click on a person's or club's name does."}
+            }),
+            json!(["path"]),
+        ),
+        tool_requiring(
+            "game_ui_set_value",
+            "Set the value of one live UI field through its own setter, which notifies the \
+             screen: a TextField takes a string, a LongField, IntegerField, Slider or \
+             SliderInt a number, a Toggle a boolean. A number inside a combobox (a transfer \
+             fee: field FMCombobox in the reply) is committed as leaving the typed field does, \
+             so the screen's totals follow; a scroll view takes its vertical offset and the reply gives max, its \
+             largest offset, which is how a virtualised list's other rows are reached. The \
+             reply carries the value the field holds afterwards.",
+            json!({
+                "path": {"type": "string", "description": "The field's (or scroll view's) path from game_ui_find."},
+                "value": {"type": ["string", "number", "boolean"], "description": "The new value, typed for the field."}
+            }),
+            json!(["path", "value"]),
+        ),
+        tool_requiring(
+            "game_debug_reference_fields",
+            "List the property names one FM.UI reference type exposes in the running game — the \
+             discovery instrument for everything the named tools do not cover yet. Read-only: \
+             names only, no values, no channels opened.",
+            json!({
+                "type": {
+                    "type": "string",
+                    "description": "The FM.UI reference type's name, for example BoardRequestReference; the FM.UI. prefix is optional."
+                }
+            }),
+            json!(["type"]),
+        ),
+        tool_requiring(
+            "game_event_log",
+            "Observe the events the game dispatches — the instrument that says which action a \
+             screen, a button or the game itself sends, and what it carries. \"start\" installs \
+             the passive hooks and empties the ring, \"read\" drains what was recorded since, \
+             \"stop\" unhooks and returns what was left. Nothing is altered: every hook returns \
+             and the game's own call proceeds.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["start", "read", "stop"],
+                    "default": "read",
+                    "description": "start installs the hooks and clears the ring; read drains the ring; stop unhooks and returns what was left."
+                }
+            }),
+            json!(["action"]),
+        ),
+        tool_requiring(
+            "game_club_values",
+            "Read named property values of the managed club, live: budgets, projections, wage \
+             spending, whatever the club reference accepts. The names come from \
+             game_debug_reference_fields; at most eight per call, and a name the club does not \
+             accept is reported with the reason rather than answered with a made-up null.",
+            json!({
+                "properties": {
+                    "type": "array", "maxItems": 8,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "The club property names to read, for example ProjectionTransferBudget."
+                }
+            }),
+            json!(["properties"]),
+        ),
+        tool(
+            "save_list",
             "List the Football Manager saves found on this machine, newest first, with the build \
              and in-game date each one carries. Read-only: it opens every save it reports.",
             json!({
@@ -92,13 +486,13 @@ pub fn list() -> Vec<Value> {
         ),
         // screen
         tool(
-            "window_list",
+            "desktop_window_list",
             "List the windows the desktop compositor knows, with their monitor, workspace, \
              position and size. Read-only: the starting point before capturing or clicking.",
             json!({}),
         ),
         tool(
-            "screen_capture",
+            "desktop_capture",
             "Capture the game window to a PNG and report where the image is and how big the \
              window is. Read-only; the caller reads the image.",
             json!({
@@ -109,8 +503,8 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
-        tool(
-            "screen_click",
+        tool_requiring(
+            "desktop_click",
             "Click one point of the game window, given in window-local pixels. Refuses when the \
              window is not visible on its monitor or the point is outside it.",
             json!({
@@ -118,9 +512,10 @@ pub fn list() -> Vec<Value> {
                 "x": {"type": "integer", "minimum": 0, "description": "Pixels from the window's left edge."},
                 "y": {"type": "integer", "minimum": 0, "description": "Pixels from the window's top edge."}
             }),
+            json!(["x", "y"]),
         ),
-        tool(
-            "screen_key",
+        tool_requiring(
+            "desktop_key",
             "Press and release one key in the game window, with optional modifiers.",
             json!({
                 "window": window_property(),
@@ -133,17 +528,19 @@ pub fn list() -> Vec<Value> {
                     "description": "Modifier names separated by +, for example SUPER or SHIFT+CTRL; empty for none."
                 }
             }),
+            json!(["key"]),
         ),
-        tool(
-            "screen_type",
+        tool_requiring(
+            "desktop_type",
             "Type text into the game window, as a keyboard would.",
             json!({
                 "window": window_property(),
                 "text": {"type": "string", "description": "The text to type."}
             }),
+            json!(["text"]),
         ),
         tool(
-            "game_inbox",
+            "game_inbox_list",
             "Read the manager's inbox from the running game: every message with its title, body, \
              read state and whether it can be answered, plus the sender and its job. Read-only.",
             json!({
@@ -154,21 +551,30 @@ pub fn list() -> Vec<Value> {
                 "sender": {
                     "type": "boolean", "default": true,
                     "description": "Resolve who sent each message and their club job. The most expensive part of the read."
+                },
+                "unread_only": {
+                    "type": "boolean", "default": false,
+                    "description": "Return only the messages the game still reports as unread."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200,
+                    "description": "Return at most this many messages, after unread_only; omit for all."
                 }
             }),
         ),
-        tool(
-            "game_inbox_message",
+        tool_requiring(
+            "game_inbox_read",
             "Read one inbox message in full: the whole body, the actions the game offers, its \
              attachments and whether it carries a suggestion. Read-only.",
             json!({
                 "index": {
-                    "type": "integer", "minimum": 0, "default": 0,
-                    "description": "The message's index in game_inbox's list, which is the order the game shows."
+                    "type": "integer", "minimum": 0,
+                    "description": "The message's index in game_inbox_list's list, which is the order the game shows."
                 }
             }),
+            json!(["index"]),
         ),
-        tool(
+        tool_requiring(
             "game_inbox_options",
             "Read the responses a news message offers: the label the game shows, the action id and \
              whether the agent could dispatch it silently. Read-only: it does not dispatch a reply. \
@@ -176,16 +582,17 @@ pub fn list() -> Vec<Value> {
              default false fails closed without touching the game.",
             json!({
                 "index": {
-                    "type": "integer", "minimum": 0, "default": 0,
-                    "description": "The message's index in game_inbox's list."
+                    "type": "integer", "minimum": 0,
+                    "description": "The message's index in game_inbox_list's list."
                 },
                 "chain": {
                     "type": "boolean", "default": false,
                     "description": "Must be true to walk the native response chain, which is still experimental; the default false fails closed without touching the game."
                 }
             }),
+            json!(["index"]),
         ),
-        tool(
+        tool_requiring(
             "game_inbox_respond",
             "Reply to one news message by dispatching an offered silent response (native event 27). \
              This is the only inbox tool that writes to the game. It refuses options that need a \
@@ -194,11 +601,11 @@ pub fn list() -> Vec<Value> {
              report responded=true, not that nothing was sent. Requires confirm=true.",
             json!({
                 "index": {
-                    "type": "integer", "minimum": 0, "default": 0,
-                    "description": "The message's index in game_inbox's list."
+                    "type": "integer", "minimum": 0,
+                    "description": "The message's index in game_inbox_list's list."
                 },
                 "option_index": {
-                    "type": "integer", "minimum": 0, "default": 0,
+                    "type": "integer", "minimum": 0,
                     "description": "The option's index in game_inbox_options' options list."
                 },
                 "confirm": {
@@ -210,15 +617,16 @@ pub fn list() -> Vec<Value> {
                     "description": "Allow an option that carries a confirmation dialog; false refuses it."
                 }
             }),
+            json!(["index", "option_index"]),
         ),
         tool(
-            "game_inbox_fields",
+            "game_debug_inbox_fields",
             "List every property the game exposes for the first inbox message, with its value. \
              Use it to discover fields the named tools do not cover. Read-only.",
             json!({}),
         ),
         tool(
-            "next_match",
+            "save_next_match",
             "Report the club's next match and the one after it: date, kick-off, competition id, \
              opponent, venue and stadium, from the save's fixture list. Read-only.",
             json!({
@@ -234,7 +642,7 @@ pub fn list() -> Vec<Value> {
         ),
         // squad
         tool(
-            "squad_list",
+            "save_squad_list",
             "List the players in one squad of the managed club, with the player UIDs the other \
              tools take.",
             json!({
@@ -253,7 +661,7 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
-            "squad_analyze",
+            "save_squad_analyze",
             "Summarise one squad of the managed club by depth, ability, contract situation or \
              development, with the weakest positions named.",
             json!({
@@ -269,7 +677,7 @@ pub fn list() -> Vec<Value> {
         ),
         // tactics
         tool(
-            "tactics_get",
+            "save_tactics_read",
             "Read a club's stored tactics: formation, mentality, team instructions and the \
              selected lineup for each slot the save holds.",
             json!({
@@ -284,14 +692,10 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool_requiring(
-            "tactics_set",
-            "Change one of the managed club's tactic slots. Fields that are omitted keep their \
-             current value.",
+            "game_tactics_set",
+            "Change the managed club's active tactic. Fields that are omitted keep their \
+             current value; to change another slot, make it active first.",
             json!({
-                "tactic_slot": {
-                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
-                    "description": "Which of the three tactic slots to change, 1 to 3."
-                },
                 "formation": {
                     "type": "string",
                     "enum": ["4-4-2", "4-4-1-1", "4-2-3-1", "4-3-3", "4-1-4-1", "4-1-2-1-2", "4-3-1-2", "3-5-2", "3-4-3", "3-1-4-2", "5-3-2", "5-2-1-2"],
@@ -320,32 +724,140 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["formation"]),
         ),
-        tool_requiring(
-            "lineup_set",
-            "Set the starting eleven and bench for one tactic slot, chosen by player UID.",
+        tool(
+            "game_open_panel",
+            "Open a game-world screen through the game's own OpenPrimaryTabEvent, without a \
+             click. panel names one of the PanelID assets the game has loaded (for example \
+             FullScreenTeamSelection for the team selection and tactics screen, SquadScreen, \
+             TrainingScreen), by exact name or numeric id. Without a panel, or with text that \
+             matches no name exactly, nothing is sent and the reply lists the loaded panels \
+             containing that text. The reply reports dispatch; a screen's own read confirms it.",
             json!({
-                "tactic_slot": {
-                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
-                    "description": "Which of the three tactic slots the lineup belongs to, 1 to 3."
-                },
-                "starters": {
-                    "type": "array", "minItems": 11, "maxItems": 11,
-                    "items": {"type": "integer", "minimum": 1},
-                    "description": "Exactly eleven player UIDs, in the order they take the pitch."
-                },
-                "bench": {
-                    "type": "array", "maxItems": 12,
-                    "items": {"type": "integer", "minimum": 1},
-                    "description": "Up to twelve substitute player UIDs; omit to keep the current bench."
+                "panel": {
+                    "type": "string",
+                    "description": "Exact PanelID asset name or numeric id; omit or give partial text to list."
                 }
             }),
-            json!(["starters"]),
+        ),
+        tool(
+            "game_quick_pick",
+            "Let the game choose the eleven and the bench with its own quick pick (the screen's \
+             \"Escolha Rápida\") and confirm it by reading the selection back: the reply is the \
+             pitch (selection indexes 0-10) and the bench, each with the identity \
+             game_lineup_set takes, and fails as not_confirmed when the eleven do not all show. \
+             Requires the team selection screen (game_open_panel FullScreenTeamSelection).",
+            json!({}),
+        ),
+        tool(
+            "game_lineup_read",
+            "Read the lineup of the tactic bound to the tactics screen. The pitch result reads \
+             the screen's position records and gives each slot's name, player identity and empty \
+             state when known. Its filled count covers the pitch records only. The top-level \
+             slots and counts come from the tactic's property channels and may cover a different \
+             set of slots. A null count means the read could not determine it. This call is \
+             read-only and requires a bound tactic.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_lineup_set",
+            "Put a player into one team selection slot, the pick a slot's dropdown sends, and \
+             confirm it by reading the selection back. The player is a person identity from \
+             game_people (identities change between game sessions); the slot is its selection \
+             index, 0 the goalkeeper to 10, 11 and up the bench. The player must be in the \
+             selection the screen has bound (a game_people row); any other is refused unsent. \
+             A player already selected \
+             swaps with the slot's occupant, and the reply names who moved where. It fails as \
+             not_confirmed when the selection does not show the player in the slot. Requires the \
+             team selection screen (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "A person identity as game_people reports it (its person field), for example 825307168:28,1198877028:6526219,1685218662:16779581."
+                },
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The slot's selection index, as game_people's selection_index numbers it: 0-10 the pitch, 11 and up the bench."
+                }
+            }),
+            json!(["player", "slot"]),
+        ),
+        tool(
+            "game_team_sheet",
+            "Read the team selection screen's player table by name: the eleven (selection \
+             indexes 0-10, each with its pitch position and role abbreviations), the bench (S1 \
+             to S9, selection index 10 + n) and the players left out, each with shirt number, \
+             positions, status badge (for example NIn not registered, Les injured), goals, \
+             assists and average rating. Selected players carry the person identity \
+             game_lineup_set takes. Read-only; requires the team selection screen \
+             (game_open_panel FullScreenTeamSelection).",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_squad_register",
+            "Register players for the competition on the open squad registration card (a \
+             signing message's \"Inscrição do Plantel\" action), or take them off it, then send \
+             the list. Each row is found by name, set, and read back. A locked row (a loanee, a \
+             closed window) is refused. The reply gives each player's registration, the \
+             card's quota lines and whether the list was sent. A player left unregistered shows \
+             NIn in the team sheet and cannot be picked.",
+            json!({
+                "players": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Player names as the card shows them (full, or initial and last name)."
+                },
+                "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."},
+                "confirm": {"type": "boolean", "description": "Send the list (default true), also when nothing changed: a new signing arrives ticked, and only sending the list answers his message."}
+            }),
+            json!(["players"]),
+        ),
+        tool_requiring(
+            "game_squad_numbers_set",
+            "Give players shirt numbers on the open squad numbers screen (a signing message's \
+             \"Atribuir Numeração\" action), then send the numbers. Each row is found by name, \
+             its number picked from its own list, and read back. A number another player wears \
+             is refused unsent, naming the holder and listing the free numbers.",
+            json!({
+                "numbers": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "number": {"type": "integer", "minimum": 1, "maximum": 99}
+                        },
+                        "required": ["name", "number"]
+                    },
+                    "description": "The players and the numbers they should wear."
+                },
+                "confirm": {"type": "boolean", "description": "Send the numbers (default true), also when nothing changed."}
+            }),
+            json!(["numbers"]),
+        ),
+        tool(
+            "game_people",
+            "List the persons the open game screens have bound, read from the game's bindings \
+             without a click: one row per person, with the identity game_lineup_set takes, \
+             player_index, selection_index (0-10 the pitch slots, 11 and up the bench on the \
+             team selection screen) and the bound records' text and number entries by the \
+             game's property names. With the team selection screen open (game_open_panel \
+             FullScreenTeamSelection) the rows are the eleven and the bench. filter keeps \
+             records whose bindings path contains the text.",
+            json!({
+                "filter": {
+                    "type": "string",
+                    "description": "Keep only rows whose bindings path contains this text."
+                }
+            }),
         ),
         // transfers
         tool(
-            "transfers_search",
-            "Search for players the club could sign, filtered by name, position, age, fee and \
-             current ability. Every filter is optional and combines with the others.",
+            "save_transfers_search",
+            "Search for players the club could sign, filtered by name, position, age, fee, \
+             current ability and nationality. Players of clubs of the other gender are left out, \
+             and the strongest are returned first. Every filter is optional and combines with \
+             the others.",
             json!({
                 "name": {
                     "type": "string",
@@ -368,173 +880,32 @@ pub fn list() -> Vec<Value> {
                     "type": "integer", "minimum": 1, "maximum": 200,
                     "description": "Lowest current ability to include, on Football Manager's 1-200 scale."
                 },
+                "domestic_only": {
+                    "type": "boolean",
+                    "description": "Only players with the nationality of the club's country (first or second nationality), who take no international roster slot."
+                },
                 "limit": {
                     "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
                     "description": "Maximum number of players to return."
                 }
             }),
         ),
-        tool_requiring(
-            "transfer_offer_make",
-            "Make a transfer offer for a player, with the fee, wage and contract terms.",
-            json!({
-                "player_uid": {
-                    "type": "integer", "minimum": 1,
-                    "description": "The UID of the player to bid for, as returned by transfers_search or squad_list."
-                },
-                "fee": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Transfer fee in whole currency units; 0 makes a free-transfer offer."
-                },
-                "wage": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Weekly wage offered, in whole currency units."
-                },
-                "contract_years": {
-                    "type": "integer", "minimum": 1, "maximum": 5,
-                    "description": "Length of the contract offered, in years."
-                },
-                "squad_status": {
-                    "type": "string",
-                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
-                    "description": "The role promised to the player in the squad."
-                },
-                "sell_on_percentage": {
-                    "type": "integer", "minimum": 0, "maximum": 50,
-                    "description": "Percentage of a future sale to give the selling club, from 0 to 50."
-                }
-            }),
-            json!(["player_uid", "fee"]),
-        ),
-        tool_requiring(
-            "transfer_offer_respond",
-            "Accept, reject or counter a transfer offer the club has received for one of its \
-             players.",
-            json!({
-                "offer_id": {
-                    "type": "string", "minLength": 1,
-                    "description": "Identifier of the offer, as reported by inbox_list."
-                },
-                "response": {
-                    "type": "string",
-                    "enum": ["accept", "reject", "counter"],
-                    "description": "What to do with the offer."
-                },
-                "counter_fee": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Fee to ask for when response is counter, in whole currency units; ignored otherwise."
-                }
-            }),
-            json!(["offer_id", "response"]),
-        ),
         // contracts
-        tool_requiring(
-            "contract_renew",
-            "Offer a new contract to a player already at the club, with wage, length, squad role \
-             and release clause.",
-            json!({
-                "player_uid": {
-                    "type": "integer", "minimum": 1,
-                    "description": "The UID of the player to renew, as returned by squad_list."
-                },
-                "wage": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Weekly wage offered, in whole currency units."
-                },
-                "contract_years": {
-                    "type": "integer", "minimum": 1, "maximum": 5,
-                    "description": "Length of the new contract, in years."
-                },
-                "squad_status": {
-                    "type": "string",
-                    "enum": ["key_player", "first_team", "rotation", "backup", "youngster"],
-                    "description": "The role promised to the player in the squad."
-                },
-                "release_clause": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Release clause in whole currency units; 0 means no clause."
-                }
-            }),
-            json!(["player_uid"]),
-        ),
-        // inbox
-        tool(
-            "inbox_list",
-            "List inbox messages newest first, with the message identifiers inbox_reply takes.",
-            json!({
-                "unread_only": {
-                    "type": "boolean", "default": true,
-                    "description": "Return only unread messages."
-                },
-                "category": {
-                    "type": "string", "default": "all",
-                    "enum": ["all", "transfer", "contract", "board", "match", "news"],
-                    "description": "Only return messages in this category, or every category."
-                },
-                "limit": {
-                    "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
-                    "description": "Maximum number of messages to return."
-                }
-            }),
-        ),
-        tool_requiring(
-            "inbox_reply",
-            "Answer an inbox message with text or by choosing one of the responses it offers.",
-            json!({
-                "message_id": {
-                    "type": "string", "minLength": 1,
-                    "description": "Identifier of the message, as returned by inbox_list."
-                },
-                "action": {
-                    "type": "string", "default": "reply",
-                    "enum": ["reply", "accept", "decline", "dismiss"],
-                    "description": "Reply with text, accept the offer, decline it, or dismiss the message."
-                },
-                "body": {
-                    "type": "string",
-                    "description": "The reply text; required when action is reply, ignored for the other actions."
-                }
-            }),
-            json!(["message_id"]),
-        ),
         // match
-        tool(
-            "match_play",
-            "Play the managed club's next match, either instantly or in a chosen highlight mode.",
-            json!({
-                "mode": {
-                    "type": "string", "default": "instant",
-                    "enum": ["instant", "key_highlights", "extended_highlights", "comprehensive"],
-                    "description": "How much of the match to watch: the result only, key highlights, extended highlights, or the full ninety minutes."
-                },
-                "approach": {
-                    "type": "string", "default": "keep_current",
-                    "enum": ["keep_current", "attacking", "balanced", "defensive"],
-                    "description": "Touchline instructions for this match, or keep the tactic's own approach."
-                }
-            }),
-        ),
         // club
-        tool_requiring(
-            "board_requests",
-            "Ask the club's board for a budget, facility, affiliate or staffing change.",
-            json!({
-                "request": {
-                    "type": "string",
-                    "enum": ["transfer_budget", "wage_budget", "training_facilities", "youth_facilities", "youth_recruitment", "affiliate_club", "extra_staff", "stadium_expansion"],
-                    "description": "The change to ask the board for."
-                },
-                "note": {
-                    "type": "string",
-                    "description": "A short justification the board sees, for example the squad's weakest position."
-                }
-            }),
-            json!(["request"]),
+        tool(
+            "game_board_requests",
+            "Read the board requests the managed club currently carries, through the live club \
+             chain: each request's name, dates, status and outcome as the game reports them. \
+             Read-only: it opens property channels and never sends an event. Asking the board \
+             for a change is a write and is not wired yet.",
+            json!({}),
         ),
         tool(
-            "finances_get",
-            "Read the managed club's finances: summary, income, expenses, wages or transfer \
-             spending.",
+            "save_finances_read",
+            "Read a club's finances as the save stores them: one row per month with balances, \
+             budgets and totals, projected by section. The managed club in the newest save when \
+             club and save are omitted.",
             json!({
                 "section": {
                     "type": "string", "default": "summary",
@@ -543,9 +914,313 @@ pub fn list() -> Vec<Value> {
                 },
                 "season": {
                     "type": "string",
-                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the current season."
+                    "description": "Season to report as YYYY/YY, for example 2026/27; omit for the season the save's in-game date is in."
+                },
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
                 }
             }),
         ),
     ]
+}
+
+/// The top-level fields a tool's successful reply carries, for its `outputSchema`.
+///
+/// Loose on purpose: each names what a caller can rely on, and extra fields stay allowed because
+/// the game bridge's replies come from the plugin and grow without a change here. A tool not
+/// listed returns an object whose fields its description names.
+pub fn output(name: &str) -> Value {
+    let save = json!({
+        "save": {"type": "string", "description": "The save the answer was read from."},
+        "club": {"type": "string"},
+        "club_uid": {"type": ["integer", "null"]},
+        "game_date": {"description": "The save's in-game date."}
+    });
+    let with = |extra: Value| {
+        let mut fields = save.clone();
+        if let (Some(fields), Value::Object(extra)) = (fields.as_object_mut(), extra) {
+            fields.extend(extra);
+        }
+        fields
+    };
+    match name {
+        "server_status" => json!({
+            "version": {"type": "string"},
+            "backends": {"type": "object"},
+            "game_bridge_addr": {"type": "string"},
+            "save_roots": {"type": "array", "items": {"type": "string"}},
+            "saves": {"type": "integer"},
+            "newest_save": {"type": ["string", "null"]}
+        }),
+        "game_launch" => json!({
+            "launched": {"type": "boolean"},
+            "already_running": {"type": "boolean"},
+            "bridge": {"description": "The bridge's ping reply."},
+            "next_step": {"type": "string"}
+        }),
+        "game_state" => json!({
+            "phase": {"type": "string", "description": "in_game, in_match, main_menu or not_ready."},
+            "open_panels": {"type": "array"}
+        }),
+        "game_advance" => json!({
+            "stopped": {"type": "string", "description": "max_continues, match_day, blocked, unknown_state, not_in_game, busy or stalled."},
+            "continues": {"type": "integer", "description": "Continue presses made."},
+            "log": {"type": "array", "items": {"type": "object"}, "description": "Every step taken, in order: continue, answer, mark_all_read."},
+            "flow_state": {"type": ["string", "null"]},
+            "is_processing": {"type": "boolean"},
+            "phase": {"type": "string"},
+            "open_panels": {"type": "array"},
+            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back: index, title, reason, options, tool, next_step."},
+            "next_step": {"type": "string"}
+        }),
+        "game_inbox_open_action" => json!({
+            "pressed": {"type": ["string", "null"], "description": "The action pressed; null when only the actions were listed."},
+            "message": {"type": "object"},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "open_panels": {"type": "array"},
+            "opened": {"type": "array", "description": "Panels the press opened."},
+            "dialog": {"type": ["object", "null"], "description": "The confirmation the press asked for, when it asked: {title, question, answer, confirmed}."},
+            "next_step": {"type": "string"}
+        }),
+        "game_inbox_view" => json!({
+            "message": {"type": "object"},
+            "sender": {"type": ["string", "null"]},
+            "body": {"type": ["string", "null"]},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "texts": {"type": "array", "items": {"type": "object"}, "description": "{name, text} in screen order; name is the game's element name and tells a title from a value."},
+            "complete": {"type": "boolean"},
+            "advice": {"type": "array", "items": {"type": "object"}, "description": "One card per advice list: topic, provider, role, items [{index, group, subject, detail, advice, action, applies_at_once, done}], complete."},
+            "next_step": {"type": "string"}
+        }),
+        "game_advice_apply" => json!({
+            "message": {"type": "object"},
+            "results": {"type": "array", "items": {"type": "object"}, "description": "{index, subject, action, result, done, panel}; result is applied, already_done, skipped, opened or not_found."},
+            "pending": {"type": "integer", "description": "Items still to be acted on after the run; absent when a screen opened."},
+            "opened": {"type": "string", "description": "The panel an action opened, which ended the run."},
+            "next_step": {"type": "string"}
+        }),
+        "game_recruitment_read" => json!({
+            "tiles": {"type": "array", "items": {"type": "object"}, "description": "{label, value, extra} as the side tiles show them."},
+            "transfer_window": {"type": "array", "items": {"type": "string"}},
+            "scout_reports": {"type": "array", "items": {"type": "object"}, "description": "{name, age, nation, club, division, positions, role, value, value_low, value_high, grade, recommendation, flags}."},
+            "next_step": {"type": "string"}
+        }),
+        "game_player_read" => json!({
+            "name": {"type": "string"},
+            "positions": {"type": "array", "items": {"type": "string"}},
+            "roles": {"type": "array", "items": {"type": "string"}},
+            "attributes": {"type": "array", "items": {"type": "object"}, "description": "{section, attributes: [{name, value}]}."},
+            "left_foot": {"type": ["string", "null"]},
+            "right_foot": {"type": ["string", "null"]},
+            "height": {"type": ["string", "null"]},
+            "reputation": {"type": ["string", "null"]},
+            "personality": {"type": ["string", "null"]},
+            "traits": {"type": "array", "items": {"type": "string"}},
+            "next_step": {"type": "string"}
+        }),
+        "game_transfer_offer" => json!({
+            "player": {"type": ["string", "null"]},
+            "club": {"type": ["string", "null"]},
+            "menu_entry": {"type": "string"},
+            "kind": {"type": "string"},
+            "director_advice": {"type": "array", "items": {"type": "string"}},
+            "used_suggestion": {"type": ["string", "null"]},
+            "fee": {"type": ["object", "null"], "description": "{euros, shows}."},
+            "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
+            "transfer_cost": {"type": ["object", "null"], "description": "{text, euros}."},
+            "total_cost": {"type": ["object", "null"], "description": "{text, euros}."},
+            "budgets": {"type": "array", "items": {"type": "object"}, "description": "{label, available, euros}."},
+            "transfer_status": {"type": ["string", "null"]},
+            "player_info": {"type": "array", "items": {"type": "object"}},
+            "considerations": {"type": "array", "items": {"type": "string"}},
+            "submitted": {"type": "boolean"},
+            "pressed": {"type": "string"},
+            "dialog": {"type": ["object", "null"]},
+            "response": {"type": "array", "items": {"type": "string"}, "description": "What the director of football said after the offer was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_contract_negotiate" => json!({
+            "person": {"type": ["string", "null"]},
+            "job": {"type": ["string", "null"]},
+            "says": {"type": "array", "items": {"type": "string"}},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
+            "staff": {"type": "object", "description": "count/max per department."},
+            "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
+            "pressed": {"type": "string"},
+            "dialog": {"type": ["object", "null"]},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed, cancelled} after cancel."},
+            "next_step": {"type": "string"}
+        }),
+        "game_meeting" => json!({
+            "closed": {"type": "boolean"},
+            "concluded": {"type": "boolean", "description": "False when the meeting was left by its exit: its message still waits, and reopening it resumes the conversation."},
+            "rounds": {"type": "integer"},
+            "ended_with": {"type": ["string", "null"], "description": "The end option's label, or exit; null when the last choice closed the card."},
+            "transcript": {"type": "array", "items": {"type": "object"}},
+            "groups": {"type": "array", "description": "With list_only: the groups and options on screen."},
+            "next_step": {"type": "string"}
+        }),
+        "game_tactic_choose" => json!({
+            "slot": {"type": "integer"},
+            "tactic": {"type": "string", "description": "The active tactic's label as the picker shows it."},
+            "changed": {"type": "boolean"},
+            "previous": {"type": "object", "description": "{slot, tactic} active before."},
+            "slots": {"type": "array", "items": {"type": "integer"}, "description": "The slots the club has a tactic in."},
+            "next_step": {"type": "string"}
+        }),
+        "game_tactic_create" => json!({
+            "created": {"type": "boolean", "description": "Always true: a wizard still open afterwards is an error."},
+            "style": {"type": "string"},
+            "in_possession": {"type": "string"},
+            "out_of_possession": {"type": "string"},
+            "options": {"type": "object", "description": "Every option each page offered."},
+            "random": {"type": "boolean"},
+            "seed": {"type": "integer"},
+            "open_panels": {"type": "array"},
+            "next_step": {"type": "string"}
+        }),
+        "game_set_pieces_setup" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: a wizard still on a step afterwards is an error."},
+            "steps": {"type": "array", "items": {"type": "object"}},
+            "open_panels": {"type": "array"},
+            "next_step": {"type": "string"}
+        }),
+        "game_lineup_set" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
+            "changed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "player_index": {"type": "integer"},
+            "slot": {"type": "integer"},
+            "from": {"type": ["integer", "null"], "description": "The player's selection index before the pick."},
+            "displaced": {"description": "The slot's previous occupant and where the game moved him, or null."}
+        }),
+        "game_team_sheet" => json!({
+            "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
+            "bench": {"type": "array", "items": {"type": "object"}},
+            "left_out": {"type": "array", "items": {"type": "object"}},
+            "complete": {"type": "boolean", "description": "Whether the table showed all eleven."}
+        }),
+        "game_squad_register" => json!({
+            "players": {"type": "array", "items": {"type": "object"}},
+            "quotas": {"type": "array", "items": {"type": "string"}},
+            "window_closed": {"type": "boolean"},
+            "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_squad_numbers_set" => json!({
+            "players": {"type": "array", "items": {"type": "object"}},
+            "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_quick_pick" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
+            "changed": {"type": "boolean"},
+            "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
+            "bench": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_ui_find" => json!({
+            "matches": {"type": "array", "items": {"type": "object"}},
+            "visited": {"type": "integer"},
+            "complete": {"type": "boolean"}
+        }),
+        "game_ui_press" => json!({
+            "path": {"type": "string"},
+            "via": {"type": "string", "description": "How the game control was pressed."},
+            "control": {"type": "string", "description": "self, ancestor, descendant, event, or link when a text's link was followed."}
+        }),
+        "game_ui_set_value" => json!({
+            "path": {"type": "string"},
+            "field": {"type": "string"},
+            "value": {},
+            "max": {"type": "number", "description": "A scroll view's largest offset."}
+        }),
+        "game_manager_profile_create" => json!({
+            "created": {"type": "boolean", "description": "Always true: a profile not listed afterwards is an error."},
+            "first_name": {"type": "string"},
+            "last_name": {"type": "string"},
+            "choices": {"type": "object"},
+            "attributes": {"type": "object", "description": "The summary screen's coaching and mental attributes, {coaching: {label: level}, mental: {label: level}}, in the game's language."},
+            "seed": {"type": "integer"},
+            "screen": {"type": "string"}
+        }),
+        "game_new_career" => json!({
+            "screen": {"type": "string", "description": "Always GameCreationQuickStart."},
+            "profile": {"type": ["string", "null"]},
+            "open_panels": {"type": "array"}
+        }),
+        "game_new_career_club" => json!({
+            "nation": {"type": ["object", "null"], "description": "{continent, nation} when a nation was chosen; null when the screen's was kept."},
+            "league": {"type": "string"},
+            "club": {"type": "string"},
+            "game_setup": {"type": "string", "description": "The game setup screen's line naming the club."},
+            "profile": {"type": ["string", "null"]},
+            "seed": {"type": "integer"},
+            "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
+        }),
+        "game_match_play" => json!({
+            "stages": {"type": "array", "items": {"type": "object"}, "description": "One entry per step done: {stage, did}."},
+            "stopped_at": {"type": "string", "description": "The stage the run ended in: finished, match, team_talk or team_selection."},
+            "flow_state": {"type": "string"},
+            "score": {"type": ["string", "null"], "description": "As the game prints it, home side first, for example 0 - 5."},
+            "goals": {"type": ["array", "null"], "description": "The printed score as [home, away]."},
+            "opponent": {"type": ["string", "null"]},
+            "venue": {"type": ["string", "null"], "enum": ["home", "away", "neutral", null], "description": "Where the managed club played, from the fixtures list."},
+            "goals_for": {"type": ["integer", "null"], "description": "The managed club's goals; null at a neutral venue or with no venue read."},
+            "goals_against": {"type": ["integer", "null"]},
+            "outcome": {"type": ["string", "null"], "enum": ["win", "draw", "loss", null]},
+            "source": {"type": "string", "description": "fixtures, inbox or none."},
+            "headline": {"type": ["string", "null"]},
+            "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen. The match runs on live; call again without watch for the instant result."},
+            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], players [{name, reaction}], talk_supported false."}
+        }),
+        "game_new_career_begin" => json!({
+            "phase": {"type": "string", "description": "Always in_game."},
+            "pressed": {"type": "boolean", "description": "False when the career was open already."},
+            "open_panels": {"type": "array"}
+        }),
+        "game_inbox_list" => json!({
+            "messages": {"type": "array", "items": {"type": "object"}},
+            "unread": {"type": "integer"},
+            "returned": {"type": "integer"}
+        }),
+        "save_list" => json!({
+            "total": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "roots": {"type": "array", "items": {"type": "string"}},
+            "saves": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_squad_list" => with(json!({
+            "total": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_squad_analyze" => save,
+        "save_tactics_read" => with(json!({
+            "count": {"type": "integer"},
+            "tactics": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_next_match" => with(json!({
+            "next_match": {},
+            "following": {},
+            "upcoming_count": {"type": "integer"}
+        })),
+        "save_finances_read" => with(json!({
+            "section": {"type": "string"},
+            "season": {},
+            "columns": {"type": "array"},
+            "months": {"type": "array"}
+        })),
+        "save_transfers_search" => json!({
+            "save": {"type": "string"},
+            "returned": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        _ => json!({}),
+    }
 }

@@ -61,4 +61,41 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     stdio and answers from the save first, the live game second and the desktop last (ADR 0006).
     The BepInEx plugin runs in the game's own runtime and exposes the inbox, the UI tree and the
     bridge ops (ADR 0008); the desktop fallback drives Hyprland through `vptr` (ADR 0009).
-    **Still open:** a live inbox reply on a copy of a save, and the other action buckets — #8.
+    `game_continue` dispatches the game's own Continue flow (`continue_game` op) and reports the
+    `ContinueFlowState` it stops in — proven live on the Inter Miami career (#14); `save_finances_read`
+    reads the save's monthly finance series (#15), `game_inbox_list` triages the live inbox (#16),
+    `game_debug_reference_fields` discovers the property vocabulary of any FM.UI reference (#17),
+    `game_board_requests` reads the club's live board requests through the club chain (#17),
+    `game_club_values` reads named live club values — the season's income, expenditure and wage
+    spending come back as the game's own numbers (#18) — and `game_tactics_set` writes formation and
+    mentality onto the live tactic, verified by the game's own read-back (#20), and
+    `save_transfers_search` scans the save's players for transfer targets — 77 205 rows, the club's
+    own excluded, strongest first. The second FM27 build, `27.1.1+2511875`, is registered too: the
+    club row's finance block moved five bytes between the builds, and that one registration is
+    what lets the newest career's club-dependent tables — finances included — decode; the whole
+    32-table registry then agrees with `fmsave` on that save (284 of 284 comparisons).
+    A cold start runs through MCP alone — `game_launch`, `game_state`, `game_load_career`,
+    `game_open_panel` — and on the team selection screen `game_quick_pick`, `game_people` (the eleven
+    and the bench, with identities) and `game_lineup_set` (a person into a slot by its
+    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). The **team sheet** (`game_team_sheet`), **squad
+    registration** (`game_squad_register`) and **squad numbers** (`game_squad_numbers_set`) are
+    composed on the `ui_*` primitives and proven live on the Houston career (2026-12-01). Both writes now
+    run in Rust on the `send_event` primitive and confirm themselves by reading the selection
+    back (ADR 0011's pilot); the other composite ops are still in the plugin. A new career starts
+    through MCP too: `game_manager_profile_create` fills the profile wizard with given or random
+    choices and returns the derived attributes, `game_new_career` stops on "choose a team", `game_new_career_club` picks the nation,
+    league and club and starts creating the world, and `game_new_career_begin` opens the career for `game_save`,
+    both composed in Rust on the `ui_find`/`ui_press`/`ui_set_value` primitives, which press game
+    controls and never send pointer events. Playing on is composed the same way and proven live
+    (2026-12-01, `docs/game/README.md`): `game_advance` clears the inbox until match day or an
+    **inbox blocker**, `game_inbox_open_action`, `game_tactic_create` and `game_set_pieces_setup`
+    clear the induction, and `game_match_play` plays a match by the team selection's instant result, without opening a
+    match screen, and reads the score;
+    `game_state` reports `in_match` during one. `game_inbox_view` reads a message's attachments
+    (match analyses, scouting lists, reports) and its **staff advice**, and `game_advice_apply`
+    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one. **Still open:** giving a team talk (its
+    statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
+    blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
+    the lineup's clear action (the
+    dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
+    events' payloads are unobserved); reading inside the club's DynamicReference projections.

@@ -47,6 +47,9 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 FM = ROOT / "target" / "release" / "fm"
 SCOUT = Path(os.environ.get("FM27_SCOUT", Path.home() / "Games/FM27-test/scout"))
 VENV_PYTHON = Path(os.environ.get("FM27_SCOUT_VENV", SCOUT / ".venv/bin/python"))
+# A build measured here but not released in fmsave is registered from `tools/gen/layouts/`
+# before fmsave opens a save, so a save of that build can be compared too.
+MEASURED_LAYOUTS_DIRECTORY = ROOT / "tools" / "gen" / "layouts"
 
 # The one walk both the harnesses and the window use, so a save in a sub-folder is checked.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -90,6 +93,13 @@ import json, sys, warnings
 warnings.simplefilter("ignore")
 import fmsave
 
+include_path, measured_path = sys.argv[5], sys.argv[6]
+if include_path:
+    sys.path.insert(0, include_path)
+if measured_path:
+    import measured_layouts
+    measured_layouts.install(fmsave._layouts, __import__("pathlib").Path(measured_path))
+
 save_path, table, limit_text, names_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 limit = int(limit_text) if limit_text != "-" else None
 save = fmsave.open(save_path, strict=False, competition_names=names_path or None)
@@ -119,6 +129,8 @@ def run_fmsave(
             table.replace("-", "_"),
             limit_text,
             str(names) if names else "",
+            str(MEASURED_LAYOUTS_DIRECTORY.parent),
+            str(MEASURED_LAYOUTS_DIRECTORY),
         ],
         capture_output=True,
         text=True,

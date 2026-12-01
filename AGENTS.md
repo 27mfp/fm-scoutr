@@ -14,6 +14,10 @@ boundary rules for choosing a backend are in `docs/architecture.md`.
 Environment variables, save roots, the `fmsave` virtualenv and the plugin build live in
 `docs/developing.md`. Read it on the first turn that runs anything.
 
+Live game tests must use an isolated desktop session. Read
+[the live test rules](docs/game/README.md#isolated-desktop-for-live-tests)
+before launching the game or using the desktop fallback.
+
 ## Verifying a change
 
 `.github/workflows/ci.yml` is the source of truth for which crates are tested, built and linted.
@@ -22,7 +26,7 @@ Do not restate its commands here; a command that disagrees with it is a bug in t
 ## Where the code you touch is documented
 
 Decoders and the writer → `docs/tables.md` and `docs/verification.md` · MCP, bridge and plugin →
-`docs/architecture.md` and `tools/fmagent/` · window → `docs/app.md` · measurements behind the
+`docs/architecture.md`, `docs/game/` and `plugin/` · window → `docs/app.md` · measurements behind the
 design → `docs/design.md`.
 
 ## Vocabulary and decisions

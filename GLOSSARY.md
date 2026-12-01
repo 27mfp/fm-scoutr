@@ -104,7 +104,9 @@ this, not the build string, is how a **borrowed layout** is chosen.
 _Avoid_: version, schema version (that one belongs to the catalog)
 
 **Registered build**:
-A game build with **layout** constants of its own in this reader (`27.0.0+2486695` for FM27).
+A game build with **layout** constants of its own in this reader (`27.0.0+2486695` and
+`27.1.1+2511875` for FM27; the second shares every registration with the first except the club
+table, whose finance block grew five bytes).
 
 **Borrowed layout**:
 The **layout** an unregistered **build** is read with — the nearest registered build's, chosen by
@@ -332,15 +334,155 @@ One request kind on the bridge (`{"id", "op", ...}`), deliberately not enumerate
 client, so a new op needs no client change and a late reply is never mistaken for another call's.
 _(`docs/architecture.md`, bridge protocol)_
 
+**Bridge primitive**:
+A **bridge op** that only touches the game on its own thread and carries no football meaning
+(send an event, read the bindings tree, build a record, open a panel, save, find, press or set a
+UI control). Every feature is
+composed from these in Rust; anything else on the bridge is a legacy composite op.
+_Avoid_: plugin feature, game API, command
+_(ADR 0011)_
+
+**Manager profile**:
+The in-game manager a new **career** is started with: name, pronoun, nationality, birthplace,
+playing career, qualification, styles and personality, and the coaching and mental attributes the
+game derives from them. It lives in the game's profiles screen, not in a save, and one profile can
+start many careers.
+_Avoid_: profile on its own, manager, account, save
+_(`crates/fm-mcp/src/profile.rs`, `game_manager_profile_create`)_
+
+**Continue flow state**:
+What the game's continue button waits on before it advances the calendar (`ContinueFlowState`:
+`CanContinue`, `Messages`, `NeedAction`, `Fixtures`, `Tactics`, `SubmitTeam`, …), as `game_state`
+reports it in `flow_state`. Only `CanContinue` advances; every other state is something to clear
+first.
+_Avoid_: game state (that is the whole `game_state` read), continue state
+_(`plugin/Continue.cs`, `game_continue`, `game_advance`)_
+
+**Inbox blocker**:
+A message that holds the **continue flow state** and that `game_advance` cannot clear itself: none
+of its responses is silent, so it needs a screen (an **induction** wizard, a team meeting). A
+message with no responses that clears once read is not a blocker.
+_Avoid_: blocking message, popup
+_(`crates/fm-mcp/src/career.rs`)_
+
+**Staff advice**:
+A card a staff member attaches to a message ("Conselho de Treino", "Conselho táctico"): groups of
+items, each naming a subject (a player or a staff member), the advice and an action that takes it
+("Iniciar Treino Individual", "Adicionar Tarefa de Preparadores"). `game_inbox_view` lists the
+items; `game_advice_apply` takes their actions.
+_Avoid_: suggestion (the game's own element names say Suggestion; the word in our docs is advice),
+recommendation (the game's word for a scouting list)
+_(`crates/fm-mcp/src/advice.rs`)_
+
+**Induction**:
+The "Introdução" messages a new **career** opens with (squad, tactics, set pieces, responsibilities,
+…). Each can be declined silently, except the ones whose only action opens a wizard: the tactics
+wizard (`game_tactic_create`) and the set-piece wizard (`game_set_pieces_setup`).
+_Avoid_: tutorial (the game's `TutorialDialog` is a different thing), onboarding
+
+**Match day**:
+The run of screens from the fixtures list to the result — team selection, the start dialog, the
+match loading screen, team news, team talk, the line-ups and the match — that `game_match_play`
+walks. By default it skips the match screens through the team selection's own instant result. `game_state` reports `phase` `in_match` while one of the match screens is open.
+_Avoid_: match flow, game day
+_(`crates/fm-mcp/src/match_day.rs`)_
+
+**Team meeting**:
+A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`.
+It is **concluded** when the game's end option closes it; leaving by the exit keeps its message
+waiting, and reopening it resumes where it stopped.
+_Avoid_: team talk (the pre-match speech on **match day**), squad meeting
+_(`crates/fm-mcp/src/career.rs`)_
+
+**Venue**:
+Where the managed club plays a fixture: home, away or neutral, the fixtures list's one-letter column.
+It orients a result: the list prints the home side's goals first, so at a neutral venue the club's
+own score is not known from the list.
+_Avoid_: ground, side
+_(`crates/fm-mcp/src/match_day.rs`)_
+
+**Pick record**:
+The record a **selection slot**'s dropdown sends to pick a player. It names an action, the player
+and the slot the player goes into.
+_Avoid_: pick payload, option, slot record
+
+**Selection slot**:
+One of the positions on the team selection screen, numbered by the game's team-selection index
+(0 is the goalkeeper, then up to 10). It is not a **team slot** and not a position in a stored
+tactic.
+_Avoid_: slot (alone), position, lineup slot
+
+**Team sheet**:
+The team selection screen's player table read by name: the eleven in **selection slot** order, the
+bench ("S1" to "S9", selection index 10 + n) and the players left out, each with shirt number,
+positions and status badge; `game_team_sheet` reads it.
+_Avoid_: lineup list, squad table
+
+**Squad registration**:
+The list of players the club has registered for its competitions, sent from the registration card
+("Inscrição do Plantel"). A player off the list shows "NIn" on the **team sheet** and cannot be
+picked. While the registration window is closed the card locks the rows it will not let change.
+_Avoid_: inscription, squad list
+_(`crates/fm-mcp/src/registration.rs`)_
+
+**Squad number**:
+The shirt number a player wears, from 1 to 99, chosen on the squad numbers screen ("Numeração") and
+sent with its confirmation; no two players share one.
+_Avoid_: shirt (alone), kit number
+
+**Active tactic**:
+The one of the club's three tactics (slots 1 to 3 on the tactics screen's picker) that the team
+selection fields and the match is played with; `game_tactic_choose` sets it. It is not the main
+tactic the training is built on ("Principal Táctica Treinada", set from the tactic's own menu with
+"Definir como Principal…"), though the two should agree.
+_Avoid_: current tactic, selected tactic
+
+**Scout report**:
+One row of the recruitment screen's "Relatórios de olheiros": a player the scouts recommend, with
+age, club, positions and role, a transfer value range, a grade and the game's recommendation word.
+`game_recruitment_read` reads them all.
+_Avoid_: shortlist (the game's "Lista Preferencial" is a different list), scouting list, target
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Player database**:
+The recruitment screen's "Base de dados de Jogadores" (`PlayerSearchReport`): every player the
+club's scouting knows, filtered by the conditions of its search card. `game_player_read` and
+`game_transfer_offer` use its "Nome" condition to reach a player who is not in the scout reports.
+It is narrower than the save, which `save_transfers_search` reads whole.
+_Avoid_: player search, scouting database
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Transfer offer**:
+A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
+a fee or the **director of football's advice**, as a transfer or a loan. `game_transfer_offer`
+sends one; the other club answers in the inbox days later.
+_Avoid_: bid (in tool names), deal, proposal
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Director of football's advice**:
+What the director of football says on a **transfer offer** before it is sent: whether the scouts
+rate the player, whether the budget covers him, an opening offer and a ceiling, and suggested
+instalments and clauses; "Usar sugestão de …" fills the offer with them.
+_Avoid_: staff advice (that is a card on a message), suggestion
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Contract negotiation**:
+The `ContractNegotiationTool` card where a contract's terms are agreed with a person (staff
+approached through **staff advice**, or a player after an accepted **transfer offer**): role,
+wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
+it; after signing, the person may still give a final decision later.
+_Avoid_: contract offer, signing
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
 **Desktop fallback**:
-The `screen_*` tools that screenshot, click, type and press keys on the Linux desktop through
-`tools/fmagent/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
+The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through
+`desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
 _Avoid_: screen scraping, UI automation, driver
 
 **Virtual pointer** (`vptr`):
 The separate input device the desktop fallback clicks with, so a hand on the physical mouse cannot
 land the press somewhere else.
-_(`tools/fmagent/vptr.c`)_
+_(`desktop/vptr.c`)_
 
 **Live editor** / **live attach**:
 An external tool that edits the running game's memory (Touchline27, fm-editor); Scoutr's contrast

@@ -22,7 +22,7 @@ corresponding `FM_SCOUTR_` name.
 | `FM_SCOUTR_NAMES` | a `database_id,name` CSV for competition names | `names.csv` in the app's data folder |
 | `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
 | `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
-| `FM_UI_DRIVER` | path to `tools/fmagent/linux_ui.py` | the checkout's copy |
+| `FM_UI_DRIVER` | path to `desktop/linux_ui.py` | the checkout's copy |
 | `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
 | `FM_GAME_DIR` | the game install, for the plugin build | the Steam `common` folder |
 
@@ -74,18 +74,26 @@ without that, the two gates would disagree on every run.
 They compare this reader against `fmsave` field by field. Without them the crate is complete, just
 unverified on that machine.
 
+A build `fmsave` has not released yet is measured from a save of it and registered in
+`tools/gen/layouts/`: one module per build, naming its `BUILD`, `KNOWN_BUILDS` and `LAYOUTS` and
+importing its base layouts from the reference module it was fitted against. Both the generator and
+the harness register those modules before opening a save, so the newest build decodes and can be
+compared without patching the virtualenv. `27.1.1+2511875` is registered there; its one measured
+difference from 27.0.0 is the club row's finance block, five bytes longer.
+
 ## The plugin
 
-The C# bridge host needs the .NET SDK and the game install:
+The C# bridge host needs a .NET 6 or newer SDK on `PATH` (set `DOTNET_ROOT` too when it is a
+private install, e.g. from `dotnet-install.sh`) and the game install:
 
 ```sh
-cd tools/fmagent/plugin
-PATH=/tmp/opencode/dotnet:$PATH \
+cd plugin
 FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" \
   dotnet build -c Release -o dist
 ```
 
-`tools/fmagent/README.md` covers deploying it and the game's launch options.
+`docs/game/README.md` covers deploying it and the game's launch options; `tools/live/` holds the
+scripts for live tests through MCP and `tools/rea/` the queries over the game's IL2CPP metadata.
 
 ## On this machine
 

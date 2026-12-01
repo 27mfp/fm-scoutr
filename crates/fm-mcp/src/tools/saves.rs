@@ -1,10 +1,11 @@
-//! `saves_list`: the saves on this machine, newest first, described by their own metadata.
+//! `save_list`: the saves on this machine, newest first, described by their own metadata.
 
 use serde_json::{Value, json};
 
+use crate::reply::ToolResult;
 use crate::saves;
 
-pub fn list(arguments: &Value) -> Result<String, String> {
+pub fn list(arguments: &Value) -> ToolResult {
     let limit = arguments
         .get("limit")
         .and_then(Value::as_u64)
@@ -41,6 +42,5 @@ pub fn list(arguments: &Value) -> Result<String, String> {
         "returned": items.len(),
         "roots": roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>(),
         "saves": items,
-    })
-    .to_string())
+    }))
 }

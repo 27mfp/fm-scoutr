@@ -1,0 +1,364 @@
+use serde_json::json;
+
+use super::*;
+
+fn text(path: &str, name: Option<&str>, text: &str, ancestors: &[&str]) -> Element {
+    Element {
+        path: path.into(),
+        name: name.map(str::to_string),
+        text: Some(text.into()),
+        value: None,
+        enabled: true,
+        shown: true,
+        ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
+    }
+}
+
+#[test]
+fn money_reads_thousands_millions_and_wages() {
+    assert_eq!(parse_money("1,9M €"), Some(1_900_000));
+    assert_eq!(parse_money("275m €"), Some(275_000));
+    assert_eq!(parse_money("2 900 € p/s"), Some(2_900));
+    assert_eq!(parse_money("23,5m € p/s"), Some(23_500));
+    assert_eq!(parse_money("<b>1,03M €</b>"), Some(1_030_000));
+    assert_eq!(parse_money("Transferência"), None);
+    assert_eq!(
+        parse_money_range("160m € - 1,6M €"),
+        Some((160_000, 1_600_000))
+    );
+    assert_eq!(parse_money_range("90m €"), Some((90_000, 90_000)));
+}
+
+#[test]
+fn a_short_name_is_the_same_player() {
+    assert!(same_player("O. Larraz", "Oliver Larraz"));
+    assert!(same_player("<link=\"0\">O. Larraz</link>", "oliver larraz"));
+    assert!(same_player("Oliver Larraz", "O. Larraz"));
+    assert!(!same_player("O. Larraz", "Pedro Larraz"));
+    assert!(!same_player("Oscar Larraz", "Oliver Larraz"));
+    assert!(!same_player("Larraz", "Oliver Larraz"));
+}
+
+#[test]
+fn the_first_link_id_is_read_from_the_markup() {
+    assert_eq!(
+        first_link("<link=\"0\"><style=\"Norml\">O. Larraz</style></link>"),
+        Some(0)
+    );
+    assert_eq!(first_link("<link=12>x</link>"), Some(12));
+    assert_eq!(first_link("Larraz"), None);
+}
+
+#[test]
+fn a_scout_report_row_reads_every_cell() {
+    let row = [
+        text(
+            "r/0",
+            None,
+            "<link=\"0\">Oliver Larraz</link>",
+            &["player-name-button-template", "View"],
+        ),
+        text("r/1", Some("text"), "23", &["View", "table"]),
+        text("r/2", None, "Estados Unidos", &["NationLink", "View"]),
+        text("r/3", None, "Vancouver", &["ClubLink", "View"]),
+        text("r/4", Some("primary-text"), "MLS", &["View", "table"]),
+        text(
+            "r/5",
+            None,
+            "MD, M/MO (C)",
+            &["data_display-cell-combo_cell-x", "View"],
+        ),
+        text(
+            "r/6",
+            Some("text"),
+            "Médio Box-to-Box",
+            &["data_display-cell-combo_cell-x", "View"],
+        ),
+        text(
+            "r/7",
+            None,
+            "275m € - 2,8M €",
+            &[
+                "data_display-cell-icon-string-transfer-value-unpacked",
+                "View",
+            ],
+        ),
+        text(
+            "r/8",
+            Some("grade-text"),
+            "15",
+            &["player-recommendation-cell-gradinginfo-visible", "View"],
+        ),
+        text(
+            "r/9",
+            Some("text"),
+            "Bom",
+            &["player-recommendation-cell-gradinginfo-visible", "View"],
+        ),
+        text("r/10", None, "Emp", &["pc-button", "StatusFlags", "View"]),
+    ];
+    let parsed = parse_scout_row(&row).unwrap();
+    assert_eq!(parsed["name"], json!("Oliver Larraz"));
+    assert_eq!(parsed["age"], json!(23));
+    assert_eq!(parsed["nation"], json!("Estados Unidos"));
+    assert_eq!(parsed["club"], json!("Vancouver"));
+    assert_eq!(parsed["division"], json!("MLS"));
+    assert_eq!(parsed["positions"], json!("MD, M/MO (C)"));
+    assert_eq!(parsed["role"], json!("Médio Box-to-Box"));
+    assert_eq!(parsed["value_low"], json!(275_000));
+    assert_eq!(parsed["value_high"], json!(2_800_000));
+    assert_eq!(parsed["grade"], json!(15));
+    assert_eq!(parsed["recommendation"], json!("Bom"));
+    assert_eq!(parsed["flags"], json!(["Emp"]));
+    assert!(parse_scout_row(&row[1..]).is_none());
+}
+
+#[test]
+fn a_tile_pairs_its_label_with_the_values_beside_it() {
+    let labels = [
+        text(
+            "0/4/3/1/0",
+            Some("action-name-large-text"),
+            "Orçamento de Observação",
+            &[],
+        ),
+        text(
+            "0/4/4/1/0",
+            Some("action-name-large-text"),
+            "Responsabilidades",
+            &[],
+        ),
+    ];
+    let values = [text(
+        "0/4/3/1/1/0/0",
+        Some("action-secondary-text"),
+        "384m €",
+        &[],
+    )];
+    let extras = [text(
+        "0/4/3/1/1/1/0",
+        Some("action-secondary-extra-text"),
+        "Época: 454m €",
+        &[],
+    )];
+    assert_eq!(
+        parse_tiles(&labels, &values, &extras),
+        vec![
+            json!({"label": "Orçamento de Observação", "value": "384m €", "extra": "Época: 454m €"}),
+            json!({"label": "Responsabilidades", "value": null, "extra": null}),
+        ]
+    );
+}
+
+#[test]
+fn a_player_report_groups_attributes_by_section() {
+    let row = ["non-clickable-attributes_row", "PlayerAttributesBlock"];
+    let texts = [
+        text("a/0", Some("player-pos-text"), "MD, M/MO (C)", &[]),
+        text("a/1", None, "Técnicos", &["IsGoalkeeper"]),
+        text("a/2", Some("text"), "Cantos", &row),
+        text("a/3", Some("badge-text"), "12", &row),
+        text("a/4", Some("text"), "Passe", &row),
+        text("a/5", Some("badge-text"), "15", &row),
+        text("a/6", None, "Mentais", &["IsGoalkeeper"]),
+        text("a/7", Some("text"), "Visão", &row),
+        text("a/8", Some("badge-text"), "14", &row),
+        text("a/9", None, "Médio Box-to-Box", &["View", "RoleTable"]),
+        text("a/10", Some("LeftFootText"), "Pé Esquerdo", &[]),
+        text("a/11", Some("text"), "Razoável", &[]),
+        text("a/12", Some("RightFootText"), "Pé Direito", &[]),
+        text("a/13", Some("text"), "Muito Bom", &[]),
+        text("a/14", Some("PersonHeightText"), "1,80 m", &[]),
+        text("a/15", Some("PlayerPersonalityText"), "Determinado", &[]),
+    ];
+    let player = parse_player(&texts);
+    assert_eq!(player["positions"], json!(["MD, M/MO (C)"]));
+    assert_eq!(player["roles"], json!(["Médio Box-to-Box"]));
+    assert_eq!(
+        player["attributes"],
+        json!([
+            {"section": "Técnicos", "attributes": [{"name": "Cantos", "value": 12}, {"name": "Passe", "value": 15}]},
+            {"section": "Mentais", "attributes": [{"name": "Visão", "value": 14}]}
+        ])
+    );
+    assert_eq!(player["left_foot"], json!("Razoável"));
+    assert_eq!(player["right_foot"], json!("Muito Bom"));
+    assert_eq!(player["height"], json!("1,80 m"));
+    assert_eq!(player["personality"], json!("Determinado"));
+}
+
+#[test]
+fn an_offer_card_reads_its_speaker_actions_terms_and_costs() {
+    let action = ["TitleFrame", "StandardButton"];
+    let texts = [
+        text("c/0", Some("Name"), "Pat Onstad", &[]),
+        text("c/1", Some("Job"), "Director de Futebol", &[]),
+        text(
+            "c/2",
+            Some("text"),
+            "Acho que 1,9M € chega.",
+            &["NPCBubbleFrame"],
+        ),
+        text("c/3", Some("text"), "Apresentar Proposta", &action),
+        text("c/4", Some("text"), "Sugerir Termos", &action),
+        text("c/5", Some("text"), "Usar sugestão de Onstad", &action),
+        text("c/6", Some("player-text"), "(Oliver Larraz)", &[]),
+        text(
+            "c/7",
+            Some("primary-text"),
+            "Valor",
+            &["primary-text-visible"],
+        ),
+        text("c/8", None, "1,9M €", &["combobox"]),
+        text(
+            "c/9",
+            Some("primary-text"),
+            "Prestações (a cada 6 meses)",
+            &["primary-text-visible"],
+        ),
+        text(
+            "c/10",
+            None,
+            "2 prestações (45m € cada)",
+            &["SelectionField"],
+        ),
+        text("c/11", None, "90m €", &["fixed-text-visible"]),
+        text("c/12", Some("Text_TotalCostValue"), "2,4M €", &[]),
+        text("c/13", None, "Transferência", &["RecruitmentBudgets"]),
+        text("c/14", None, "Disponível", &["RecruitmentBudgets"]),
+        text("c/15", None, "1,03M €", &["RecruitmentBudgets"]),
+    ];
+    let offer = parse_offer(&texts);
+    assert_eq!(offer["speaker"], json!("Pat Onstad"));
+    assert_eq!(offer["says"], json!(["Acho que 1,9M € chega."]));
+    assert_eq!(
+        offer["actions"],
+        json!([
+            "Apresentar Proposta",
+            "Sugerir Termos",
+            "Usar sugestão de Onstad"
+        ])
+    );
+    assert_eq!(offer["player"], json!("Oliver Larraz"));
+    assert_eq!(
+        offer["terms"],
+        json!([
+            {"label": "Valor", "values": ["1,9M €"]},
+            {"label": "Prestações (a cada 6 meses)", "values": ["2 prestações (45m € cada)", "90m €"]}
+        ])
+    );
+    assert_eq!(
+        offer["total_cost"],
+        json!({"text": "2,4M €", "euros": 2_400_000})
+    );
+    assert_eq!(
+        offer["budgets"],
+        json!([{"label": "Transferência", "available": "1,03M €", "euros": 1_030_000}])
+    );
+}
+
+#[test]
+fn the_board_actions_are_not_offer_actions() {
+    let texts = [
+        text(
+            "c/0",
+            Some("text"),
+            "Apresentar Proposta",
+            &[
+                "TitleFrame",
+                "StandardButton",
+                "View",
+                "NewsResponseOptionalButtons",
+            ],
+        ),
+        text(
+            "c/1",
+            Some("text"),
+            "Acções da Direcção",
+            &["TitleFrame", "StandardButton", "AdditionalActions"],
+        ),
+    ];
+    assert_eq!(
+        parse_offer(&texts)["actions"],
+        json!(["Apresentar Proposta"])
+    );
+}
+
+#[test]
+fn the_exit_is_the_response_button_without_a_title_frame() {
+    let texts = [
+        text(
+            "c/0",
+            Some("text"),
+            "Finalizar Acordo",
+            &[
+                "TitleFrame",
+                "StandardButton",
+                "View",
+                "NewsResponseOptionalButtons",
+            ],
+        ),
+        text(
+            "c/1",
+            Some("text"),
+            "Sair",
+            &["StandardButton", "View", "NewsResponseOptionalButtons"],
+        ),
+    ];
+    assert_eq!(exit_text(&texts).and_then(plain).as_deref(), Some("Sair"));
+    assert_eq!(parse_card(&texts)["actions"], json!(["Finalizar Acordo"]));
+}
+
+#[test]
+fn a_contract_card_reads_the_staff_counts() {
+    let texts = [
+        text("c/0", Some("Name"), "Chris Hernández", &[]),
+        text(
+            "c/1",
+            Some("primary-text"),
+            "Ordenado",
+            &["primary-text-visible"],
+        ),
+        text("c/2", None, "2 900 € p/s", &["combobox"]),
+        text("c/3", Some("RecruitmentStaffCount"), "7", &[]),
+        text("c/4", Some("RecruitmentStaffMax"), "10", &[]),
+    ];
+    let contract = parse_contract(&texts);
+    assert_eq!(
+        contract["terms"],
+        json!([{"label": "Ordenado", "values": ["2 900 € p/s"]}])
+    );
+    assert_eq!(contract["staff"], json!({"recruitment": "7/10"}));
+}
+
+#[test]
+fn a_rounded_amount_is_close_to_the_one_set() {
+    assert!(close_to(1_900_000, 1_920_000));
+    assert!(close_to(165_000, 165_000));
+    assert!(!close_to(1_600_000, 1_900_000));
+}
+
+#[test]
+fn the_name_condition_field_is_the_one_in_its_row() {
+    let labels = [
+        text("0/8/1/4/0/0", Some("condition-name-text"), "Posição", &[]),
+        text("0/8/2/4/0/0", Some("condition-name-text"), "Nome", &[]),
+    ];
+    let fields = [
+        text("0/8/1/8/0/0/0/0", None, "", &["EditBox"]),
+        text("0/8/2/8/0/0/0/0", None, "", &["EditBox"]),
+    ];
+    assert_eq!(
+        condition_field(&labels, &fields, "Nome").map(|field| field.path.as_str()),
+        Some("0/8/2/8/0/0/0/0")
+    );
+    assert_eq!(condition_field(&labels, &fields, "Clube"), None);
+    assert_eq!(condition_field(&labels, &[], "Nome"), None);
+}
+
+#[test]
+fn a_short_name_is_searched_by_its_last_name() {
+    assert_eq!(search_text("Michael Hoyos"), "Michael Hoyos");
+    assert_eq!(search_text("O. Larraz"), "Larraz");
+    assert_eq!(search_text("  Hugo   Lloris "), "Hugo Lloris");
+}

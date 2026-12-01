@@ -1,0 +1,1227 @@
+//! Recruitment: the scout reports, a player's profile, a transfer offer and a contract
+//! negotiation, composed in Rust on `ui_find`, `ui_press`, `ui_follow_link` and `ui_set_value`
+//! (ADR 0011). No pointer events.
+//!
+//! Live (FM27, Houston career, March 2026), the screens and how they are reached:
+//!
+//! - `RecruitmentScreen` (opened by its tab event) draws side tiles: an `action-name-large-text`
+//!   label over an `action-secondary-text` value ("1M € / 23,5m € p/s"), the `TransferWindow`
+//!   tile ("Aberta", "Faltam 5 dias") and the scout reports, a `RecruitmentContentBlock` whose
+//!   table (`View` under `table`) holds one child per player. The table is virtualised (12 of 16
+//!   rows bound), so it is scrolled.
+//! - A name is a `<link="0">` text: following the link opens `PlayerReport`, whose title bar names
+//!   the player short (`PlayerName` "O. Larraz") and whose `PlayerAttributesBlock` holds the
+//!   attribute rows, positions, roles, feet, height, reputation, personality and traits.
+//! - A player the scout reports lack is found in the player database (`PlayerSearchReport`, the
+//!   recruitment screen's "Base de dados de Jogadores" tab): "Editar Pesquisa" opens
+//!   `PlayerSearchConditionFiltersCard`, whose "Adicionar Condição" adds a "Nome" condition with a
+//!   `TextField`; "Aplicar" filters the virtualised table. It lists only players the club's
+//!   scouting knows.
+//! - The report's "Transferência" tab is a dropdown (`FloatingElement`) of `ActionEntry` rows that
+//!   depend on the player. No element name tells the rows apart, so the offer entries are matched
+//!   by the game's labels, and the caller can name another.
+//! - `TransferOfferTool` and `ContractNegotiationTool` are speak-to cards: a sender (`Name`, `Job`),
+//!   bubbles (`text` under `NPCBubbleFrame`), actions (`text` under the `TitleFrame` of a
+//!   `StandardButton`, in a fixed order: submit, suggest terms, take the director's suggestion; or
+//!   finalise, cancel), then terms: a `primary-text` label over values in a `SelectionField`, a
+//!   `combobox` or a `fixed-text`. Money is an `FMCombobox` whose `SILongField` takes the number.
+//!   After an offer is submitted or a contract finalised, the bubble answers and the actions give
+//!   way to a `StandardButton` under `NewsResponseOptionalButtons` with no `TitleFrame` ("Sair"),
+//!   which leaves. The actions sit under `NewsResponseOptionalButtons` too.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use crate::bridge;
+use crate::career::answer_dialog;
+use crate::reply::{Backend, Code, ToolError, ToolResult};
+use crate::ui::*;
+
+const RECRUITMENT: &str = "RecruitmentScreen";
+const PLAYER_REPORT: &str = "PlayerReport";
+const OFFER_TOOL: &str = "TransferOfferTool";
+const CONTRACT_TOOL: &str = "ContractNegotiationTool";
+const CONFIRM_DIALOG: &str = "GenericModalDialog";
+const PLAYER_DATABASE: &str = "PlayerSearchReport";
+const SEARCH_CARD: &str = "PlayerSearchConditionFiltersCard";
+
+const TILE_LABEL: &str = "action-name-large-text";
+const TILE_VALUE: &str = "action-secondary-text";
+const TILE_EXTRA: &str = "action-secondary-extra-text";
+const TRANSFER_WINDOW: &str = "TransferWindow";
+const SCOUT_BLOCK: &str = "RecruitmentContentBlock";
+const SCOUT_TABLE: &str = "table";
+const TABLE_VIEW: &str = "View";
+const PLAYER_NAME_CELL: &str = "player-name-button-template";
+const NATION_CELL: &str = "NationLink";
+const CLUB_CELL: &str = "ClubLink";
+const POSITION_CELL: &str = "data_display-cell-combo_cell";
+const VALUE_CELL: &str = "data_display-cell-icon-string-transfer-value-unpacked";
+const GRADE: &str = "grade-text";
+const RECOMMENDATION_CELL: &str = "player-recommendation-cell-gradinginfo-visible";
+const STATUS_FLAGS: &str = "StatusFlags";
+
+const TITLE_PLAYER_NAME: &str = "PlayerName";
+const ATTRIBUTES_BLOCK: &str = "PlayerAttributesBlock";
+const ATTRIBUTE_ROWS: [&str; 2] = ["non-clickable-attributes_row", "attributes_row"];
+const ATTRIBUTE_VALUES: [&str; 2] = ["badge-text", "value-text"];
+const ATTRIBUTE_SECTIONS: &str = "IsGoalkeeper";
+const ROLE_TABLE: &str = "RoleTable";
+const SECONDARY_TABS: &str = "SecondaryTabsList";
+const MENU: &str = "FloatingElement";
+const MENU_ACTION: &str = "ActionEntry";
+/// The player report's transfer tab, as the game labels it.
+const TRANSFER_TAB: &str = "Transferência";
+/// The transfer menu's offer entries, as the game labels them, in order of preference: a cash or
+/// loan offer, a plain offer (shown for some players instead), then a deal with players in it.
+const OFFER_ENTRIES: [&str; 3] = [
+    "Fazer proposta de negócio por dinheiro ou de empréstimo",
+    "Fazer Proposta",
+    "Fazer proposta de negócio",
+];
+
+const SENDER_NAME: &str = "Name";
+const SENDER_JOB: &str = "Job";
+const BUBBLE: &str = "NPCBubbleFrame";
+const ACTION_FRAME: &str = "TitleFrame";
+const ACTION_BUTTON: &str = "StandardButton";
+const RESPONSE_BUTTONS: &str = "NewsResponseOptionalButtons";
+/// The offer card's board actions, a `StandardButton` beside the offer's own actions.
+const BOARD_ACTIONS: &str = "AdditionalActions";
+const TERM_LABEL: &str = "primary-text";
+const TERM_LABEL_FRAME: &str = "primary-text-visible";
+const TERM_VALUE_FRAMES: [&str; 3] = ["SelectionField", "combobox", "fixed-text"];
+const MONEY_FIELD: &str = "SILongField";
+const BACK_BUTTON: &str = "BackButton";
+const LOAN_BUTTON: &str = "loan-offer-button-text";
+const TRANSFER_COST: &str = "Text_TransferCostValue";
+const TOTAL_COST: &str = "Text_TotalCostValue";
+const BUDGETS: &str = "RecruitmentBudgets";
+const OFFER_PLAYER: &str = "player-text";
+const OFFER_CLUB: &str = "club-player-text";
+const PLAYER_INFO: &str = "PlayerInfoContent";
+const TRANSFER_STATUS: &str = "transfer-status-value-text";
+const CONSIDERATIONS: &str = "comments-list";
+/// The contract card's staff counts: `<Department>StaffCount` over `<Department>StaffMax`.
+const STAFF_DEPARTMENTS: [(&str, &str); 3] = [
+    ("coaching", "Coaching"),
+    ("recruitment", "Recruitment"),
+    ("medical", "Medical"),
+];
+
+/// The recruitment screen's secondary tab that opens the player database, as the game labels it.
+const DATABASE_TAB: &str = "Base de dados de Jogadores";
+/// The database's filters block; its primary button ("Editar Pesquisa") opens the search card.
+const SEARCH_FILTERS: &str = "PersonSearchFiltersBlock";
+const PRIMARY_LABEL: &str = "button-primary-label";
+/// The search card's "Adicionar Condição" combobox and a condition row's label.
+const ADD_CONDITION: &str = "add-condition-variables";
+const CONDITION_NAME: &str = "condition-name-text";
+/// The condition that matches a player's name, as the game labels it.
+const NAME_CONDITION: &str = "Nome";
+const TEXT_FIELD: &str = "TextField";
+/// The search card's confirm buttons; the primary one applies the search.
+const CONFIRM_BUTTONS: &str = "confirm-cancel-buttons";
+const PRIMARY_ICON_LABEL: &str = "button-primary-leading-icon-label";
+
+/// Pages scrolled at most through the scout reports.
+const SCOUT_SCROLLS: u32 = 20;
+const SCROLL_STEP: f64 = 400.0;
+/// The offer card's action that takes the director of football's suggestion (after submit and
+/// suggest terms).
+const SUGGESTION_ACTION: usize = 2;
+/// What `used_suggestion` says when the card already held the suggestion.
+const SUGGESTION_IN_PLACE: &str = "already in the card's terms";
+/// Polls for the filtered player database to bind the wanted name.
+const DATABASE_TRIES: u32 = 10;
+/// Polls for a submitted offer or contract to show its answer.
+const ANSWER_TRIES: u32 = 30;
+
+/// A money text as euros: "1,9M €", "275m €", "2 900 € p/s"; `m` is thousands and `M` millions.
+pub(crate) fn parse_money(text: &str) -> Option<i64> {
+    let text = strip_markup(text);
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let mut digits = String::new();
+    let mut rest = "";
+    for (at, c) in text[start..].char_indices() {
+        match c {
+            '0'..='9' => digits.push(c),
+            ',' => digits.push('.'),
+            ' ' | '\u{a0}' | '\u{202f}' | '.' => {}
+            _ => {
+                rest = &text[start + at..];
+                break;
+            }
+        }
+    }
+    let number: f64 = digits.parse().ok()?;
+    let scale = match rest.chars().next() {
+        Some('m') => 1e3,
+        Some('M') => 1e6,
+        _ => 1.0,
+    };
+    Some((number * scale).round() as i64)
+}
+
+/// A range ("160m € - 1,6M €") as its bounds; a single amount is both.
+pub(crate) fn parse_money_range(text: &str) -> Option<(i64, i64)> {
+    let text = strip_markup(text);
+    match text.split_once(" - ") {
+        Some((low, high)) => Some((parse_money(low)?, parse_money(high)?)),
+        None => parse_money(&text).map(|amount| (amount, amount)),
+    }
+}
+
+fn plain(element: &Element) -> Option<String> {
+    element
+        .text
+        .as_deref()
+        .map(strip_markup)
+        .filter(|text| !text.is_empty())
+}
+
+fn named(element: &Element, name: &str) -> bool {
+    element.name.as_deref() == Some(name)
+}
+
+fn first_named(texts: &[Element], name: &str) -> Option<String> {
+    texts
+        .iter()
+        .filter(|text| named(text, name))
+        .find_map(plain)
+}
+
+fn under_prefix(element: &Element, prefix: &str) -> bool {
+    element
+        .ancestors
+        .iter()
+        .any(|name| name.starts_with(prefix))
+}
+
+fn words(text: &str) -> Vec<String> {
+    strip_markup(text)
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether a name as the game shows it ("O. Larraz", "Oliver Larraz") is the player wanted: the
+/// same words, or the same last name and first initial when either shortens the first name.
+pub(crate) fn same_player(shown: &str, want: &str) -> bool {
+    let (shown, want) = (words(shown), words(want));
+    if shown.is_empty() || want.is_empty() {
+        return false;
+    }
+    if shown == want {
+        return true;
+    }
+    let initial = |words: &[String]| words[0].chars().next();
+    let shortened = |words: &[String]| words.len() > 1 && words[0].ends_with('.');
+    shown.len() > 1
+        && want.len() > 1
+        && shown.last() == want.last()
+        && initial(&shown) == initial(&want)
+        && (shortened(&shown) || shortened(&want))
+}
+
+/// The id of the first `<link="n">` tag in a text's markup.
+pub(crate) fn first_link(text: &str) -> Option<u64> {
+    let start = text.find("<link=")? + "<link=".len();
+    let rest = text[start..].trim_start_matches('"');
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+// ---- the recruitment screen ----
+
+/// One scout report row from the texts under it.
+pub(crate) fn parse_scout_row(texts: &[Element]) -> Option<Value> {
+    let name = texts
+        .iter()
+        .filter(|text| text.under(PLAYER_NAME_CELL))
+        .find_map(plain)?;
+    let in_row = |text: &&Element| text.ancestors.first().map(String::as_str) == Some(TABLE_VIEW);
+    let age = texts
+        .iter()
+        .filter(in_row)
+        .filter(|text| named(text, "text"))
+        .find_map(plain)
+        .and_then(|age| age.parse::<u32>().ok());
+    let division = texts
+        .iter()
+        .filter(in_row)
+        .filter(|text| named(text, TERM_LABEL))
+        .find_map(plain);
+    let in_cell = |cell: &str| texts.iter().filter(|text| text.under(cell)).find_map(plain);
+    let position_texts: Vec<&Element> = texts
+        .iter()
+        .filter(|text| under_prefix(text, POSITION_CELL))
+        .collect();
+    let positions = position_texts
+        .iter()
+        .filter(|text| text.name.is_none())
+        .find_map(|text| plain(text));
+    let role = position_texts
+        .iter()
+        .filter(|text| named(text, "text"))
+        .find_map(|text| plain(text));
+    let value = in_cell(VALUE_CELL);
+    let range = value.as_deref().and_then(parse_money_range);
+    let recommendation = texts
+        .iter()
+        .filter(|text| text.under(RECOMMENDATION_CELL) && !named(text, GRADE))
+        .find_map(plain);
+    let flags: Vec<String> = texts
+        .iter()
+        .filter(|text| text.under(STATUS_FLAGS))
+        .filter_map(plain)
+        .collect();
+    Some(json!({
+        "name": name,
+        "age": age,
+        "nation": in_cell(NATION_CELL),
+        "club": in_cell(CLUB_CELL),
+        "division": division,
+        "positions": positions,
+        "role": role,
+        "value": value,
+        "value_low": range.map(|(low, _)| low),
+        "value_high": range.map(|(_, high)| high),
+        "grade": first_named(texts, GRADE).and_then(|grade| grade.parse::<u32>().ok()),
+        "recommendation": recommendation,
+        "flags": flags,
+    }))
+}
+
+/// The side tiles: each label with its value and extra line, which sit under the label's frame.
+pub(crate) fn parse_tiles(
+    labels: &[Element],
+    values: &[Element],
+    extras: &[Element],
+) -> Vec<Value> {
+    let for_label = |label: &Element, list: &[Element]| {
+        let frame = format!("{}/", parent(&label.path));
+        list.iter()
+            .filter(|value| value.path.starts_with(&frame))
+            .find_map(plain)
+    };
+    labels
+        .iter()
+        .filter_map(|label| {
+            Some(json!({
+                "label": plain(label)?,
+                "value": for_label(label, values),
+                "extra": for_label(label, extras),
+            }))
+        })
+        .collect()
+}
+
+fn texts_under(path: &str) -> Result<Vec<Element>, ToolError> {
+    shown(json!({ "type": "SIText", "under": path }))
+}
+
+fn element_named(name: &str) -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": name }))?
+        .into_iter()
+        .find(|element| named(element, name) && element.shown))
+}
+
+fn panel_open(panel: &str) -> Result<bool, ToolError> {
+    Ok(open_panels()?.iter().any(|open| open == panel))
+}
+
+fn open_recruitment() -> Result<Element, ToolError> {
+    if !panel_open(RECRUITMENT)? {
+        bridge::open_tab(Some(RECRUITMENT))?;
+        wait_for_panel("recruitment", RECRUITMENT)?;
+    }
+    wait_for("recruitment", "the scout reports showing", || {
+        element_named(SCOUT_BLOCK)
+    })
+}
+
+/// The scout report table and its rows' name cells.
+fn scout_table(block: &Element) -> Result<Option<(Element, Vec<Element>)>, ToolError> {
+    let Some(view) = find(json!({ "name": TABLE_VIEW, "under": block.path }))?
+        .into_iter()
+        .find(|view| view.ancestors.first().map(String::as_str) == Some(SCOUT_TABLE))
+    else {
+        return Ok(None);
+    };
+    let cells = shown(json!({ "name": PLAYER_NAME_CELL, "under": view.path }))?;
+    Ok(Some((view, cells)))
+}
+
+/// The row a cell belongs to: the table view's child on its path.
+fn row_path(view: &Element, cell: &Element) -> Option<String> {
+    let rest = cell.path.strip_prefix(&format!("{}/", view.path))?;
+    Some(format!("{}/{}", view.path, rest.split('/').next()?))
+}
+
+/// Read the scout report rows, scrolling the table, until every row is read or the row of `want`
+/// is bound; returns the rows and, when found, that row's name text (a link to the report).
+fn read_scout_reports(want: Option<&str>) -> Result<(Vec<Value>, Option<Element>), ToolError> {
+    let block = open_recruitment()?;
+    let mut rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    let Some((_, cells)) = scout_table(&block)? else {
+        return Ok((rows, None));
+    };
+    let scroll = match cells.first() {
+        Some(cell) => scroll_of(cell)?,
+        None => None,
+    };
+    let max = match &scroll {
+        Some(scroll) => bridge::ui_set_value(scroll, json!(0))?["max"]
+            .as_f64()
+            .unwrap_or(0.0),
+        None => 0.0,
+    };
+    let mut offset = 0.0;
+    for _ in 0..SCOUT_SCROLLS {
+        pause();
+        let Some((view, cells)) = scout_table(&block)? else {
+            break;
+        };
+        for row in cells.iter().filter_map(|cell| row_path(&view, cell)) {
+            let texts = texts_under(&row)?;
+            let Some(parsed) = parse_scout_row(&texts) else {
+                continue;
+            };
+            let key = format!("{}|{}", parsed["name"], parsed["club"]);
+            let wanted = want.is_some_and(|want| {
+                parsed["name"]
+                    .as_str()
+                    .is_some_and(|name| same_player(name, want))
+            });
+            if seen.insert(key) {
+                rows.push(parsed);
+            }
+            if wanted {
+                let link = texts.into_iter().find(|text| {
+                    text.under(PLAYER_NAME_CELL)
+                        && text
+                            .text
+                            .as_deref()
+                            .is_some_and(|raw| raw.contains("<link="))
+                });
+                return Ok((rows, link));
+            }
+        }
+        let Some(scroll) = &scroll else { break };
+        if offset >= max {
+            break;
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(scroll, json!(offset))?;
+    }
+    if let Some(scroll) = &scroll {
+        bridge::ui_set_value(scroll, json!(0))?;
+    }
+    Ok((rows, None))
+}
+
+/// The `game_recruitment_read` tool: the recruitment screen's budgets and tiles, the transfer
+/// window and every scout report row.
+pub fn recruitment_read(_arguments: &Value) -> ToolResult {
+    open_recruitment()?;
+    let tiles = parse_tiles(
+        &shown(json!({ "name": TILE_LABEL }))?,
+        &shown(json!({ "name": TILE_VALUE }))?,
+        &shown(json!({ "name": TILE_EXTRA }))?,
+    );
+    let window: Vec<String> = match element_named(TRANSFER_WINDOW)? {
+        Some(tile) => texts_under(&tile.path)?.iter().filter_map(plain).collect(),
+        None => Vec::new(),
+    };
+    let (players, _) = read_scout_reports(None)?;
+    Ok(json!({
+        "tiles": tiles,
+        "transfer_window": window,
+        "scout_reports": players,
+        "next_step": "Call game_player_read with a name for the player's attributes, or game_transfer_offer to bid for one.",
+    }))
+}
+
+// ---- the player report ----
+
+/// The player report's title-bar name, when the report is open.
+fn report_player() -> Result<Option<String>, ToolError> {
+    if !panel_open(PLAYER_REPORT)? {
+        return Ok(None);
+    }
+    Ok(shown(json!({ "name": TITLE_PLAYER_NAME }))?
+        .iter()
+        .find_map(plain))
+}
+
+/// Open `name`'s player report: it is open already, a link with that name is on screen, or the
+/// scout reports list the player. Returns the name as the report shows it.
+fn open_player(name: &str) -> Result<String, ToolError> {
+    if let Some(shown_name) = report_player()?
+        && same_player(&shown_name, name)
+    {
+        return Ok(shown_name);
+    }
+    let last = words(name).pop().unwrap_or_default();
+    let on_screen = shown(json!({ "type": "SIText", "text": last }))?
+        .into_iter()
+        .find(|text| {
+            text.text
+                .as_deref()
+                .is_some_and(|raw| raw.contains("<link="))
+                && plain(text).is_some_and(|label| same_player(&label, name))
+        });
+    let link = match on_screen {
+        Some(link) => link,
+        None => match read_scout_reports(Some(name))?.1 {
+            Some(link) => link,
+            None => search_database(name)?.ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!(
+                        "no player named {name:?} is on screen, in the scout reports or in the player database"
+                    ),
+                    "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
+                )
+            })?,
+        },
+    };
+    let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
+    bridge::ui_follow_link(&link.path, None, id)?;
+    wait_for("player", &format!("{name}'s player report opening"), || {
+        Ok(report_player()?.filter(|shown_name| same_player(shown_name, name)))
+    })
+}
+
+/// The text field of the condition row labelled `condition`: of the card's fields, the one that
+/// shares the longest path with the label, since each row holds its label and its field.
+pub(crate) fn condition_field<'a>(
+    labels: &[Element],
+    fields: &'a [Element],
+    condition: &str,
+) -> Option<&'a Element> {
+    let label = labels
+        .iter()
+        .find(|label| plain(label).is_some_and(|text| text.eq_ignore_ascii_case(condition)))?;
+    let shared = |field: &Element| {
+        common_prefix([label.path.as_str(), field.path.as_str()].into_iter())
+            .split('/')
+            .count()
+    };
+    fields.iter().max_by_key(|field| shared(field))
+}
+
+/// What the name condition is given: the full name, or the last name when the caller passed a
+/// short one ("O. Larraz"), which the database's names do not contain.
+pub(crate) fn search_text(name: &str) -> String {
+    let words = name.split_whitespace().collect::<Vec<_>>();
+    if words.iter().any(|word| word.ends_with('.')) {
+        words
+            .last()
+            .map_or_else(String::new, |word| word.to_string())
+    } else {
+        words.join(" ")
+    }
+}
+
+/// The search card's name condition field, adding the condition when the card has none.
+fn name_condition_field() -> Result<Element, ToolError> {
+    let field = || -> Result<Option<Element>, ToolError> {
+        let labels = shown(json!({ "name": CONDITION_NAME }))?;
+        let fields = shown(json!({ "type": TEXT_FIELD }))?;
+        Ok(condition_field(&labels, &fields, NAME_CONDITION).cloned())
+    };
+    if let Some(field) = field()? {
+        return Ok(field);
+    }
+    let add = shown(json!({ "type": "SIText", "name": "fixed-text" }))?
+        .into_iter()
+        .find(|text| text.under(ADD_CONDITION))
+        .ok_or_else(|| not_confirmed("search", "the search card shows no add-condition list"))?;
+    press(&add)?;
+    let entry = wait_for("search", "the condition list opening", || {
+        let Some(menu) = element_named(MENU)? else {
+            return Ok(None);
+        };
+        Ok(texts_under(&menu.path)?
+            .into_iter()
+            .find(|text| plain(text).as_deref() == Some(NAME_CONDITION)))
+    })?;
+    press(&entry)?;
+    wait_for("search", "the name condition showing", field)
+}
+
+/// Find `name` through the player database: open it from the recruitment screen, give the search
+/// a name condition, apply it, and return the shown name link that is the player, if any. The
+/// full name goes first; the game may hold a longer one ("Daniel Aguirre" is not in every name
+/// that player has), so the last name follows, and its longer list is scrolled.
+fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
+    if !panel_open(PLAYER_DATABASE)? {
+        let database_tab = || -> Result<Option<Element>, ToolError> {
+            Ok(shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
+                .into_iter()
+                .find(|text| {
+                    text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB)
+                }))
+        };
+        open_recruitment()?;
+        // A player report over the recruitment screen shows its own tabs: the recruitment tab
+        // brings the screen's back.
+        if database_tab()?.is_none() {
+            bridge::open_tab(Some(RECRUITMENT))?;
+        }
+        let tab = wait_for("search", "the player database tab showing", database_tab)?;
+        press(&tab)?;
+        wait_for_panel("search", PLAYER_DATABASE)?;
+    }
+    let mut queries = vec![search_text(name)];
+    let last = words(name).pop().unwrap_or_default();
+    if !last.is_empty() && !queries[0].eq_ignore_ascii_case(&last) {
+        queries.push(last);
+    }
+    for query in queries {
+        apply_name_search(&query)?;
+        if let Some(link) = database_link(name)? {
+            return Ok(Some(link));
+        }
+    }
+    Ok(None)
+}
+
+/// Give the database's search card the name condition `query` and apply it.
+fn apply_name_search(query: &str) -> Result<(), ToolError> {
+    let edit = wait_for("search", "the database's edit-search button", || {
+        Ok(shown(json!({ "type": "SIText", "name": "label" }))?
+            .into_iter()
+            .find(|text| text.under(SEARCH_FILTERS) && text.under(PRIMARY_LABEL)))
+    })?;
+    press(&edit)?;
+    wait_for_panel("search", SEARCH_CARD)?;
+    let field = name_condition_field()?;
+    bridge::ui_set_value(&field.path, json!(query))?;
+    let apply = shown(json!({ "type": "SIText", "name": "label" }))?
+        .into_iter()
+        .find(|text| text.under(CONFIRM_BUTTONS) && text.under(PRIMARY_ICON_LABEL))
+        .ok_or_else(|| not_confirmed("search", "the search card shows no apply button"))?;
+    press(&apply)?;
+    wait_for_panel_closed("search", SEARCH_CARD)
+}
+
+/// The filtered database's name link that is `name`, scrolling its table: it binds only the rows
+/// in view.
+fn database_link(name: &str) -> Result<Option<Element>, ToolError> {
+    let names = || shown(json!({ "type": "SIText", "name": TERM_LABEL }));
+    let is_player = |text: &Element| {
+        text.under(PLAYER_NAME_CELL) && plain(text).is_some_and(|label| same_player(&label, name))
+    };
+    // The table rebinds over a few frames after a search.
+    let mut cells = Vec::new();
+    for _ in 0..DATABASE_TRIES {
+        pause();
+        cells = names()?;
+        if cells.iter().any(|text| text.under(PLAYER_NAME_CELL)) {
+            break;
+        }
+    }
+    let Some(first) = cells.iter().find(|text| text.under(PLAYER_NAME_CELL)) else {
+        return Ok(None);
+    };
+    let scroll = scroll_of(first)?;
+    let max = match &scroll {
+        Some(scroll) => bridge::ui_set_value(scroll, json!(0))?["max"]
+            .as_f64()
+            .unwrap_or(0.0),
+        None => 0.0,
+    };
+    let mut offset = 0.0;
+    for _ in 0..SCOUT_SCROLLS {
+        pause();
+        if let Some(link) = names()?.into_iter().find(|text| is_player(text)) {
+            return Ok(Some(link));
+        }
+        let Some(scroll) = &scroll else { break };
+        if offset >= max {
+            break;
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(scroll, json!(offset))?;
+    }
+    Ok(None)
+}
+
+/// The report's attribute sections, positions, roles and the profile beside them.
+pub(crate) fn parse_player(texts: &[Element]) -> Value {
+    let in_row = |text: &Element| ATTRIBUTE_ROWS.iter().any(|row| text.under(row));
+    let mut sections: Vec<Value> = Vec::new();
+    let mut section: Option<String> = None;
+    let mut attributes: Vec<Value> = Vec::new();
+    let mut label: Option<String> = None;
+    for text in texts {
+        let Some(content) = plain(text) else { continue };
+        if in_row(text) && named(text, "text") {
+            label = Some(content);
+        } else if in_row(text) && ATTRIBUTE_VALUES.iter().any(|value| named(text, value)) {
+            if let Some(name) = label.take() {
+                let value = content.parse::<u32>().map_or(json!(content), |n| json!(n));
+                attributes.push(json!({ "name": name, "value": value }));
+            }
+        } else if text.name.is_none() && text.under(ATTRIBUTE_SECTIONS) {
+            if !attributes.is_empty() {
+                sections.push(json!({ "section": section, "attributes": attributes }));
+                attributes = Vec::new();
+            }
+            section = Some(content);
+        }
+    }
+    if !attributes.is_empty() {
+        sections.push(json!({ "section": section, "attributes": attributes }));
+    }
+    let all = |name: &str| -> Vec<String> {
+        texts
+            .iter()
+            .filter(|text| named(text, name))
+            .filter_map(plain)
+            .collect()
+    };
+    let roles: Vec<String> = texts
+        .iter()
+        .filter(|text| text.under(ROLE_TABLE) && text.name.is_none())
+        .filter_map(plain)
+        .collect();
+    // A foot's rating is the first text after its label.
+    let after = |name: &str| {
+        texts
+            .iter()
+            .skip_while(|text| !named(text, name))
+            .skip(1)
+            .find_map(plain)
+    };
+    json!({
+        "positions": all("player-pos-text"),
+        "roles": roles,
+        "attributes": sections,
+        "left_foot": after("LeftFootText"),
+        "right_foot": after("RightFootText"),
+        "height": first_named(texts, "PersonHeightText"),
+        "reputation": first_named(texts, "PlayerReputationText"),
+        "personality": first_named(texts, "PlayerPersonalityText"),
+        "traits": all("TraitsText"),
+    })
+}
+
+fn required_name(arguments: &Value) -> Result<String, ToolError> {
+    arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "name is required",
+                "Pass the player's name as the game shows it, for example from game_recruitment_read.",
+            )
+        })
+}
+
+/// The `game_player_read` tool: open a player's report by name and read it.
+pub fn player_read(arguments: &Value) -> ToolResult {
+    let name = required_name(arguments)?;
+    let shown_name = open_player(&name)?;
+    let block = wait_for("player", "the player's attributes showing", || {
+        element_named(ATTRIBUTES_BLOCK)
+    })?;
+    let mut player = parse_player(&texts_under(&block.path)?);
+    player["name"] = json!(shown_name);
+    player["next_step"] = json!("Call game_transfer_offer with this name to bid for the player.");
+    Ok(player)
+}
+
+// ---- the speak-to cards: a transfer offer and a contract negotiation ----
+
+/// The terms of an offer or a contract: each label with the values shown under it.
+pub(crate) fn parse_terms(texts: &[Element]) -> Vec<Value> {
+    let mut terms: Vec<Value> = Vec::new();
+    for text in texts {
+        let Some(content) = plain(text) else { continue };
+        if named(text, TERM_LABEL) && text.under(TERM_LABEL_FRAME) {
+            terms.push(json!({ "label": content, "values": [] }));
+        } else if TERM_VALUE_FRAMES
+            .iter()
+            .any(|frame| under_prefix(text, frame))
+            && let Some(values) = terms
+                .last_mut()
+                .and_then(|term| term["values"].as_array_mut())
+        {
+            values.push(json!(content));
+        }
+    }
+    terms
+}
+
+fn action_texts(texts: &[Element]) -> Vec<&Element> {
+    texts
+        .iter()
+        .filter(|text| {
+            named(text, "text")
+                && text.under(ACTION_FRAME)
+                && text.under(ACTION_BUTTON)
+                && !text.under(BOARD_ACTIONS)
+                && plain(text).is_some()
+        })
+        .collect()
+}
+
+/// The button that leaves a card once it has answered: a response button without a title frame.
+pub(crate) fn exit_text(texts: &[Element]) -> Option<&Element> {
+    texts.iter().find(|text| {
+        text.under(RESPONSE_BUTTONS)
+            && text.under(ACTION_BUTTON)
+            && !text.under(ACTION_FRAME)
+            && plain(text).is_some()
+    })
+}
+
+/// The parts both cards share: who speaks, what they say, and the actions in screen order.
+pub(crate) fn parse_card(texts: &[Element]) -> Value {
+    let says: Vec<String> = texts
+        .iter()
+        .filter(|text| text.under(BUBBLE))
+        .filter_map(plain)
+        .collect();
+    let actions: Vec<String> = action_texts(texts).into_iter().filter_map(plain).collect();
+    json!({
+        "speaker": first_named(texts, SENDER_NAME),
+        "role": first_named(texts, SENDER_JOB),
+        "says": says,
+        "actions": actions,
+        "terms": parse_terms(texts),
+    })
+}
+
+/// Rows whose label's element name starts with `Text` ("TextClub"): each value is the next text.
+fn labelled_rows(texts: &[Element]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut label: Option<String> = None;
+    for text in texts {
+        let Some(content) = plain(text) else { continue };
+        if text
+            .name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("Text"))
+        {
+            label = Some(content);
+        } else if let Some(label) = label.take() {
+            rows.push(json!({ "label": label, "value": content }));
+        }
+    }
+    rows
+}
+
+/// The budgets tile: each label with the amount after it ("Transferência" … "1,03M €").
+pub(crate) fn parse_budgets(texts: &[Element]) -> Vec<Value> {
+    let mut budgets = Vec::new();
+    let mut label: Option<String> = None;
+    for content in texts.iter().filter_map(plain) {
+        match parse_money(&content) {
+            Some(euros) => {
+                if let Some(label) = label.take() {
+                    budgets.push(json!({ "label": label, "available": content, "euros": euros }));
+                }
+            }
+            None => {
+                label.get_or_insert(content);
+            }
+        }
+    }
+    budgets
+}
+
+/// The transfer offer card.
+pub(crate) fn parse_offer(texts: &[Element]) -> Value {
+    let mut offer = parse_card(texts);
+    let under = |anchor: &str| -> Vec<Element> {
+        texts
+            .iter()
+            .filter(|text| text.under(anchor))
+            .cloned()
+            .collect()
+    };
+    let cost = |name: &str| {
+        first_named(texts, name).map(|text| json!({ "text": text, "euros": parse_money(&text) }))
+    };
+    offer["player"] = json!(
+        first_named(texts, OFFER_PLAYER)
+            .map(|player| player.trim_matches(|c| c == '(' || c == ')').to_string())
+    );
+    offer["club"] = json!(first_named(texts, OFFER_CLUB));
+    offer["transfer_cost"] = json!(cost(TRANSFER_COST));
+    offer["total_cost"] = json!(cost(TOTAL_COST));
+    offer["budgets"] = json!(parse_budgets(&under(BUDGETS)));
+    offer["transfer_status"] = json!(first_named(texts, TRANSFER_STATUS));
+    offer["player_info"] = json!(labelled_rows(&under(PLAYER_INFO)));
+    offer["considerations"] = json!(
+        under(CONSIDERATIONS)
+            .iter()
+            .filter_map(plain)
+            .collect::<Vec<_>>()
+    );
+    offer
+}
+
+/// The contract negotiation card.
+pub(crate) fn parse_contract(texts: &[Element]) -> Value {
+    let mut contract = parse_card(texts);
+    let mut staff = serde_json::Map::new();
+    for (key, department) in STAFF_DEPARTMENTS {
+        let count = first_named(texts, &format!("{department}StaffCount"));
+        let max = first_named(texts, &format!("{department}StaffMax"));
+        if let (Some(count), Some(max)) = (count, max) {
+            staff.insert(key.into(), json!(format!("{count}/{max}")));
+        }
+    }
+    contract["staff"] = Value::Object(staff);
+    contract
+}
+
+/// The document a card draws in: the one holding an element only that card draws.
+fn card_root(panel: &str, anchor: &str) -> Result<String, ToolError> {
+    let anchor = element_named(anchor)?
+        .ok_or_else(|| not_confirmed(panel, format!("the {panel} screen shows no {anchor}")))?;
+    Ok(anchor.path.split('/').take(2).collect::<Vec<_>>().join("/"))
+}
+
+fn card_texts(root: &str) -> Result<Vec<Element>, ToolError> {
+    texts_under(root)
+}
+
+/// Set a card's first money field (an offer's fee, a contract's wage) and confirm it by the
+/// amount the card then shows.
+fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
+    let field = find(json!({ "type": MONEY_FIELD, "under": root }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed("money", "the card shows no money field"))?;
+    bridge::ui_set_value(&field.path, json!(euros))?;
+    let frame = parent(parent(&field.path)).to_string();
+    let shows = wait_for("money", "the amount showing on the card", || {
+        Ok(texts_under(&frame)?
+            .iter()
+            .filter_map(plain)
+            .find(|text| parse_money(text).is_some_and(|amount| close_to(amount, euros))))
+    })?;
+    Ok(json!({ "euros": euros, "shows": shows }))
+}
+
+/// Whether a shown amount is the one set: the card rounds ("1,9M €"), so within 5%.
+pub(crate) fn close_to(shown: i64, set: i64) -> bool {
+    (shown - set).abs() * 20 <= set.abs().max(1)
+}
+
+/// Press a card's `n`th action (screen order) and return its label.
+fn press_action(root: &str, n: usize) -> Result<String, ToolError> {
+    let texts = card_texts(root)?;
+    let actions = action_texts(&texts);
+    let action = actions.get(n).ok_or_else(|| {
+        not_confirmed(
+            "action",
+            format!("the card shows {} actions, not {}", actions.len(), n + 1),
+        )
+    })?;
+    let label = plain(action).unwrap_or_default();
+    press(action)?;
+    Ok(label)
+}
+
+/// A card that did not answer in time after its main action was pressed: the offer or the terms
+/// went out all the same, so saying so keeps the caller from sending them twice.
+fn already_sent(error: ToolError) -> ToolError {
+    let mut details = error.details.clone().unwrap_or_else(|| json!({}));
+    details["submitted"] = json!(true);
+    let mut error = error
+        .next("The action was sent: wait for the answer in the inbox (game_advance, then game_inbox_list) instead of sending it again.")
+        .with_details(details);
+    error.retryable = false;
+    error
+}
+
+/// After a card's main action: accept a confirmation if one opens, wait for the card to answer
+/// (a new bubble and its exit) or close, then leave by the exit. Returns the dialog answered and
+/// what the card said.
+fn await_answer(
+    panel: &str,
+    root: &str,
+    before: &Value,
+) -> Result<(Option<Value>, Value), ToolError> {
+    let mut dialog = None;
+    let says = wait_tries(panel, "the card answering", ANSWER_TRIES, || {
+        if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
+            dialog = Some(answer_dialog(true)?);
+            return Ok(None);
+        }
+        if !panel_open(panel)? {
+            return Ok(Some((None, json!([]))));
+        }
+        let texts = card_texts(root)?;
+        let says = parse_card(&texts)["says"].clone();
+        let answered =
+            says.as_array().is_some_and(|says| !says.is_empty()) && says != before["says"];
+        Ok(answered
+            .then(|| exit_text(&texts).cloned())
+            .flatten()
+            .map(|exit| (Some(exit), says)))
+    })
+    .map_err(already_sent)?;
+    let (exit, says) = says;
+    if let Some(exit) = exit {
+        press(&exit)?;
+        wait_for_panel_closed(panel, panel)?;
+    }
+    Ok((dialog, says))
+}
+
+/// Leave a card with the title bar's back button, which sends nothing.
+fn leave_card(panel: &str) -> Result<(), ToolError> {
+    let back = element_named(BACK_BUTTON)?
+        .ok_or_else(|| not_confirmed(panel, "the title bar shows no back button"))?;
+    press(&back)?;
+    wait_for_panel_closed(panel, panel)
+}
+
+/// Open the transfer offer card for `name` through the player report's transfer menu; returns the
+/// menu entry pressed.
+fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
+    open_player(name)?;
+    let tab = shown(json!({ "type": "SIText", "text": TRANSFER_TAB }))?
+        .into_iter()
+        .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(TRANSFER_TAB))
+        .ok_or_else(|| not_confirmed("offer", "the player report shows no transfer tab"))?;
+    press(&tab)?;
+    let entries = wait_for("offer", "the transfer menu opening", || {
+        let Some(menu) = element_named(MENU)? else {
+            return Ok(None);
+        };
+        let entries: Vec<Element> = texts_under(&menu.path)?
+            .into_iter()
+            .filter(|text| text.under(MENU_ACTION) && plain(text).is_some())
+            .collect();
+        Ok((!entries.is_empty()).then_some(entries))
+    })?;
+    let labels: Vec<String> = entries.iter().filter_map(plain).collect();
+    let chosen = match entry {
+        Some(want) => position(&labels, want),
+        None => OFFER_ENTRIES
+            .iter()
+            .find_map(|wanted| position(&labels, wanted)),
+    };
+    let Some(chosen) = chosen else {
+        // The tab toggles its menu: close it again.
+        press(&tab)?;
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!(
+                "the transfer menu holds no {:?}",
+                entry.unwrap_or("offer entry")
+            ),
+            "Pass entry with one of the menu's entries.",
+        )
+        .with_details(json!({ "entries": labels })));
+    };
+    press(&entries[chosen])?;
+    wait_for_panel("offer", OFFER_TOOL)?;
+    wait_for("offer", "the offer's costs showing", || {
+        element_named(TOTAL_COST)
+    })?;
+    Ok(labels[chosen].clone())
+}
+
+fn offer_root() -> Result<String, ToolError> {
+    card_root(OFFER_TOOL, TOTAL_COST)
+}
+
+/// The `game_transfer_offer` tool: open a player's transfer offer, shape it and submit it.
+pub fn transfer_offer(arguments: &Value) -> ToolResult {
+    let name = required_name(arguments)?;
+    let fee = arguments.get("fee").and_then(Value::as_i64);
+    let suggestion = arguments
+        .get("use_suggestion")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let loan = match arguments.get("kind").and_then(Value::as_str) {
+        None | Some("transfer") => false,
+        Some("loan") => true,
+        Some(other) => {
+            return Err(ToolError::invalid(
+                format!("kind {other:?} is not transfer or loan"),
+                "Pass kind transfer or loan.",
+            ));
+        }
+    };
+    let submit = arguments
+        .get("submit")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if fee.is_some() && suggestion {
+        return Err(ToolError::invalid(
+            "fee and use_suggestion exclude each other",
+            "Pass a fee, or use_suggestion to take the director of football's terms.",
+        ));
+    }
+    if loan && fee.is_some() {
+        // A loan's first money term is a monthly fee, not a transfer fee.
+        return Err(ToolError::invalid(
+            "fee is a transfer fee and a loan has none",
+            "Leave fee out for a loan, or pass use_suggestion; read the loan terms with submit false.",
+        ));
+    }
+    if fee.is_some_and(|fee| fee < 0) {
+        return Err(ToolError::invalid(
+            "fee must not be negative",
+            "Pass the fee in euros.",
+        ));
+    }
+    let entry = arguments.get("entry").and_then(Value::as_str);
+
+    let menu_entry = open_offer(&name, entry)?;
+    let root = offer_root()?;
+    let advice = parse_offer(&card_texts(&root)?);
+    if loan {
+        let button = shown(json!({ "name": LOAN_BUTTON, "under": root }))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| not_confirmed("offer", "the offer card shows no loan button"))?;
+        press(&button)?;
+        pause();
+    }
+    let used_suggestion = if suggestion {
+        // The card keeps the terms it last showed: once the suggestion is in them (an earlier
+        // read pressed it), the card drops its third action.
+        if action_texts(&card_texts(&root)?).len() == SUGGESTION_ACTION {
+            Some(SUGGESTION_IN_PLACE.to_string())
+        } else {
+            let label = press_action(&root, SUGGESTION_ACTION)?;
+            pause();
+            Some(label)
+        }
+    } else {
+        None
+    };
+    let fee_set = match fee {
+        Some(fee) => Some(set_money(&root, fee)?),
+        None => None,
+    };
+    pause();
+    let offer = parse_offer(&card_texts(&root)?);
+    let mut reply = json!({
+        "player": offer["player"],
+        "club": offer["club"],
+        "menu_entry": menu_entry,
+        "kind": if loan { "loan" } else { "transfer" },
+        "director_advice": advice["says"],
+        "used_suggestion": used_suggestion,
+        "fee": fee_set,
+        "terms": offer["terms"],
+        "transfer_cost": offer["transfer_cost"],
+        "total_cost": offer["total_cost"],
+        "budgets": offer["budgets"],
+        "transfer_status": offer["transfer_status"],
+        "player_info": offer["player_info"],
+        "considerations": offer["considerations"],
+    });
+    if !submit {
+        leave_card(OFFER_TOOL)?;
+        reply["submitted"] = json!(false);
+        reply["next_step"] = json!(
+            "Nothing was sent. Call again with submit true (and a fee or use_suggestion) to bid."
+        );
+        return Ok(reply);
+    }
+    let pressed = press_action(&root, 0)?;
+    let (dialog, says) = await_answer(OFFER_TOOL, &root, &offer)?;
+    reply["submitted"] = json!(true);
+    reply["pressed"] = json!(pressed);
+    reply["dialog"] = json!(dialog);
+    reply["response"] = says;
+    reply["next_step"] = json!(
+        "The club answers over the next days: call game_advance, then read its reply with game_inbox_list."
+    );
+    Ok(reply)
+}
+
+/// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation.
+pub fn contract_negotiate(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("read");
+    if !["read", "sign", "cancel"].contains(&action) {
+        return Err(ToolError::invalid(
+            format!("action {action:?} is not read, sign or cancel"),
+            "Pass action read, sign or cancel.",
+        ));
+    }
+    let wage = arguments.get("wage").and_then(Value::as_i64);
+    if !panel_open(CONTRACT_TOOL)? {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no contract negotiation is open",
+            "Open one first: game_advice_apply on staff advice that approaches someone, or the reply to an accepted transfer offer.",
+        ));
+    }
+    let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
+    let wage_set = match wage {
+        Some(wage) => Some(set_money(&root, wage)?),
+        None => None,
+    };
+    pause();
+    let before = parse_contract(&card_texts(&root)?);
+    let mut reply = json!({
+        "person": before["speaker"],
+        "job": before["role"],
+        "says": before["says"],
+        "actions": before["actions"],
+        "terms": before["terms"],
+        "staff": before["staff"],
+        "wage": wage_set,
+    });
+    match action {
+        "sign" => {
+            let pressed = press_action(&root, 0)?;
+            let (dialog, says) = await_answer(CONTRACT_TOOL, &root, &before)?;
+            let outcome = json!({ "closed": true, "response": says });
+            reply["pressed"] = json!(pressed);
+            reply["dialog"] = json!(dialog);
+            reply["outcome"] = outcome;
+            reply["next_step"] = json!(
+                "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
+            );
+        }
+        "cancel" => {
+            let pressed = press_action(&root, 1)?;
+            let dialog = answer_dialog(true)?;
+            wait_for_panel_closed("contract", CONTRACT_TOOL)?;
+            reply["pressed"] = json!(pressed);
+            reply["dialog"] = dialog;
+            reply["outcome"] = json!({ "closed": true, "cancelled": true });
+            reply["next_step"] = json!("The negotiation is over.");
+        }
+        _ => {
+            reply["next_step"] = json!(
+                "Call again with action sign to agree these terms or cancel to walk away; wage changes the offered wage first."
+            );
+        }
+    }
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests;
