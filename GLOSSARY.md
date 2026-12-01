@@ -336,10 +336,19 @@ _(`docs/architecture.md`, bridge protocol)_
 
 **Bridge primitive**:
 A **bridge op** that only touches the game on its own thread and carries no football meaning
-(send an event, read the bindings tree, build a record, open a panel, save). Every feature is
+(send an event, read the bindings tree, build a record, open a panel, save, find, press or set a
+UI control). Every feature is
 composed from these in Rust; anything else on the bridge is a legacy composite op.
 _Avoid_: plugin feature, game API, command
 _(ADR 0011)_
+
+**Manager profile**:
+The in-game manager a new **career** is started with: name, pronoun, nationality, birthplace,
+playing career, qualification, styles and personality, and the coaching and mental attributes the
+game derives from them. It lives in the game's profiles screen, not in a save, and one profile can
+start many careers.
+_Avoid_: profile on its own, manager, account, save
+_(`crates/fm-mcp/src/profile.rs`, `game_manager_profile_create`)_
 
 **Pick record**:
 The record a **selection slot**'s dropdown sends to pick a player. It names an action, the player

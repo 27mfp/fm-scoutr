@@ -78,6 +78,16 @@
       <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- SI.UI holds NavigatableVisualElement, the submittable base of dropdown rows and menu tiles. -->
+    <Reference Include="SI.UI">
+      <HintPath>$(FmGameDir)/BepInEx/interop/SI.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- The pooled UI events (NavigationSubmitEvent, ClickEvent) take EventModifiers from here. -->
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
   <ItemGroup>

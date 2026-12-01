@@ -443,6 +443,31 @@ The reply is the dispatch. The team selection writes are composed on it in
 is the pick record below. Live (2026-11-30), cold start then `game_quick_pick`: one filled slot
 became eleven and an eleven-man bench, confirmed by the read-back in 0.6 s.
 
+### `ui_find` / `ui_press` / `ui_set_value` (bridge primitives)
+
+The UI primitives drive screens that have no game event of their own, such as the manager profile
+wizard. They reach the live `VisualElement` tree by the paths `ui_find` returns, and they only call
+the game's own control APIs: a synthetic pointer `ClickEvent` crashed the game, so no pointer event
+is ever sent (ADR 0011, ADR 0006: clicks stay last).
+
+- `{"op":"ui_find","text":"…","name":"…","type":"…","under":"…","limit":N}` (read-only) returns
+  the matching elements with `path`, `name`, `type`, `text`, `value`, `enabled`, `shown` and
+  `ancestors`. `value` is the `TextField` text, `SIRadioButton.value` or `Toggle.value`.
+- `{"op":"ui_press","path":"…","expect":"…","submit_event":false}` presses one control: a button's
+  click, an `SIDropdown`'s `ShowDropdown()`, a toggle or radio, or a `NavigationSubmitEvent` for a
+  navigatable element that cannot submit itself (dropdown rows). `submit_event: true` sends that
+  event to any element; events only bubble upward, so it must target the element that handles it
+  (`main-container` inside the quick-start tile, not the tile). `expect` refuses when the text
+  differs.
+- `{"op":"ui_set_value","path":"…","value":V}` sets a `TextField`, `Slider`, `SliderInt`, `Toggle`
+  or a `ScrollView`'s vertical offset. A scroll reply carries `max`, and moving the offset rebinds
+  a virtualised list's ~32 rows, which is how a long dropdown is reached.
+
+The MCP tools are `game_ui_find`, `game_ui_press` and `game_ui_set_value`;
+`game_manager_profile_create`, `game_new_career`, `game_new_career_club` and
+`game_new_career_begin` are composed on them in
+`crates/fm-mcp/src/profile.rs`.
+
 ### `squad_read` (read-only)
 
 `{"op":"squad_read","filter":"…"}` walks the bindings tree and returns one row per person bound

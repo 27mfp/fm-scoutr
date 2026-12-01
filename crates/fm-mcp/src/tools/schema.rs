@@ -72,6 +72,79 @@ pub fn list() -> Vec<Value> {
              in the game over a few seconds. Use save_list afterwards to see the file it wrote.",
             json!({}),
         ),
+        tool_requiring(
+            "game_manager_profile_create",
+            "Create a manager profile through the game's profile screens, without a click, from \
+             the main menu or the profiles screen, and return to the profiles screen with it \
+             selected. Every choice left out is drawn at random from what the screen offers \
+             (seed replays a draw); a given choice is the label the game shows, in the game's \
+             language, matched ignoring case, and one the screen does not offer is refused with \
+             the options. The \
+             reply lists every choice made and the coaching and mental attributes the summary \
+             screen shows for them. Runs for one to two minutes.",
+            json!({
+                "first_name": {"type": "string", "minLength": 1, "description": "The manager's first name; the profiles screen lists profiles by it."},
+                "last_name": {"type": "string", "minLength": 1, "description": "The manager's last name."},
+                "pronoun": {"type": "string", "enum": ["he", "she"], "description": "Random when left out."},
+                "birth_date": {"type": "string", "description": "YYYY-MM-DD, within the years the calendar offers; random between 1950 and 2000 when left out."},
+                "favourite_club": {"type": "string", "description": "As the favourite club list shows it, for example Benfica. Needs favourite_club_nation; random when left out."},
+                "favourite_club_nation": {"type": "string", "description": "The favourite club's nation as the list shows it, for example Portugal."},
+                "favourite_club_continent": {"type": "string", "description": "Narrows the search for favourite_club_nation, for example Europa."},
+                "no_favourite_club": {"type": "boolean", "default": false, "description": "Leave the favourite club unset."},
+                "appearance": {"type": "integer", "minimum": 0, "description": "Index of a preset look on the appearance screen (24 in FM27)."},
+                "nationality": {"type": "string", "description": "As the list shows it: an adjective that agrees with the pronoun, for example Brasileiro or Brasileira."},
+                "language": {"type": "string", "description": "As the list shows it, for example Português."},
+                "birthplace_country": {"type": "string", "description": "The birthplace list's country, for example Argentina."},
+                "birthplace": {"type": "string", "description": "The city as the list shows it, for example Balcarce (BA). Needs birthplace_country."},
+                "playing_career": {"type": "string", "description": "A playing career option, for example Campeão Nacional."},
+                "technical_role": {"type": "string", "description": "A technical role area, for example Técnica, or the none option (---)."},
+                "technical_job": {"type": "string", "description": "The job within the area, for example Treinador Adjunto; random when left out. Ignored for the none option."},
+                "technical_recognition": {"type": "string", "description": "How well known the manager was for it, for example Reconhecido Localmente; random when left out."},
+                "qualification": {"type": "string", "description": "A coaching qualification, for example Licença Nacional B."},
+                "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Up to three management styles, for example Ofensivo; random three when left out."},
+                "personality": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "Up to two personality traits; random two when left out."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random choices; the reply gives the one used."}
+            }),
+            json!(["first_name", "last_name"]),
+        ),
+        tool(
+            "game_new_career",
+            "Start a new career with a manager profile, without a click, from the main menu or \
+             the profiles screen, through the quick start, and stop on the team choice screen \
+             (GameCreationQuickStart) with nothing chosen there. Uses the selected profile, or \
+             selects the one whose first name is profile.",
+            json!({
+                "profile": {"type": "string", "description": "A profile's first name as the profiles screen lists it; left out, the selected profile."}
+            }),
+        ),
+        tool(
+            "game_new_career_club",
+            "On the team choice screen game_new_career stops on, choose the club, without a click: \
+             the nation and league named (or drawn, or left as the screen shows them), then the \
+             club named or one drawn at random from that league. Confirms the \
+             club on the game setup screen once the database has loaded (up to a few minutes), \
+             keeps the selected profile, and presses start game, so the game begins creating the \
+             world. Returns while it does; next, game_new_career_begin.",
+            json!({
+                "continent": {"type": "string", "description": "The nation dropdown's continent, for example Europa; narrows the search for nation."},
+                "nation": {"type": "string", "description": "A nation as the dropdown lists it, for example Portugal; left out, the nation on screen. Searched in every continent unless continent is given."},
+                "random_nation": {"type": "boolean", "default": false, "description": "Draw the nation (and its continent, unless given) at random."},
+                "league": {"type": "string", "description": "A league of the nation as the screen lists it, for example Liga Portugal 2; left out, the league selected on screen."},
+                "random_league": {"type": "boolean", "default": false, "description": "Draw the league at random among the nation's."},
+                "club": {"type": "string", "description": "A club as the team choice screen lists it for the league, for example Austin FC; left out, a random one."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random club; the reply gives the one used."}
+            }),
+        ),
+        tool(
+            "game_new_career_begin",
+            "Once the world game_new_career_club started is created, press the game's start career \
+             button, without a click, and wait for the career to open (phase in_game). Refuses \
+             while the world is still being created, after waiting wait_seconds for it; creating \
+             it took one to five minutes on FM27. Next: game_save writes the career's first save.",
+            json!({
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 900, "default": 0, "description": "How long to wait in the call for the world to be created."}
+            }),
+        ),
         tool(
             "server_status",
             "Report the server build and which backends (live game bridge, save files, SQLite \
@@ -106,6 +179,49 @@ pub fn list() -> Vec<Value> {
             "Dump the running game's UI as a JSON tree of windows, panels and controls, as the \
              in-process bridge sees it. Read-only.",
             json!({}),
+        ),
+        tool(
+            "game_ui_find",
+            "Find elements of the running game's live UI without acting: every element whose \
+             text contains text (ignoring case), whose name or type equals name or type, below \
+             the under path. Each match has the path game_ui_press and game_ui_set_value take \
+             (good until the screen changes), its type, text, value, enabled and shown state \
+             and the names of up to 12 ancestors, nearest first. complete is false when the \
+             search stopped at limit. Read-only.",
+            json!({
+                "text": {"type": "string", "description": "Text the element shows (or a text field holds), contained, ignoring case."},
+                "name": {"type": "string", "description": "The element's name, exactly."},
+                "type": {"type": "string", "description": "The element's type name, exactly, for example SIButton, SIRadioButton, TextField, DropdownRow or SIScrollView."},
+                "under": {"type": "string", "description": "Search only below this path from an earlier match."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "At most this many matches."}
+            }),
+        ),
+        tool_requiring(
+            "game_ui_press",
+            "Press one live UI element the way the game's own control does, through the \
+             control's API and never a pointer event: the element's (or its nearest \
+             ancestor's) radio button, checkbox, button or dropdown, or its only button below. \
+             A dropdown row takes the controller's submit; a nested dropdown opens. The reply \
+             is the press only, so read the effect back with game_state or game_ui_find.",
+            json!({
+                "path": {"type": "string", "description": "The element's path from game_ui_find."},
+                "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of pressing something else."},
+                "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."}
+            }),
+            json!(["path"]),
+        ),
+        tool_requiring(
+            "game_ui_set_value",
+            "Set the value of one live UI field through its own setter, which notifies the \
+             screen: a TextField takes a string, a Slider or SliderInt a number, a Toggle a \
+             boolean; a scroll view takes its vertical offset and the reply gives max, its \
+             largest offset, which is how a virtualised list's other rows are reached. The \
+             reply carries the value the field holds afterwards.",
+            json!({
+                "path": {"type": "string", "description": "The field's (or scroll view's) path from game_ui_find."},
+                "value": {"type": ["string", "number", "boolean"], "description": "The new value, typed for the field."}
+            }),
+            json!(["path", "value"]),
         ),
         tool_requiring(
             "game_debug_reference_fields",
@@ -609,6 +725,50 @@ pub fn output(name: &str) -> Value {
             "changed": {"type": "boolean"},
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
             "bench": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_ui_find" => json!({
+            "matches": {"type": "array", "items": {"type": "object"}},
+            "visited": {"type": "integer"},
+            "complete": {"type": "boolean"}
+        }),
+        "game_ui_press" => json!({
+            "path": {"type": "string"},
+            "via": {"type": "string", "description": "How the game control was pressed."},
+            "control": {"type": "string", "description": "self, ancestor, descendant or event."}
+        }),
+        "game_ui_set_value" => json!({
+            "path": {"type": "string"},
+            "field": {"type": "string"},
+            "value": {},
+            "max": {"type": "number", "description": "A scroll view's largest offset."}
+        }),
+        "game_manager_profile_create" => json!({
+            "created": {"type": "boolean", "description": "Always true: a profile not listed afterwards is an error."},
+            "first_name": {"type": "string"},
+            "last_name": {"type": "string"},
+            "choices": {"type": "object"},
+            "attributes": {"type": "object", "description": "The summary screen's coaching and mental attributes, {coaching: {label: level}, mental: {label: level}}, in the game's language."},
+            "seed": {"type": "integer"},
+            "screen": {"type": "string"}
+        }),
+        "game_new_career" => json!({
+            "screen": {"type": "string", "description": "Always GameCreationQuickStart."},
+            "profile": {"type": ["string", "null"]},
+            "open_panels": {"type": "array"}
+        }),
+        "game_new_career_club" => json!({
+            "nation": {"type": ["object", "null"], "description": "{continent, nation} when a nation was chosen; null when the screen's was kept."},
+            "league": {"type": "string"},
+            "club": {"type": "string"},
+            "game_setup": {"type": "string", "description": "The game setup screen's line naming the club."},
+            "profile": {"type": ["string", "null"]},
+            "seed": {"type": "integer"},
+            "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
+        }),
+        "game_new_career_begin" => json!({
+            "phase": {"type": "string", "description": "Always in_game."},
+            "pressed": {"type": "boolean", "description": "False when the career was open already."},
+            "open_panels": {"type": "array"}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},
