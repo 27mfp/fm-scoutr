@@ -61,8 +61,10 @@ pub struct ToolError {
     pub next_step: String,
     pub backend: Backend,
     pub retryable: bool,
+    /// Boxed: with the workspace's `preserve_order` a `Value` is large enough to push every
+    /// `Result<_, ToolError>` past clippy's `result_large_err` limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
+    pub details: Option<Box<Value>>,
 }
 
 impl ToolError {
@@ -83,7 +85,7 @@ impl ToolError {
     }
 
     pub fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
+        self.details = Some(Box::new(details));
         self
     }
 
