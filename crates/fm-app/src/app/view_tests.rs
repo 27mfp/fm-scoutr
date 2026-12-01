@@ -683,3 +683,61 @@ fn each_catalog_tab_keeps_its_own_name_search(cx: &mut TestAppContext) {
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn a_resize_keeps_the_selected_save_in_view(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("sidebar-keep-selected");
+    let (view, cx) = open(cx, catalog.clone());
+    settle(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(900.)));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            for index in 0..40 {
+                this.saves.push(crate::saves::SaveEntry {
+                    path: std::path::PathBuf::from(format!("/nonexistent/save-{index}.fm")),
+                    name: String::from("Synthetic"),
+                    file_name: format!("save-{index}.fm"),
+                    size_bytes: 0,
+                    modified: None,
+                    info: None,
+                    error: None,
+                    read_ms: 0.0,
+                });
+            }
+            this.selected = Some(39);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    // Scrolled back to the top, so the selected save sits below the fold.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.sidebar_scroll.set_offset(gpui::Point::default());
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let selected_bottom = |cx: &mut gpui::VisualTestContext| {
+        f32::from(
+            cx.debug_bounds("save-39")
+                .expect("the selected row")
+                .bottom(),
+        )
+    };
+    assert!(
+        selected_bottom(cx) > 900.,
+        "the test needs the row below the fold"
+    );
+
+    // A narrower, shorter window rewraps the list; the selected save comes back into view.
+    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(600.)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        selected_bottom(cx) <= 600.,
+        "the selected save is off screen after a resize: {}",
+        selected_bottom(cx)
+    );
+    let _ = std::fs::remove_file(&catalog);
+}
