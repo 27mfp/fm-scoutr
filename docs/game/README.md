@@ -189,7 +189,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   messages still count as pending there; the blocker named is the one with `priority` (an injury,
   a press conference), a flag the plugin binds only in detailed rows. Just after a match day the
   game can report `Messages` with nothing pending and move on a moment later, so that state gets
-  the mark-read wait before it is reported as a hold.
+  the mark-read wait before it is reported as a hold. An incoming offer (a message whose options
+  include "Ver Prop.") is never answered silently, though its "Rejeitar" and "Aceitar" are silent
+  replies: it is a blocker that names `game_trade_offer` with the message's index.
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the
