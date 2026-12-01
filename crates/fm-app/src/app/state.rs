@@ -143,7 +143,11 @@ pub(super) enum PlayerProfileLoad {
 /// The filter inputs, created once with the window so their focus and edit history survive
 /// redraws.
 pub(super) struct Inputs {
+    /// The Players tab's name search. Clubs and Staff each keep their own, below, so a query
+    /// typed in one tab never filters another.
     pub(super) search: Entity<InputState>,
+    pub(super) clubs_search: Entity<InputState>,
+    pub(super) staff_search: Entity<InputState>,
     pub(super) club: Entity<InputState>,
     pub(super) position: Entity<InputState>,
     pub(super) ca_min: Entity<InputState>,
@@ -162,6 +166,8 @@ impl Inputs {
     pub(super) fn new(window: &mut Window, cx: &mut Context<FmScoutr>) -> Self {
         Self {
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search by name")),
+            clubs_search: cx.new(|cx| InputState::new(window, cx).placeholder("Search clubs")),
+            staff_search: cx.new(|cx| InputState::new(window, cx).placeholder("Search staff")),
             club: cx.new(|cx| InputState::new(window, cx).placeholder("Any club")),
             position: cx.new(|cx| InputState::new(window, cx).placeholder("ST, DC")),
             ca_min: cx.new(|cx| InputState::new(window, cx).placeholder("min")),
@@ -193,6 +199,22 @@ impl Inputs {
             &self.value_max,
             &self.familiarity_min,
         ]
+    }
+
+    /// The name search a catalog tab reads and shows: one per tab.
+    pub(super) fn catalog_search(&self, view: CatalogView) -> &Entity<InputState> {
+        match view {
+            CatalogView::Clubs => &self.clubs_search,
+            CatalogView::Staff => &self.staff_search,
+        }
+    }
+
+    /// Every search box, for the change subscription: the Players filters and both catalog
+    /// searches.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Entity<InputState>> {
+        self.states()
+            .into_iter()
+            .chain([&self.clubs_search, &self.staff_search])
     }
 
     pub(super) fn texts(&self, cx: &App) -> [String; 13] {

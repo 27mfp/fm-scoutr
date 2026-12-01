@@ -265,8 +265,7 @@ impl FmScoutr {
         let (sender, events) = mpsc::channel();
         let inputs = Inputs::new(window, cx);
         let mut subscriptions: Vec<Subscription> = inputs
-            .states()
-            .into_iter()
+            .all()
             .map(|state| {
                 cx.subscribe(
                     state,
