@@ -38,8 +38,8 @@ impl Graphics {
         }
         format!(
             "{} faces · {} club logos",
-            self.faces.len(),
-            self.clubs.len()
+            crate::preferences::group_thousands(self.faces.len() as i64),
+            crate::preferences::group_thousands(self.clubs.len() as i64)
         )
     }
 
