@@ -385,9 +385,11 @@ _Avoid_: game state (that is the whole `game_state` read), continue state
 _(`plugin/Ops/Continue.cs`, `game_continue`, `game_advance`)_
 
 **Inbox blocker**:
-A message that holds the **continue flow state** and that `game_advance` cannot clear itself: none
-of its responses is silent, so it needs a screen (an **induction** wizard, a team meeting). A
-message with no responses that clears once read is not a blocker.
+A message `game_advance` stops on and leaves to the caller: one that holds the **continue flow
+state** and needs a screen (an **induction** wizard, a team meeting), or a decision, a new message
+whose responses choose something for the club (an injury treatment, an **incoming offer**, a
+player asking to talk). The only message it answers itself is the press conference that holds the
+game. A message with no responses that clears once read is not a blocker.
 _Avoid_: blocking message, popup
 _(`crates/fm-mcp/src/game/career.rs`)_
 

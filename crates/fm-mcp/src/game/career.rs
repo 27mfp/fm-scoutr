@@ -387,6 +387,13 @@ const NO_OPTIONS: &str = "the inbox lists no response options for it; its action
 const NEEDS_NAVIGATION: &str =
     "none of its options can be answered silently; each needs a screen or a popup";
 const AN_OFFER: &str = "it is an offer for one of your players: accepting or rejecting it is a decision, not a silent answer";
+/// Live (2026-12-01) the first silent option was a refusal on every message the advance answered:
+/// "Cancelar" on "Ennali certo no Stoke" cancelled an agreed sale, "Rejeitar todas as propostas
+/// restantes", and "Rejeitar" to players asking to talk ("Holmes pede para discutir assuntos
+/// pessoais", whose only silent option is that "Rejeitar"). So only the press conference is
+/// answered without the caller.
+const A_DECISION: &str =
+    "it is a decision for the manager: its options change the squad, a deal or a player's mood";
 /// The option that opens an incoming offer ("Ver Prop."): its message's "Rejeitar" and "Aceitar"
 /// are silent replies (live 2026-12-01), which the first-silent rule would otherwise send.
 const VIEW_OFFER: &str = "ver prop";
@@ -398,9 +405,10 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// The first option the inbox can answer silently (`dispatchable`, not disabled), unless the
-/// message holds an offer.
-fn plan_answer(options: &[Value]) -> Plan {
+/// What to do with a message's options. Only the press conference that holds the game (flow state
+/// `PressConference`, its priority message) is answered here, with its one silent option ("Enviar
+/// Adjunto"); any other message with options is a decision left to the caller.
+fn plan_answer(options: &[Value], press_conference: bool) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
     }
@@ -412,13 +420,44 @@ fn plan_answer(options: &[Value]) -> Plan {
     if options.iter().any(views_offer) {
         return Plan::Blocked(AN_OFFER);
     }
-    options
+    let silent: Vec<&Value> = options
         .iter()
-        .find(|option| option["dispatchable"] == json!(true) && option["disabled"] != json!(true))
-        .map_or(Plan::Blocked(NEEDS_NAVIGATION), |option| Plan::Answer {
+        .filter(|option| option["dispatchable"] == json!(true) && option["disabled"] != json!(true))
+        .collect();
+    match silent.as_slice() {
+        [] => Plan::Blocked(NEEDS_NAVIGATION),
+        [option] if press_conference => Plan::Answer {
             option_index: option["index"].as_i64().unwrap_or_default(),
             label: option["label"].as_str().unwrap_or_default().to_string(),
-        })
+        },
+        _ => Plan::Blocked(A_DECISION),
+    }
+}
+
+/// The blocker reported for the new decision at `at`, with every decision of the run listed.
+fn decision_blocker(blockers: &[Value], at: usize) -> Value {
+    let mut found = blockers[at].clone();
+    found["others"] = json!(blockers.len() - 1);
+    found["decisions"] = json!(decision_list(blockers));
+    if let Some(found) = found.as_object_mut() {
+        found.remove("new");
+    }
+    found
+}
+
+/// Every decision among the blockers: index, title and options, for the caller to weigh together.
+fn decision_list(blockers: &[Value]) -> Vec<Value> {
+    blockers
+        .iter()
+        .filter(|found| is_decision(found["reason"].as_str().unwrap_or_default()))
+        .map(|found| json!({ "index": found["index"], "title": found["title"], "options": found["options"] }))
+        .collect()
+}
+
+/// Whether a blocker is a choice the caller makes (and the advance stops on when it is new),
+/// rather than a screen to open.
+fn is_decision(reason: &str) -> bool {
+    [A_DECISION, AN_OFFER].contains(&reason)
 }
 
 /// The tool a blocking screen or message points at, or `None` when the first move is to open the
@@ -536,8 +575,19 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
         "reason": reason,
         "options": option_summary(options),
         "tool": tool,
-        "next_step": blocker_next_step(tool, panels, Some(message.index)),
+        "next_step": next_step_for(reason, tool, panels, message.index),
     })
+}
+
+/// A blocker's next step: a decision says how to make it, anything else which tool to call.
+fn next_step_for(reason: &str, tool: Option<&str>, panels: &[String], index: i64) -> String {
+    if reason == A_DECISION {
+        format!(
+            "Decide it: read message {index} (game_inbox_view) and what it is about (game_player_read for the player, game_club_values, game_people), then answer with game_inbox_respond and one of its dispatchable options, or game_inbox_open_action for one that opens a screen (a talk, a contract), or ask the user first. Calling game_advance again without an answer leaves it to the game, which may let it expire to its default."
+        )
+    } else {
+        blocker_next_step(tool, panels, Some(index))
+    }
 }
 
 /// The blocker with its index as the inbox lists it `now`. The index was read before the
@@ -556,10 +606,12 @@ fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
     if found["index"] != json!(message.index) {
         found["index"] = json!(message.index);
         let tool = found["tool"].as_str().map(str::to_string);
-        found["next_step"] = json!(blocker_next_step(
+        let reason = found["reason"].as_str().unwrap_or_default().to_string();
+        found["next_step"] = json!(next_step_for(
+            &reason,
             tool.as_deref(),
             panels,
-            Some(message.index)
+            message.index
         ));
     }
     found
@@ -690,7 +742,8 @@ struct Run {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
-    FirstSilent,
+    /// Answer the press conference that holds the game; leave every other message to the caller.
+    PressConference,
     None,
 }
 
@@ -710,39 +763,43 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     let pending = respondable(&messages, &state);
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
-    if answer == Answer::FirstSilent {
-        for listed in &pending {
-            // An answer can add or remove rows, so the index from the first read may now name
-            // another message: find this one again by its id before reading or answering it.
-            let now = parse_messages(&bridge::inbox_list(false, false)?);
-            let Some(message) = now
-                .iter()
-                .find(|row| same_message(row, listed))
-                .filter(|row| row.can_respond && !row.responded)
-            else {
-                continue;
-            };
-            let reply = bridge::inbox_options(message.index, true)?;
-            let options = reply["options"].as_array().cloned().unwrap_or_default();
-            match plan_answer(&options) {
-                Plan::Answer {
-                    option_index,
-                    label,
-                } => {
-                    bridge::inbox_respond(message.index, option_index, true, true)?;
-                    wait_responded(message)?;
-                    run.log.push(json!({
-                        "action": "answer",
-                        "index": message.index,
-                        "title": message.title,
-                        "option_index": option_index,
-                        "option": label,
-                    }));
-                    answered += 1;
-                }
-                Plan::Blocked(reason) => {
-                    blockers.push(blocker(message, reason, &options, &flow.panels));
-                }
+    let conference = (state == PRESS_CONFERENCE && answer == Answer::PressConference)
+        .then(|| holding(&pending).filter(|message| message.priority))
+        .flatten();
+    for listed in &pending {
+        // An answer can add or remove rows, so the index from the first read may now name
+        // another message: find this one again by its id before reading or answering it.
+        let now = parse_messages(&bridge::inbox_list(false, false)?);
+        let Some(message) = now
+            .iter()
+            .find(|row| same_message(row, listed))
+            .filter(|row| row.can_respond && !row.responded)
+        else {
+            continue;
+        };
+        let reply = bridge::inbox_options(message.index, true)?;
+        let options = reply["options"].as_array().cloned().unwrap_or_default();
+        let is_conference = conference.is_some_and(|held| same_message(held, listed));
+        match plan_answer(&options, is_conference) {
+            Plan::Answer {
+                option_index,
+                label,
+            } => {
+                bridge::inbox_respond(message.index, option_index, true, true)?;
+                wait_responded(message)?;
+                run.log.push(json!({
+                    "action": "answer",
+                    "index": message.index,
+                    "title": message.title,
+                    "option_index": option_index,
+                    "option": label,
+                }));
+                answered += 1;
+            }
+            Plan::Blocked(reason) => {
+                let mut found = blocker(message, reason, &options, &flow.panels);
+                found["new"] = json!(!listed.read);
+                blockers.push(found);
             }
         }
     }
@@ -766,9 +823,18 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         first_named(MARK_ALL_READ)
     })?;
     // Disabled once every message is read: then the flow is held by an answer, not by unread mail.
+    // A new decision stops the run even when the game would go on without it: left unanswered it
+    // expires to the game's own default. Once read it no longer stops a later run, unless the game
+    // is held on it.
+    let new_decision = blockers.iter().position(|found| {
+        found["new"] == json!(true) && is_decision(found["reason"].as_str().unwrap_or_default())
+    });
     if button.enabled {
         press(&button)?;
         run.log.push(json!({ "action": "mark_all_read" }));
+        if let Some(at) = new_decision {
+            return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
+        }
         for _ in 0..MARK_READ_TRIES {
             pause();
             if Flow::read()?.state.as_deref() != Some(state.as_str()) {
@@ -777,12 +843,19 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         }
     } else {
         run.log.push(json!({ "action": "all_read_already" }));
+        if let Some(at) = new_decision {
+            return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
+        }
     }
     // Still held back: a message that needs a screen is the blocker, else what is left to answer.
     order_blockers(&mut blockers, &pending);
     if let Some(first) = blockers.first() {
         let mut first = first.clone();
         first["others"] = json!(blockers.len() - 1);
+        first["decisions"] = json!(decision_list(&blockers));
+        if let Some(found) = first.as_object_mut() {
+            found.remove("new");
+        }
         return Ok(Outcome::Blocked(first));
     }
     // Nothing to name: live (2026-12-01) the game still reported `Messages` just after a match day
@@ -923,10 +996,15 @@ pub fn advance(arguments: &Value) -> ToolResult {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_PRESSES)
         .clamp(1, MAX_PRESSES);
-    let answer = if text_arg(arguments, "answer") == Some("none") {
-        Answer::None
-    } else {
-        Answer::FirstSilent
+    let answer = match text_arg(arguments, "answer").unwrap_or("press_conference") {
+        "press_conference" => Answer::PressConference,
+        "none" => Answer::None,
+        other => {
+            return Err(ToolError::invalid(
+                format!("answer {other:?} is not press_conference or none"),
+                "Pass answer press_conference (the default) or none. first_silent is gone: it answered decisions on its own (it cancelled an agreed sale); answer those with game_inbox_respond.",
+            ));
+        }
     };
     let mut run = Run::default();
     advance_loop(max, answer, &mut run).map_err(|error| {

@@ -90,22 +90,25 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_advance",
             "Play the career forward without a click: press Continue, clear the inbox on the way \
-             (answer each message that can be answered silently with its first silent option, \
-             then mark the rest read) and stop where the game needs a decision this tool does \
-             not take: a message that needs a screen, a match day (Fixtures, Tactics, \
-             SubmitTeam), an unknown state, or the press limit. Returns the log of every step, \
-             the final flow_state, the blocker when a message holds the game back, and a \
-             next_step naming the tool to call (game_inbox_open_action, game_meeting, \
-             game_tactic_create, game_set_pieces_setup, game_match_play). Answers cannot be \
-             taken back: pass answer none to answer nothing.",
+             (send the assistant to the press conference that holds the game, then mark the \
+             rest read) and stop where the game needs a decision this tool does not take: a new \
+             message with options to choose (an injury treatment, an offer, a player asking to \
+             talk), a message that needs a screen, a match day (Fixtures, Tactics, SubmitTeam), \
+             an unknown state, or the press limit. It never chooses for the manager: a decision \
+             comes back as the blocker with its options and every other decision of the run in \
+             decisions; weigh it against the player and the club or ask the user, answer it \
+             (game_inbox_respond, game_trade_offer), then call again. Returns the log of every \
+             step, the final flow_state, the blocker, and a next_step naming the tool to call \
+             (game_inbox_respond, game_trade_offer, game_inbox_open_action, game_meeting, \
+             game_tactic_create, game_set_pieces_setup, game_match_play).",
             json!({
                 "days_or_times": {
                     "type": "integer", "minimum": 1, "maximum": 50, "default": 10,
                     "description": "The most Continue presses to make; the run stops earlier wherever the game needs a decision."
                 },
                 "answer": {
-                    "type": "string", "enum": ["first_silent", "none"], "default": "first_silent",
-                    "description": "first_silent answers each message that can be answered with its first silent option; none answers nothing and only marks messages read."
+                    "type": "string", "enum": ["press_conference", "none"], "default": "press_conference",
+                    "description": "press_conference sends the assistant to the press conference holding the game (its one silent option, \"Enviar Adjunto\") and answers nothing else; none answers nothing and only marks messages read."
                 }
             }),
         ),
@@ -1050,7 +1053,7 @@ pub fn output(name: &str) -> Value {
             "is_processing": {"type": "boolean"},
             "phase": {"type": "string"},
             "open_panels": {"type": "array"},
-            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back: index, title, reason, options, tool, next_step."},
+            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back or the new decision the run stopped on: index, title, reason, options, tool, next_step, others (how many more blockers), decisions (index, title and options of every decision found)."},
             "next_step": {"type": "string"}
         }),
         "game_inbox_open_action" => json!({
