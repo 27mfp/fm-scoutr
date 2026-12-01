@@ -495,6 +495,10 @@ internal static class Ops
                 return SquadRead.Run(request.Filter);
             case "send_event":
                 return SendEvent.Run(request.Raw);
+            case "ui_find":
+            case "ui_press":
+            case "ui_set_value":
+                return UiControl.Run(request.Op, request.Raw);
             case "game_state":
                 return GameState.Capture();
             case "open_tab":

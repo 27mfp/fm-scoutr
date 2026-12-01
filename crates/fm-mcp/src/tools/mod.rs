@@ -9,6 +9,7 @@
 use serde_json::{Value, json};
 
 use crate::lineup;
+use crate::profile;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
 
@@ -69,6 +70,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: bridge::load_career,
+    },
+    Tool {
+        name: "game_manager_profile_create",
+        title: "Create manager profile",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::create,
+    },
+    Tool {
+        name: "game_new_career",
+        title: "Start new career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::new_career,
+    },
+    Tool {
+        name: "game_new_career_club",
+        title: "Choose new career club",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::choose_club,
+    },
+    Tool {
+        name: "game_new_career_begin",
+        title: "Begin new career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::begin,
     },
     Tool {
         name: "game_continue",
@@ -197,6 +230,30 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: bridge::ui_tree,
+    },
+    Tool {
+        name: "game_ui_find",
+        title: "Find UI elements",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: bridge::ui_find,
+    },
+    Tool {
+        name: "game_ui_press",
+        title: "Press UI element",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_press,
+    },
+    Tool {
+        name: "game_ui_set_value",
+        title: "Set UI value",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_set_value,
     },
     Tool {
         name: "game_debug_reference_fields",

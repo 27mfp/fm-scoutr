@@ -1,0 +1,427 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json.Nodes;
+using Il2CppInterop.Runtime.InteropTypes;
+using SI.Bindable;
+using SI.UI;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace FmAgent;
+
+/// <summary>
+/// The UI bridge primitives (ADR 0011): find elements of the live UI Toolkit tree, press one, and
+/// set a field's value. They know no screen by meaning; which element to press is the caller's
+/// decision, made from what <c>ui_find</c> reported.
+///
+/// <list type="bullet">
+/// <item><c>{"op":"ui_find","text":…,"name":…,"type":…,"under":…,"limit":N}</c>: every element
+/// whose text contains <c>text</c> (case-insensitive), whose name or type equals <c>name</c> or
+/// <c>type</c>, at any depth below <c>under</c> (default: every document), with its <c>path</c>,
+/// its ancestors' names and whether it is shown.</item>
+/// <item><c>{"op":"ui_press","path":…,"expect":…,"submit_event":bool}</c>: press the game's own
+/// control for the element through the control's API (see <see cref="PressControl"/>).
+/// <c>submit_event</c> lets an element with no control take a <c>NavigationSubmitEvent</c>, the
+/// controller's press. Never a pointer event: a synthetic <c>ClickEvent</c> on an
+/// <c>SIButton</c> crashed the game natively. <c>expect</c>, when given, must be contained in the
+/// element's text or name, so a stale path fails closed.</item>
+/// <item><c>{"op":"ui_set_value","path":…,"value":…}</c>: set a text field, slider or toggle, or
+/// scroll a scroll view (see <see cref="SetValue"/>).</item>
+/// </list>
+/// A path is <c>document/child/child/…</c> indices into the documents in the order this class
+/// lists them, so it is good until the screen changes; the reply is the dispatch, and the caller
+/// reads the effect back.
+/// </summary>
+internal static class UiControl
+{
+    private const int MaxNodes = 40000;
+    private const int MaxDepth = 64;
+
+    public static object Run(string op, string raw)
+    {
+        if (JsonNode.Parse(raw) is not JsonObject request)
+        {
+            throw new ArgumentException(op + " needs a JSON object");
+        }
+        string Str(string key) => request[key]?.GetValue<string>();
+        switch (op)
+        {
+            case "ui_find":
+                return Find(Str("text"), Str("name"), Str("type"), Str("under"), request["limit"]?.GetValue<int>() ?? 0);
+            case "ui_press":
+                return Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
+            case "ui_set_value":
+                return SetValue(Str("path"), request["value"]);
+            default:
+                throw new NotSupportedException("unknown ui op '" + op + "'");
+        }
+    }
+
+    private static List<UIDocument> Documents()
+    {
+        var documents = new List<UIDocument>();
+        var seen = new HashSet<IntPtr>();
+        void Add(IEnumerable<UIDocument> found)
+        {
+            foreach (var document in found)
+            {
+                if (document == null) continue;
+                if (seen.Add(document.Pointer)) documents.Add(document);
+            }
+        }
+        try { Add(UnityEngine.Object.FindObjectsOfType<UIDocument>()); } catch { }
+        try { Add(Resources.FindObjectsOfTypeAll<UIDocument>()); } catch { }
+        return documents;
+    }
+
+    private static string Text(VisualElement element)
+    {
+        try { return element.TryCast<TextElement>()?.text; } catch { return null; }
+    }
+
+    private static string FieldValue(VisualElement element)
+    {
+        try
+        {
+            var field = element.TryCast<TextField>();
+            if (field != null) return field.value;
+            var radio = element.TryCast<SIRadioButton>();
+            if (radio != null) return radio.value ? "true" : "false";
+            var toggle = element.TryCast<Toggle>();
+            if (toggle != null) return toggle.value ? "true" : "false";
+            return null;
+        }
+        catch { return null; }
+    }
+
+    private static string TypeName(VisualElement element)
+    {
+        try { return element.GetIl2CppType().Name; } catch { return null; }
+    }
+
+    private static bool Shown(VisualElement element)
+    {
+        try
+        {
+            for (var current = element; current != null; current = current.parent)
+            {
+                if (current.resolvedStyle.display == DisplayStyle.None) return false;
+                if (current.resolvedStyle.visibility == Visibility.Hidden) return false;
+            }
+            var bound = element.worldBound;
+            return bound.width > 0 && bound.height > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static object Find(string text, string name, string type, string under, int limit)
+    {
+        if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(name) && string.IsNullOrEmpty(type) && string.IsNullOrEmpty(under))
+        {
+            throw new ArgumentException("ui_find needs text, name, type or under");
+        }
+        limit = Math.Clamp(limit <= 0 ? 50 : limit, 1, 200);
+        var matches = new List<object>();
+        var visited = 0;
+        var roots = new List<(VisualElement Root, string Path)>();
+        if (!string.IsNullOrEmpty(under))
+        {
+            roots.Add((Resolve(under), under));
+        }
+        else
+        {
+            var documents = Documents();
+            for (var d = 0; d < documents.Count; d++)
+            {
+                try { roots.Add((documents[d].rootVisualElement, d.ToString())); } catch { }
+            }
+        }
+        foreach (var (root, rootPath) in roots)
+        {
+            if (matches.Count >= limit) break;
+            if (root == null) continue;
+            var pending = new Stack<(VisualElement Element, string Path, int Depth)>();
+            pending.Push((root, rootPath, 0));
+            while (pending.Count > 0 && visited < MaxNodes && matches.Count < limit)
+            {
+                var (element, path, depth) = pending.Pop();
+                visited++;
+                var elementName = element.name;
+                var elementText = Text(element) ?? FieldValue(element);
+                var textHit = string.IsNullOrEmpty(text)
+                    || (elementText != null && elementText.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0);
+                var nameHit = string.IsNullOrEmpty(name) || elementName == name;
+                var typeHit = string.IsNullOrEmpty(type) || TypeName(element) == type;
+                if (textHit && nameHit && typeHit)
+                {
+                    matches.Add(Describe(element, path));
+                }
+                if (depth >= MaxDepth) continue;
+                int count;
+                try { count = element.childCount; } catch { continue; }
+                for (var i = count - 1; i >= 0; i--)
+                {
+                    VisualElement child = null;
+                    try { child = element.ElementAt(i); } catch { }
+                    if (child != null) pending.Push((child, path + "/" + i, depth + 1));
+                }
+            }
+        }
+        return new Dictionary<string, object>
+        {
+            ["matches"] = matches,
+            ["visited"] = visited,
+            ["complete"] = visited < MaxNodes && matches.Count < limit,
+        };
+    }
+
+    private static Dictionary<string, object> Describe(VisualElement element, string path)
+    {
+        var ancestors = new List<string>();
+        for (var current = element.parent; current != null && ancestors.Count < 12; current = current.parent)
+        {
+            if (!string.IsNullOrEmpty(current.name)) ancestors.Add(current.name);
+        }
+        return new Dictionary<string, object>
+        {
+            ["path"] = path,
+            ["name"] = string.IsNullOrEmpty(element.name) ? null : element.name,
+            ["type"] = TypeName(element),
+            ["button"] = element.TryCast<SIButton>() != null,
+            ["text"] = Text(element),
+            ["value"] = FieldValue(element),
+            ["enabled"] = element.enabledInHierarchy,
+            ["shown"] = Shown(element),
+            ["children"] = element.childCount,
+            ["ancestors"] = ancestors,
+        };
+    }
+
+    private static VisualElement Resolve(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new ArgumentException("path is required: a path ui_find reported");
+        }
+        var parts = path.Split('/');
+        var documents = Documents();
+        if (!int.TryParse(parts[0], out var d) || d < 0 || d >= documents.Count)
+        {
+            throw new ArgumentException("path " + path + " names document " + parts[0] + " of " + documents.Count + "; call ui_find again");
+        }
+        var element = documents[d].rootVisualElement;
+        for (var i = 1; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i], out var index) || element == null || index < 0 || index >= element.childCount)
+            {
+                throw new ArgumentException("path " + path + " no longer resolves at step " + i + "; call ui_find again");
+            }
+            element = element.ElementAt(index);
+        }
+        return element ?? throw new ArgumentException("path " + path + " resolves to nothing; call ui_find again");
+    }
+
+    private static void Expect(VisualElement element, string path, string expect)
+    {
+        if (string.IsNullOrEmpty(expect)) return;
+        var text = Text(element) ?? "";
+        var name = element.name ?? "";
+        if (text.IndexOf(expect, StringComparison.OrdinalIgnoreCase) < 0 && name.IndexOf(expect, StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            throw new InvalidOperationException(
+                "the element at " + path + " is '" + name + "' / '" + text + "', not '" + expect + "'; call ui_find again");
+        }
+    }
+
+    /// <summary>
+    /// Press the game's own control for <paramref name="element"/>, through the control's own API
+    /// and never a synthetic pointer event (a synthetic <c>ClickEvent</c> crashed the game natively
+    /// on a button). The control is the element or its nearest ancestor that is an
+    /// <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c> or a submittable <c>NavigatableVisualElement</c>
+    /// (dropdown rows, menu tiles); failing that, the element's only <c>SIButton</c> descendant.
+    /// Returns how it pressed, or null when there is no such control.
+    /// </summary>
+    private static (string Via, string Control) PressControl(VisualElement element)
+    {
+        var depth = 0;
+        for (var current = element; current != null && depth < 16; current = current.parent, depth++)
+        {
+            var where = depth == 0 ? "self" : "ancestor";
+            var radio = current.TryCast<SIRadioButton>();
+            if (radio != null)
+            {
+                radio.OnClickedOrSubmitted();
+                return ("SIRadioButton.OnClickedOrSubmitted", where);
+            }
+            var checkBox = current.TryCast<SICheckBox>();
+            if (checkBox != null && checkBox.CanSubmit)
+            {
+                checkBox.Submit();
+                return ("SICheckBox.Submit", where);
+            }
+            var button = current.TryCast<SIButton>();
+            if (button != null)
+            {
+                return (PressButton(button), where);
+            }
+            var dropdown = current.TryCast<SIDropdown>();
+            if (dropdown != null)
+            {
+                // A nested dropdown (a row's ChildDropdown) opens on hover only; ShowDropdown is
+                // what the hover calls, and neither Submit nor a submit event reaches it.
+                if (!dropdown.IsOpen) dropdown.ShowDropdown();
+                return ("SIDropdown.ShowDropdown", where);
+            }
+            var navigatable = current.TryCast<NavigatableVisualElement>();
+            if (navigatable != null && navigatable.CanSubmit)
+            {
+                navigatable.Submit();
+                return ("NavigatableVisualElement.Submit", where);
+            }
+            if (navigatable != null && navigatable.enabledInHierarchy)
+            {
+                // A dropdown row is navigatable but not submittable; it takes the controller's
+                // press, a NavigationSubmitEvent, which its list handles.
+                SendSubmit(navigatable);
+                return ("NavigationSubmitEvent", where);
+            }
+        }
+        var found = new List<SIButton>();
+        var pending = new Stack<VisualElement>();
+        pending.Push(element);
+        var visited = 0;
+        while (pending.Count > 0 && visited < 2000 && found.Count < 2)
+        {
+            var current = pending.Pop();
+            visited++;
+            for (var i = 0; i < current.childCount; i++)
+            {
+                var child = current.ElementAt(i);
+                var button = child.TryCast<SIButton>();
+                if (button != null) found.Add(button);
+                else pending.Push(child);
+            }
+        }
+        if (found.Count > 1)
+        {
+            throw new InvalidOperationException("the element holds more than one button; ui_find a narrower path");
+        }
+        return found.Count == 1 ? (PressButton(found[0]), "descendant") : (null, null);
+    }
+
+    private static void SendSubmit(VisualElement element)
+    {
+        var submit = NavigationSubmitEvent.GetPooled();
+        submit.target = element.Cast<IEventHandler>();
+        element.SendEvent(submit);
+    }
+
+    private static string PressButton(SIButton button)
+    {
+        if (!button.enabledInHierarchy)
+        {
+            throw new InvalidOperationException("the button is disabled");
+        }
+        if (button.CanSubmit)
+        {
+            button.Submit();
+            return "SIButton.Submit";
+        }
+        button.SimulateButtonClick(false);
+        return "SIButton.SimulateButtonClick";
+    }
+
+    public static object Press(string path, string expect, bool submitEvent)
+    {
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        if (element.panel == null)
+        {
+            throw new InvalidOperationException("the element at " + path + " is not on a panel");
+        }
+        var (via, how) = PressControl(element);
+        if (via == null && submitEvent)
+        {
+            if (!element.enabledInHierarchy)
+            {
+                throw new InvalidOperationException("the element at " + path + " is disabled");
+            }
+            SendSubmit(element);
+            via = "NavigationSubmitEvent";
+            how = "event";
+        }
+        if (via == null)
+        {
+            throw new InvalidOperationException(
+                "no game control (SIButton, SIRadioButton, submittable element) at, above or below " + path
+                + "; pass submit_event=true to send the element a NavigationSubmitEvent instead");
+        }
+        var reply = Describe(element, path);
+        reply["via"] = via;
+        reply["control"] = how;
+        return reply;
+    }
+
+    /// <summary>
+    /// Set the value of the field at <paramref name="path"/> (or its only field descendant) through
+    /// the field's own <c>value</c> setter, which notifies its bindings: a <c>TextField</c> takes a
+    /// string, a <c>Slider</c> or <c>SliderInt</c> a number, a <c>Toggle</c> a bool. A
+    /// <c>ScrollView</c> (the element itself) takes its vertical offset, and the reply carries
+    /// <c>max</c>, the largest offset.
+    /// </summary>
+    public static object SetValue(string path, JsonNode value)
+    {
+        if (value == null)
+        {
+            throw new ArgumentException("value is required");
+        }
+        var element = Resolve(path);
+        // First, and on the element only: a ScrollView holds Sliders (its scrollers), and a
+        // virtualised list binds the rows of whatever its scroll view shows.
+        var scroll = element.TryCast<ScrollView>();
+        if (scroll != null)
+        {
+            var offset = (float)value.GetValue<double>();
+            scroll.scrollOffset = new Vector2(scroll.scrollOffset.x, offset);
+            var reply = Field(path, "ScrollView", scroll.scrollOffset.y);
+            reply["max"] = scroll.verticalScroller.highValue;
+            return reply;
+        }
+        var text = element.TryCast<TextField>() ?? element.Q<TextField>();
+        if (text != null)
+        {
+            text.value = value.GetValue<string>();
+            return Field(path, "TextField", text.value);
+        }
+        var slider = element.TryCast<Slider>() ?? element.Q<Slider>();
+        if (slider != null)
+        {
+            slider.value = (float)value.GetValue<double>();
+            return Field(path, "Slider", slider.value);
+        }
+        var sliderInt = element.TryCast<SliderInt>() ?? element.Q<SliderInt>();
+        if (sliderInt != null)
+        {
+            sliderInt.value = value.GetValue<int>();
+            return Field(path, "SliderInt", sliderInt.value);
+        }
+        var toggle = element.TryCast<Toggle>() ?? element.Q<Toggle>();
+        if (toggle != null)
+        {
+            toggle.value = value.GetValue<bool>();
+            return Field(path, "Toggle", toggle.value);
+        }
+        throw new InvalidOperationException("the element at " + path + " is not and holds no TextField, Slider, SliderInt or Toggle");
+    }
+
+    private static Dictionary<string, object> Field(string path, string kind, object value) =>
+        new()
+        {
+            ["path"] = path,
+            ["field"] = kind,
+            ["value"] = value,
+        };
+}

@@ -267,3 +267,44 @@ pub fn club_values(arguments: &Value) -> ToolResult {
         "Call game_debug_reference_fields for the club's reference type to list the names it accepts.",
     ))
 }
+
+/// The `game_ui_find` tool: the live UI elements that match, with the paths the other `game_ui_*`
+/// tools take.
+pub fn ui_find(arguments: &Value) -> ToolResult {
+    let mut query = serde_json::Map::new();
+    for name in ["text", "name", "type", "under"] {
+        if let Some(value) = text(arguments, name) {
+            query.insert(name.into(), json!(value));
+        }
+    }
+    query.insert(
+        "limit".into(),
+        json!(integer(arguments, "limit").unwrap_or(50)),
+    );
+    bridge::ui_find(query).map_err(refused(
+        "Pass at least one of text, name, type or under; an under path comes from an earlier game_ui_find.",
+    ))
+}
+
+/// The `game_ui_press` tool: press one element's game control, by a path `game_ui_find` reported.
+pub fn ui_press(arguments: &Value) -> ToolResult {
+    bridge::ui_press(
+        text(arguments, "path").unwrap_or_default(),
+        text(arguments, "expect"),
+        flag(arguments, "submit_event", false),
+    )
+    .map_err(refused(
+        "Call game_ui_find again for a fresh path; pass submit_event=true for an element with no control.",
+    ))
+}
+
+/// The `game_ui_set_value` tool: set a field's value, or scroll a scroll view.
+pub fn ui_set_value(arguments: &Value) -> ToolResult {
+    bridge::ui_set_value(
+        text(arguments, "path").unwrap_or_default(),
+        arguments.get("value").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(refused(
+        "Call game_ui_find for the field's path (type TextField, Slider, SliderInt, Toggle or a ScrollView) and retry.",
+    ))
+}

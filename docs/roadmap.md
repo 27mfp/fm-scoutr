@@ -79,7 +79,12 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     and the bench, with identities) and `game_lineup_set` (a person into a slot by its
     `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). Both writes now
     run in Rust on the `send_event` primitive and confirm themselves by reading the selection
-    back (ADR 0011's pilot); the other composite ops are still in the plugin. **Still open:** confirming the team selection and playing the match
+    back (ADR 0011's pilot); the other composite ops are still in the plugin. A new career starts
+    through MCP too: `game_manager_profile_create` fills the profile wizard with given or random
+    choices and returns the derived attributes, `game_new_career` stops on "choose a team", `game_new_career_club` picks the nation,
+    league and club and starts creating the world, and `game_new_career_begin` opens the career for `game_save`,
+    both composed in Rust on the `ui_find`/`ui_press`/`ui_set_value` primitives, which press game
+    controls and never send pointer events. **Still open:** confirming the team selection and playing the match
     (`ConfirmTeamSelectionEvent`, untested off match day); the lineup's clear action (the
     dropdown's action 3, event 843400759, unobserved) and the board writes (#17); asking the board for a change (the BudgetAdjustment
     events' payloads are unobserved); reading inside the club's DynamicReference projections.

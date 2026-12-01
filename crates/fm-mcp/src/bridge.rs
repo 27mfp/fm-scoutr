@@ -308,6 +308,37 @@ pub fn send_event(event_id: u32, target: &str, value: Value) -> Result<Value, To
     request("send_event", fields)
 }
 
+/// The `ui_find` bridge primitive (ADR 0011): the live UI elements that match `query` (`text`
+/// contained, `name` or `type` equal, below `under`, at most `limit`), each with its `path`, its
+/// ancestors' names and whether it is shown. Read-only.
+pub fn ui_find(query: Map<String, Value>) -> Result<Value, ToolError> {
+    request("ui_find", query)
+}
+
+/// The `ui_press` bridge primitive: press the game's own control for the element at `path`
+/// through the control's API, never a pointer event. `expect`, when given, must be contained in
+/// the element's text or name, so a stale path fails closed. `submit_event` lets an element with
+/// no control take the controller's press instead. The reply is the dispatch only.
+pub fn ui_press(path: &str, expect: Option<&str>, submit_event: bool) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    if let Some(expect) = expect {
+        fields.insert("expect".into(), json!(expect));
+    }
+    fields.insert("submit_event".into(), json!(submit_event));
+    request("ui_press", fields)
+}
+
+/// The `ui_set_value` bridge primitive: set the text field, slider or toggle at `path`, or the
+/// vertical offset of the scroll view there, through its own setter. The reply carries the value
+/// the element holds afterwards.
+pub fn ui_set_value(path: &str, value: Value) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    fields.insert("value".into(), value);
+    request("ui_set_value", fields)
+}
+
 /// The game's passive event log, one action per call: start, read or stop.
 ///
 /// The three plugin ops are one surface because they share the same ring: `start` installs the
@@ -646,6 +677,18 @@ pub(crate) mod tests {
                     as fn() -> Result<Value, ToolError>,
             ),
             ("game_state", game_state as fn() -> Result<Value, ToolError>),
+            (
+                "ui_find",
+                (|| ui_find(Map::new())) as fn() -> Result<Value, ToolError>,
+            ),
+            (
+                "ui_press",
+                (|| ui_press("0/1", None, false)) as fn() -> Result<Value, ToolError>,
+            ),
+            (
+                "ui_set_value",
+                (|| ui_set_value("0/1", json!("text"))) as fn() -> Result<Value, ToolError>,
+            ),
             (
                 "open_tab",
                 (|| open_tab(None)) as fn() -> Result<Value, ToolError>,
