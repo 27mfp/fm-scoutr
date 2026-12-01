@@ -192,7 +192,15 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
   element count, and the panel can be listed in `open_panels` while the overview is what shows.
   Headlines carry rich text (`<link="0"><style="Norml">Houston</style></link>`), stripped before
-  matching.
+  matching. Outside the message states (`CanContinue`, on the training screen) the inbox tab
+  event opens nothing and the title-bar button would continue the game, so the inbox tools open
+  it as a manager does: the menu bar's `PortalButton`, then the secondary tab (under
+  `SecondaryTabsList`, nameless) whose label matches the heading of the portal's `Messages` tile,
+  compared without case ("MENSAGENS" against "Mensagens"). The headline list is virtualised (about
+  14 rows drawn, in the inbox's order): the drawn window is placed by its run of titles, since one
+  title can repeat ("Lista de Dispensados da MLS" weekly), and the list's `SIScrollView` is scrolled
+  until the window holds the message. Live (2026-12-01) this opened message 20 of 40 and the older
+  of two "Lista de Dispensados da MLS".
 - `game_tactic_create` walks `TacticalPlannerCreateNewTactic`: style (radios under
   `tac-styles-options`), in-possession and out-of-possession formation (`ip-formation`,
   `oop-formation`), each page's next button under `ip-vis`, `oop-vis`, `confirm-vis`. A row's label
