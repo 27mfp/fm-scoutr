@@ -275,7 +275,7 @@ impl FmScoutr {
                             "ability-filter-toggle",
                             "Ability filters",
                             show_abilities,
-                            abilities_active,
+                            ToggleCount::Active(abilities_active),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.show_ability_filters = !this.show_ability_filters;
                                 cx.notify();
@@ -285,7 +285,7 @@ impl FmScoutr {
                             "more-filter-toggle",
                             "More filters",
                             show_more,
-                            more_active,
+                            ToggleCount::Active(more_active),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.show_more_filters = !this.show_more_filters;
                                 cx.notify();
@@ -295,7 +295,7 @@ impl FmScoutr {
                             "saved-filter-toggle",
                             "Saved filters",
                             show_saved,
-                            self.saved_filters.filters.len(),
+                            ToggleCount::Saved(self.saved_filters.filters.len()),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.show_saved_filters = !this.show_saved_filters;
                                 cx.notify();
@@ -573,19 +573,32 @@ impl FmScoutr {
 /// A button that folds a group of filters away. Its words never change: a chevron and the
 /// selected style say the group is open, and a count says how many of its fields hold a value while it is
 /// folded away.
+/// What a filter group's toggle counts: filters in force, or filters kept under a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToggleCount {
+    Active(usize),
+    Saved(usize),
+}
+
+/// A filter group toggle's label. The label never changes with the open state; an active count
+/// reads `More filters · 2`, and a saved count is worded so it is not mistaken for one in force.
+pub(crate) fn filter_toggle_label(label: &str, count: ToggleCount) -> String {
+    match count {
+        ToggleCount::Active(0) | ToggleCount::Saved(0) => String::from(label),
+        ToggleCount::Active(active) => format!("{label} · {active}"),
+        ToggleCount::Saved(saved) => format!("{label} ({saved} saved)"),
+    }
+}
+
 fn filter_group_toggle(
     selector: &'static str,
     label: &'static str,
     expanded: bool,
-    active: usize,
+    count: ToggleCount,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     use gpui_component::Selectable as _;
-    let label = if active > 0 {
-        format!("{label} · {active}")
-    } else {
-        String::from(label)
-    };
+    let label = filter_toggle_label(label, count);
     div()
         .debug_selector(move || String::from(selector))
         .child(
