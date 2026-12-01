@@ -90,6 +90,7 @@ const RESPONSE_BUTTONS: &str = "NewsResponseOptionalButtons";
 /// The offer card's board actions, a `StandardButton` beside the offer's own actions.
 const BOARD_ACTIONS: &str = "AdditionalActions";
 const TERM_LABEL: &str = "primary-text";
+const SQUAD_SCREEN: &str = "SquadScreen";
 const TERM_LABEL_FRAME: &str = "primary-text-visible";
 const TERM_VALUE_FRAMES: [&str; 3] = ["SelectionField", "combobox", "fixed-text"];
 const MONEY_FIELD: &str = "SILongField";
@@ -460,8 +461,9 @@ fn report_player() -> Result<Option<String>, ToolError> {
         .find_map(plain))
 }
 
-/// Open `name`'s player report: it is open already, a link with that name is on screen, or the
-/// scout reports list the player. Returns the name as the report shows it.
+/// Open `name`'s player report: it is open already, a link with that name is on screen, the scout
+/// reports or the player database list the player, or the player is in the club's own squad (which
+/// the database leaves out). Returns the name as the report shows it.
 fn open_player(name: &str) -> Result<String, ToolError> {
     if let Some(shown_name) = report_player()?
         && same_player(&shown_name, name)
@@ -481,16 +483,19 @@ fn open_player(name: &str) -> Result<String, ToolError> {
         Some(link) => link,
         None => match read_scout_reports(Some(name))?.1 {
             Some(link) => link,
-            None => search_database(name)?.ok_or_else(|| {
-                ToolError::new(
-                    Code::NotFound,
-                    Backend::GameBridge,
-                    format!(
-                        "no player named {name:?} is on screen, in the scout reports or in the player database"
-                    ),
-                    "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
-                )
-            })?,
+            None => match search_database(name)? {
+                Some(link) => link,
+                None => squad_link(name)?.ok_or_else(|| {
+                    ToolError::new(
+                        Code::NotFound,
+                        Backend::GameBridge,
+                        format!(
+                            "no player named {name:?} is on screen, in the scout reports, in the player database or in the first-team squad"
+                        ),
+                        "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
+                    )
+                })?,
+            },
         },
     };
     let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
@@ -498,6 +503,13 @@ fn open_player(name: &str) -> Result<String, ToolError> {
     wait_for("player", &format!("{name}'s player report opening"), || {
         Ok(report_player()?.filter(|shown_name| same_player(shown_name, name)))
     })
+}
+
+/// The squad screen's name link that is `name`, for the club's own first-team players.
+fn squad_link(name: &str) -> Result<Option<Element>, ToolError> {
+    bridge::open_tab(Some(SQUAD_SCREEN))?;
+    wait_for_panel("player", SQUAD_SCREEN)?;
+    table_link(name)
 }
 
 /// The text field of the condition row labelled `condition`: of the card's fields, the one that
@@ -588,7 +600,7 @@ fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
     }
     for query in queries {
         apply_name_search(&query)?;
-        if let Some(link) = database_link(name)? {
+        if let Some(link) = table_link(name)? {
             return Ok(Some(link));
         }
     }
@@ -614,9 +626,9 @@ fn apply_name_search(query: &str) -> Result<(), ToolError> {
     wait_for_panel_closed("search", SEARCH_CARD)
 }
 
-/// The filtered database's name link that is `name`, scrolling its table: it binds only the rows
-/// in view.
-fn database_link(name: &str) -> Result<Option<Element>, ToolError> {
+/// The name link that is `name` in the player table on screen (the filtered database or the
+/// squad), scrolling the table: it binds only the rows in view.
+fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
     let names = || shown(json!({ "type": "SIText", "name": TERM_LABEL }));
     let is_player = |text: &Element| {
         text.under(PLAYER_NAME_CELL) && plain(text).is_some_and(|label| same_player(&label, name))
@@ -952,39 +964,71 @@ fn already_sent(error: ToolError) -> ToolError {
     error
 }
 
+/// How a card answered its main action.
+pub(crate) enum Answer {
+    /// It answered and was left by its exit, or it closed by itself.
+    Closed,
+    /// It answered and moved to its next stage, with these actions and no exit: a player's agent
+    /// takes the promises ("Finalizar Promessas") before the contract ("Negociar Contrato").
+    Stage(Vec<String>),
+}
+
 /// After a card's main action: accept a confirmation if one opens, wait for the card to answer
-/// (a new bubble and its exit) or close, then leave by the exit. Returns the dialog answered and
-/// what the card said.
+/// (a new bubble and either its exit or a new set of actions) or close, then leave by the exit.
+/// Returns the dialog answered, what the card said and how it answered.
 fn await_answer(
     panel: &str,
     root: &str,
     before: &Value,
-) -> Result<(Option<Value>, Value), ToolError> {
+) -> Result<(Option<Value>, Value, Answer), ToolError> {
     let mut dialog = None;
-    let says = wait_tries(panel, "the card answering", ANSWER_TRIES, || {
+    let answered = wait_tries(panel, "the card answering", ANSWER_TRIES, || {
         if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
             dialog = Some(answer_dialog(true)?);
             return Ok(None);
         }
         if !panel_open(panel)? {
-            return Ok(Some((None, json!([]))));
+            return Ok(Some((None, json!([]), Vec::new())));
         }
-        let texts = card_texts(root)?;
-        let says = parse_card(&texts)["says"].clone();
-        let answered =
-            says.as_array().is_some_and(|says| !says.is_empty()) && says != before["says"];
-        Ok(answered
-            .then(|| exit_text(&texts).cloned())
-            .flatten()
-            .map(|exit| (Some(exit), says)))
+        Ok(card_answer(&card_texts(root)?, before))
     })
     .map_err(already_sent)?;
-    let (exit, says) = says;
+    let (exit, says, actions) = answered;
     if let Some(exit) = exit {
         press(&exit)?;
         wait_for_panel_closed(panel, panel)?;
+        return Ok((dialog, says, Answer::Closed));
     }
-    Ok((dialog, says))
+    let answer = if actions.is_empty() {
+        Answer::Closed
+    } else {
+        Answer::Stage(actions)
+    };
+    Ok((dialog, says, answer))
+}
+
+/// Whether a card has answered since `before`: a new bubble, then either its exit (to press) or a
+/// new set of actions. Returns the exit, what it said and its actions (empty with an exit).
+pub(crate) fn card_answer(
+    texts: &[Element],
+    before: &Value,
+) -> Option<(Option<Element>, Value, Vec<String>)> {
+    let card = parse_card(texts);
+    let says = card["says"].clone();
+    if !(says.as_array().is_some_and(|says| !says.is_empty()) && says != before["says"]) {
+        return None;
+    }
+    if let Some(exit) = exit_text(texts) {
+        return Some((Some(exit.clone()), says, Vec::new()));
+    }
+    let actions: Vec<String> = card["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|action| action.as_str().map(str::to_string))
+        .collect();
+    let moved = !actions.is_empty() && json!(actions) != before["actions"];
+    moved.then_some((None, says, actions))
 }
 
 /// Leave a card with the title bar's back button, which sends nothing.
@@ -993,6 +1037,23 @@ fn leave_card(panel: &str) -> Result<(), ToolError> {
         .ok_or_else(|| not_confirmed(panel, "the title bar shows no back button"))?;
     press(&back)?;
     wait_for_panel_closed(panel, panel)
+}
+
+/// Close an open dropdown menu. The tab that opened it only ever shows it again, so the title
+/// bar's back button closes it, leaving the player report as well.
+fn close_menu(panel: &str) -> Result<(), ToolError> {
+    let back = element_named(BACK_BUTTON)?
+        .ok_or_else(|| not_confirmed(panel, "the title bar shows no back button"))?;
+    press(&back)?;
+    wait_for(panel, "the menu closing", || {
+        let open = match element_named(MENU)? {
+            Some(menu) => texts_under(&menu.path)?
+                .iter()
+                .any(|text| text.under(MENU_ACTION)),
+            None => false,
+        };
+        Ok((!open).then_some(()))
+    })
 }
 
 /// Open the transfer offer card for `name` through the player report's transfer menu; returns the
@@ -1022,8 +1083,7 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
             .find_map(|wanted| position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
-        // The tab toggles its menu: close it again.
-        press(&tab)?;
+        close_menu("offer")?;
         return Err(ToolError::new(
             Code::NotFound,
             Backend::GameBridge,
@@ -1145,7 +1205,7 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         return Ok(reply);
     }
     let pressed = press_action(&root, 0)?;
-    let (dialog, says) = await_answer(OFFER_TOOL, &root, &offer)?;
+    let (dialog, says, _) = await_answer(OFFER_TOOL, &root, &offer)?;
     reply["submitted"] = json!(true);
     reply["pressed"] = json!(pressed);
     reply["dialog"] = json!(dialog);
@@ -1196,14 +1256,50 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     match action {
         "sign" => {
             let pressed = press_action(&root, 0)?;
-            let (dialog, says) = await_answer(CONTRACT_TOOL, &root, &before)?;
-            let outcome = json!({ "closed": true, "response": says });
+            let (dialog, says, answer) = await_answer(CONTRACT_TOOL, &root, &before)?;
             reply["pressed"] = json!(pressed);
             reply["dialog"] = json!(dialog);
-            reply["outcome"] = outcome;
-            reply["next_step"] = json!(
-                "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
-            );
+            match answer {
+                Answer::Closed => {
+                    reply["outcome"] = json!({ "closed": true, "response": says });
+                    reply["next_step"] = json!(
+                        "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
+                    );
+                }
+                Answer::Stage(actions) => {
+                    // The promises are agreed; the card's one action opens the contract's terms,
+                    // which are the caller's to read before agreeing them.
+                    let mut opened = None;
+                    if actions.len() == 1 {
+                        let staged = parse_contract(&card_texts(&root)?);
+                        opened = Some(press_action(&root, 0)?);
+                        wait_tries(
+                            CONTRACT_TOOL,
+                            "the contract terms showing",
+                            ANSWER_TRIES,
+                            || {
+                                let card = parse_contract(&card_texts(&root)?);
+                                Ok((card["actions"] != staged["actions"]).then_some(()))
+                            },
+                        )?;
+                    }
+                    let now = parse_contract(&card_texts(&root)?);
+                    reply["outcome"] = json!({
+                        "closed": false,
+                        "stage_agreed": true,
+                        "response": says,
+                        "opened": opened,
+                    });
+                    reply["next_terms"] = json!({
+                        "says": now["says"],
+                        "actions": now["actions"],
+                        "terms": now["terms"],
+                    });
+                    reply["next_step"] = json!(
+                        "That stage is agreed and the card shows its next terms (next_terms): call again with sign to agree them, wage to change the wage first, or cancel."
+                    );
+                }
+            }
         }
         "cancel" => {
             let pressed = press_action(&root, 1)?;

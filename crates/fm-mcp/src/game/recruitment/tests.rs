@@ -309,6 +309,78 @@ fn the_exit_is_the_response_button_without_a_title_frame() {
     assert_eq!(parse_card(&texts)["actions"], json!(["Finalizar Acordo"]));
 }
 
+fn agent_card(says: &str, actions: &[&str], exit: Option<&str>) -> Vec<Element> {
+    let action = [
+        "TitleFrame",
+        "StandardButton",
+        "View",
+        "NewsResponseOptionalButtons",
+    ];
+    let mut texts = vec![text("c/0", Some("text"), says, &["NPCBubbleFrame"])];
+    for (i, label) in actions.iter().enumerate() {
+        texts.push(text(&format!("c/a{i}"), Some("text"), label, &action));
+    }
+    if let Some(exit) = exit {
+        texts.push(text(
+            "c/x",
+            Some("text"),
+            exit,
+            &["StandardButton", "View", "NewsResponseOptionalButtons"],
+        ));
+    }
+    texts
+}
+
+#[test]
+fn a_card_has_not_answered_while_its_bubble_is_unchanged() {
+    let promises = agent_card(
+        "Estas são as condições preliminares.",
+        &["Finalizar Promessas", "Cancelar negociações"],
+        None,
+    );
+    let before = parse_card(&promises);
+    assert!(card_answer(&promises, &before).is_none());
+}
+
+#[test]
+fn an_agreed_stage_answers_with_the_next_actions() {
+    let before = parse_card(&agent_card(
+        "Estas são as condições preliminares.",
+        &["Finalizar Promessas", "Cancelar negociações"],
+        None,
+    ));
+    let contract = agent_card(
+        "Aqui estão as exigências contratuais.",
+        &["Finalizar Acordo", "Cancelar negociações"],
+        None,
+    );
+    let (exit, says, actions) = card_answer(&contract, &before).expect("answered");
+    assert!(exit.is_none());
+    assert_eq!(says, json!(["Aqui estão as exigências contratuais."]));
+    assert_eq!(actions, ["Finalizar Acordo", "Cancelar negociações"]);
+}
+
+#[test]
+fn a_final_answer_offers_the_exit() {
+    let before = parse_card(&agent_card(
+        "Aqui estão as exigências contratuais.",
+        &["Finalizar Acordo", "Cancelar negociações"],
+        None,
+    ));
+    let done = agent_card("Temos acordo.", &[], Some("Sair"));
+    let (exit, says, actions) = card_answer(&done, &before).expect("answered");
+    assert_eq!(exit.as_ref().and_then(plain).as_deref(), Some("Sair"));
+    assert_eq!(says, json!(["Temos acordo."]));
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn a_new_bubble_with_the_same_actions_is_still_waiting() {
+    let actions = ["Finalizar Acordo", "Cancelar negociações"];
+    let before = parse_card(&agent_card("Primeira.", &actions, None));
+    assert!(card_answer(&agent_card("Segunda.", &actions, None), &before).is_none());
+}
+
 #[test]
 fn a_contract_card_reads_the_staff_counts() {
     let texts = [
