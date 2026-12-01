@@ -141,6 +141,32 @@ pub fn row_name(entry: &SaveEntry, career: &str) -> String {
     file.to_owned()
 }
 
+/// A row title cut into the pieces a narrow sidebar may wrap between: after a `-`, `_`, `.` or
+/// space, each separator staying at the end of the piece before it. The extension is glued to the
+/// last piece, so `.fm` never stands on a line of its own.
+pub fn name_units(name: &str) -> Vec<String> {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut units = Vec::new();
+    let mut unit = String::new();
+    for ch in stem.chars() {
+        unit.push(ch);
+        if matches!(ch, '-' | '_' | '.' | ' ') {
+            units.push(std::mem::take(&mut unit));
+        }
+    }
+    match units.last_mut() {
+        Some(last) if unit.is_empty() => last.push_str(extension),
+        _ => {
+            unit.push_str(extension);
+            units.push(unit);
+        }
+    }
+    units
+}
+
 /// A save's in-game date, or that its own metadata did not read.
 fn date_label(entry: &SaveEntry, display: &Preferences) -> String {
     match &entry.info {
@@ -440,6 +466,26 @@ mod tests {
             row_name(&entries[2], "Some Other Career"),
             entries[2].file_name
         );
+    }
+
+    #[test]
+    fn a_row_title_wraps_at_its_separators_and_keeps_its_extension_whole() {
+        assert_eq!(
+            name_units("before-direct-display.fm"),
+            ["before-", "direct-", "display.fm"]
+        );
+        assert_eq!(
+            name_units("last save overwrite backup.fm"),
+            ["last ", "save ", "overwrite ", "backup.fm"]
+        );
+        assert_eq!(name_units("a_b.2027.fm"), ["a_", "b.", "2027.fm"]);
+        assert_eq!(name_units("123.fm"), ["123.fm"]);
+        assert_eq!(name_units("trailing-.fm"), ["trailing-.fm"]);
+        assert_eq!(name_units("noext"), ["noext"]);
+        assert_eq!(name_units("").concat(), "");
+        for name in ["before-direct-display.fm", "a_b.2027.fm", "x - y.fm"] {
+            assert_eq!(name_units(name).concat(), name);
+        }
     }
 
     #[test]

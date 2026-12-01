@@ -453,14 +453,33 @@ impl FmScoutr {
                             .with_size(gpui_component::Size::Small)
                             .text_color(cx.theme().muted_foreground),
                     )
-                    .child(
-                        div()
+                    // Wrapped only between the pieces of the name — after a `-`, `_`, `.` or
+                    // space — so a word and the extension stay whole; a piece too long for the
+                    // sidebar is cut with an ellipsis, and the tooltip names the whole file.
+                    .child({
+                        let file = entry.file_name.clone();
+                        h_flex()
+                            .id(("save-name", index))
                             .flex_1()
                             .min_w(px(0.))
+                            .flex_wrap()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(saves_list::row_name(entry, career)),
-                    ),
+                            .children(
+                                saves_list::name_units(&saves_list::row_name(entry, career))
+                                    .into_iter()
+                                    .map(|unit| {
+                                        div().min_w(px(0.)).whitespace_nowrap().truncate().child(
+                                            // A trailing space would collapse at a line end.
+                                            unit.replace(' ', "\u{a0}"),
+                                        )
+                                    }),
+                            )
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(file.clone())
+                                    .build(window, cx)
+                            })
+                    }),
             )
             .child(
                 // Wrapped rather than cut: in a narrow sidebar the two facts are worth two

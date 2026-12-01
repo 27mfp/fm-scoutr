@@ -109,8 +109,10 @@ graphics refreshes do not reset manually chosen widths. The layout bends rather 
 where it can: the seven tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
 (`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) — a file named for its career
-alone, such as `123.fm` in the career `123`, keeps its whole name — career and save names wrap
-rather than being cut, dates in the sidebar and the identity line wrap between facts but never
+alone, such as `123.fm` in the career `123`, keeps its whole name — career names wrap rather
+than being cut, a save name wraps only after a `-`, `_`, `.` or space so no word is split and the
+extension stays on its last piece (a piece wider than the sidebar is cut with an ellipsis, and
+the row's tooltip names the whole file), dates in the sidebar and the identity line wrap between facts but never
 inside a date or its time, the filter bar wraps, and the squad list adapts from seven to five, three, or two
 columns based on the width left after the sidebar, always keeping the player's name and age.
 
