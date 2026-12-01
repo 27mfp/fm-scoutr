@@ -50,6 +50,7 @@ mod selection;
 mod sidebar_animation;
 mod snapshot;
 mod state;
+mod table_fit;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -212,6 +213,8 @@ pub struct FmScoutr {
     events: Receiver<Worker>,
     sender: Sender<Worker>,
     _subscriptions: Vec<Subscription>,
+    /// The measured height of the Players and Clubs/Staff tables; see [`table_fit`].
+    table_fit: Rc<table_fit::TableFit>,
 }
 
 impl FmScoutr {
@@ -331,6 +334,7 @@ impl FmScoutr {
             events,
             sender,
             _subscriptions: subscriptions,
+            table_fit: Rc::default(),
         };
         this.start_snapshots_scan();
         this.start_graphics_scan();
