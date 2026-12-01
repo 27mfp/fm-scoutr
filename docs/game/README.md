@@ -252,8 +252,17 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   `TeamNewsPanel` → `TeamTalkPanel` ("Ir para o Campo" skips the talk) → `TeamLineupPanel` →
   `OverviewPrototype`, where the `settings` button under `MatchPlaybackControls` opens the
   preferences, `InstantResultEnabled` opens `InstantResultPanel`, and its primary button
-  simulates the match. The result is read from a fixtures list (`FixtureSchedule`): the one on
-  screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
+  simulates the match. When the game holds on `PostMatchNewsPanel` (flow state
+  `PressConference`, live 2026-12-01) it ignores the portal's tab event, so the result comes from
+  the panel: the opponent is the text under `TeamBlock` in the `TopBar` of the separate
+  `PostMatchNewsPanelTitle` document, and the round's results ("Noutros campos",
+  `PostMatchNewsBlock_Fixtures`) list each match as the `ClubLink` text under `HomeTeam`, the
+  score under `ResultLink`, and the `ClubLink` text under `AwayTeam`; the club's row is the one
+  with the opponent, and its side gives the venue (Houston 4 - 0 Charlotte FC read as a home
+  win). The bridge lists at most twelve ancestors, too few for a row to name its block, so the
+  rows are searched under the block's path, as the fixtures lists are under theirs (a search
+  across the screen hit the 200-match cap before the latest rows). Otherwise the result is read
+  from a fixtures list (`FixtureSchedule`): the one on screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
   `CompetitionFixturesTool` (whose tab event was ignored from the tactics screen and from the
   portal). The score is the last `primary-text` under `CellButton` that reads as one; the
   opponent the `ClubLink` text before it; the venue the one-letter text between them ("C"/"F"/"N",

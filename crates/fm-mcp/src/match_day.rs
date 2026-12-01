@@ -57,6 +57,16 @@ const CLUB_LINK: &str = "ClubLink";
 const FIXTURES_SCREEN: &str = "CompetitionFixturesTool";
 /// The portal, whose overview carries the club's own fixtures list ("Agenda").
 const PORTAL_SCREEN: &str = "PortalScreen";
+/// The news the game opens after a match ("Notícias de Última Hora"): its top bar names the
+/// opponent, and its "Noutros campos" block lists the round's results, the club's among them.
+const POST_MATCH_NEWS: &str = "PostMatchNewsPanel";
+const POST_MATCH_NEWS_TITLE: &str = "PostMatchNewsPanelTitle";
+const POST_MATCH_TOP_BAR: &str = "TopBar";
+const POST_MATCH_TEAM: &str = "TeamBlock";
+const ROUND_RESULTS: &str = "PostMatchNewsBlock_Fixtures";
+const ROUND_HOME: &str = "HomeTeam";
+const ROUND_AWAY: &str = "AwayTeam";
+const ROUND_SCORE: &str = "ResultLink";
 
 /// Poll budgets, in `pause`s (400 ms outside tests).
 const LOADING_TRIES: u32 = 300;
@@ -660,14 +670,112 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
     })
 }
 
+/// The texts of the fixtures lists on screen, searched under each list: a search of the whole
+/// screen stops at the bridge's 200 matches, and live (2026-12-01) the portal's other tiles used
+/// them up before the list's latest rows (the Minnesota result was missed that way).
 fn fixture_texts() -> Result<Vec<Element>, ToolError> {
-    Ok(shown(json!({ "type": "SIText" }))?
+    let mut texts = Vec::new();
+    let lists = find(json!({ "name": FIXTURES_LIST }))?
         .into_iter()
-        .filter(|text| text.under(FIXTURES_LIST))
-        .collect())
+        .filter(|list| list.name.as_deref() == Some(FIXTURES_LIST));
+    for list in lists {
+        if texts.iter().any(|text: &Element| list.contains(text)) {
+            continue;
+        }
+        texts.extend(
+            shown(json!({ "type": "SIText", "under": list.path }))?
+                .into_iter()
+                .filter(|text| text.under(FIXTURES_LIST)),
+        );
+    }
+    Ok(texts)
 }
 
-/// The result, read after the match: the latest played fixture from a fixtures list on screen,
+/// The club's result from the post-match news: the row of the round's results that has the
+/// opponent the top bar names, oriented by the side the opponent is on.
+///
+/// Live (2026-12-01, Houston career): after the instant result the game holds on this panel
+/// (flow state `PressConference`) and ignores the portal's tab event, so the fixtures lists are
+/// out of reach. The top bar, in the separate `PostMatchNewsPanelTitle` document, named the opponent after a loss away ("Minnesota", 2-1) and after a
+/// win at home ("Charlotte FC"); the row read `Houston` (under `HomeTeam`), "4 - 0" (under
+/// `ResultLink`), `Charlotte FC` (under `AwayTeam`).
+pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<Played> {
+    let plain = |element: &Element| element.text.as_deref().map(strip_markup);
+    let opponent = title
+        .iter()
+        .find(|text| text.under(POST_MATCH_TEAM) && text.under(POST_MATCH_TOP_BAR))
+        .and_then(plain)?;
+    rows.iter().enumerate().find_map(|(at, score)| {
+        let goals = plain(score)
+            .filter(|_| score.under(ROUND_SCORE))
+            .and_then(|s| parse_score(&s))?;
+        let home = rows[..at]
+            .iter()
+            .rev()
+            .find(|text| text.under(ROUND_HOME) && text.under(CLUB_LINK))
+            .and_then(plain)?;
+        let away = rows[at + 1..]
+            .iter()
+            .find(|text| text.under(ROUND_AWAY) && text.under(CLUB_LINK))
+            .and_then(plain)?;
+        let venue = if away == opponent {
+            Venue::Home
+        } else if home == opponent {
+            Venue::Away
+        } else {
+            return None;
+        };
+        Some(Played {
+            score: plain(score)?,
+            goals,
+            opponent: Some(opponent.clone()),
+            venue: Some(venue),
+        })
+    })
+}
+
+/// The shown texts under every element named `name`, searched by its path: the bridge lists at
+/// most twelve ancestors, too few for a row of the round's results to name the block it sits in.
+fn texts_under_named(name: &str) -> Result<Vec<Element>, ToolError> {
+    let mut texts = Vec::new();
+    for root in find(json!({ "name": name }))?
+        .into_iter()
+        .filter(|element| element.name.as_deref() == Some(name))
+    {
+        texts.extend(shown(json!({ "type": "SIText", "under": root.path }))?);
+    }
+    Ok(texts)
+}
+
+/// The post-match news as [`post_match_result`] reads it: the texts of its title, a separate
+/// document holding the top bar, and those of the round's results block.
+fn post_match_texts() -> Result<(Vec<Element>, Vec<Element>), ToolError> {
+    Ok((
+        texts_under_named(POST_MATCH_NEWS_TITLE)?,
+        texts_under_named(ROUND_RESULTS)?,
+    ))
+}
+
+fn result_json(played: Played, source: &str) -> Value {
+    let oriented = played.oriented();
+    let outcome = oriented.map(|(ours, theirs)| match ours.cmp(&theirs) {
+        std::cmp::Ordering::Greater => "win",
+        std::cmp::Ordering::Equal => "draw",
+        std::cmp::Ordering::Less => "loss",
+    });
+    json!({
+        "score": played.score,
+        "goals": [played.goals.0, played.goals.1],
+        "opponent": played.opponent,
+        "venue": played.venue.map(Venue::name),
+        "goals_for": oriented.map(|goals| goals.0),
+        "goals_against": oriented.map(|goals| goals.1),
+        "outcome": outcome,
+        "source": source,
+    })
+}
+
+/// The result, read after the match: the post-match news when the game holds on it, else the latest played fixture from a fixtures list on screen,
 /// else the portal's own ("Agenda", also under `FixtureSchedule`), else the competition fixtures
 /// screen, else the newest inbox headline. Live (2026-12-01) the tab event for
 /// `CompetitionFixturesTool` was ignored from the tactics screen and from the portal, while
@@ -678,6 +786,27 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
     let complete = || -> Result<Option<Played>, ToolError> {
         Ok(latest_result(&fixture_texts()?).filter(Played::is_complete))
     };
+    let from_news = |tries: u32| {
+        if !open_panels()?.iter().any(|panel| panel == POST_MATCH_NEWS) {
+            return Ok(None);
+        }
+        Ok::<_, ToolError>(
+            wait_tries(
+                "result",
+                "the post-match news binding the round's results",
+                tries,
+                || {
+                    let (title, rows) = post_match_texts()?;
+                    Ok(post_match_result(&title, &rows))
+                },
+            )
+            .ok(),
+        )
+    };
+    if let Some(played) = from_news(BIND_TRIES)? {
+        log.push(Stage::Finished, "read the post-match news");
+        return Ok(result_json(played, "post_match_news"));
+    }
     let mut fallback = latest_result(&fixture_texts()?);
     let mut played = if fallback.is_some() {
         wait_tries("result", "the fixtures row binding", BIND_TRIES, complete).ok()
@@ -711,24 +840,15 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
             ),
         );
     }
-    let played = played.or(fallback);
-    if let Some(played) = played {
-        let oriented = played.oriented();
-        let outcome = oriented.map(|(ours, theirs)| match ours.cmp(&theirs) {
-            std::cmp::Ordering::Greater => "win",
-            std::cmp::Ordering::Equal => "draw",
-            std::cmp::Ordering::Less => "loss",
-        });
-        return Ok(json!({
-            "score": played.score,
-            "goals": [played.goals.0, played.goals.1],
-            "opponent": played.opponent,
-            "venue": played.venue.map(Venue::name),
-            "goals_for": oriented.map(|goals| goals.0),
-            "goals_against": oriented.map(|goals| goals.1),
-            "outcome": outcome,
-            "source": "fixtures",
-        }));
+    if played.is_none() {
+        // The panel can open while the tabs were tried.
+        if let Some(played) = from_news(BIND_TRIES)? {
+            log.push(Stage::Finished, "read the post-match news");
+            return Ok(result_json(played, "post_match_news"));
+        }
+    }
+    if let Some(played) = played.or(fallback) {
+        return Ok(result_json(played, "fixtures"));
     }
     let headline = bridge::inbox_list(false, false)
         .ok()
@@ -987,6 +1107,119 @@ mod tests {
         assert_eq!(parse_score("1 - 2 - 3"), None);
     }
 
+    #[test]
+    fn the_post_match_news_gives_the_clubs_row_by_the_opponent_it_names() {
+        let text = |name: Option<&str>, text: &str, ancestors: &[&str]| {
+            Element::parse(
+                &json!({"name": name, "text": text, "shown": true, "ancestors": ancestors}),
+            )
+        };
+        // Live ancestors stop at twelve, short of the results block: the rows come from a search
+        // under it, and a goalscorer sits under the same side without a club link.
+        let side = |club: &str, frame: &str, side: &str| {
+            text(
+                Some("primary-text"),
+                club,
+                &[CLUB_LINK, "Club", frame, side, "Horizontal"],
+            )
+        };
+        let rows = vec![
+            text(None, "Noutros campos", &["Fixtures", ROUND_RESULTS]),
+            side("Colorado", "Frame1", ROUND_HOME),
+            text(Some("text"), "1 - 0", &[ROUND_SCORE, "isLive", "hasResult"]),
+            side("Sporting KC", "Frame3", ROUND_AWAY),
+            text(
+                Some("text"),
+                "J. Sands",
+                &["TileBindingExpect", "View", ROUND_HOME],
+            ),
+            side("Houston", "Frame1", ROUND_HOME),
+            text(
+                Some("text"),
+                "<link=\"0\">4 - 0</link>",
+                &[ROUND_SCORE, "isLive", "hasResult"],
+            ),
+            side("Charlotte FC", "Frame3", ROUND_AWAY),
+            side("Minnesota", "Frame1", ROUND_HOME),
+            text(Some("text"), "2 - 1", &[ROUND_SCORE, "isLive", "hasResult"]),
+            side("Toronto FC", "Frame3", ROUND_AWAY),
+            side("Cincinnati", "Frame1", ROUND_HOME),
+            side("NY Red Bulls", "Frame3", ROUND_AWAY),
+        ];
+        let title = |club: &str| {
+            vec![text(
+                None,
+                club,
+                &[
+                    POST_MATCH_TEAM,
+                    "Team",
+                    "BottomInfo",
+                    "non-phone",
+                    "TeamInfo",
+                    POST_MATCH_TOP_BAR,
+                ],
+            )]
+        };
+        let played = post_match_result(&title("Charlotte FC"), &rows).expect("the club's row");
+        assert_eq!(played.score, "4 - 0");
+        assert_eq!(played.venue, Some(Venue::Home));
+        assert_eq!(played.oriented(), Some((4, 0)));
+        // Away: the opponent is the home side, and the score turns round.
+        let played = post_match_result(&title("Minnesota"), &rows).expect("the club's row");
+        assert_eq!(played.venue, Some(Venue::Away));
+        assert_eq!(played.oriented(), Some((1, 2)));
+        // A fixture still to play has no score to read.
+        assert_eq!(post_match_result(&title("NY Red Bulls"), &rows), None);
+        assert_eq!(
+            post_match_result(&[], &rows),
+            None,
+            "no top bar, no opponent"
+        );
+    }
+
+    #[test]
+    fn the_fixtures_are_searched_under_their_list_not_across_the_screen() {
+        let server = ScriptedServer::start(|line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let text = |path: &str, name: &str, text: &str, ancestors: &[&str]| {
+                json!({"path": path, "name": name, "type": "SIText", "text": text,
+                       "shown": true, "ancestors": ancestors})
+            };
+            let matches = match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(FIXTURES_LIST), None) => json!([
+                    {"path": "0/9", "name": FIXTURES_LIST, "shown": true, "ancestors": []}
+                ]),
+                (None, Some("0/9")) => json!([
+                    text("0/9/0", "text", "28/2/26", &["View", FIXTURES_LIST]),
+                    text(
+                        "0/9/1",
+                        "primary-text",
+                        "Minnesota",
+                        &[CLUB_LINK, FIXTURES_LIST]
+                    ),
+                    text("0/9/2", "SIText", "F", &["View", FIXTURES_LIST]),
+                    text(
+                        "0/9/3",
+                        "primary-text",
+                        "2 - 1",
+                        &[FIXTURE_CELL, FIXTURES_LIST]
+                    ),
+                ]),
+                // The whole screen: the cap is spent on other tiles.
+                _ => json!(
+                    (0..200)
+                        .map(|n| text(&format!("0/1/{n}"), "text", "x", &["Tile"]))
+                        .collect::<Vec<_>>()
+                ),
+            };
+            json!({"id": id_of(line), "ok": true, "result": {"matches": matches}}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let played = latest_result(&fixture_texts().unwrap()).expect("the Minnesota row");
+        assert_eq!(played.opponent.as_deref(), Some("Minnesota"));
+        assert_eq!(played.oriented(), Some((1, 2)));
+    }
+
     fn button(path: &str, ancestors: &[&str], shown: bool, enabled: bool) -> Element {
         Element::parse(&json!({
             "path": path, "name": CONTINUE_BUTTON, "shown": shown, "enabled": enabled,
@@ -1162,7 +1395,8 @@ mod tests {
             json!({"state": in_game(&[TEAM_SELECTION, START_DIALOG], "SubmitTeam"),
                    "find": [element(PRIMARY_LABEL, "SIText", &[START_DIALOG])]}),
             json!({"state": in_game(&[], "CanContinue"),
-                   "find": [fixture("Austin FC", "ClubLink"), fixture("C", "View"),
+                   "find": [element(FIXTURES_LIST, "GameObject", &[]),
+                            fixture("Austin FC", "ClubLink"), fixture("C", "View"),
                             fixture("1 - 2", "CellButton")]}),
         ];
         let mut frame = 0usize;
