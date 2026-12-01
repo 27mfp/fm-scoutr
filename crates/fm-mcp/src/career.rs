@@ -88,7 +88,16 @@ const SET_PIECE_PASSES: u32 = 12;
 const SCROLL_STEP: f64 = 600.0;
 
 /// The flow states in which the game waits on the inbox, as `game_state` names them.
-const MESSAGE_STATES: [&str; 3] = ["Messages", "NextUnreadMessage", "NeedAction"];
+const MESSAGE_STATES: [&str; 4] = [
+    "Messages",
+    "NextUnreadMessage",
+    "NeedAction",
+    PRESS_CONFERENCE,
+];
+/// The flow state of a press conference due (live 2026-12-01, after a match): its message answers
+/// silently ("Enviar Adjunto"), but the title-bar button reads "Ir à Conferência de Imprensa" and
+/// would open the conference, not the inbox.
+const PRESS_CONFERENCE: &str = "PressConference";
 /// The flow states that belong to a match day: the lineup, the tactics and the match itself.
 const MATCH_STATES: [&str; 4] = ["Fixtures", "Tactics", "SubmitTeam", "Match"];
 
@@ -445,7 +454,8 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
 
 /// Press the title bar's continue button to open the inbox. Only in a message state, where that
 /// button reads "Mensagens", "Próxima mensagem" or "Resposta necessária" and opens the inbox; from
-/// `CanContinue` the same button advances the calendar, so any other state is refused.
+/// `CanContinue` the same button advances the calendar, so any other state is refused. A press
+/// conference opens the inbox by its tab instead.
 fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
     if open_panels()?.iter().any(|panel| panel == INBOX) {
         return Ok(());
@@ -461,6 +471,10 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
             ),
             "Open the inbox with game_open_panel (PortalMessagesTool), then retry.",
         ));
+    }
+    if flow.in_state(&[PRESS_CONFERENCE]) {
+        bridge::open_tab(Some(INBOX))?;
+        return wait_for_panel(step, INBOX);
     }
     let button = wait_for(step, "the title bar's continue button appearing", || {
         first_named(CONTINUE_BUTTON)

@@ -37,7 +37,12 @@ fn the_advance_decision_follows_the_flow_state() {
         decide(&game("CanContinue"), 0),
         Move::Stop(Stop::MaxContinues)
     );
-    for state in ["Messages", "NextUnreadMessage", "NeedAction"] {
+    for state in [
+        "Messages",
+        "NextUnreadMessage",
+        "NeedAction",
+        "PressConference",
+    ] {
         assert_eq!(decide(&game(state), 0), Move::Messages, "{state}");
     }
     for state in ["Fixtures", "Tactics", "SubmitTeam", "Match"] {
@@ -1207,4 +1212,30 @@ fn a_failure_in_the_middle_of_an_advance_keeps_the_log() {
         json!("continue_game"),
         "the error's own details stay"
     );
+}
+
+#[test]
+fn a_press_conference_opens_the_inbox_by_its_tab_not_by_the_conference_button() {
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = opened.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let inbox = seen.load(std::sync::atomic::Ordering::SeqCst);
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "PressConference",
+                "open_panels": if inbox { json!([INBOX]) } else { json!([]) },
+            }),
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(INBOX));
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            op => panic!("unexpected op {op}: the conference button must not be pressed"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_inbox_with_button("messages").unwrap();
+    assert!(opened.load(std::sync::atomic::Ordering::SeqCst));
 }
