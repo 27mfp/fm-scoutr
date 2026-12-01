@@ -157,6 +157,24 @@ impl FmScoutr {
         cx.notify();
     }
 
+    /// Follow a profile's club link: the Players club filter is set to that club's name and the
+    /// drawer closes on the filtered table. The other filters stay as they were.
+    pub(super) fn filter_by_club(
+        &mut self,
+        club: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let club = club.to_owned();
+        self.inputs
+            .club
+            .update(cx, |state, cx| state.set_value(club, window, cx));
+        self.player_profile = None;
+        self.player_edit = None;
+        self.edit_error = None;
+        self.refilter(cx);
+    }
+
     /// Read the open player's season history on a worker, once per player and snapshot; a
     /// failed read is tried again the next time the tab is shown.
     pub(super) fn load_player_history(&mut self, cx: &mut Context<Self>) {

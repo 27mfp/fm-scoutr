@@ -672,3 +672,34 @@ fn season_history_loads_on_its_tab_and_a_late_reply_is_discarded(cx: &mut TestAp
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn the_drawer_s_club_link_filters_the_table_to_that_club_and_closes(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("club-link");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(6));
+    let table = table(&view, cx);
+    // Row 1 is uid 1, at FC Porto.
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(1, cx)));
+    cx.run_until_parked();
+    let link = cx
+        .debug_bounds("player-profile-club")
+        .expect("the drawer's club link");
+    cx.simulate_click(link.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let (club, open, uids) = cx.update(|_, app| {
+        let this = view.read(app);
+        (
+            this.inputs.club.read(app).value().to_string(),
+            this.player_profile.is_some(),
+            this.visible
+                .iter()
+                .map(|&index| this.players[index as usize].row.uid)
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(club, "FC Porto");
+    assert!(!open, "the drawer stayed open over the filtered table");
+    assert_eq!(uids, vec![1, 3, 5]);
+    let _ = std::fs::remove_file(&catalog);
+}

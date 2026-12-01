@@ -123,7 +123,10 @@ tab like the others and still exposes every original archived key, including unr
 keys are written as words, nested records are indented under a heading, and a value the record
 holds empty is a dimmed dash rather than `null`. The header lists every position the table does,
 **Compare** and **Edit** share one row, and high attribute ratings keep their colour legible on a
-dark theme. The table behind the drawer is dimmed; when the strip left beside a 470 px drawer
+dark theme. The club name under the player's name is a link: it puts that name in the Players
+**Club** filter, leaves the other filters as they were and closes the drawer on the filtered
+table. The club filter matches names that contain its text, so a club whose name another club's
+contains (a B team) brings that club's players too. The table behind the drawer is dimmed; when the strip left beside a 470 px drawer
 would be too narrow to read, the drawer takes the whole pane. Closing via Back or the backdrop returns
 to the same table position, filters, sort and column widths. Missing profiles and read errors
 are shown without blocking the window. A stale worker response for another selected player,
