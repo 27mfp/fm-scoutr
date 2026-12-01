@@ -171,7 +171,7 @@ def main() -> None:
     parser.add_argument("--key")
     parser.add_argument("--mods", default="")
     parser.add_argument("--text")
-    parser.add_argument("--out", default="/tmp/opencode/fm.png")
+    parser.add_argument("--out", default="/tmp/fm-scoutr-capture.png")
     args = parser.parse_args()
 
     if args.action == "windows":

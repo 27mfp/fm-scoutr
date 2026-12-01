@@ -15,7 +15,7 @@ namespace FmAgent;
 
 /// <summary>
 /// Read-only reader for the manager's inbox, ported from the MIT upstream
-/// (MadDogFG/fm27-assistant-mcp): the list is a native property channel opened on the
+/// (MadDogFG/fm27-assistant-mcp; notice in THIRD_PARTY_NOTICES.md): the list is a native property channel opened on the
 /// active <c>human</c> reference, and each row is a <c>FM.UI.NewsItemReference</c> whose
 /// fields are further property channels keyed by row index.
 ///
