@@ -49,7 +49,9 @@ internal static class UiControl
             case "ui_find":
                 return Find(Str("text"), Str("name"), Str("type"), Str("under"), request["limit"]?.GetValue<int>() ?? 0);
             case "ui_press":
-                return Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
+                return request["link"] is { } link
+                    ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
+                    : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
             case "ui_set_value":
                 return SetValue(Str("path"), request["value"]);
             default:
@@ -334,6 +336,38 @@ internal static class UiControl
         return "SIButton.SimulateButtonClick";
     }
 
+    /// <summary>
+    /// Follow the embedded link <paramref name="link"/> (the <c>&lt;link="n"&gt;</c> tag's id) of
+    /// the <c>SIText</c> at <paramref name="path"/> through <c>SIText.InvokeLink</c>, what a click
+    /// on the link's characters calls. A name in a list ("Oliver Larraz" in the recruitment
+    /// screen's scout reports) is such a text: its <c>NavigableLink</c> parent submits nothing.
+    /// </summary>
+    public static object PressLink(string path, string expect, int link)
+    {
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        if (element.panel == null)
+        {
+            throw new InvalidOperationException("the element at " + path + " is not on a panel");
+        }
+        if (!element.enabledInHierarchy)
+        {
+            throw new InvalidOperationException("the element at " + path + " is disabled");
+        }
+        var text = element.TryCast<SIText>()
+            ?? throw new InvalidOperationException("the element at " + path + " is not an SIText; links live on texts");
+        if (link < 0)
+        {
+            throw new ArgumentException("link is the id of a <link=\"n\"> tag, 0 or more");
+        }
+        text.InvokeLink(link);
+        var reply = Describe(element, path);
+        reply["via"] = "SIText.InvokeLink";
+        reply["control"] = "link";
+        reply["link"] = link;
+        return reply;
+    }
+
     public static object Press(string path, string expect, bool submitEvent)
     {
         var element = Resolve(path);
@@ -396,6 +430,29 @@ internal static class UiControl
             text.value = value.GetValue<string>();
             return Field(path, "TextField", text.value);
         }
+        // A money or count field (a transfer fee: SILongField, a LongField) takes a number.
+        var longField = element.TryCast<LongField>() ?? element.Q<LongField>();
+        if (longField != null)
+        {
+            longField.value = value.GetValue<long>();
+            // A combobox's number (a transfer fee) is hidden behind its display button and reaches
+            // the offer only when the input loses focus: FMCombobox.OnLostFocusInput sends the
+            // field's value as the validation value, queues the validate events and hides the
+            // input. It never reads its event argument.
+            var combobox = Combobox(longField);
+            if (combobox != null)
+            {
+                combobox.OnLostFocusInput(null);
+                return Field(path, "FMCombobox", longField.value);
+            }
+            return Field(path, "LongField", longField.value);
+        }
+        var intField = element.TryCast<IntegerField>() ?? element.Q<IntegerField>();
+        if (intField != null)
+        {
+            intField.value = value.GetValue<int>();
+            return Field(path, "IntegerField", intField.value);
+        }
         var slider = element.TryCast<Slider>() ?? element.Q<Slider>();
         if (slider != null)
         {
@@ -414,7 +471,18 @@ internal static class UiControl
             toggle.value = value.GetValue<bool>();
             return Field(path, "Toggle", toggle.value);
         }
-        throw new InvalidOperationException("the element at " + path + " is not and holds no TextField, Slider, SliderInt or Toggle");
+        throw new InvalidOperationException("the element at " + path + " is not and holds no TextField, LongField, IntegerField, Slider, SliderInt or Toggle");
+    }
+
+    private static FM.UI.Widgets.FMCombobox Combobox(VisualElement element)
+    {
+        for (var parent = element.parent; parent != null; parent = parent.parent)
+        {
+            var combobox = parent.TryCast<FM.UI.Widgets.FMCombobox>();
+            if (combobox != null)
+                return combobox;
+        }
+        return null;
     }
 
     private static Dictionary<string, object> Field(string path, string kind, object value) =>

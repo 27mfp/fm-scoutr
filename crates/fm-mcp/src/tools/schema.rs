@@ -357,15 +357,18 @@ pub fn list() -> Vec<Value> {
             json!({
                 "path": {"type": "string", "description": "The element's path from game_ui_find."},
                 "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of pressing something else."},
-                "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."}
+                "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."},
+                "link": {"type": "integer", "minimum": 0, "description": "Follow the text's <link=\"n\"> tag with this id instead of pressing a control, as a click on a person's or club's name does."}
             }),
             json!(["path"]),
         ),
         tool_requiring(
             "game_ui_set_value",
             "Set the value of one live UI field through its own setter, which notifies the \
-             screen: a TextField takes a string, a Slider or SliderInt a number, a Toggle a \
-             boolean; a scroll view takes its vertical offset and the reply gives max, its \
+             screen: a TextField takes a string, a LongField, IntegerField, Slider or \
+             SliderInt a number, a Toggle a boolean. A number inside a combobox (a transfer \
+             fee: field FMCombobox in the reply) is committed as leaving the typed field does, \
+             so the screen's totals follow; a scroll view takes its vertical offset and the reply gives max, its \
              largest offset, which is how a virtualised list's other rows are reached. The \
              reply carries the value the field holds afterwards.",
             json!({
@@ -955,7 +958,7 @@ pub fn output(name: &str) -> Value {
         "game_ui_press" => json!({
             "path": {"type": "string"},
             "via": {"type": "string", "description": "How the game control was pressed."},
-            "control": {"type": "string", "description": "self, ancestor, descendant or event."}
+            "control": {"type": "string", "description": "self, ancestor, descendant, event, or link when a text's link was followed."}
         }),
         "game_ui_set_value" => json!({
             "path": {"type": "string"},
