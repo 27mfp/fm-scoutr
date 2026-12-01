@@ -38,6 +38,14 @@ pub const ROW_FIELDS: usize = 6;
 /// push the rest of the row off the line.
 pub const VALUE_CHARS: usize = 48;
 
+/// How many characters of one value a list cell keeps.
+pub const CELL_CHARS: usize = 28;
+
+/// A list column's width for a cell of `chars` characters at the list's small text size.
+pub fn column_width(chars: usize) -> f32 {
+    (chars.clamp(3, CELL_CHARS) as f32) * 7.0 + 12.0
+}
+
 /// What one level of a nested object indents in the detail pane.
 pub const INDENT: f32 = 14.0;
 
@@ -51,7 +59,7 @@ pub struct FieldLine {
 /// One row of a table as the pane shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// The row's position in the table, from zero: what the list numbers it by.
+    /// The row's position in the table, from zero. The list and the detail number it from one.
     pub index: usize,
     /// The line the list shows: the leading fields, `key=value`, shortened.
     pub line: String,
@@ -67,14 +75,19 @@ pub struct Row {
 }
 
 /// What one read produced: the summary `read_limited` wrote, and the rows it kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableData {
     pub summary: String,
     pub rows: Vec<Row>,
+    /// Each row's values under [`TableData::headers`], shortened, so a list line is a row of
+    /// cells under its header rather than one `key=value` string beside it.
+    pub cells: Vec<Vec<String>>,
+    /// Each header column's width in pixels, from its longest label or cell.
+    pub widths: Vec<f32>,
 }
 
 /// What the pane holds for the picked table of the selected save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TableState {
     /// Nothing has been read for this save and table yet.
     Idle,
@@ -110,6 +123,8 @@ pub struct TablesView {
     /// The seasons the save's history table holds, newest first, once the save has been walked
     /// for them. Walked once per save rather than once per picker click.
     seasons: Option<Vec<u16>>,
+    /// The row list's scroll position, so opening a row's detail does not scroll it away.
+    pub rows_scroll: gpui::ScrollHandle,
 }
 
 impl Default for TablesView {
@@ -130,6 +145,7 @@ impl TablesView {
             save_year: None,
             season: None,
             seasons: None,
+            rows_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -318,6 +334,7 @@ impl TablesView {
             data: Rc::new(TableData::new(summary, &rows)),
         };
         self.selected = None;
+        self.rows_scroll.set_offset(gpui::Point::default());
         // The fields a sort can pick by belong to the rows that were just replaced.
         self.sort = Sort::default();
         true
@@ -352,14 +369,58 @@ impl TableData {
     /// The rows of one read, each parsed once: the list line and the detail of a row are built
     /// here rather than on every redraw.
     pub fn new(summary: String, lines: &[String]) -> Self {
-        Self {
+        let rows: Vec<Row> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| Row::new(index, line))
+            .collect();
+        let mut data = Self {
             summary,
-            rows: lines
-                .iter()
-                .enumerate()
-                .map(|(index, line)| Row::new(index, line))
-                .collect(),
-        }
+            rows,
+            cells: Vec::new(),
+            widths: Vec::new(),
+        };
+        let headers: Vec<String> = data.headers().into_iter().map(String::from).collect();
+        data.cells = data
+            .rows
+            .iter()
+            .map(|row| {
+                headers
+                    .iter()
+                    .map(|field| match row.value(field) {
+                        Some(value) => shorten(value, CELL_CHARS),
+                        None if row.values.iter().any(|(name, _)| name == field) => {
+                            String::from("null")
+                        }
+                        None => String::new(),
+                    })
+                    .collect()
+            })
+            .collect();
+        data.widths = headers
+            .iter()
+            .enumerate()
+            .map(|(column, field)| {
+                let widest = data
+                    .cells
+                    .iter()
+                    .filter_map(|cells| cells.get(column))
+                    .map(|cell| cell.chars().count())
+                    .chain(std::iter::once(labels::label(field).chars().count() + 2))
+                    .max()
+                    .unwrap_or(4);
+                column_width(widest)
+            })
+            .collect();
+        data
+    }
+
+    /// How many rows the read counted, where its summary says so: `77205 rows decoded in …`.
+    /// A reader that stops once it holds the rows the pane keeps counts only those.
+    pub fn counted(&self) -> Option<usize> {
+        let mut words = self.summary.split_whitespace();
+        let count = words.next()?.parse().ok()?;
+        (words.next()? == "rows").then_some(count)
     }
 
     /// The row whose detail is open.
@@ -547,15 +608,24 @@ pub fn shorten(text: &str, limit: usize) -> String {
     cut
 }
 
-/// What the pane says when the list holds every row the read kept: the summary above counts the
-/// whole table, so the cap is named rather than left to look like the table's size.
-pub fn cap_note(shown: usize, cap: usize) -> Option<String> {
+/// What the pane says when the list holds every row the read kept. Where the read counted more
+/// rows than it kept, the summary above holds the table's size; where it counted exactly the
+/// cap, the reader stopped decoding there and the table may hold more, which the note says
+/// instead of claiming the summary counts the whole table.
+pub fn cap_note(shown: usize, cap: usize, counted: Option<usize>) -> Option<String> {
     if shown < cap {
         return None;
     }
-    Some(format!(
-        "The list holds the first {cap} rows of the table; the summary above counts all of them."
-    ))
+    Some(match counted {
+        Some(total) if total > shown => format!(
+            "The list holds the first {cap} of the {} rows counted above.",
+            crate::preferences::group_thousands(total as i64)
+        ),
+        _ => format!(
+            "The list holds the first {cap} rows; the read stops decoding there, so the table may \
+             hold more."
+        ),
+    })
 }
 
 /// What a JSON value is, for the note a row that is not an object carries.
@@ -823,12 +893,53 @@ mod tests {
 
     #[test]
     fn the_cap_note_names_the_cap_only_when_the_list_stops_there() {
-        assert_eq!(cap_note(ROW_CAP - 1, ROW_CAP), None);
-        let note = cap_note(ROW_CAP, ROW_CAP).expect("a full list says it stopped at the cap");
+        assert_eq!(cap_note(ROW_CAP - 1, ROW_CAP, Some(199)), None);
+        let note =
+            cap_note(ROW_CAP, ROW_CAP, None).expect("a full list says it stopped at the cap");
         assert!(
             note.contains("200"),
             "the note does not name the cap: {note}"
         );
+    }
+
+    #[test]
+    fn the_cap_note_and_the_summary_agree_on_what_was_counted() {
+        // The season read stops decoding at the cap: its summary counts 200, so the note must
+        // not claim the summary counts the whole table.
+        let stopped = TableData::new(
+            String::from("200 rows decoded in 1.30 s; season 2028 only"),
+            &[],
+        );
+        assert_eq!(stopped.counted(), Some(200));
+        let note = cap_note(200, ROW_CAP, stopped.counted()).unwrap();
+        assert!(note.contains("may hold more"), "{note}");
+        assert!(!note.contains("counts all"), "{note}");
+        // A reader that built its whole table counted every row; the note names that count.
+        let whole = TableData::new(
+            String::from("77205 rows decoded in 2.20 s; the first 200 of them kept"),
+            &[],
+        );
+        let note = cap_note(200, ROW_CAP, whole.counted()).unwrap();
+        assert!(note.contains("77,205 rows counted above"), "{note}");
+        // A summary in another shape is not guessed at.
+        let other = TableData::new(String::from("league tables read"), &[]);
+        assert_eq!(other.counted(), None);
+    }
+
+    #[test]
+    fn list_cells_line_up_under_the_headers() {
+        let data = TableData::new(
+            String::new(),
+            &[
+                String::from(r#"{"uid":1,"name":"Ana","club":null}"#),
+                String::from(r#"{"uid":22,"club":"Benfica","name":"Rui"}"#),
+            ],
+        );
+        assert_eq!(data.headers(), ["uid", "name", "club"]);
+        assert_eq!(data.cells[0], ["1", "Ana", "null"]);
+        // A row that writes its fields in another order still fills the columns by name.
+        assert_eq!(data.cells[1], ["22", "Rui", "Benfica"]);
+        assert_eq!(data.widths.len(), 3);
     }
 
     #[test]
