@@ -100,7 +100,9 @@ The **Players** tab reads the `managed-clubs` identity of the selected save on a
 independently of imported player data. The resulting club UID matches the catalog's player
 `club_uid`, so senior and youth team players are highlighted without relying on names. A
 subtle tinted row, narrow leading rule and small marker make the membership visible even in a
-long virtualized table. The **My club · On/Off** action enables or disables only the styling;
+long virtualized table; their green is not the selection's blue, so a club row never reads as the
+selected one. Rows and the header are sized in rems, so they grow with the interface scale
+instead of letting 125% text overlap the next row. The **My club · On/Off** action enables or disables only the styling;
 the table delegate is updated in place, leaving filters, sort, scroll and manual column widths
 intact. Results from a previous save or an older revision are discarded. If no human-managed
 club exists or the read fails, no highlight or toggle is shown.

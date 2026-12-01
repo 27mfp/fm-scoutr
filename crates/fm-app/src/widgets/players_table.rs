@@ -19,6 +19,14 @@ use crate::graphics::{self, Graphics};
 use crate::panes::Sort;
 use crate::table_width;
 
+/// A row's height in rems: 32 px at the default scale, as the component's own medium rows.
+const ROW_HEIGHT: gpui::Rems = gpui::Rems(2.);
+
+/// The managed club's row tint: faint, and a hue the selection does not use.
+fn my_club_tint(cx: &App) -> gpui::Hsla {
+    cx.theme().success.opacity(0.08)
+}
+
 pub struct PlayerTable {
     players: Rc<Vec<PlayerView>>,
     /// The rows the filter keeps, in the table's own order: what a sort is applied to.
@@ -245,13 +253,34 @@ impl TableDelegate for PlayerTable {
         div()
             .id(("row", row))
             .debug_selector(move || format!("player-row-{row}"))
+            .relative()
+            // The component sizes rows in pixels; a rem height grows with the interface scale,
+            // so text at 125% does not spill over the row below or the header.
+            .h(ROW_HEIGHT)
             .cursor_pointer()
             .when(self.is_my_club(row), |row| {
-                row.bg(cx.theme().list_active)
-                    .border_l_2()
-                    .border_color(cx.theme().primary)
+                // A tint of its own and a drawn rule rather than a left border: a border colour
+                // would also paint the row's bottom border, and the selection's colour would
+                // make a club row look selected.
+                row.bg(my_club_tint(cx)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(cx.theme().success.opacity(0.7)),
+                )
             })
             .when(self.is_selected(row), |row| row.bg(cx.theme().table_active))
+    }
+
+    fn render_header(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div().id("header").h(ROW_HEIGHT)
     }
 
     /// The column's name and the arrow saying where it stands, as one click target: the header
@@ -328,7 +357,7 @@ impl TableDelegate for PlayerTable {
                             .size(px(6.))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(cx.theme().primary),
+                            .bg(cx.theme().success),
                     )
                 })
                 .child(div().flex_1().min_w(px(0.)).truncate().child(text))
