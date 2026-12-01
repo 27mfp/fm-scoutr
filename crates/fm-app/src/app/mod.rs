@@ -38,6 +38,8 @@ use gpui_component::{
 mod edit_tests;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod view_tests;
 
 mod edit;
 mod import;
@@ -389,15 +391,21 @@ impl FmScoutr {
 }
 
 /// The summary table's column widths: the table's name, then its eight counts.
-const COMPARE_WIDTHS: [f32; 9] = [168., 86., 86., 86., 86., 86., 86., 86., 86.];
+const COMPARE_WIDTHS: [f32; 9] = [210., 86., 86., 86., 86., 86., 86., 86., 86.];
 
-/// One cell of the Compare pane's summary table, in its column's width and alignment.
+/// One cell of the Compare pane's summary table, in its column's width and alignment. The
+/// columns do not shrink: a window too narrow for them scrolls the table sideways. A table name
+/// longer than its column wraps rather than losing its tail.
 fn compare_cell(text: impl Into<SharedString>, column: usize) -> Div {
     let cell = div()
         .w(px(COMPARE_WIDTHS[column]))
-        .truncate()
+        .flex_shrink_0()
         .child(text.into());
-    if column == 0 { cell } else { cell.text_right() }
+    if column == 0 {
+        cell
+    } else {
+        cell.truncate().text_right()
+    }
 }
 
 /// One section's line for its action: what it is doing, what it refused, or what it did.

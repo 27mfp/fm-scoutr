@@ -320,8 +320,8 @@ impl Preferences {
     }
 }
 
-#[allow(dead_code)]
-fn group_thousands(value: i64) -> String {
+/// A whole number with its thousands separated by commas: `34,246`.
+pub(crate) fn group_thousands(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     if value < 0 {
