@@ -198,7 +198,12 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
   element count, and the panel can be listed in `open_panels` while the overview is what shows.
   Headlines carry rich text (`<link="0"><style="Norml">Houston</style></link>`), stripped before
-  matching. Outside the message states (`CanContinue`, on the training screen) the inbox tab
+  matching. Some actions ask first: "Usar equipa sugerida" on a team selection recommendation
+  opens `GenericModalDialog` ("Tem a certeza que pretende utilizar a equipa sugerida por Juan
+  Guerra?", `dialog-title` and `dialog-description`), whose buttons' `text` sit under
+  `si-visible-primary` ("Sim") and `si-visible-secondary` ("Não"). The tool answers yes, or no
+  with `confirm: false`, waits for the dialog to close and returns the question (live
+  2026-12-01, the Orlando City recommendation). Outside the message states (`CanContinue`, on the training screen) the inbox tab
   event opens nothing and the title-bar button would continue the game, so the inbox tools open
   it as a manager does: the menu bar's `PortalButton`, then the secondary tab (under
   `SecondaryTabsList`, nameless) whose label matches the heading of the portal's `Messages` tile,

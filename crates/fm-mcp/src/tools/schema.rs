@@ -113,11 +113,14 @@ pub fn list() -> Vec<Value> {
             "game_inbox_open_action",
             "Open one message in the inbox screen and press one of its action buttons, the ones a \
              silent answer cannot reach (they open a screen: a team meeting, the tactics wizard, \
-             the set-piece wizard). Without action it presses the only one, or lists them and \
-             presses nothing. Returns the open panels after the press and the tool to call next.",
+             the set-piece wizard, a suggested team). Without action it presses the only one, or \
+             lists them and presses nothing. When the press asks for confirmation (\"Tem a \
+             certeza…\"), it answers yes, or no with confirm false, and returns the question. \
+             Returns the open panels after the press and the tool to call next.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
-                "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."}
+                "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."},
+                "confirm": {"type": "boolean", "description": "How to answer a confirmation dialog the press opens: true (the default) presses its primary button, false its secondary one."}
             }),
         ),
         tool(
@@ -876,6 +879,7 @@ pub fn output(name: &str) -> Value {
             "actions": {"type": "array", "items": {"type": "string"}},
             "open_panels": {"type": "array"},
             "opened": {"type": "array", "description": "Panels the press opened."},
+            "dialog": {"type": ["object", "null"], "description": "The confirmation the press asked for, when it asked: {title, question, answer, confirmed}."},
             "next_step": {"type": "string"}
         }),
         "game_inbox_view" => json!({

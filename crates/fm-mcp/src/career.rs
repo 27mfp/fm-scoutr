@@ -69,6 +69,12 @@ const OUT_OF_POSSESSION_OPTIONS: &str = "oop-formation";
 const TACTIC_CONFIRM: &str = "confirm-vis";
 const RADIO_TITLE: &str = "title";
 const SET_PIECE_WIZARD: &str = "SetPieceWizard";
+/// The game's "are you sure" dialog, which some message actions open ("Usar equipa sugerida").
+const CONFIRM_DIALOG: &str = "GenericModalDialog";
+const DIALOG_TITLE: &str = "dialog-title";
+const DIALOG_QUESTION: &str = "dialog-description";
+const DIALOG_YES: &str = "si-visible-primary";
+const DIALOG_NO: &str = "si-visible-secondary";
 
 /// Continue presses a `game_advance` call makes unless told otherwise.
 const DEFAULT_PRESSES: u64 = 10;
@@ -982,6 +988,85 @@ pub(crate) fn open_message(index: Option<i64>) -> Result<(Message, Vec<Element>)
 
 /// The `game_inbox_open_action` tool: open one message in the inbox and press one of its action
 /// buttons, the ones the silent answer cannot reach (`needs_navigation`).
+/// A confirmation dialog: its title, its question, and its two buttons' texts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Dialog {
+    pub(crate) title: Option<String>,
+    pub(crate) question: Option<String>,
+    pub(crate) yes: Option<Element>,
+    pub(crate) no: Option<Element>,
+}
+
+/// Read a [`CONFIRM_DIALOG`] from the texts under it. Live (2026-12-01, "Usar equipa sugerida" on
+/// a team selection recommendation): `dialog-title` and `dialog-description` hold the title and
+/// the question, and the buttons' `text` sit under `si-visible-primary` ("Sim") and
+/// `si-visible-secondary` ("Não").
+pub(crate) fn parse_dialog(texts: &[Element]) -> Option<Dialog> {
+    let plain = |name: &str| {
+        texts
+            .iter()
+            .find(|text| text.shown && text.name.as_deref() == Some(name))
+            .and_then(|text| text.text.as_deref().map(strip_markup))
+    };
+    let button = |frame: &str| {
+        texts
+            .iter()
+            .find(|text| {
+                text.shown
+                    && text.under(frame)
+                    && text
+                        .text
+                        .as_deref()
+                        .is_some_and(|label| !strip_markup(label).trim().is_empty())
+            })
+            .cloned()
+    };
+    let dialog = Dialog {
+        title: plain(DIALOG_TITLE),
+        question: plain(DIALOG_QUESTION),
+        yes: button(DIALOG_YES),
+        no: button(DIALOG_NO),
+    };
+    dialog.yes.is_some().then_some(dialog)
+}
+
+/// Answer the confirmation dialog a press opened: its primary button when `confirm`, else its
+/// secondary one. Returns what it asked and the answer given.
+fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
+    let dialog = wait_for(
+        "action",
+        "the confirmation dialog binding its buttons",
+        || {
+            let Some(root) = find(json!({ "name": CONFIRM_DIALOG }))?
+                .into_iter()
+                .find(|element| element.name.as_deref() == Some(CONFIRM_DIALOG))
+            else {
+                return Ok(None);
+            };
+            Ok(parse_dialog(&shown(
+                json!({ "type": "SIText", "under": root.path }),
+            )?))
+        },
+    )?;
+    let button = if confirm { &dialog.yes } else { &dialog.no };
+    let button = button.as_ref().ok_or_else(|| {
+        not_confirmed(
+            "action",
+            "the confirmation dialog shows no button to decline with",
+        )
+    })?;
+    press(button)?;
+    wait_for("action", "the confirmation dialog closing", || {
+        Ok((!open_panels()?.iter().any(|panel| panel == CONFIRM_DIALOG)).then_some(()))
+    })?;
+    Ok(json!({
+        "title": dialog.title,
+        "question": dialog.question,
+        "answer": button.text.as_deref().map(strip_markup),
+        "confirmed": confirm,
+    }))
+}
+
 pub fn inbox_open_action(arguments: &Value) -> ToolResult {
     let index = arguments.get("index").and_then(Value::as_i64);
     let (message, actions) = open_message(index)?;
@@ -989,6 +1074,10 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
     let panels_before = open_panels()?;
 
     let want = text_arg(arguments, "action");
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let chosen = match want {
         Some(want) => {
             Some(position(&labels, want).ok_or_else(|| invalid_choice("action", want, &labels))?)
@@ -1020,6 +1109,14 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
         let now = action_labels(&read_actions()?);
         Ok((now != labels).then_some(panels))
     })?;
+    let mut panels = panels;
+    let mut dialog = Value::Null;
+    if panels.iter().any(|panel| panel == CONFIRM_DIALOG)
+        && !panels_before.iter().any(|panel| panel == CONFIRM_DIALOG)
+    {
+        dialog = answer_dialog(confirm)?;
+        panels = open_panels()?;
+    }
     let opened: Vec<&String> = panels
         .iter()
         .filter(|panel| !panels_before.contains(panel))
@@ -1032,8 +1129,10 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
         "actions": labels,
         "open_panels": panels,
         "opened": opened,
+        "dialog": dialog,
         "next_step": match tool {
             Some(tool) => format!("Call {tool}."),
+            None if !dialog.is_null() && opened.is_empty() => "The action is done: continue with game_advance, or game_match_play on match day.".to_string(),
             None => "Call game_state to see the screen the action opened.".to_string(),
         },
     }))
