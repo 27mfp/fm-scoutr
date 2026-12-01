@@ -72,6 +72,15 @@ pub struct CatalogTableDelegate {
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
     columns: Vec<Column>,
+    /// The widths the content asks for, before the leftover room is handed out.
+    natural: Vec<f32>,
+    /// The column that takes the leftover room: the widest text column that is not pinned, so
+    /// numbers stay beside each other and the table still ends at its right edge.
+    grow: usize,
+    /// The width the columns were last fitted to, and whether the reader has dragged one since:
+    /// a width chosen by hand is not taken back on the next resize.
+    fitted_to: f32,
+    resized: bool,
     /// What one row is called in the empty message: "club", "staff member".
     noun: &'static str,
     sort: Sort,
@@ -104,18 +113,34 @@ impl CatalogTableDelegate {
                 observed[ix] = observed[ix].max(width);
             }
         }
+        let sized: Vec<(f32, bool)> = headers
+            .iter()
+            .enumerate()
+            .map(|(ix, &header)| column_width(header, observed[ix], available))
+            .collect();
+        let natural: Vec<f32> = sized.iter().map(|(width, _)| *width).collect();
+        let grow = headers
+            .iter()
+            .enumerate()
+            .filter(|(ix, header)| **header != "Name" && !sized[*ix].1)
+            .max_by(|(a, _), (b, _)| natural[*a].total_cmp(&natural[*b]))
+            .map_or(headers.len().saturating_sub(1), |(ix, _)| ix);
+        let widths = table_width::fill(&natural, grow, available);
         let columns = headers
             .iter()
             .enumerate()
             .map(|(ix, &header)| {
-                let (width, right) = column_width(header, observed[ix], available);
                 // The name is pinned: in a window too narrow for every column, the table
                 // scrolls sideways and the name stays where a reader reads from.
                 let pinned = header == "Name";
-                let column =
-                    Column::new(SharedString::from(header), labels::label(header)).width(px(width));
+                let column = Column::new(SharedString::from(header), labels::label(header))
+                    .width(px(widths[ix]));
                 let column = if pinned { column.fixed_left() } else { column };
-                if right { column.text_right() } else { column }
+                if sized[ix].1 {
+                    column.text_right()
+                } else {
+                    column
+                }
             })
             .collect();
         // No column has been picked, so the rows the search keeps are already the rows the
@@ -127,9 +152,40 @@ impl CatalogTableDelegate {
             visible,
             graphics,
             columns,
+            natural,
+            grow,
+            fitted_to: available,
+            resized: false,
             noun,
             sort: Sort::default(),
         }
+    }
+
+    /// Fit the columns to a new table width, unless the reader has sized one by hand. Returns
+    /// whether the widths changed, in which case the table state needs a refresh.
+    pub fn fit_to(&mut self, available: f32) -> bool {
+        if self.resized || (available - self.fitted_to).abs() < 1. {
+            return false;
+        }
+        self.fitted_to = available;
+        let widths = table_width::fill(&self.natural, self.grow, available);
+        for (column, width) in self.columns.iter_mut().zip(widths) {
+            column.width = px(width);
+        }
+        true
+    }
+
+    /// A column was dragged: its widths are the reader's from now on.
+    pub fn resized_by_hand(&mut self) {
+        self.resized = true;
+    }
+
+    #[cfg(test)]
+    pub fn widths(&self) -> Vec<f32> {
+        self.columns
+            .iter()
+            .map(|column| f32::from(column.width))
+            .collect()
     }
 
     /// The rows a search keeps, in the order the current sort asks for. Every filter change
@@ -154,7 +210,7 @@ impl CatalogTableDelegate {
             .iter()
             .map(|column| f32::from(column.width))
             .sum::<f32>()
-            > available
+            > available - table_width::TRAILING_GUTTER + 0.5
     }
 
     /// Order the rows by one column, as a click on its header asks: the same column again
@@ -216,6 +272,18 @@ impl TableDelegate for CatalogTableDelegate {
 
     fn column(&self, column: usize, _: &App) -> &Column {
         &self.columns[column]
+    }
+
+    /// Every other row tinted, the rows the table holds and no more.
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("row", row))
+            .when(row % 2 == 1, |line| line.bg(cx.theme().table_even))
     }
 
     /// The column's name and the arrow saying where it stands, as one click target: the header
@@ -460,6 +528,30 @@ mod tests {
         assert_eq!(labels::label(STAFF_HEADERS[2]), "Job");
         assert_eq!(labels::label("Short name"), "Short Name");
         assert_eq!(labels::label("Nation id"), "Nation ID");
+    }
+
+    #[test]
+    fn the_columns_end_at_the_table_edge_until_one_is_sized_by_hand() {
+        let mut table = staff_table();
+        let edge = 1200. - table_width::TRAILING_GUTTER;
+        assert!((table.widths().iter().sum::<f32>() - edge).abs() < 0.01);
+        assert!(!table.overflows(1200.));
+        // The numbers keep their compact widths: a text column takes the room.
+        let widths = table.widths();
+        assert!(widths[3] <= 165. && widths[4] <= 165. && widths[5] <= 165.);
+
+        assert!(table.fit_to(1600.));
+        assert!(
+            (table.widths().iter().sum::<f32>() - (1600. - table_width::TRAILING_GUTTER)).abs()
+                < 0.01
+        );
+        assert!(!table.fit_to(1600.), "the same width refits nothing");
+
+        table.resized_by_hand();
+        assert!(
+            !table.fit_to(1300.),
+            "a width chosen by hand was taken back"
+        );
     }
 
     #[test]

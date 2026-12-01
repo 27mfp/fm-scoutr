@@ -39,7 +39,12 @@ the tabs above them or by `Alt+1` to `Alt+7`:
 The club and staff views share one virtualized table whose cells are strings from the store, so
 a new browsable table is a query and a header list rather than another widget. Each tab keeps its
 own search box, scoped to its own FTS5 kind — a query typed in Clubs is still there on the way
-back and never filters Staff (or Players) — and export the visible rows the same way.
+back and never filters Staff (or Players) — and export the visible rows the same way. Their
+columns end at the table's right edge: the widest text column that is not the pinned name takes
+whatever room the others leave, refitted as the window changes width until a column is dragged
+by hand, so no empty strip after the last column reads as a column of its own. Every table stripes
+only the rows it holds: a short result ends at its last row instead of a run of blank striped
+rows that look like data.
 
 Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
 saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s, 34,246

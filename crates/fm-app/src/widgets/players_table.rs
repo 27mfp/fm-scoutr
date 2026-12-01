@@ -291,6 +291,8 @@ impl TableDelegate for PlayerTable {
             // so text at 125% does not spill over the row below or the header.
             .h(ROW_HEIGHT)
             .cursor_pointer()
+            // Only rows that hold a player are striped: no blank filler rows below a short list.
+            .when(row % 2 == 1, |line| line.bg(cx.theme().table_even))
             .when(self.is_my_club(row), |row| {
                 // A tint of its own and a drawn rule rather than a left border: a border colour
                 // would also paint the row's bottom border, and the selection's colour would

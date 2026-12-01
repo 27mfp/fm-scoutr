@@ -559,7 +559,8 @@ impl FmScoutr {
                 .child(
                     div().h(height).w_full().child(
                         Table::new(&table)
-                            .stripe(true)
+                            // Striped by the delegate, without the component's filler rows.
+                            .stripe(false)
                             .bordered(false)
                             .scrollbar_visible(!covered, !covered),
                     ),
