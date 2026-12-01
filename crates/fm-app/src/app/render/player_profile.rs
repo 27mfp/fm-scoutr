@@ -17,7 +17,14 @@ impl FmScoutr {
         let main_width = f32::from(window.viewport_size().width)
             - sidebar_width(window, self.sidebar_collapsed)
             - 36.;
-        let profile_width = main_width.max(210.).min(470.);
+        // When the strip of table left beside the drawer would be too narrow to read, the drawer
+        // takes the whole pane rather than cutting the filter bar mid-word.
+        let full_width = main_width - 470. < 240.;
+        let profile_width = if full_width {
+            main_width.max(210.)
+        } else {
+            470.
+        };
 
         let portrait = crate::graphics::picture(
             player
@@ -76,11 +83,11 @@ impl FmScoutr {
             ),
             (
                 "Position",
-                player
-                    .positions
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "—".into()),
+                if player.positions.is_empty() {
+                    "—".into()
+                } else {
+                    player.positions.join(", ")
+                },
             ),
         ] {
             stats = stats.child(
@@ -272,6 +279,7 @@ impl FmScoutr {
             .debug_selector(|| String::from("player-profile-popup"))
             .occlude()
             .w(px(profile_width))
+            .when(full_width, |panel| panel.flex_1())
             .h_full()
             .gap_3()
             .p_4()
@@ -309,12 +317,14 @@ impl FmScoutr {
             )
             .child(h_flex().gap_3().items_center().child(portrait).child(info))
             .child(stats)
-            .when_some(compare_action, |panel, action| {
-                panel.child(h_flex().gap_2().items_center().child(action))
-            })
-            .when(edit_ready || editing, |panel| {
-                panel.child(h_flex().gap_2().items_center().child(edit_action))
-            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .children(compare_action)
+                    .child(edit_action),
+            )
             .child(compare_note)
             .child(edit_note)
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
@@ -339,7 +349,9 @@ impl FmScoutr {
                     .occlude()
                     .flex_1()
                     .h_full()
-                    .bg(cx.theme().overlay)
+                    // Dim what the drawer covers, so the strip of table beside it reads as
+                    // set aside rather than as part of the drawer.
+                    .bg(gpui::black().opacity(if cx.theme().is_dark() { 0.5 } else { 0.28 }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

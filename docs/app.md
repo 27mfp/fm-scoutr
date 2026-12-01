@@ -118,8 +118,13 @@ when available, club and key stats. Its own navigation switches between **Attrib
 **Traits**, and **Contract** (readable terms, loan, clauses and registration history).
 Each category has compact, readable rows; lower-priority hidden ratings stay outside visible
 attribute categories. Monetary amounts retain raw save units rather than assuming a currency
-or wage period, and contract calendar dates use the app's date preference. **All fields**
-still exposes every original archived key, including unresolved values. Closing via Back or the backdrop returns
+or wage period, and contract calendar dates use the app's date preference. **All fields** is a
+tab like the others and still exposes every original archived key, including unresolved values:
+keys are written as words, nested records are indented under a heading, and a value the record
+holds empty is a dimmed dash rather than `null`. The header lists every position the table does,
+**Compare** and **Edit** share one row, and high attribute ratings keep their colour legible on a
+dark theme. The table behind the drawer is dimmed; when the strip left beside a 470 px drawer
+would be too narrow to read, the drawer takes the whole pane. Closing via Back or the backdrop returns
 to the same table position, filters, sort and column widths. Missing profiles and read errors
 are shown without blocking the window. A stale worker response for another selected player,
 closed panel or snapshot cannot replace the active profile; no save file is modified.

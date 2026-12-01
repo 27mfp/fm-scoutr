@@ -94,6 +94,9 @@ impl FmScoutr {
             .relative()
             .flex_1()
             .min_h(px(0.))
+            // The drawer and the comparison cover this box; rows the table lays out below it
+            // would otherwise show beneath them.
+            .overflow_hidden()
             .gap_2()
             .child(
                 h_flex()
