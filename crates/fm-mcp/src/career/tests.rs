@@ -1,0 +1,1193 @@
+use super::*;
+use crate::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+// ---------------------------------------------------------------------------------------------
+// Pure logic
+// ---------------------------------------------------------------------------------------------
+
+fn flow(phase: &str, state: Option<&str>, processing: bool) -> Flow {
+    Flow {
+        phase: phase.into(),
+        state: state.map(str::to_string),
+        processing,
+        panels: Vec::new(),
+    }
+}
+
+fn message(index: i64, read: bool, can_respond: bool, responded: bool) -> Message {
+    Message {
+        index,
+        id: None,
+        title: format!("message {index}"),
+        read,
+        can_respond,
+        responded,
+    }
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+#[test]
+fn the_advance_decision_follows_the_flow_state() {
+    let game = |state: &str| flow("in_game", Some(state), false);
+    assert_eq!(decide(&game("CanContinue"), 3), Move::Continue);
+    assert_eq!(
+        decide(&game("CanContinue"), 0),
+        Move::Stop(Stop::MaxContinues)
+    );
+    for state in ["Messages", "NextUnreadMessage", "NeedAction"] {
+        assert_eq!(decide(&game(state), 0), Move::Messages, "{state}");
+    }
+    for state in ["Fixtures", "Tactics", "SubmitTeam", "Match"] {
+        assert_eq!(
+            decide(&game(state), 5),
+            Move::Stop(Stop::MatchDay),
+            "{state}"
+        );
+    }
+    assert_eq!(decide(&game("Saving"), 5), Move::Wait);
+    assert_eq!(decide(&game("Whatever"), 5), Move::Stop(Stop::UnknownState));
+    assert_eq!(
+        decide(&flow("in_game", None, false), 5),
+        Move::Stop(Stop::UnknownState)
+    );
+    // Processing beats every state, including the one that would press Continue.
+    assert_eq!(
+        decide(&flow("in_game", Some("CanContinue"), true), 5),
+        Move::Wait
+    );
+    assert_eq!(decide(&flow("not_ready", None, false), 5), Move::Wait);
+    assert_eq!(
+        decide(&flow("main_menu", None, false), 5),
+        Move::Stop(Stop::NotInGame)
+    );
+}
+
+#[test]
+fn only_waiting_messages_are_answered() {
+    let messages = vec![
+        message(0, false, true, false),  // unread, can respond
+        message(1, false, false, false), // unread, nothing to answer
+        message(2, true, true, false),   // read, optional answer
+        message(3, false, true, true),   // answered already
+    ];
+    let indexes = |state: &str| -> Vec<i64> {
+        respondable(&messages, state)
+            .iter()
+            .map(|message| message.index)
+            .collect()
+    };
+    assert_eq!(indexes("Messages"), [0]);
+    assert_eq!(indexes("NeedAction"), [0, 2]);
+}
+
+#[test]
+fn the_message_to_open_is_the_one_asked_for_or_the_first_waiting() {
+    let messages = vec![
+        message(4, true, false, false),
+        message(5, true, true, false),
+        message(6, false, false, false),
+    ];
+    assert_eq!(pick_message(&messages, Some(5)), Some(1));
+    assert_eq!(pick_message(&messages, Some(9)), None);
+    assert_eq!(pick_message(&messages, None), Some(2));
+    assert_eq!(pick_message(&messages[..2], None), Some(1));
+    assert_eq!(pick_message(&messages[..1], None), None);
+}
+
+#[test]
+fn the_first_silent_option_is_answered() {
+    let options = vec![
+        json!({"index": 0, "label": "Abrir", "dispatchable": false, "needs_navigation": true}),
+        json!({"index": 1, "label": "Cancelada", "dispatchable": true, "disabled": true}),
+        json!({"index": 2, "label": "Rejeitar", "dispatchable": true, "disabled": false}),
+        json!({"index": 3, "label": "Aceitar", "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&options),
+        Plan::Answer {
+            option_index: 2,
+            label: "Rejeitar".into()
+        }
+    );
+    assert_eq!(plan_answer(&options[..1]), Plan::Blocked(NEEDS_NAVIGATION));
+    assert_eq!(plan_answer(&[]), Plan::Blocked(NO_OPTIONS));
+}
+
+#[test]
+fn a_blocker_names_the_tool_for_its_screen_or_its_words() {
+    let open = |name: &str| strings(&[name]);
+    assert_eq!(tool_for(&open(MEETING), &["x"]), Some("game_meeting"));
+    assert_eq!(
+        tool_for(&open(TACTIC_TOOL), &["x"]),
+        Some("game_tactic_create")
+    );
+    assert_eq!(
+        tool_for(&open(SET_PIECES_TOOL), &["x"]),
+        Some("game_set_pieces_setup")
+    );
+    assert_eq!(
+        tool_for(&[], &["Introdução às tácticas", "Abrir"]),
+        Some("game_tactic_create")
+    );
+    assert_eq!(
+        tool_for(&[], &["Bolas Paradas"]),
+        Some("game_set_pieces_setup")
+    );
+    assert_eq!(
+        tool_for(&[], &["Conhecer os Jogadores"]),
+        Some("game_meeting")
+    );
+    assert_eq!(tool_for(&[], &["Boas-vindas"]), None);
+
+    let step = blocker_next_step(Some("game_meeting"), &[], Some(3));
+    assert!(
+        step.contains("game_inbox_open_action with index 3"),
+        "{step}"
+    );
+    assert!(step.contains("game_meeting"), "{step}");
+    assert_eq!(
+        blocker_next_step(Some("game_meeting"), &open(MEETING), Some(3)),
+        "Call game_meeting."
+    );
+}
+
+#[test]
+fn a_headline_is_found_by_its_title() {
+    let headline = |text: &str| Element::parse(&json!({"path": "0/1", "text": text}));
+    let headlines = vec![headline("Boas-vindas"), headline("Introdução às tácticas")];
+    assert_eq!(
+        find_headline(&headlines, " introdução às TÁCTICAS "),
+        Some(1)
+    );
+    assert_eq!(
+        find_headline(&headlines, "Introdução às tácticas do clube"),
+        Some(1)
+    );
+    assert_eq!(find_headline(&headlines, "Outra"), None);
+    assert_eq!(find_headline(&headlines, ""), None);
+}
+
+#[test]
+fn action_titles_are_the_shown_titles_of_the_action_bar() {
+    let title = |path: &str, text: &str, bar: &str, shown: bool| {
+        Element::parse(&json!({
+            "path": path, "name": "Title", "text": text, "shown": shown, "ancestors": [bar],
+        }))
+    };
+    let elements = vec![
+        title("0/1", "Apresentar-se", "PortalMessagesToolActionBar", true),
+        title("0/2", "Escondido", "PortalMessagesToolActionBar", false),
+        title("0/3", "Outro título", "SomewhereElse", true),
+        title("0/4", "Fechar", "MessagesActionButtonRemapper", true),
+    ];
+    assert_eq!(
+        action_labels(&action_titles(&elements)),
+        ["Apresentar-se", "Fechar"]
+    );
+}
+
+#[test]
+fn meeting_options_group_under_the_title_before_them_in_tree_order() {
+    let pair = |path: &str, text: &str| (path.to_string(), text.to_string());
+    // Document order is numeric: 0/3/9 comes before 0/3/10.
+    let titles = vec![pair("0/3/10/0", "Neutro"), pair("0/3/9/0", "Convencer")];
+    let options = vec![
+        pair("0/3/10/1/0/0", "Calma"),
+        pair("0/3/9/1/1/0", "Elogio"),
+        pair("0/3/9/1/0/0", "Promessa"),
+    ];
+    let groups = group_options(&titles, &options);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].title.as_deref(), Some("Convencer"));
+    let labels = |group: &Group| -> Vec<String> {
+        group
+            .options
+            .iter()
+            .map(|option| option.label.clone())
+            .collect()
+    };
+    assert_eq!(labels(&groups[0]), ["Promessa", "Elogio"]);
+    assert_eq!(groups[1].title.as_deref(), Some("Neutro"));
+    assert_eq!(labels(&groups[1]), ["Calma"]);
+    // The numbering runs across groups.
+    assert_eq!(
+        flat(&groups)
+            .iter()
+            .map(|option| option.index)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+
+    let untitled = group_options(&[], &options);
+    assert_eq!(untitled.len(), 1);
+    assert_eq!(untitled[0].title, None);
+    assert_eq!(untitled[0].options.len(), 3);
+    assert!(group_options(&titles, &[]).is_empty());
+}
+
+#[test]
+fn a_meeting_choice_is_a_number_or_a_label() {
+    let labels = strings(&["Promessa", "Elogio", "Terminar conversa"]);
+    assert_eq!(resolve_choice(&Choice::Index(1), &labels), Some(1));
+    assert_eq!(resolve_choice(&Choice::Index(3), &labels), None);
+    assert_eq!(
+        resolve_choice(&Choice::Label(" elogio ".into()), &labels),
+        Some(1)
+    );
+    assert_eq!(resolve_choice(&Choice::Label("Nada".into()), &labels), None);
+    assert!(is_end_label("Terminar conversa"));
+    assert!(!is_end_label("Elogio"));
+
+    let parsed = parse_choices(&json!({"choices": [0, "Elogio"]})).unwrap();
+    assert_eq!(
+        parsed,
+        Some(vec![Choice::Index(0), Choice::Label("Elogio".into())])
+    );
+    assert_eq!(parse_choices(&json!({})).unwrap(), None);
+    let error = parse_choices(&json!({"choices": [true]})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(parse_choices(&json!({"choices": [-1]})).is_err());
+}
+
+#[test]
+fn a_wizard_pick_is_the_first_a_random_one_or_a_label() {
+    let options = strings(&["Gegenpress", "Posse", "Contra-ataque"]);
+    let mut rng = Rng::new(7);
+    assert_eq!(pick_index(&Pick::First, &options, &mut rng), Some(0));
+    assert_eq!(
+        pick_index(&Pick::Label("posse".into()), &options, &mut rng),
+        Some(1)
+    );
+    assert_eq!(
+        pick_index(&Pick::Label("Nada".into()), &options, &mut rng),
+        None
+    );
+    assert_eq!(pick_index(&Pick::First, &[], &mut rng), None);
+    let drawn = pick_index(&Pick::Random, &options, &mut Rng::new(42)).unwrap();
+    assert_eq!(
+        Some(drawn),
+        pick_index(&Pick::Random, &options, &mut Rng::new(42))
+    );
+    assert_eq!(Pick::of(None, true), Pick::Random);
+    assert_eq!(Pick::of(None, false), Pick::First);
+    assert_eq!(Pick::of(Some("A"), true), Pick::Label("A".into()));
+
+    let mut seen = strings(&["A", "B"]);
+    merge_seen(&mut seen, strings(&["B", "C", "A", "D"]));
+    assert_eq!(seen, ["A", "B", "C", "D"]);
+}
+
+#[test]
+fn a_step_counter_reads_in_any_language() {
+    assert_eq!(parse_step("Etapa 2 de 6"), Some((2, 6)));
+    assert_eq!(parse_step("Step 6 of 6"), Some((6, 6)));
+    assert_eq!(parse_step("3/6"), Some((3, 6)));
+    assert_eq!(parse_step("Etapa 7 de 6"), None);
+    assert_eq!(parse_step("Etapa 0 de 6"), None);
+    assert_eq!(parse_step("4-4-2"), None);
+    assert_eq!(parse_step("4-4"), None);
+    assert_eq!(parse_step("Vamos lá!"), None);
+}
+
+fn page_text(path: &str, text: &str) -> Element {
+    Element::parse(&json!({"path": path, "type": "SIText", "text": text, "shown": true}))
+}
+
+fn page_radio(path: &str) -> Element {
+    Element::parse(&json!({"path": path, "type": "SIRadioButton", "shown": true}))
+}
+
+#[test]
+fn the_staff_suggestion_is_the_option_that_carries_the_badge() {
+    let texts = vec![
+        page_text("0/1/0", "Etapa 3 de 6"),
+        page_text("0/1/1/0/0", "Marcação Zonal"),
+        page_text("0/1/1/1/0", "Marcação Individual"),
+        page_text("0/1/1/1/1", "Sug. da Eq. Técnica"),
+        page_text("0/1/1/2/0", "Mista"),
+    ];
+    let radios = vec![
+        page_radio("0/1/1/0"),
+        page_radio("0/1/1/1"),
+        page_radio("0/1/1/2"),
+    ];
+    let (counter, options) = read_page(&texts, &radios);
+    assert_eq!(counter, Some((3, 6)));
+    let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+    assert_eq!(labels, ["Marcação Zonal", "Marcação Individual", "Mista"]);
+    assert_eq!(
+        options
+            .iter()
+            .map(|option| option.suggested)
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_eq!(choose_suggested(&options), Some(1));
+
+    // No badge: the first option. No options: nothing.
+    let plain = vec![page_text("0/1/1/0/0", "Marcação Zonal")];
+    let (counter, options) = read_page(&plain, &[page_radio("0/1/1/0")]);
+    assert_eq!(counter, None);
+    assert_eq!(choose_suggested(&options), Some(0));
+    assert_eq!(choose_suggested(&[]), None);
+}
+
+#[test]
+fn a_button_label_is_matched_without_case_or_punctuation() {
+    assert!(labelled_as("Vamos lá!", &SET_PIECE_START));
+    assert!(labelled_as(" SEGUINTE ", &SET_PIECE_NEXT));
+    assert!(labelled_as("Confirmar", &SET_PIECE_CONFIRM));
+    assert!(!labelled_as("Seguinte passo", &SET_PIECE_NEXT));
+    let texts = vec![page_text("0/1", "Voltar"), page_text("0/2", "Seguinte")];
+    assert_eq!(
+        find_label(&texts, &SET_PIECE_NEXT).map(|text| text.path.as_str()),
+        Some("0/2")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A fake UI behind the bridge
+// ---------------------------------------------------------------------------------------------
+
+fn el(path: &str, kind: &str, name: &str, text: &str, ancestors: &[&str]) -> Value {
+    json!({
+        "path": path,
+        "type": kind,
+        "name": if name.is_empty() { Value::Null } else { json!(name) },
+        "text": if text.is_empty() { Value::Null } else { json!(text) },
+        "shown": true,
+        "enabled": true,
+        "ancestors": ancestors,
+    })
+}
+
+/// `ui_find` over a list of elements: type and name equal, text contained, below `under`.
+fn find_in(elements: &[Value], query: &Value) -> Value {
+    let matches: Vec<&Value> = elements
+        .iter()
+        .filter(|element| {
+            let same = |key: &str| query.get(key).is_none_or(|want| &element[key] == want);
+            let text_ok = query["text"].as_str().is_none_or(|want| {
+                element["text"]
+                    .as_str()
+                    .is_some_and(|text| text.to_lowercase().contains(&want.to_lowercase()))
+            });
+            let under_ok = query["under"].as_str().is_none_or(|under| {
+                element["path"]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with(&format!("{under}/")))
+            });
+            same("type") && same("name") && text_ok && under_ok
+        })
+        .take(query["limit"].as_u64().unwrap_or(50) as usize)
+        .collect();
+    json!({ "matches": matches, "complete": true })
+}
+
+fn reply(line: &str, result: Value) -> String {
+    json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+}
+
+fn game_state(panels: &[&str]) -> Value {
+    json!({
+        "phase": "in_game", "flow_state": "CanContinue", "is_processing": false,
+        "open_panels": panels,
+    })
+}
+
+fn presses(requests: &[Value]) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|request| request["op"] == json!("ui_press"))
+        .map(|request| request["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// game_set_pieces_setup
+// ---------------------------------------------------------------------------------------------
+
+/// The set-piece wizard: step 0 is the start page, 1 to 6 the steps (the suggestion is option 1,
+/// the next button shows only once an option is chosen), 7 the editor. With `stuck` the next
+/// button does nothing, as when a choice did not register.
+fn set_piece_server(stuck: bool) -> ScriptedServer {
+    let (mut step, mut chosen) = (0, false);
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let wizard = ["SetPieceWizard"];
+        let mut elements = Vec::new();
+        if step <= 6 {
+            elements.push(el("0/1", "SIElement", "SetPieceWizard", "", &[]));
+        }
+        if step == 0 {
+            elements.push(el("0/1/0", "SIText", "", "Vamos lá!", &wizard));
+        } else if step <= 6 {
+            elements.push(el(
+                "0/1/1",
+                "SIText",
+                "",
+                &format!("Etapa {step} de 6"),
+                &wizard,
+            ));
+            for option in 0..3 {
+                let base = format!("0/1/2/{option}");
+                elements.push(el(&base, "SIRadioButton", "", "", &wizard));
+                elements.push(el(
+                    &format!("{base}/0"),
+                    "SIText",
+                    "",
+                    &format!("Opção {step}.{option}"),
+                    &wizard,
+                ));
+                if option == 1 {
+                    elements.push(el(
+                        &format!("{base}/1"),
+                        "SIText",
+                        "",
+                        "Sug. da Eq. Técnica",
+                        &wizard,
+                    ));
+                }
+            }
+            if chosen {
+                let label = if step == 6 { "Confirmar" } else { "Seguinte" };
+                elements.push(el("0/1/3", "SIText", "", label, &wizard));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(&["OnThePitchSetPiecesTool"]),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                match request["path"].as_str().unwrap() {
+                    "0/1/0" => step = 1,
+                    "0/1/3" if !stuck => {
+                        step += 1;
+                        chosen = false;
+                    }
+                    path if path.starts_with("0/1/2/") => chosen = true,
+                    _ => {}
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn the_set_piece_wizard_takes_the_staff_suggestion_on_every_step() {
+    let server = set_piece_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = set_pieces_setup(&json!({})).unwrap();
+    assert_eq!(reply["confirmed"], json!(true));
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 6);
+    for (index, step) in steps.iter().enumerate() {
+        assert_eq!(step["step"], json!(index + 1));
+        assert_eq!(step["chosen"], json!(format!("Opção {}.1", index + 1)));
+        assert_eq!(step["staff_suggestion"], json!(true));
+        assert_eq!(step["options"].as_array().unwrap().len(), 3);
+    }
+    let pressed = presses(&server.requests());
+    let mut expected = vec!["0/1/0".to_string()];
+    for _ in 0..6 {
+        expected.push("0/1/2/1".into());
+        expected.push("0/1/3".into());
+    }
+    assert_eq!(pressed, expected);
+}
+
+#[test]
+fn a_set_piece_step_that_does_not_advance_is_not_confirmed() {
+    let server = set_piece_server(true);
+    let _env = BridgeEnv::set(server.addr());
+    let error = set_pieces_setup(&json!({})).unwrap_err();
+    assert_eq!(error.code, Code::NotConfirmed);
+    assert!(error.message.contains("step 2 of 6"), "{}", error.message);
+}
+
+// ---------------------------------------------------------------------------------------------
+// game_tactic_create
+// ---------------------------------------------------------------------------------------------
+
+/// The tactic wizard. Stage 0 is the style page, a virtualised list of 11 rows in a scroll view
+/// that binds six rows at a time (rows 0 to 5 at the top, 5 to 10 at the bottom, offset 400);
+/// stage 1 and 2 are the formation pages, plain lists; stage 3 is the closed wizard. The next
+/// button is disabled until an option is chosen.
+fn tactic_server() -> ScriptedServer {
+    tactic_server_from(0)
+}
+
+/// [`tactic_server`] starting at stage -1: the tactics screen on an existing tactic, whose
+/// picker's Add dropdown opens a floating menu; its first row opens the wizard.
+fn tactic_server_from(start: i32) -> ScriptedServer {
+    let (mut stage, mut offset, mut chosen, mut menu) = (start, 0.0_f64, false, false);
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let mut elements = Vec::new();
+        if stage < 0 {
+            elements.push(el("0/7/0", "VisualElement", "Add", "", &["tactics-picker"]));
+            elements.push(el(
+                "0/7/1/0",
+                "SIDropdown",
+                "dropdown-base-no-background",
+                "",
+                &["dropdown", "tactics-picker"],
+            ));
+            if menu {
+                for row in 0..3 {
+                    elements.push(el(
+                        &format!("0/19/0/{row}"),
+                        "DropdownRow",
+                        "",
+                        "",
+                        &["View", "FloatingElement"],
+                    ));
+                }
+            }
+        }
+        if (0..3).contains(&stage) {
+            elements.push(el(
+                "0/2",
+                "SIElement",
+                "TacticalPlannerCreateNewTactic",
+                "",
+                &[],
+            ));
+        }
+        let rows: Vec<(usize, String)> = match stage {
+            0 => {
+                elements.push(el("0/2/0", "SIScrollView", "", "", &[]));
+                let range = if offset == 0.0 { 0..6 } else { 5..11 };
+                range.map(|row| (row, format!("Style {row}"))).collect()
+            }
+            1 => (0..3)
+                .map(|row| (row, format!("Formation {row}")))
+                .collect(),
+            2 => (0..3).map(|row| (row, format!("Defence {row}"))).collect(),
+            _ => Vec::new(),
+        };
+        let (anchor, base, next) = match stage {
+            0 => ("tac-styles-options", "0/2/0/0", "ip-vis"),
+            1 => ("ip-formation", "0/2/1/0", "oop-vis"),
+            _ => ("oop-formation", "0/2/2/0", "confirm-vis"),
+        };
+        for (row, label) in &rows {
+            let path = format!("{base}/{row}");
+            elements.push(el(&path, "SIRadioButton", "", "", &[anchor]));
+            if stage == 1 {
+                // Live, a suggested formation's badge comes first and is also named title.
+                elements.push(el(
+                    &format!("{path}/00"),
+                    "SIText",
+                    "title",
+                    "Sugerido",
+                    &["suggested-visible", anchor],
+                ));
+            }
+            elements.push(el(
+                &format!("{path}/0"),
+                "SIText",
+                "title",
+                label,
+                &[anchor],
+            ));
+            elements.push(el(&format!("{path}/1"), "SIText", "", "badge", &[anchor]));
+        }
+        if (0..3).contains(&stage) {
+            let mut button = el("0/2/9", "SIButton", "", "", &[next]);
+            button["enabled"] = json!(chosen);
+            elements.push(button);
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(&["TacticalPlannerTool"]),
+            "ui_find" => find_in(&elements, &request),
+            "ui_set_value" => {
+                offset = request["value"].as_f64().unwrap();
+                json!({"value": offset, "max": 400.0})
+            }
+            "ui_press" => {
+                let path = request["path"].as_str().unwrap();
+                if path == "0/7/1/0" {
+                    menu = true;
+                } else if path == "0/19/0/0" {
+                    stage = 0;
+                } else if path == "0/2/9" {
+                    stage += 1;
+                    chosen = false;
+                } else {
+                    chosen = true;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn the_tactic_wizard_takes_the_labels_it_is_given_and_scrolls_to_them() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({
+        "style": "style 9", "in_possession": "Formation 2",
+    }))
+    .unwrap();
+    assert_eq!(reply["created"], json!(true));
+    assert_eq!(reply["style"], json!("Style 9"));
+    assert_eq!(reply["in_possession"], json!("Formation 2"));
+    assert_eq!(
+        reply["out_of_possession"],
+        json!("Defence 0"),
+        "the first by default"
+    );
+    assert_eq!(reply["options"]["style"].as_array().unwrap().len(), 11);
+    assert_eq!(
+        reply["options"]["in_possession"],
+        json!(["Formation 0", "Formation 1", "Formation 2"])
+    );
+    let requests = server.requests();
+    assert_eq!(
+        presses(&requests),
+        [
+            "0/2/0/0/9",
+            "0/2/9", // style 9, next
+            "0/2/1/0/2",
+            "0/2/9", // formation 2, next
+            "0/2/2/0/0",
+            "0/2/9", // defence 0, confirm
+        ]
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["op"] == json!("ui_set_value")
+                && request["value"] == json!(400.0)),
+        "the style list was scrolled to its end"
+    );
+}
+
+#[test]
+fn the_tactic_wizard_opens_from_the_pickers_add_menu_when_a_tactic_is_shown() {
+    let server = tactic_server_from(-1);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = tactic_create(&json!({})).unwrap();
+    assert_eq!(
+        reply["in_possession"],
+        json!("Formation 0"),
+        "not its Sugerido badge"
+    );
+    assert_eq!(
+        &presses(&server.requests())[..3],
+        ["0/7/1/0", "0/19/0/0", "0/2/0/0/0"]
+    );
+}
+
+#[test]
+fn the_tactic_wizard_refuses_a_label_it_does_not_offer_and_presses_nothing() {
+    let server = tactic_server();
+    let _env = BridgeEnv::set(server.addr());
+    let error = tactic_create(&json!({"style": "Catenaccio"})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    let details = error.details.unwrap();
+    assert_eq!(details["options"].as_array().unwrap().len(), 11);
+    assert_eq!(details["step"], json!("style"));
+    assert!(presses(&server.requests()).is_empty());
+}
+
+#[test]
+fn a_random_tactic_reports_its_seed_and_replays() {
+    let first = {
+        let server = tactic_server();
+        let _env = BridgeEnv::set(server.addr());
+        tactic_create(&json!({"random": true, "seed": 5})).unwrap()
+    };
+    let second = {
+        let server = tactic_server();
+        let _env = BridgeEnv::set(server.addr());
+        tactic_create(&json!({"random": true, "seed": 5})).unwrap()
+    };
+    assert_eq!(first["seed"], json!(5));
+    assert_eq!(first["random"], json!(true));
+    assert_eq!(first["style"], second["style"]);
+    assert_eq!(first["in_possession"], second["in_possession"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// game_meeting
+// ---------------------------------------------------------------------------------------------
+
+/// A team meeting of three rounds: two groups, two options, then the end option. `exit_only`
+/// replaces the end option with the card's exit. The card closes when the end is pressed.
+fn meeting_server(exit_only: bool) -> ScriptedServer {
+    let (mut round, mut open) = (0, true);
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let anchors = ["StandardButton", "NewsResponseOptionalButtons"];
+        let mut elements = vec![el(
+            "0/4",
+            "SIElement",
+            "NewsResponseOptionalButtons",
+            "",
+            &[],
+        )];
+        let option = |path: &str, text: &str| el(path, "SIText", "text", text, &anchors);
+        let title = |path: &str, text: &str| {
+            el(
+                path,
+                "SIText",
+                "GroupTitle",
+                text,
+                &["NewsResponseOptionalButtons"],
+            )
+        };
+        match round {
+            0 => {
+                elements.push(title("0/4/0/0", "Convencer"));
+                elements.push(option("0/4/0/1/0/0", "Promessa"));
+                elements.push(option("0/4/0/1/1/0", "Elogio"));
+                elements.push(title("0/4/1/0", "Neutro"));
+                elements.push(option("0/4/1/1/0/0", "Calma"));
+            }
+            1 => {
+                elements.push(title("0/4/0/0", "Reação"));
+                elements.push(option("0/4/0/1/0/0", "Boa"));
+                elements.push(option("0/4/0/1/1/0", "Má"));
+            }
+            _ if exit_only => {
+                elements.clear();
+                elements.push(el("0/9", "SIText", "continue-text", "Sair da reunião", &[]));
+            }
+            _ => elements.push(option("0/4/0/1/0/0", "Terminar conversa")),
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["TeamSpeakToDynamicCard"]
+            } else {
+                &[]
+            }),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                let path = request["path"].as_str().unwrap();
+                if path == "0/9" || (round >= 2 && path == "0/4/0/1/0/0") {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn a_meeting_follows_the_choices_and_ends_with_the_end_option() {
+    let server = meeting_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = meeting(&json!({"choices": ["elogio", 1]})).unwrap();
+    assert_eq!(reply["closed"], json!(true));
+    assert_eq!(reply["rounds"], json!(2));
+    assert_eq!(reply["ended_with"], json!("Terminar conversa"));
+    assert_eq!(reply["concluded"], json!(true));
+    let transcript = reply["transcript"].as_array().unwrap();
+    assert_eq!(transcript.len(), 2);
+    assert_eq!(transcript[0]["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(transcript[0]["groups"][0]["title"], json!("Convencer"));
+    assert_eq!(transcript[0]["chosen"]["label"], json!("Elogio"));
+    assert_eq!(transcript[0]["chosen"]["group"], json!("Convencer"));
+    assert_eq!(transcript[1]["chosen"]["label"], json!("Má"));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/4/0/1/1/0", "0/4/0/1/1/0", "0/4/0/1/0/0"]
+    );
+}
+
+#[test]
+fn a_meeting_without_choices_takes_the_first_option_until_it_ends() {
+    let server = meeting_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = meeting(&json!({})).unwrap();
+    assert_eq!(reply["closed"], json!(true));
+    assert_eq!(reply["rounds"], json!(3));
+    let transcript = reply["transcript"].as_array().unwrap();
+    let chosen: Vec<&str> = transcript
+        .iter()
+        .map(|round| round["chosen"]["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(chosen, ["Promessa", "Boa", "Terminar conversa"]);
+}
+
+#[test]
+fn a_meeting_that_offers_only_its_exit_is_left_by_the_exit() {
+    let server = meeting_server(true);
+    let _env = BridgeEnv::set(server.addr());
+    let reply = meeting(&json!({"choices": [0, 0]})).unwrap();
+    assert_eq!(reply["ended_with"], json!("exit"));
+    assert_eq!(reply["closed"], json!(true));
+    assert_eq!(reply["concluded"], json!(false));
+    assert_eq!(presses(&server.requests()).last().unwrap(), "0/9");
+}
+
+#[test]
+fn a_meeting_lists_without_pressing_and_refuses_an_unknown_choice() {
+    let server = meeting_server(false);
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["listed"], json!(true));
+    assert_eq!(listed["groups"][1]["options"][0]["label"], json!("Calma"));
+    assert_eq!(listed["groups"][1]["options"][0]["index"], json!(2));
+
+    let error = meeting(&json!({"choices": ["Insulto"]})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert_eq!(
+        error.details.unwrap()["options"].as_array().unwrap().len(),
+        3
+    );
+    assert!(presses(&server.requests()).is_empty());
+}
+
+#[test]
+fn a_meeting_that_is_not_open_says_how_to_open_it() {
+    let server = ScriptedServer::start(|line| reply(line, game_state(&[])));
+    let _env = BridgeEnv::set(server.addr());
+    let error = meeting(&json!({})).unwrap_err();
+    assert_eq!(error.code, Code::PreconditionFailed);
+    assert!(error.next_step.contains("game_inbox_open_action"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// game_inbox_open_action
+// ---------------------------------------------------------------------------------------------
+
+/// An inbox with one message whose two actions open the tactics screen or close the message.
+fn inbox_server() -> ScriptedServer {
+    let (mut inbox, mut opened, mut tactics) = (false, false, false);
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let bar = ["PortalMessagesToolActionBar"];
+        let mut elements = Vec::new();
+        if inbox {
+            elements.push(el("0/5", "Panel", "PortalMessagesTool", "", &[]));
+            elements.push(el("0/5/0", "SIButton", "NewsItemButton", "", &[]));
+            elements.push(el(
+                "0/5/0/1",
+                "SIText",
+                "MessageHeadline",
+                "Introdução às <link=\"0\"><style=\"Norml\">tácticas</style></link>",
+                &["NewsItemButton"],
+            ));
+        }
+        if opened {
+            elements.push(el("0/6/0/0", "SIText", "Title", "Abrir tácticas", &bar));
+            elements.push(el("0/6/1/0", "SIText", "Title", "Fechar", &bar));
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = Vec::new();
+                if inbox {
+                    panels.push("PortalMessagesTool");
+                }
+                if tactics {
+                    panels.push("TacticalPlannerTool");
+                }
+                game_state(&panels)
+            }
+            "inbox_list" => json!({"messages": [{
+                "index": 0, "id": "a:1", "title": "Introdução às tácticas",
+                "read": false, "can_respond": true, "responded": false,
+            }]}),
+            "open_tab" => {
+                inbox = true;
+                json!({"dispatched": true})
+            }
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                match request["path"].as_str().unwrap() {
+                    "0/5/0" => opened = true,
+                    "0/6/0/0" => tactics = true,
+                    _ => {}
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+#[test]
+fn an_inbox_action_is_pressed_by_label_and_the_new_screen_is_named() {
+    let server = inbox_server();
+    let _env = BridgeEnv::set(server.addr());
+    let reply = inbox_open_action(&json!({"index": 0, "action": "abrir TÁCTICAS"})).unwrap();
+    assert_eq!(reply["pressed"], json!("Abrir tácticas"));
+    assert_eq!(reply["opened"], json!(["TacticalPlannerTool"]));
+    assert_eq!(reply["next_step"], json!("Call game_tactic_create."));
+    assert_eq!(presses(&server.requests()), ["0/5/0", "0/6/0/0"]);
+}
+
+#[test]
+fn an_inbox_message_with_several_actions_lists_them_and_presses_none() {
+    let server = inbox_server();
+    let _env = BridgeEnv::set(server.addr());
+    let reply = inbox_open_action(&json!({})).unwrap();
+    assert_eq!(reply["pressed"], Value::Null);
+    assert_eq!(reply["actions"], json!(["Abrir tácticas", "Fechar"]));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/5/0"],
+        "only the message was opened"
+    );
+}
+
+#[test]
+fn an_inbox_action_the_message_does_not_offer_is_refused_with_the_options() {
+    let server = inbox_server();
+    let _env = BridgeEnv::set(server.addr());
+    let error = inbox_open_action(&json!({"action": "Nada"})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert_eq!(
+        error.details.unwrap()["options"],
+        json!(["Abrir tácticas", "Fechar"])
+    );
+}
+
+#[test]
+fn an_unknown_message_index_is_not_found() {
+    let server = inbox_server();
+    let _env = BridgeEnv::set(server.addr());
+    let error = inbox_open_action(&json!({"index": 7})).unwrap_err();
+    assert_eq!(error.code, Code::NotFound);
+}
+
+// ---------------------------------------------------------------------------------------------
+// game_advance
+// ---------------------------------------------------------------------------------------------
+
+/// A game for the advance loop. Each Continue moves to the next state of `continues`; a message
+/// in `messages` is answered through `inbox_respond`. The title-bar button opens the inbox, and
+/// the mark-all-read control returns the game to `CanContinue` when `marks_clear`.
+struct Script {
+    state: &'static str,
+    continues: Vec<&'static str>,
+    messages: Vec<Value>,
+    options: Value,
+    marks_clear: bool,
+}
+
+fn game_server(script: Script) -> ScriptedServer {
+    let Script {
+        mut state,
+        continues,
+        mut messages,
+        options,
+        marks_clear,
+    } = script;
+    let mut continues = continues.into_iter();
+    let mut inbox = false;
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let elements = vec![
+            el("0/1", "SIButton", "continue-button", "", &[]),
+            el("0/2", "SIEnabled", "MarkAllReadEnabled", "", &[]),
+        ];
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": state, "is_processing": false,
+                "open_panels": if inbox { json!(["PortalMessagesTool"]) } else { json!([]) },
+            }),
+            "continue_game" => {
+                state = continues.next().expect("a scripted state per continue");
+                json!({"flow_state": state, "stopped_reason": "flow_state"})
+            }
+            "inbox_list" => json!({"messages": messages}),
+            "inbox_options" => json!({"options": options}),
+            "inbox_respond" => {
+                messages[0]["responded"] = json!(true);
+                json!({"dispatched": true, "verified": true})
+            }
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                match request["path"].as_str().unwrap() {
+                    "0/1" => inbox = true,
+                    "0/2" if marks_clear => state = "CanContinue",
+                    _ => {}
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    })
+}
+
+fn ops(requests: &[Value]) -> Vec<&str> {
+    requests
+        .iter()
+        .map(|request| request["op"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn advance_answers_silently_clears_the_inbox_and_stops_at_its_limit() {
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 3, "id": "a:7", "title": "Oferta", "read": false,
+            "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Abrir", "dispatchable": false, "needs_navigation": true},
+            {"index": 1, "label": "Rejeitar", "dispatchable": true},
+        ]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(reply["stopped"], json!("max_continues"));
+    assert_eq!(reply["continues"], json!(2));
+    assert_eq!(reply["flow_state"], json!("CanContinue"));
+    assert_eq!(reply["blocker"], Value::Null);
+    let actions: Vec<&str> = reply["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["continue", "answer", "mark_all_read", "continue"]);
+    assert_eq!(reply["log"][1]["option"], json!("Rejeitar"));
+    let requests = server.requests();
+    let respond = requests
+        .iter()
+        .find(|request| request["op"] == json!("inbox_respond"))
+        .unwrap();
+    assert_eq!(respond["index"], json!(3));
+    assert_eq!(respond["option_index"], json!(1));
+    assert_eq!(respond["confirm"], json!(true));
+}
+
+#[test]
+fn advance_stops_on_a_message_that_needs_a_screen_and_names_the_tool() {
+    let server = game_server(Script {
+        state: "NeedAction",
+        continues: vec![],
+        messages: vec![json!({
+            "index": 0, "id": "a:9", "title": "Conhecer os Jogadores", "read": true,
+            "can_respond": true, "responded": false,
+        })],
+        options: json!([]),
+        marks_clear: false,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({})).unwrap();
+    assert_eq!(reply["stopped"], json!("blocked"));
+    assert_eq!(reply["continues"], json!(0));
+    assert_eq!(reply["flow_state"], json!("NeedAction"));
+    assert_eq!(reply["blocker"]["title"], json!("Conhecer os Jogadores"));
+    assert_eq!(reply["blocker"]["tool"], json!("game_meeting"));
+    let next_step = reply["next_step"].as_str().unwrap();
+    assert!(
+        next_step.contains("game_inbox_open_action with index 0"),
+        "{next_step}"
+    );
+    assert!(next_step.contains("game_meeting"), "{next_step}");
+    let requests = server.requests();
+    assert!(!ops(&requests).contains(&"inbox_respond"));
+    assert!(!ops(&requests).contains(&"continue_game"));
+}
+
+#[test]
+fn advance_with_answer_none_marks_read_and_reports_what_still_waits() {
+    let server = game_server(Script {
+        state: "NeedAction",
+        continues: vec![],
+        messages: vec![json!({
+            "index": 2, "id": "a:3", "title": "Oferta", "read": false,
+            "can_respond": true, "responded": false,
+        })],
+        options: json!([{"index": 1, "label": "Rejeitar", "dispatchable": true}]),
+        marks_clear: false,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"answer": "none"})).unwrap();
+    assert_eq!(reply["stopped"], json!("blocked"));
+    assert_eq!(reply["log"], json!([{"action": "mark_all_read"}]));
+    assert_eq!(reply["blocker"]["index"], json!(2));
+    let requests = server.requests();
+    assert!(!ops(&requests).contains(&"inbox_respond"));
+    assert!(!ops(&requests).contains(&"inbox_options"));
+}
+
+#[test]
+fn advance_stops_on_a_match_day_without_pressing_anything() {
+    let server = game_server(Script {
+        state: "Fixtures",
+        continues: vec![],
+        messages: vec![],
+        options: json!([]),
+        marks_clear: false,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({})).unwrap();
+    assert_eq!(reply["stopped"], json!("match_day"));
+    assert_eq!(reply["continues"], json!(0));
+    assert!(
+        reply["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("game_match_play")
+    );
+    assert_eq!(ops(&server.requests()), ["game_state"]);
+}
+
+#[test]
+fn advance_stops_on_a_state_it_does_not_know() {
+    let server = game_server(Script {
+        state: "Surprise",
+        continues: vec![],
+        messages: vec![],
+        options: json!([]),
+        marks_clear: false,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({})).unwrap();
+    assert_eq!(reply["stopped"], json!("unknown_state"));
+    assert!(
+        reply["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("game_ui_find")
+    );
+}
+
+#[test]
+fn a_failure_in_the_middle_of_an_advance_keeps_the_log() {
+    // The bridge answers game_state, then goes away on the continue.
+    let mut calls = 0;
+    let server = ScriptedServer::start(move |line| {
+        calls += 1;
+        let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("game_state") {
+            return reply(line, game_state(&[]));
+        }
+        json!({"id": id_of(line), "ok": false, "error": format!("refused {calls}")}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let error = advance(&json!({})).unwrap_err();
+    assert_eq!(error.code, Code::BackendError);
+    let details = error.details.unwrap();
+    assert_eq!(details["continues"], json!(0));
+    assert_eq!(
+        details["op"],
+        json!("continue_game"),
+        "the error's own details stay"
+    );
+}

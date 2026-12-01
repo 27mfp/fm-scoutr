@@ -8,7 +8,9 @@
 
 use serde_json::{Value, json};
 
+use crate::career;
 use crate::lineup;
+use crate::match_day;
 use crate::profile;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
@@ -110,6 +112,54 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: bridge::game_continue,
+    },
+    Tool {
+        name: "game_advance",
+        title: "Advance game",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::advance,
+    },
+    Tool {
+        name: "game_inbox_open_action",
+        title: "Open message action",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::inbox_open_action,
+    },
+    Tool {
+        name: "game_meeting",
+        title: "Hold team meeting",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::meeting,
+    },
+    Tool {
+        name: "game_tactic_create",
+        title: "Create tactic",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::tactic_create,
+    },
+    Tool {
+        name: "game_set_pieces_setup",
+        title: "Set up set pieces",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::set_pieces_setup,
+    },
+    Tool {
+        name: "game_match_play",
+        title: "Play match day",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: match_day::play,
     },
     Tool {
         name: "game_save",

@@ -119,6 +119,11 @@ pub fn pick_value(player: &Identity, slot: i64) -> Value {
     }})
 }
 
+/// Whether every pitch slot of the bound selection holds exactly one person.
+pub(crate) fn pitch_filled() -> Result<bool, ToolError> {
+    Ok(eleven(&selection()?).is_some())
+}
+
 /// One person the team selection screen has bound.
 #[derive(Clone, Debug, PartialEq)]
 struct Selected {

@@ -17,8 +17,10 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
 pub mod bridge;
+mod career;
 mod game;
 mod lineup;
+mod match_day;
 mod profile;
 mod reply;
 mod saves;
@@ -26,6 +28,7 @@ mod screen;
 mod squad;
 mod tools;
 mod transfers;
+mod ui;
 mod validate;
 
 const SERVER_NAME: &str = "fm-mcp";

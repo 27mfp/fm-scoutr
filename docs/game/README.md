@@ -65,7 +65,7 @@ pick by eleven filled pitch slots, a slot pick by the player showing in it. `gam
 the open screens have bound. `game_manager_profile_create`, `game_new_career`,
 `game_new_career_club` and `game_new_career_begin` create a profile and a new career on the
 `ui_*` primitives (below). `game_launch` starts the game and waits for the bridge, and
-`game_state` (`main_menu`, `in_game`, `not_ready`, plus the open panels) is the poll between
+`game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
 launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
 records under `pitch` and keeps the bound tactic's property-channel results at the top level.
 Each source reports a null filled count when occupancy is unknown. `save_game` (`game_save`)
@@ -155,6 +155,89 @@ Técnica → Treinador Adjunto → Reconhecido Localmente) came back with each c
 Benfica", the world was ready in under a minute, and `game_save` wrote `Vasco Pereira - Benfica.fm`
 (45 MB). A wrong label is refused with the game's options, but the wizard stays open on that
 page: the game has to be restarted, or the wizard closed by hand, before the next profile.
+
+### Playing on: the inbox, the induction and match day
+
+Composed in Rust on the same primitives: `crates/fm-mcp/src/career.rs` (`game_advance`,
+`game_inbox_open_action`, `game_meeting`, `game_tactic_create`, `game_set_pieces_setup`) and
+`crates/fm-mcp/src/match_day.rs` (`game_match_play`). Shared moves (find, press, wait, strip the
+labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
+
+- `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
+  pending message's first silent option, marks everything read (`MarkAllReadEnabled`), and stops on
+  an **inbox blocker** (a message whose only actions need a screen) with the tool to call next, or
+  on match day. Messages with no options at all (match reports, staff recommendations, press
+  questions) are left unanswered: they clear when read. When every message is read already the
+  mark-all-read control is disabled and is not pressed. A continue whose day runs past the
+  plugin's 10 s settle (a match round) is a wait, not an error.
+- `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
+  `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
+  the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
+  element count, and the panel can be listed in `open_panels` while the overview is what shows.
+  Headlines carry rich text (`<link="0"><style="Norml">Houston</style></link>`), stripped before
+  matching.
+- `game_tactic_create` walks `TacticalPlannerCreateNewTactic`: style (radios under
+  `tac-styles-options`), in-possession and out-of-possession formation (`ip-formation`,
+  `oop-formation`), each page's next button under `ip-vis`, `oop-vis`, `confirm-vis`. A row's label
+  is its SIText named `title`; a suggested formation also carries a "Sugerido" badge named `title`
+  under `suggested-visible`, which is skipped. The induction opens the wizard by itself. Once the
+  club has a tactic the screen opens on it, and the wizard is behind the tactic picker
+  (`tactics-picker`): the `SIDropdown` beside the element named `Add` opens a floating menu
+  (`DropdownRow`s under `FloatingElement`: "Criar Nova Táctica", "Carregar Táctica", "Copiar
+  Táctica"), whose first row is taken by position. What happens with every tactic slot full is
+  not seen yet.
+- `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
+  suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
+  follows.
+- `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
+  `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
+  "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not
+  conclude the meeting: its message still waits, and reopening it resumes the conversation where
+  it stopped, so the reply says `concluded: false`. The pre-season expectations meeting runs past
+  a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
+  make promises ("podemos alcançar o Play-off").
+- `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it:
+  "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the eleven
+  are not filled) → "Ir para o Jogo" → `TeamSelectionInfoDialog` "Sim" → `MatchLoadingScreen` →
+  `TeamNewsPanel` → `TeamTalkPanel` ("Ir para o Campo" skips the talk) → `TeamLineupPanel` →
+  `OverviewPrototype`, where the `settings` button under `MatchPlaybackControls` opens the
+  preferences, `InstantResultEnabled` opens `InstantResultPanel`, and its primary button
+  simulates the match. The result is read from a fixtures list (`FixtureSchedule`): the one on
+  screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
+  `CompetitionFixturesTool` (whose tab event was ignored from the tactics screen and from the
+  portal). The score is the last `primary-text` under `CellButton` that reads as one; the
+  opponent the `ClubLink` text before it; the venue the one-letter text between them ("C"/"F"/"N",
+  casa, fora, neutro). The list prints the home side first (a 1-3 home loss to St. Louis read
+  "1 - 3"), so the tool turns it into `goals_for`, `goals_against` and `outcome` at home and
+  away. At a neutral venue the nominal home side is unknown (a 1-0 win over Chicago Fire read
+  "0 - 1") and those stay null.
+  - The start dialog warns instead of asking when the lineup cannot play ("… está lesionado e
+    assim indisponível para este jogo.", a lone `button-secondary-label` "Ok", the text in
+    `dialog-description`): the tool acknowledges it, runs the quick pick, and goes on.
+  - A continue press that lands while a match panel is still settling is dropped; the tool
+    presses again, up to three times.
+  - Between two match screens the game has no continue module and no match panel for a moment;
+    that read is a transition, never the end of the match.
+
+Live (2026-12-01), isolated session, MCP calls only: on the New England career
+`game_match_play` played Toronto FC (1 - 4, through the injured-player warning), Portland (1 - 0)
+and FC Dallas (1 - 0) from the fixtures screen; `game_advance` cleared trade offers, match reports
+and press questions between them and stopped on match day. A new career (Tiago Ramos → Houston,
+random profile, world ready in under a minute) went from its first day to its first match with
+`game_advance` → blocker "Introdução às tácticas" → `game_inbox_open_action` ("Começar
+Introdução") → `game_tactic_create` (Controlo da Posse de Bola, the suggested formations) →
+`game_advance` → blocker "Tutorial de Bolas Paradas" → `game_inbox_open_action` →
+`game_set_pieces_setup` (six staff suggestions) → `game_advance` → `game_match_play` (Alianza
+Atlético 2 - 2). During that match `game_state` reported `in_match` with `MatchLoadingScreen`,
+`TeamTalkPanel`, `TeamLineupPanel` and `OverviewPrototype`, and once `main_menu` in the moment
+between the line-ups and the match, when no panel is open. Later the same day: the pre-season
+"Reunião sobre expectativas e promessas" blocker went through `game_inbox_open_action` and
+`game_meeting` (first left by its exit after the old 12-round cap and resumed, then concluded with
+"Terminar conversa"); `game_match_play` read Chicago Fire (neutral, 0 - 1, a win) and St. Louis
+CITY (home, 1 - 3, a loss, matching the news); `game_tactic_create` took "4-2-3-1 MD com
+Extremos" by name in the open wizard, then created a third tactic (Contra-Ataque Directo, 3-4-3)
+through the tactic picker's `Add` menu. Not composed: watching a match live or giving a team
+talk (`TeamTalkPanel` is skipped with "Ir para o Campo").
 
 ## Desktop fallback
 

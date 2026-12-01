@@ -320,8 +320,10 @@ poll `game_state` until `phase` is `main_menu`, then load.
 ### `game_state` (read-only)
 
 `{"op":"game_state"}` says where the game is without changing it. `phase` is `in_game` (the
-continue module exists; adds `flow_state`, `flow_state_value`, `is_processing`), `main_menu` (the
-load handler is registered; adds `last_save_loadable`) or `not_ready` (booting, loading, between
+continue module exists; adds `flow_state`, `flow_state_value`, `is_processing`), `in_match` (a match
+screen is open, from `MatchLoadingScreen` to `InstantResultPanel`; adds `match_panel`; checked
+before the menu, whose load handler still answers during a match), `main_menu` (the load handler
+is registered; adds `last_save_loadable`) or `not_ready` (booting, loading, between
 scenes). `open_panels` lists the loaded `PanelID` assets the panel manager reports open. It is the
 poll for a cold start, replacing a `game_continue` poll that advanced the game. Live (2026-11-30),
 through MCP only: `game_launch` → bridge up in 12 s → `not_ready` → `main_menu` at about 2 min →
@@ -466,7 +468,9 @@ is ever sent (ADR 0011, ADR 0006: clicks stay last).
 The MCP tools are `game_ui_find`, `game_ui_press` and `game_ui_set_value`;
 `game_manager_profile_create`, `game_new_career`, `game_new_career_club` and
 `game_new_career_begin` are composed on them in
-`crates/fm-mcp/src/profile.rs`.
+`crates/fm-mcp/src/profile.rs`; `game_advance`, `game_inbox_open_action`, `game_meeting`,
+`game_tactic_create` and `game_set_pieces_setup` in `crates/fm-mcp/src/career.rs`; and
+`game_match_play` in `crates/fm-mcp/src/match_day.rs`. None of them needed a new op.
 
 ### `squad_read` (read-only)
 

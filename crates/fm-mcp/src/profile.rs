@@ -12,18 +12,14 @@
 //! `docs/game/README.md` ("New manager profile and career").
 
 use std::collections::BTreeSet;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use crate::bridge;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
+use crate::ui::*;
 
-/// How long the UI gets to settle after a press, and between polls.
-#[cfg(not(test))]
-const SETTLE: Duration = Duration::from_millis(400);
-#[cfg(test)]
-const SETTLE: Duration = Duration::from_millis(1);
 /// How long the appearance screen gets to load its 3D avatar, before a preset is pressed and
 /// again before the choice is confirmed. Confirming while the avatar was still loading crashed
 /// the game natively (2026-11-30); the screen reports no load state to wait on instead.
@@ -31,8 +27,6 @@ const SETTLE: Duration = Duration::from_millis(1);
 const AVATAR_SETTLE: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const AVATAR_SETTLE: Duration = Duration::from_millis(1);
-/// How many polls a screen change gets before it counts as not happening (about 16 seconds).
-const WAIT_TRIES: u32 = 40;
 /// How many polls loading the game database gets (a few minutes).
 const DATABASE_TRIES: u32 = 600;
 
@@ -46,7 +40,6 @@ const SUMMARY: &str = "ManagerPersonaSummaryScreen";
 const START_JOURNEY: &str = "GameCreationStartJourneyScreen";
 /// "Escolher equipa": where a new career picks its club. The flow stops here.
 pub const TEAM_CHOICE: &str = "GameCreationQuickStart";
-const TUTORIAL: &str = "TutorialDialog";
 /// "Configuração do Jogo": the database is loaded and the chosen club is named.
 const GAME_SETUP: &str = "GameCreationGameSummaryScreen";
 /// The world being created after "Iniciar Jogo", and later its "Iniciar Carreira" button.
@@ -99,92 +92,6 @@ const BEGIN_CAREER_BUTTON: &str = "continue-button";
 /// bound (about 32 of about 30 px), so consecutive steps overlap and no row is skipped.
 const SCROLL_STEP: f64 = 600.0;
 
-/// The UI bridge's own cap on `ui_find` matches.
-const FIND_LIMIT: i64 = 200;
-
-/// One element as `ui_find` reports it.
-#[derive(Clone, Debug, PartialEq)]
-struct Element {
-    path: String,
-    name: Option<String>,
-    text: Option<String>,
-    value: Option<String>,
-    enabled: bool,
-    shown: bool,
-    ancestors: Vec<String>,
-}
-
-impl Element {
-    fn parse(value: &Value) -> Self {
-        let text = |key: &str| value[key].as_str().map(str::to_string);
-        Self {
-            path: text("path").unwrap_or_default(),
-            name: text("name"),
-            text: text("text"),
-            value: text("value"),
-            enabled: value["enabled"].as_bool().unwrap_or(true),
-            shown: value["shown"].as_bool().unwrap_or(false),
-            ancestors: value["ancestors"]
-                .as_array()
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    fn under(&self, anchor: &str) -> bool {
-        self.ancestors.iter().any(|name| name == anchor)
-    }
-
-    fn contains(&self, other: &Element) -> bool {
-        other.path.starts_with(&format!("{}/", self.path))
-    }
-}
-
-/// A small deterministic generator (xorshift64*), so a run can be replayed from its seed.
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(seed: u64) -> Self {
-        Self(seed.max(1))
-    }
-
-    fn from_clock() -> (Self, u64) {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos() as u64)
-            .unwrap_or(1);
-        (Self::new(seed), seed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    /// A value in `0..bound`; `bound` must not be zero.
-    pub fn below(&mut self, bound: usize) -> usize {
-        (self.next() % bound as u64) as usize
-    }
-
-    /// `count` distinct indexes in `0..bound`, in the order drawn.
-    pub fn sample(&mut self, bound: usize, count: usize) -> Vec<usize> {
-        let mut pool: Vec<usize> = (0..bound).collect();
-        let mut drawn = Vec::new();
-        while drawn.len() < count && !pool.is_empty() {
-            drawn.push(pool.swap_remove(self.below(pool.len())));
-        }
-        drawn
-    }
-}
-
 /// The `N/M` in a selection counter ("2/3 seleccionados"), whatever the language around it.
 pub fn parse_count(text: &str) -> Option<(u32, u32)> {
     let (before, after) = text.split_once('/')?;
@@ -200,14 +107,6 @@ pub fn parse_count(text: &str) -> Option<(u32, u32)> {
     Some((done.parse().ok()?, total.parse().ok()?))
 }
 
-/// Where a label sits among `options`: equal ignoring case, or `None`.
-pub fn position(options: &[String], want: &str) -> Option<usize> {
-    let want = want.trim().to_lowercase();
-    options
-        .iter()
-        .position(|option| option.trim().to_lowercase() == want)
-}
-
 /// The group a city falls under in the birthplace list: its first letter, upper-cased (the game
 /// groups accented initials apart, so "Á" is its own group).
 pub fn initial(city: &str) -> Option<String> {
@@ -215,169 +114,6 @@ pub fn initial(city: &str) -> Option<String> {
         .chars()
         .next()
         .map(|first| first.to_uppercase().collect())
-}
-
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(parent, _)| parent)
-}
-
-/// The longest path both share, segment by segment.
-fn common_prefix<'a>(paths: impl Iterator<Item = &'a str>) -> String {
-    let mut prefix: Option<Vec<&str>> = None;
-    for path in paths {
-        let segments: Vec<&str> = path.split('/').collect();
-        prefix = Some(match prefix {
-            None => segments,
-            Some(prefix) => prefix
-                .iter()
-                .zip(&segments)
-                .take_while(|(left, right)| left == right)
-                .map(|(left, _)| *left)
-                .collect(),
-        });
-    }
-    prefix.unwrap_or_default().join("/")
-}
-
-fn pause() {
-    std::thread::sleep(SETTLE);
-}
-
-/// A step that did not land: the read after it did not show what the press should have done.
-fn not_confirmed(step: &str, message: impl Into<String>) -> ToolError {
-    ToolError::new(
-        Code::NotConfirmed,
-        Backend::GameBridge,
-        message,
-        "Call game_state and game_ui_find to see the screen, then finish the step with game_ui_press or retry from the profiles screen.",
-    )
-    .with_details(json!({ "step": step }))
-}
-
-fn invalid_choice(step: &str, want: &str, options: &[String]) -> ToolError {
-    ToolError::invalid(
-        format!("{step}: {want:?} is not one of the options the game shows"),
-        "Pass one of the listed options exactly as the game shows it, or leave the argument out for a random one.",
-    )
-    .with_details(json!({ "step": step, "options": options }))
-}
-
-fn find(query: Value) -> Result<Vec<Element>, ToolError> {
-    let Value::Object(mut query) = query else {
-        return Ok(Vec::new());
-    };
-    query.entry("limit").or_insert(json!(FIND_LIMIT));
-    let reply = bridge::ui_find(query)?;
-    Ok(reply["matches"]
-        .as_array()
-        .map(|matches| matches.iter().map(Element::parse).collect())
-        .unwrap_or_default())
-}
-
-fn shown(query: Value) -> Result<Vec<Element>, ToolError> {
-    Ok(find(query)?
-        .into_iter()
-        .filter(|element| element.shown)
-        .collect())
-}
-
-fn shown_under(anchor: &str, kind: &str) -> Result<Vec<Element>, ToolError> {
-    Ok(shown(json!({ "type": kind }))?
-        .into_iter()
-        .filter(|element| element.under(anchor))
-        .collect())
-}
-
-fn press(element: &Element) -> Result<Value, ToolError> {
-    bridge::ui_press(&element.path, None, false)
-}
-
-fn open_panels() -> Result<Vec<String>, ToolError> {
-    let state = bridge::game_state()?;
-    Ok(state["open_panels"]
-        .as_array()
-        .map(|panels| {
-            panels
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-/// Poll until `check` yields a value, pausing between tries.
-fn wait_for<T>(
-    step: &str,
-    what: &str,
-    check: impl FnMut() -> Result<Option<T>, ToolError>,
-) -> Result<T, ToolError> {
-    wait_tries(step, what, WAIT_TRIES, check)
-}
-
-fn wait_tries<T>(
-    step: &str,
-    what: &str,
-    tries: u32,
-    mut check: impl FnMut() -> Result<Option<T>, ToolError>,
-) -> Result<T, ToolError> {
-    for _ in 0..tries {
-        if let Some(found) = check()? {
-            return Ok(found);
-        }
-        pause();
-    }
-    Err(not_confirmed(
-        step,
-        format!("{step}: {what} did not happen"),
-    ))
-}
-
-/// Wait for `panel` to open, then dismiss any tutorial that opened with it.
-fn wait_for_panel(step: &str, panel: &str) -> Result<(), ToolError> {
-    wait_for_panel_tries(step, panel, WAIT_TRIES)
-}
-
-fn wait_for_panel_tries(step: &str, panel: &str, tries: u32) -> Result<(), ToolError> {
-    wait_tries(step, &format!("the {panel} screen opening"), tries, || {
-        Ok(open_panels()?
-            .iter()
-            .any(|open| open == panel)
-            .then_some(()))
-    })?;
-    pause();
-    dismiss_tutorials()
-}
-
-/// Close the first-visit tutorial dialogs, pressing their buttons until none is open.
-fn dismiss_tutorials() -> Result<(), ToolError> {
-    for _ in 0..10 {
-        if !open_panels()?.iter().any(|panel| panel == TUTORIAL) {
-            return Ok(());
-        }
-        let buttons: Vec<Element> = shown(json!({ "type": "SIButton" }))?
-            .into_iter()
-            .filter(|button| {
-                button
-                    .ancestors
-                    .iter()
-                    .any(|name| name.to_lowercase().contains("tutorial"))
-            })
-            .collect();
-        let Some(button) = buttons.first() else {
-            return Err(not_confirmed(
-                "tutorial",
-                "a tutorial dialog is open and holds no button to close it",
-            ));
-        };
-        press(button)?;
-        pause();
-        pause();
-    }
-    Err(not_confirmed(
-        "tutorial",
-        "the tutorial dialogs kept opening",
-    ))
 }
 
 /// The selection counter of the page on screen, as `(done, total)`.
@@ -422,39 +158,6 @@ fn next(step: &str) -> Result<(), ToolError> {
     press(button)?;
     pause();
     Ok(())
-}
-
-/// The label of each element: the first non-empty `SIText` below it, read in one `ui_find`.
-fn labels(elements: &[Element]) -> Result<Vec<Option<String>>, ToolError> {
-    if elements.is_empty() {
-        return Ok(Vec::new());
-    }
-    let under = common_prefix(elements.iter().map(|element| element.path.as_str()));
-    let under = if elements.len() == 1 {
-        elements[0].path.clone()
-    } else {
-        under
-    };
-    let texts = find(json!({ "type": "SIText", "under": under }))?;
-    Ok(elements
-        .iter()
-        .map(|element| {
-            texts
-                .iter()
-                .filter(|text| element.contains(text))
-                .find_map(|text| text.text.clone().filter(|text| !text.trim().is_empty()))
-        })
-        .collect())
-}
-
-/// Labelled options: the elements with a label, beside their labels.
-fn labelled(elements: Vec<Element>) -> Result<(Vec<Element>, Vec<String>), ToolError> {
-    let labels = labels(&elements)?;
-    Ok(elements
-        .into_iter()
-        .zip(labels)
-        .filter_map(|(element, label)| label.map(|label| (element, label)))
-        .unzip())
 }
 
 /// The radio page on screen: choose `want` (or a random option), press it and wait

@@ -9,6 +9,8 @@ namespace FmAgent;
 /// The bridge's <c>game_state</c> op: where the game is, read without changing anything.
 ///
 /// <c>phase</c> is one of <c>in_game</c> (the continue module is active in the main game scene),
+/// <c>in_match</c> (a match screen is open: loading, team news, team talk, line-ups or the match
+/// itself, where the continue module is not active and the menu's handler still answers),
 /// <c>main_menu</c> (the menu's load handler is registered and no career is open), or
 /// <c>not_ready</c> (neither: the game is booting, loading a career, or between scenes). In game
 /// it adds the continue flow state, read from the module's field — the read <c>game_continue</c>
@@ -18,10 +20,19 @@ namespace FmAgent;
 /// </summary>
 internal static class GameState
 {
+    /// <summary>The panels that only open on match day, from the loading screen to the result.</summary>
+    private static readonly string[] MatchPanels =
+    {
+        "MatchLoadingScreen", "TeamNewsPanel", "TeamTalkPanel", "TeamLineupPanel",
+        "OverviewPrototype", "InstantResultPanel", "MatchPreferencesCard",
+    };
+
     public static object Capture()
     {
         var reply = new Dictionary<string, object>();
         string phase;
+        var panels = OpenPanels();
+        var matchPanel = MatchPanels.FirstOrDefault(panels.Contains);
         var module = Continue.FindModule();
         if (module != null)
         {
@@ -30,6 +41,12 @@ internal static class GameState
             reply["flow_state"] = state;
             reply["flow_state_value"] = value;
             reply["is_processing"] = Safe(() => (bool?)module.IsProcessing);
+        }
+        else if (matchPanel != null)
+        {
+            // checked before the menu: during a match the menu's load handler still reports ready
+            phase = "in_match";
+            reply["match_panel"] = matchPanel;
         }
         else if (LoadCareer.MenuReady(out var lastSave))
         {
@@ -41,7 +58,7 @@ internal static class GameState
             phase = "not_ready";
         }
         reply["phase"] = phase;
-        reply["open_panels"] = OpenPanels();
+        reply["open_panels"] = panels;
         return reply;
     }
 
