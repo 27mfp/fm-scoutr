@@ -85,3 +85,30 @@ fn the_name_is_a_plain_file_name() {
         assert_eq!(error.code, Code::InvalidArgument, "{bad}");
     }
 }
+
+#[test]
+fn a_load_is_done_only_after_the_phase_left_in_game() {
+    let mut watch = LoadWatch::default();
+    let phases = [
+        Some("in_game"),
+        Some("in_game"),
+        Some("main_menu"),
+        Some("in_game"),
+    ];
+    let done: Vec<bool> = phases.iter().map(|phase| watch.done(*phase)).collect();
+    assert_eq!(done, [false, false, false, true]);
+}
+
+#[test]
+fn a_name_in_another_case_is_the_same_save() {
+    assert!(same_file(
+        "Tiago Ramos - Houston fixture",
+        "tiago ramos - HOUSTON fixture"
+    ));
+    assert!(!same_file(
+        "Tiago Ramos - Houston",
+        "Tiago Ramos - Houston teste"
+    ));
+    let error = name_arg(&json!({ "name": "fixture." })).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+}
