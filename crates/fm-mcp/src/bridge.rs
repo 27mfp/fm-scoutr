@@ -165,8 +165,8 @@ pub fn ping() -> Result<Value, ToolError> {
     request("ping", Map::new())
 }
 
-/// Where the game is: `phase` (`in_game`, `main_menu`, `not_ready`), the continue flow state when a
-/// career is open, and the panels the game reports open. Read-only: it never continues the game.
+/// Where the game is: `phase` (`in_game`, `in_match`, `main_menu`, `not_ready`), the continue flow
+/// state when a career is open, the match screen during a match, and the panels the game reports open. Read-only: it never continues the game.
 pub fn game_state() -> Result<Value, ToolError> {
     request("game_state", Map::new())
 }

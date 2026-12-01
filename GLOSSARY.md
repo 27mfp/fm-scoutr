@@ -350,6 +350,48 @@ start many careers.
 _Avoid_: profile on its own, manager, account, save
 _(`crates/fm-mcp/src/profile.rs`, `game_manager_profile_create`)_
 
+**Continue flow state**:
+What the game's continue button waits on before it advances the calendar (`ContinueFlowState`:
+`CanContinue`, `Messages`, `NeedAction`, `Fixtures`, `Tactics`, `SubmitTeam`, …), as `game_state`
+reports it in `flow_state`. Only `CanContinue` advances; every other state is something to clear
+first.
+_Avoid_: game state (that is the whole `game_state` read), continue state
+_(`plugin/Continue.cs`, `game_continue`, `game_advance`)_
+
+**Inbox blocker**:
+A message that holds the **continue flow state** and that `game_advance` cannot clear itself: none
+of its responses is silent, so it needs a screen (an **induction** wizard, a team meeting). A
+message with no responses that clears once read is not a blocker.
+_Avoid_: blocking message, popup
+_(`crates/fm-mcp/src/career.rs`)_
+
+**Induction**:
+The "Introdução" messages a new **career** opens with (squad, tactics, set pieces, responsibilities,
+…). Each can be declined silently, except the ones whose only action opens a wizard: the tactics
+wizard (`game_tactic_create`) and the set-piece wizard (`game_set_pieces_setup`).
+_Avoid_: tutorial (the game's `TutorialDialog` is a different thing), onboarding
+
+**Match day**:
+The run of screens from the fixtures list to the result — team selection, the start dialog, the
+match loading screen, team news, team talk, the line-ups and the match — that `game_match_play`
+walks. `game_state` reports `phase` `in_match` while one of the match screens is open.
+_Avoid_: match flow, game day
+_(`crates/fm-mcp/src/match_day.rs`)_
+
+**Team meeting**:
+A conversation with the squad on `TeamSpeakToDynamicCard`, held round by round with `game_meeting`.
+It is **concluded** when the game's end option closes it; leaving by the exit keeps its message
+waiting, and reopening it resumes where it stopped.
+_Avoid_: team talk (the pre-match speech on **match day**), squad meeting
+_(`crates/fm-mcp/src/career.rs`)_
+
+**Venue**:
+Where the managed club plays a fixture: home, away or neutral, the fixtures list's one-letter column.
+It orients a result: the list prints the home side's goals first, so at a neutral venue the club's
+own score is not known from the list.
+_Avoid_: ground, side
+_(`crates/fm-mcp/src/match_day.rs`)_
+
 **Pick record**:
 The record a **selection slot**'s dropdown sends to pick a player. It names an action, the player
 and the slot the player goes into.

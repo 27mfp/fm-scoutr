@@ -57,6 +57,106 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_match_play",
+            "Play the match due today through the game's own screens, without a click, resuming \
+             from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
+             pick), the start confirmation, loading, team news, the team talk (skipped), the \
+             lineup cutscene and the match screen, where the instant result is asked for. Every \
+             step is confirmed by a read; an error names the step. Returns the stages done, the \
+             score, opponent, venue and outcome when found, and the final flow state. Refuses when no match-day \
+             screen is open: use game_continue to reach the fixtures first. Takes minutes.",
+            json!({
+                "quick_pick": {
+                    "type": "string", "enum": ["if_empty", "always", "never"], "default": "if_empty",
+                    "description": "The game's quick pick on the team selection screen: when the eleven are not all filled, always, or never."
+                },
+                "team_talk": {
+                    "type": "string", "default": "skip",
+                    "description": "What to do with the team talk; only skip is supported."
+                },
+                "mode": {
+                    "type": "string", "enum": ["instant_result", "watch"], "default": "instant_result",
+                    "description": "instant_result simulates the match; watch stops once the match screen is up and reports its clock and score."
+                },
+                "until": {
+                    "type": "string", "enum": ["result", "team_selection"], "default": "result",
+                    "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; call again to go on."
+                }
+            }),
+        ),
+        tool(
+            "game_advance",
+            "Play the career forward without a click: press Continue, clear the inbox on the way \
+             (answer each message that can be answered silently with its first silent option, \
+             then mark the rest read) and stop where the game needs a decision this tool does \
+             not take: a message that needs a screen, a match day (Fixtures, Tactics, \
+             SubmitTeam), an unknown state, or the press limit. Returns the log of every step, \
+             the final flow_state, the blocker when a message holds the game back, and a \
+             next_step naming the tool to call (game_inbox_open_action, game_meeting, \
+             game_tactic_create, game_set_pieces_setup, game_match_play). Answers cannot be \
+             taken back: pass answer none to answer nothing.",
+            json!({
+                "days_or_times": {
+                    "type": "integer", "minimum": 1, "maximum": 50, "default": 10,
+                    "description": "The most Continue presses to make; the run stops earlier wherever the game needs a decision."
+                },
+                "answer": {
+                    "type": "string", "enum": ["first_silent", "none"], "default": "first_silent",
+                    "description": "first_silent answers each message that can be answered with its first silent option; none answers nothing and only marks messages read."
+                }
+            }),
+        ),
+        tool(
+            "game_inbox_open_action",
+            "Open one message in the inbox screen and press one of its action buttons, the ones a \
+             silent answer cannot reach (they open a screen: a team meeting, the tactics wizard, \
+             the set-piece wizard). Without action it presses the only one, or lists them and \
+             presses nothing. Returns the open panels after the press and the tool to call next.",
+            json!({
+                "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
+                "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."}
+            }),
+        ),
+        tool(
+            "game_meeting",
+            "Hold the team meeting that is open (TeamSpeakToDynamicCard), round by round: each \
+             round picks one option of the groups shown, then the meeting is ended with its end \
+             option or its exit and the card's closing is confirmed. Returns the transcript: the \
+             options seen and the one chosen in every round. First options may make promises: \
+             list_only shows the options without choosing.",
+            json!({
+                "choices": {
+                    "type": "array", "items": {"type": ["integer", "string"]},
+                    "description": "One choice per round: an option's number (0 is the first, counted across groups) or its label as the game shows it. After the last the meeting ends; left out, every round takes the first option until the game offers the end."
+                },
+                "list_only": {"type": "boolean", "default": false, "description": "Only list the groups and options now on screen; press nothing."}
+            }),
+        ),
+        tool(
+            "game_tactic_create",
+            "Create a tactic through the new tactic wizard (TacticalPlannerCreateNewTactic): style, \
+             in-possession formation and out-of-possession formation, each the label the game \
+             shows, matched ignoring case; a label it does not offer is refused with the options. \
+             Opens the wizard from the club's tactics button when it is not open. A choice left \
+             out is the first option, or a random one with random. Confirms and verifies the \
+             wizard closed.",
+            json!({
+                "style": {"type": "string", "description": "The style, for example Gegenpress."},
+                "in_possession": {"type": "string", "description": "The in-possession formation, for example 4-3-3 MD com Extremos."},
+                "out_of_possession": {"type": "string", "description": "The out-of-possession formation."},
+                "random": {"type": "boolean", "default": false, "description": "Draw the choices left out at random instead of taking the first option."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Seed for the random choices; the reply gives the one used."}
+            }),
+        ),
+        tool(
+            "game_set_pieces_setup",
+            "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
+             staff's suggestion on each (the first option when none is marked), then press \
+             Confirmar and stop: nothing is pressed in the set-piece editor that follows. Opens \
+             the set-piece screen when it is not open. Returns what each step offered and chose.",
+            json!({}),
+        ),
+        tool(
             "game_load_career",
             "Load the career the game's main menu offers as the most recent one, without a click. \
              Refuses while a career is already loaded, and refuses while the menu is not ready \
@@ -168,7 +268,8 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_state",
             "Report where the game is without acting: phase is in_game (a career is open, with its \
-             continue flow_state and is_processing), main_menu (ready to load; \
+             continue flow_state and is_processing), in_match (a match screen is open; match_panel \
+             names it), main_menu (ready to load; \
              last_save_loadable says whether game_load_career has a save to load) or not_ready \
              (booting, loading or between scenes — poll again). open_panels lists the game \
              screens open now. Read-only: unlike game_continue it never advances the game.",
@@ -708,8 +809,53 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_state" => json!({
-            "phase": {"type": "string", "description": "in_game, main_menu or not_ready."},
+            "phase": {"type": "string", "description": "in_game, in_match, main_menu or not_ready."},
             "open_panels": {"type": "array"}
+        }),
+        "game_advance" => json!({
+            "stopped": {"type": "string", "description": "max_continues, match_day, blocked, unknown_state, not_in_game, busy or stalled."},
+            "continues": {"type": "integer", "description": "Continue presses made."},
+            "log": {"type": "array", "items": {"type": "object"}, "description": "Every step taken, in order: continue, answer, mark_all_read."},
+            "flow_state": {"type": ["string", "null"]},
+            "is_processing": {"type": "boolean"},
+            "phase": {"type": "string"},
+            "open_panels": {"type": "array"},
+            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back: index, title, reason, options, tool, next_step."},
+            "next_step": {"type": "string"}
+        }),
+        "game_inbox_open_action" => json!({
+            "pressed": {"type": ["string", "null"], "description": "The action pressed; null when only the actions were listed."},
+            "message": {"type": "object"},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "open_panels": {"type": "array"},
+            "opened": {"type": "array", "description": "Panels the press opened."},
+            "next_step": {"type": "string"}
+        }),
+        "game_meeting" => json!({
+            "closed": {"type": "boolean"},
+            "concluded": {"type": "boolean", "description": "False when the meeting was left by its exit: its message still waits, and reopening it resumes the conversation."},
+            "rounds": {"type": "integer"},
+            "ended_with": {"type": ["string", "null"], "description": "The end option's label, or exit; null when the last choice closed the card."},
+            "transcript": {"type": "array", "items": {"type": "object"}},
+            "groups": {"type": "array", "description": "With list_only: the groups and options on screen."},
+            "next_step": {"type": "string"}
+        }),
+        "game_tactic_create" => json!({
+            "created": {"type": "boolean", "description": "Always true: a wizard still open afterwards is an error."},
+            "style": {"type": "string"},
+            "in_possession": {"type": "string"},
+            "out_of_possession": {"type": "string"},
+            "options": {"type": "object", "description": "Every option each page offered."},
+            "random": {"type": "boolean"},
+            "seed": {"type": "integer"},
+            "open_panels": {"type": "array"},
+            "next_step": {"type": "string"}
+        }),
+        "game_set_pieces_setup" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: a wizard still on a step afterwards is an error."},
+            "steps": {"type": "array", "items": {"type": "object"}},
+            "open_panels": {"type": "array"},
+            "next_step": {"type": "string"}
         }),
         "game_lineup_set" => json!({
             "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},
@@ -764,6 +910,21 @@ pub fn output(name: &str) -> Value {
             "profile": {"type": ["string", "null"]},
             "seed": {"type": "integer"},
             "screen": {"type": "string", "description": "Always GameCreationLoadingScreen."}
+        }),
+        "game_match_play" => json!({
+            "stages": {"type": "array", "items": {"type": "object"}, "description": "One entry per step done: {stage, did}."},
+            "stopped_at": {"type": "string", "description": "The stage the run ended in: finished, match or team_selection."},
+            "flow_state": {"type": "string"},
+            "score": {"type": ["string", "null"], "description": "As the game prints it, home side first, for example 0 - 5."},
+            "goals": {"type": ["array", "null"], "description": "The printed score as [home, away]."},
+            "opponent": {"type": ["string", "null"]},
+            "venue": {"type": ["string", "null"], "enum": ["home", "away", "neutral", null], "description": "Where the managed club played, from the fixtures list."},
+            "goals_for": {"type": ["integer", "null"], "description": "The managed club's goals; null at a neutral venue or with no venue read."},
+            "goals_against": {"type": ["integer", "null"]},
+            "outcome": {"type": ["string", "null"], "enum": ["win", "draw", "loss", null]},
+            "source": {"type": "string", "description": "fixtures, inbox or none."},
+            "headline": {"type": ["string", "null"]},
+            "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen."}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
