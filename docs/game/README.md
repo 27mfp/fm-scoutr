@@ -185,6 +185,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   holds the game in its own flow state, `PressConference`, which counts as a message state: its
   message answers silently ("Enviar Adjunto"), and the inbox is opened by its tab, because the
   title-bar button then reads "Ir à Conferência de Imprensa" and would open the conference.
+  In `NeedAction` and `PressConference` the message holding the game may already be read, so read
+  messages still count as pending there; the blocker named is the one with `priority` (an injury,
+  a press conference), a flag the plugin binds only in detailed rows. Just after a match day the
+  game can report `Messages` with nothing pending and move on a moment later, so that state gets
+  the mark-read wait before it is reported as a hold.
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the
@@ -451,8 +456,11 @@ The screens, in order:
    recommendation and the whole-offer controls. "Rejeitar Proposta" redraws the card without its
    actions, then closes it; the message is then answered and keeps no action. Verified live
    (2026-12-01): Inter Miami's offer of two 2027 first-round picks for Felipe Andrade and 97m € of
-   General Allocation Money was read, the director advised accepting, and it was rejected. A plain
-   cash offer is not mapped yet.
+   General Allocation Money was read, the director advised accepting, and it was rejected. Over
+   the following weeks five more trades (NYCFC, Inter Miami twice, and CF Montréal twice with
+   the money on the received side) were read and rejected, each reporting `closed: true` and
+   leaving the message answered. A plain cash offer has not arrived yet (the MLS regular season,
+   outside a transfer window), so it is not mapped.
 
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
