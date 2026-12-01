@@ -20,6 +20,15 @@ pub const KEY_LIMIT: u32 = 100;
 /// hold fifty fields, and the first few are what a reader acts on.
 pub const FIELD_LIMIT: usize = 8;
 
+/// How many characters of one field value a key line shows before it cuts the value. A league
+/// table's `rows` field is one JSON value of tens of thousands of characters; shaping that as one
+/// line every frame is what froze the window.
+pub const VALUE_PREVIEW: usize = 120;
+
+/// How many characters of one value an expanded field shows. The whole value goes to the
+/// clipboard instead: a wrapped block of 50,000 characters is not something to read on screen.
+pub const VALUE_EXPANDED: usize = 4000;
+
 /// The summary table's columns, left to right. Every row has one cell per column.
 pub const TABLE_HEADERS: [&str; 9] = [
     "Table",
@@ -44,10 +53,11 @@ pub enum Picker {
 pub enum CompareRead {
     /// Every table's difference between the pair.
     Tables(Box<SnapshotDiff>),
-    /// One table's differing keys.
+    /// One table's differing keys, already turned into the lines the pane shows, so neither a
+    /// render nor a return to the tab formats a value again.
     Keys {
         table: &'static str,
-        rows: Vec<RowDiff>,
+        lines: Vec<KeyLine>,
     },
 }
 
@@ -74,7 +84,7 @@ pub enum KeysState {
     /// The table's differing keys, in the order the store returns them.
     Ready {
         table: &'static str,
-        rows: Vec<RowDiff>,
+        lines: Rc<Vec<KeyLine>>,
     },
     /// The keys could not be read; the summary above them stays as it was.
     Failed { table: &'static str, error: String },
@@ -85,12 +95,37 @@ pub enum KeysState {
 pub struct KeyLine {
     /// "changed", "added" or "removed".
     pub change: &'static str,
-    /// The name the table indexes for the key, where it has one.
-    pub name: String,
+    /// The name the table indexes for the key, where it has one. A key without one is titled
+    /// by its key text instead of a dash.
+    pub name: Option<String>,
     /// The key columns and their values: `uid=12345`.
     pub key: String,
     /// The moved fields of a changed key, at most [`FIELD_LIMIT`], with a `+N more` marker.
-    pub fields: Vec<String>,
+    pub fields: Vec<FieldLine>,
+}
+
+impl KeyLine {
+    /// What the line is titled by: the indexed name, or the key when the row has none.
+    pub fn title(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.key)
+    }
+}
+
+/// One moved field of a changed key.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FieldLine {
+    /// `path old -> new`, each value cut at [`VALUE_PREVIEW`] characters.
+    pub text: String,
+    /// When a value was cut: the same line with each value cut at [`VALUE_EXPANDED`] instead,
+    /// and the whole `old -> new` for the clipboard.
+    pub long: Option<LongField>,
+}
+
+/// The longer forms of a field line whose values were cut.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LongField {
+    pub expanded: String,
+    pub full: String,
 }
 
 /// The Compare pane's state. It outlives a visit to the tab, so switching back shows the same
@@ -103,6 +138,12 @@ pub struct CompareView {
     /// The summary row the reader picked, by table name.
     selected: Option<&'static str>,
     keys: KeysState,
+    /// The field lines a reader expanded, by key line and field index.
+    expanded: std::collections::HashSet<(usize, usize)>,
+    /// The two lists' scroll positions, kept here so a click, a key read or a visit to another
+    /// tab does not put either list back at its top.
+    pub tables_scroll: gpui::ScrollHandle,
+    pub keys_scroll: gpui::ScrollHandle,
 }
 
 impl Default for CompareView {
@@ -119,6 +160,21 @@ impl CompareView {
             state: PairState::NeedsTwo,
             selected: None,
             keys: KeysState::None,
+            expanded: Default::default(),
+            tables_scroll: gpui::ScrollHandle::new(),
+            keys_scroll: gpui::ScrollHandle::new(),
+        }
+    }
+
+    /// Whether one field line shows its expanded value.
+    pub fn is_expanded(&self, line: usize, field: usize) -> bool {
+        self.expanded.contains(&(line, field))
+    }
+
+    /// Expand or fold one field line.
+    pub fn toggle_expanded(&mut self, line: usize, field: usize) {
+        if !self.expanded.remove(&(line, field)) {
+            self.expanded.insert((line, field));
         }
     }
 
@@ -176,9 +232,14 @@ impl CompareView {
                 self.selected = None;
                 self.keys = KeysState::None;
             }
-            CompareRead::Keys { table, rows } => {
+            CompareRead::Keys { table, lines } => {
                 if self.selected == Some(table) {
-                    self.keys = KeysState::Ready { table, rows };
+                    self.expanded.clear();
+                    self.keys_scroll.set_offset(gpui::Point::default());
+                    self.keys = KeysState::Ready {
+                        table,
+                        lines: Rc::new(lines),
+                    };
                 }
             }
         }
@@ -245,9 +306,12 @@ impl CompareView {
             .unwrap_or_else(|| String::from("—"))
     }
 
-    /// Pick a summary row. Returns the pair to read the table's keys for, or `None` when the
-    /// table lists no keys or is already picked.
-    pub fn select_table(&mut self, table: &'static str) -> Option<(i64, i64)> {
+    /// Pick a summary row. Returns the pair to read the table's keys for and the table's key
+    /// columns, or `None` when the table lists no keys or is already picked.
+    pub fn select_table(
+        &mut self,
+        table: &'static str,
+    ) -> Option<(i64, i64, &'static [&'static str])> {
         if self.selected == Some(table) {
             return None;
         }
@@ -266,8 +330,9 @@ impl CompareView {
             };
             return None;
         }
+        let columns = listed.key;
         self.keys = KeysState::Loading { table };
-        Some(pair)
+        Some((pair.0, pair.1, columns))
     }
 
     /// Fill the pickers in from the catalog, keeping the ids that still exist. `None` when the
@@ -393,15 +458,15 @@ pub fn table_cells(table: &TableDiff) -> [String; 9] {
     if !table.comparable {
         return cells;
     }
-    cells[3] = table.unchanged.to_string();
-    cells[4] = table.added.to_string();
-    cells[5] = table.removed.to_string();
+    cells[3] = grouped(table.unchanged);
+    cells[4] = grouped(table.added);
+    cells[5] = grouped(table.removed);
     // A table with no key of its own has no keys to count: a zero there would be read as "no
     // key changed" rather than "keys are not what this table is compared by".
     if !table.key.is_empty() {
-        cells[6] = table.keys_added.to_string();
-        cells[7] = table.keys_removed.to_string();
-        cells[8] = table.keys_changed.to_string();
+        cells[6] = grouped(table.keys_added);
+        cells[7] = grouped(table.keys_removed);
+        cells[8] = grouped(table.keys_changed);
     }
     cells
 }
@@ -410,10 +475,15 @@ pub fn table_cells(table: &TableDiff) -> [String; 9] {
 /// table existed lacks it, which is not the same as importing it and finding no rows.
 fn count(imported: bool, rows: i64) -> String {
     if imported {
-        rows.to_string()
+        grouped(rows)
     } else {
         String::from("not imported")
     }
+}
+
+/// A count with its thousands grouped, the way every other count in the window reads.
+fn grouped(value: i64) -> String {
+    crate::preferences::group_thousands(value)
 }
 
 /// A short note beside a table's counts, for the numbers that need one.
@@ -459,17 +529,19 @@ pub fn cap_line(shown: usize, keys: i64) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{shown} of {keys} differing keys; the list stops there"
+        "{} of {} differing keys; the list stops there",
+        grouped(shown as i64),
+        grouped(keys)
     ))
 }
 
 /// The differing keys of one table, in the order the store returns them: changed first, then
-/// added, then removed.
+/// added, then removed. Built on the worker that read them: a value can be a whole JSON array.
 pub fn key_lines(rows: &[RowDiff], columns: &[&str]) -> Vec<KeyLine> {
     rows.iter()
         .map(|row| KeyLine {
             change: change_label(row.change),
-            name: row.name.clone().unwrap_or_else(|| String::from("—")),
+            name: row.name.clone().filter(|name| !name.trim().is_empty()),
             key: key_text(columns, row),
             fields: field_lines(&row.fields),
         })
@@ -495,17 +567,53 @@ pub fn change_label(change: Change) -> &'static str {
     }
 }
 
-/// A changed key's moved fields, each as `path old -> new`, cut at [`FIELD_LIMIT`].
-pub fn field_lines(fields: &[FieldChange]) -> Vec<String> {
+/// A changed key's moved fields, each as `path old -> new`, cut at [`FIELD_LIMIT`], and each
+/// value cut at [`VALUE_PREVIEW`] characters with the longer forms kept beside it.
+pub fn field_lines(fields: &[FieldChange]) -> Vec<FieldLine> {
     let mut lines = fields
         .iter()
         .take(FIELD_LIMIT)
-        .map(|field| format!("{} {} -> {}", field.path, field.old, field.new))
+        .map(|field| {
+            let (old, old_cut) = cut(&field.old, VALUE_PREVIEW);
+            let (new, new_cut) = cut(&field.new, VALUE_PREVIEW);
+            let long = (old_cut || new_cut).then(|| LongField {
+                expanded: format!(
+                    "{} {} -> {}",
+                    field.path,
+                    cut(&field.old, VALUE_EXPANDED).0,
+                    cut(&field.new, VALUE_EXPANDED).0
+                ),
+                full: format!("{} -> {}", field.old, field.new),
+            });
+            FieldLine {
+                text: format!("{} {old} -> {new}", field.path),
+                long,
+            }
+        })
         .collect::<Vec<_>>();
     if fields.len() > FIELD_LIMIT {
-        lines.push(format!("+{} more", fields.len() - FIELD_LIMIT));
+        lines.push(FieldLine {
+            text: format!("+{} more", fields.len() - FIELD_LIMIT),
+            long: None,
+        });
     }
     lines
+}
+
+/// A value cut at `limit` characters, with how many it left out, and whether it was cut.
+pub fn cut(value: &str, limit: usize) -> (String, bool) {
+    let Some((index, _)) = value.char_indices().nth(limit) else {
+        return (value.to_owned(), false);
+    };
+    let left = value[index..].chars().count();
+    (
+        format!(
+            "{}… (+{} characters)",
+            &value[..index],
+            grouped(left as i64)
+        ),
+        true,
+    )
 }
 
 #[cfg(test)]
@@ -735,9 +843,11 @@ mod tests {
             lines.iter().map(|line| line.change).collect::<Vec<_>>(),
             ["changed", "added", "removed"]
         );
-        assert_eq!(lines[0].name, "Marco Silva");
+        assert_eq!(lines[0].title(), "Marco Silva");
         assert_eq!(lines[0].key, "uid=12");
-        assert_eq!(lines[1].name, "—");
+        // A key with no indexed name is titled by its key rather than a dash.
+        assert_eq!(lines[1].name, None);
+        assert_eq!(lines[1].title(), "uid=13");
     }
 
     #[test]
@@ -747,8 +857,49 @@ mod tests {
             .collect::<Vec<_>>();
         let lines = field_lines(&fields);
         assert_eq!(lines.len(), FIELD_LIMIT + 1);
-        assert_eq!(lines[0], "ability.current 111 -> 0");
-        assert_eq!(lines[FIELD_LIMIT], "+2 more");
+        assert_eq!(lines[0].text, "ability.current 111 -> 0");
+        assert_eq!(lines[0].long, None);
+        assert_eq!(lines[FIELD_LIMIT].text, "+2 more");
+    }
+
+    #[test]
+    fn a_huge_value_is_cut_and_its_whole_form_kept_for_the_clipboard() {
+        // A league table's `rows` is one JSON array of tens of thousands of characters.
+        let huge = format!("[{}]", "{\"club\":1,\"points\":3},".repeat(3000));
+        let lines = field_lines(&[field("rows", "[]", &huge)]);
+        let line = &lines[0];
+        assert!(
+            line.text.chars().count() < VALUE_PREVIEW + 60,
+            "{}",
+            line.text
+        );
+        assert!(line.text.contains("characters)"));
+        let long = line
+            .long
+            .as_ref()
+            .expect("a cut value keeps its long forms");
+        assert!(long.expanded.chars().count() < VALUE_EXPANDED + 60);
+        assert_eq!(long.full, format!("[] -> {huge}"));
+    }
+
+    #[test]
+    fn a_value_is_cut_on_a_character_boundary() {
+        assert_eq!(cut("abc", 3), (String::from("abc"), false));
+        assert_eq!(cut("çãé", 1), (String::from("ç… (+2 characters)"), true));
+    }
+
+    #[test]
+    fn counts_carry_thousands_separators() {
+        let mut big = table("players");
+        big.old_rows = 77_205;
+        big.unchanged = 14_052;
+        let cells = table_cells(&big);
+        assert_eq!(cells[1], "77,205");
+        assert_eq!(cells[3], "14,052");
+        assert_eq!(
+            cap_line(100, 4231).as_deref(),
+            Some("100 of 4,231 differing keys; the list stops there")
+        );
     }
 
     #[test]
@@ -756,7 +907,7 @@ mod tests {
         assert_eq!(
             cap_line(KEY_LIMIT as usize, 4231),
             Some(String::from(
-                "100 of 4231 differing keys; the list stops there"
+                "100 of 4,231 differing keys; the list stops there"
             ))
         );
         assert_eq!(cap_line(100, 100), None);
@@ -769,18 +920,18 @@ mod tests {
         view.reading(4, 5);
         let tables = vec![table("players"), table("staff")];
         view.finish(4, 5, CompareRead::Tables(Box::new(diff(tables))));
-        assert_eq!(view.select_table("players"), Some((4, 5)));
+        assert_eq!(view.select_table("players"), Some((4, 5, &["uid"][..])));
         assert!(matches!(
             view.keys(),
             KeysState::Loading { table: "players" }
         ));
-        assert_eq!(view.select_table("staff"), Some((4, 5)));
+        assert_eq!(view.select_table("staff"), Some((4, 5, &["uid"][..])));
         view.finish(
             4,
             5,
             CompareRead::Keys {
                 table: "players",
-                rows: vec![row(Change::Added, None, "1")],
+                lines: key_lines(&[row(Change::Added, None, "1")], &["uid"]),
             },
         );
         assert!(matches!(view.keys(), KeysState::Loading { table: "staff" }));

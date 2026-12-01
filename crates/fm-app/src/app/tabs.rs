@@ -66,7 +66,7 @@ impl FmScoutr {
     /// the pane, so a click that arrives while another read is in flight still asks for the
     /// pair on screen rather than for the pickers' next move.
     pub(super) fn start_compare_keys(&mut self, table: &'static str, cx: &mut Context<Self>) {
-        let Some((old, new)) = self.compare.select_table(table) else {
+        let Some((old, new, columns)) = self.compare.select_table(table) else {
             cx.notify();
             return;
         };
@@ -80,7 +80,12 @@ impl FmScoutr {
                 Ok(rows) => Worker::Compared {
                     old,
                     new,
-                    read: CompareRead::Keys { table, rows },
+                    // Formatting the lines here keeps a value of tens of thousands of
+                    // characters off the UI thread; the pane only ever renders their previews.
+                    read: CompareRead::Keys {
+                        table,
+                        lines: compare_view::key_lines(&rows, columns),
+                    },
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 },
                 Err(error) => Worker::CompareFailed {

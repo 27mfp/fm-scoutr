@@ -202,7 +202,13 @@ fields that moved. Two steppers choose the pair by walking the catalog's snapsho
 and never onto the snapshot the other stepper holds; with fewer than two snapshots the tab says
 so rather than showing an empty table, and a table whose rows were imported before hashes
 existed shows its counts with a note rather than zeroes. The read happens on a worker thread and
-the pane keeps what it read, so leaving the tab and coming back costs nothing.
+the pane keeps what it read, so leaving the tab and coming back costs nothing: the key lines are
+built on the worker that read them, and a value longer than 120 characters — a league table's
+`rows` is one JSON array of tens of thousands — is cut with a count of what it left out. Clicking
+it shows up to 4,000 characters, and **Copy value** puts the whole `old -> new` on the clipboard.
+The summary's header stays put over its scrolling rows, a window too narrow for its nine columns
+scrolls them sideways, counts carry thousands separators, a key with no indexed name is titled
+by its key, and both lists keep their scroll position across clicks and visits.
 
 Measured on a scratch catalog holding `current.fm` and a save two seasons earlier: the window
 opened in 305 ms, listed its 8 saves in 426 ms, read 77,205 players in 786 ms, and compared the

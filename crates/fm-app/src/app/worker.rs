@@ -527,9 +527,9 @@ impl FmScoutr {
                             "fm-scoutr: compared snapshots {old} and {new} in {ms:.0} ms: {} tables differ",
                             compare_view::changed_tables(diff)
                         ),
-                        CompareRead::Keys { table, rows } => println!(
+                        CompareRead::Keys { table, lines } => println!(
                             "fm-scoutr: {} differing {table} keys of snapshots {old} and {new} read in {ms:.0} ms",
-                            rows.len()
+                            lines.len()
                         ),
                     }
                     self.compare.finish(old, new, read);
