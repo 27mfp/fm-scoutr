@@ -229,69 +229,17 @@ impl FmScoutr {
     }
 
     fn render_profile_raw(&self, json: &str, cx: &mut Context<Self>) -> AnyElement {
-        use crate::app::player_profile_data::{FieldValue, profile_fields};
-
-        let mut content = v_flex().gap_0().pb_3().child(section_intro(
-            "Full record",
-            "Every archived field, in the record's order · read-only · — is a field the \
-             record holds empty",
-            cx,
-        ));
-        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
-            return content
-                .child(empty_section(
-                    "The archived record could not be decoded.",
-                    cx,
-                ))
-                .into_any_element();
-        };
-        for field in profile_fields(&object) {
-            let indent = px(12. * field.depth as f32);
-            let line = h_flex()
-                .pl(indent)
-                .py_1()
-                .gap_2()
-                .items_start()
-                .border_b_1()
-                .border_color(cx.theme().border);
-            let line = match field.value {
-                FieldValue::Heading => line.pt_2().child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(field.label),
-                ),
-                FieldValue::Text(value) => line
-                    .child(
-                        div()
-                            .w(px(150.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(field.label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_right()
-                            .text_xs()
-                            .child(value),
-                    ),
-                FieldValue::Missing => line
-                    .text_color(cx.theme().muted_foreground.opacity(0.6))
-                    .child(
-                        div()
-                            .w(px(150.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .child(field.label),
-                    )
-                    .child(div().flex_1().text_right().text_xs().child("—")),
-            };
-            content = content.child(line);
-        }
-        content.into_any_element()
+        v_flex()
+            .gap_0()
+            .pb_3()
+            .child(section_intro(
+                "Full record",
+                "Every archived field, in the record's order · read-only · — is a field the \
+                 record holds empty",
+                cx,
+            ))
+            .child(all_fields_table(json, cx))
+            .into_any_element()
     }
 
     fn render_profile_info(
@@ -593,6 +541,65 @@ impl FmScoutr {
         }
         body.into_any_element()
     }
+}
+
+/// Every key of an archived record as a two-column table: humanized keys, values right-aligned,
+/// nested objects as indented headings and an empty field as a dim "—". The drawer's All fields
+/// tab and the Squad tab's open player both draw a record this way.
+pub(crate) fn all_fields_table(json: &str, cx: &App) -> AnyElement {
+    use crate::app::player_profile_data::{FieldValue, profile_fields};
+
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
+        return empty_section("The archived record could not be decoded.", cx);
+    };
+    let mut content = v_flex().gap_0();
+    for field in profile_fields(&object) {
+        let indent = px(12. * field.depth as f32);
+        let line = h_flex()
+            .pl(indent)
+            .py_1()
+            .gap_2()
+            .items_start()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        let line = match field.value {
+            FieldValue::Heading => line.pt_2().child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(field.label),
+            ),
+            FieldValue::Text(value) => line
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(field.label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_right()
+                        .text_xs()
+                        .child(value),
+                ),
+            FieldValue::Missing => line
+                .text_color(cx.theme().muted_foreground.opacity(0.6))
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .child(field.label),
+                )
+                .child(div().flex_1().text_right().text_xs().child("—")),
+        };
+        content = content.child(line);
+    }
+    content.into_any_element()
 }
 
 fn push_value(
