@@ -1473,17 +1473,30 @@ fn ensure_tactic_wizard() -> Result<(), ToolError> {
 /// "Carregar Táctica", "Copiar Táctica"). The row is taken by position, the only anchor that does
 /// not depend on the language.
 fn open_wizard_from_picker() -> Result<(), ToolError> {
-    let add = shown(json!({ "name": ADD_TACTIC }))?
+    let adds: Vec<Element> = find(json!({ "name": ADD_TACTIC }))?
         .into_iter()
-        .find(|add| add.under(TACTIC_PICKER))
-        .ok_or_else(|| {
-            ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
+        .filter(|add| add.under(TACTIC_PICKER))
+        .collect();
+    let Some(add) = adds.iter().find(|add| add.shown).cloned() else {
+        // Live (2026-12-01): with three tactics the picker keeps its Add control but hides it.
+        let (message, next) = if adds.is_empty() {
+            (
                 "the tactics screen shows neither the new tactic wizard nor the tactic picker's Add control",
                 "Open the tactics screen (game_open_panel TacticalPlannerTool) and retry.",
             )
-        })?;
+        } else {
+            (
+                "every tactic slot is in use: the tactic picker hides its Add control",
+                "The club has three tactics; a new one needs a slot freed in the game first.",
+            )
+        };
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            message,
+            next,
+        ));
+    };
     let dropdown = shown(json!({ "type": "SIDropdown", "under": parent(&add.path) }))?
         .into_iter()
         .next()

@@ -184,8 +184,10 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   club has a tactic the screen opens on it, and the wizard is behind the tactic picker
   (`tactics-picker`): the `SIDropdown` beside the element named `Add` opens a floating menu
   (`DropdownRow`s under `FloatingElement`: "Criar Nova Táctica", "Carregar Táctica", "Copiar
-  Táctica"), whose first row is taken by position. What happens with every tactic slot full is
-  not seen yet.
+  Táctica"), whose first row is taken by position. With three tactics the picker keeps `Add`
+  but hides it, and the tool refuses with "every tactic slot is in use". The picker's other
+  dropdown (`tactics-picker-focusser`) is the tactic's own menu ("Definir como Principal…",
+  "Gravar", "Carregar…"); it is not the add control.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
   suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
   follows.
@@ -210,7 +212,17 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   casa, fora, neutro). The list prints the home side first (a 1-3 home loss to St. Louis read
   "1 - 3"), so the tool turns it into `goals_for`, `goals_against` and `outcome` at home and
   away. At a neutral venue the nominal home side is unknown (a 1-0 win over Chicago Fire read
-  "0 - 1") and those stay null.
+  "0 - 1") and those stay null: the match screen's scorebar names the sides only by code
+  (`ClubHomeTeamText` "LEO", `ClubAwayTeamText` "HOU"), too loose to match against the list's
+  club name. A row read while the list is still binding has its score before its club and
+  venue; the tool waits for all three.
+  - `until: "team_talk"` stops on `TeamTalkPanel` and reads its groups (`SIButton`s under
+    `GroupsVisible`: "Plantel", "Defesas", …, with their enabled state) and each player's
+    reaction (`PreMatchTable` rows). Giving the talk is not composed: on a friendly only "Plantel"
+    was enabled, and pressing it showed no statements or tones to the bridge.
+  - `mode: "watch"` stops on the match screen with the clock and score; the match runs on live
+    (00:01 → 06:31 between two reads), and a call without `watch` takes the instant result for
+    the rest.
   - The start dialog warns instead of asking when the lineup cannot play ("… está lesionado e
     assim indisponível para este jogo.", a lone `button-secondary-label` "Ok", the text in
     `dialog-description`): the tool acknowledges it, runs the quick pick, and goes on.
@@ -236,8 +248,10 @@ between the line-ups and the match, when no panel is open. Later the same day: t
 "Terminar conversa"); `game_match_play` read Chicago Fire (neutral, 0 - 1, a win) and St. Louis
 CITY (home, 1 - 3, a loss, matching the news); `game_tactic_create` took "4-2-3-1 MD com
 Extremos" by name in the open wizard, then created a third tactic (Contra-Ataque Directo, 3-4-3)
-through the tactic picker's `Add` menu. Not composed: watching a match live or giving a team
-talk (`TeamTalkPanel` is skipped with "Ir para o Campo").
+through the tactic picker's `Add` menu, after which `Add` was hidden. CF Montréal (home, 0 - 2,
+a loss) was played through `until: "team_talk"`, `mode: "watch"` and the instant result for
+the rest; Leones F.C. and CT United (away, 1 - 3 and 1 - 5, both wins) matched the news. Not
+composed: giving a team talk, orienting a neutral venue's score.
 
 ## Desktop fallback
 

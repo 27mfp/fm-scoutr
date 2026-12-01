@@ -26,6 +26,11 @@ const START_DIALOG: &str = "TeamSelectionInfoDialog";
 const LOADING: &str = "MatchLoadingScreen";
 const LINEUP_CUTSCENE: &str = "TeamLineupPanel";
 const TEAM_TALK: &str = "TeamTalkPanel";
+/// On the team talk: the groups' buttons, the players' table, a player's name and his reaction.
+const TALK_GROUPS: &str = "GroupsVisible";
+const TALK_TABLE: &str = "PreMatchTable";
+const PLAYER_NAME: &str = "player-name-button-template";
+const TALK_REACTION: &str = "TextColourSetter";
 const TEAM_NEWS: &str = "TeamNewsPanel";
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const MATCH_SCREEN: &str = "OverviewPrototype";
@@ -56,6 +61,8 @@ const PORTAL_SCREEN: &str = "PortalScreen";
 /// Poll budgets, in `pause`s (400 ms outside tests).
 const LOADING_TRIES: u32 = 300;
 const PREPARE_TRIES: u32 = 100;
+/// For a fixtures row on screen to bind its club and venue beside the score.
+const BIND_TRIES: u32 = 10;
 const SIMULATE_TRIES: u32 = 700;
 const TOGGLE_TRIES: u32 = 8;
 /// A guard against a flow that keeps cycling: the stages are about ten.
@@ -196,7 +203,15 @@ pub(crate) fn pick<'a>(found: &'a [Element], prefer: &[&str]) -> Option<&'a Elem
 pub(crate) struct Options {
     quick_pick: QuickPick,
     watch: bool,
-    stop_at_selection: bool,
+    until: Until,
+}
+
+/// Where the run stops before the result, to let the caller act.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Until {
+    Result,
+    TeamSelection,
+    TeamTalk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,20 +251,21 @@ impl Options {
                 ));
             }
         };
-        let stop_at_selection = match text("until").unwrap_or("result") {
-            "result" => false,
-            "team_selection" => true,
+        let until = match text("until").unwrap_or("result") {
+            "result" => Until::Result,
+            "team_selection" => Until::TeamSelection,
+            "team_talk" => Until::TeamTalk,
             other => {
                 return Err(ToolError::invalid(
-                    format!("until {other:?} is not result or team_selection"),
-                    "Pass result or team_selection.",
+                    format!("until {other:?} is not result, team_selection or team_talk"),
+                    "Pass result, team_selection or team_talk.",
                 ));
             }
         };
         Ok(Self {
             quick_pick,
             watch,
-            stop_at_selection,
+            until,
         })
     }
 }
@@ -495,6 +511,41 @@ fn read_match_screen() -> Result<Value, ToolError> {
     }))
 }
 
+/// The team talk screen as it reads: the groups it can address (`SIButton`s under
+/// `GroupsVisible`, enabled or not) and each player's name with his reaction so far, from the
+/// `PreMatchTable` rows (`primary-text` under `player-name-button-template`, then the reaction
+/// `text` under `TextColourSetter`, in tree order).
+///
+/// Live (2026-12-01, a friendly): only "Plantel" was enabled, and pressing it changed nothing the
+/// bridge could see; the talk's statements and tones never showed. Giving a talk is not composed.
+fn read_team_talk() -> Result<Value, ToolError> {
+    let groups: Vec<Value> = shown(json!({ "type": "SIText" }))?
+        .into_iter()
+        .filter(|text| text.under(TALK_GROUPS))
+        .filter_map(|text| {
+            let label = strip_markup(text.text.as_deref()?);
+            (!label.is_empty()).then(|| json!({ "label": label, "enabled": text.enabled }))
+        })
+        .collect();
+    let mut players: Vec<Value> = Vec::new();
+    for text in shown(json!({ "type": "SIText" }))?
+        .into_iter()
+        .filter(|text| text.under(TALK_TABLE))
+    {
+        let Some(value) = text.text.as_deref().map(strip_markup) else {
+            continue;
+        };
+        if text.under(PLAYER_NAME) {
+            players.push(json!({ "name": value, "reaction": null }));
+        } else if text.under(TALK_REACTION) {
+            if let Some(last) = players.last_mut().filter(|last| last["reaction"].is_null()) {
+                last["reaction"] = json!(value);
+            }
+        }
+    }
+    Ok(json!({ "groups": groups, "players": players, "talk_supported": false }))
+}
+
 /// Where the managed club played a fixture, from the list's one-letter venue column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Venue {
@@ -535,6 +586,11 @@ pub(crate) struct Played {
 }
 
 impl Played {
+    /// The row's club and venue were read beside its score.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.opponent.is_some() && self.venue.is_some()
+    }
+
     /// The managed club's goals and the opponent's, when the venue says which side is which. A
     /// neutral venue keeps the printed order, which is then not known to be the club's.
     pub(crate) fn oriented(&self) -> Option<(u32, u32)> {
@@ -590,7 +646,17 @@ fn fixture_texts() -> Result<Vec<Element>, ToolError> {
 /// `CompetitionFixturesTool` was ignored from the tactics screen and from the portal, while
 /// opening `PortalScreen` worked from both.
 fn read_result(log: &mut Log) -> Result<Value, ToolError> {
-    let mut played = latest_result(&fixture_texts()?);
+    // Live (2026-12-01) a list read as it was being bound had the score but not yet the club and
+    // venue beside it: a row counts once it has all three, after a short wait.
+    let complete = || -> Result<Option<Played>, ToolError> {
+        Ok(latest_result(&fixture_texts()?).filter(Played::is_complete))
+    };
+    let mut fallback = latest_result(&fixture_texts()?);
+    let mut played = if fallback.is_some() {
+        wait_tries("result", "the fixtures row binding", BIND_TRIES, complete).ok()
+    } else {
+        None
+    };
     for screen in [PORTAL_SCREEN, FIXTURES_SCREEN] {
         if played.is_some() {
             break;
@@ -600,9 +666,12 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
             "result",
             "a fixtures list showing a result",
             WAIT_TRIES / 2,
-            || Ok(latest_result(&fixture_texts()?)),
+            complete,
         )
         .ok();
+        if played.is_none() && fallback.is_none() {
+            fallback = latest_result(&fixture_texts()?);
+        }
         log.push(
             Stage::Finished,
             format!(
@@ -610,11 +679,12 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
                 if played.is_some() {
                     ""
                 } else {
-                    " (no result there)"
+                    " (no complete result there)"
                 }
             ),
         );
     }
+    let played = played.or(fallback);
     if let Some(played) = played {
         let oriented = played.oriented();
         let outcome = oriented.map(|(ours, theirs)| match ours.cmp(&theirs) {
@@ -679,12 +749,18 @@ pub fn play(arguments: &Value) -> ToolResult {
             "Call game_continue with stop_on_match_day true until the flow state is Fixtures, then call game_match_play.",
         ));
     }
-    if options.stop_at_selection && screen.stage > Stage::TeamSelection {
+    let stop = match options.until {
+        Until::Result => None,
+        Until::TeamSelection => Some(Stage::TeamSelection),
+        Until::TeamTalk => Some(Stage::TeamTalk),
+    };
+    if let Some(stop) = stop.filter(|stop| screen.stage > *stop) {
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!(
-                "the team selection is behind: the flow is at {}",
+                "the {} is behind: the flow is at {}",
+                stop.name().replace('_', " "),
                 screen.stage.name()
             ),
             "Call game_match_play without until to go on from here.",
@@ -698,7 +774,7 @@ pub fn play(arguments: &Value) -> ToolResult {
                 press_continue(stage, &CONTINUE_ANCESTORS, WAIT_TRIES, &mut log)?
             }
             Stage::TeamSelection => {
-                if options.stop_at_selection {
+                if options.until == Until::TeamSelection {
                     log.push(stage, "stopped on the team selection, as asked");
                     return finish(log, stage, &screen, json!({}));
                 }
@@ -745,7 +821,14 @@ pub fn play(arguments: &Value) -> ToolResult {
                 screen
             }
             Stage::TeamNews => press_continue(stage, &[TEAM_NEWS], PREPARE_TRIES, &mut log)?,
-            Stage::TeamTalk => press_continue(stage, &[TEAM_TALK], PREPARE_TRIES, &mut log)?,
+            Stage::TeamTalk => {
+                if options.until == Until::TeamTalk {
+                    let talk = read_team_talk()?;
+                    log.push(stage, "stopped on the team talk, as asked");
+                    return finish(log, stage, &screen, json!({ "team_talk": talk }));
+                }
+                press_continue(stage, &[TEAM_TALK], PREPARE_TRIES, &mut log)?
+            }
             Stage::LineupCutscene => {
                 press_continue(stage, &[LINEUP_CUTSCENE], PREPARE_TRIES, &mut log)?
             }
@@ -915,6 +998,10 @@ mod tests {
         assert_eq!(home.venue, Some(Venue::Home));
         assert_eq!(home.oriented(), Some((0, 5)));
         assert!(latest_result(&texts[9..]).is_none());
+        assert!(played.is_complete());
+        let unbound = latest_result(&texts[7..9]).unwrap();
+        assert_eq!(unbound.opponent, None, "the score bound before its club");
+        assert!(!unbound.is_complete());
         assert_eq!(strip_markup(&styled("1 - 4")), "1 - 4");
         assert_eq!(Venue::parse("h"), Some(Venue::Home));
         assert_eq!(Venue::parse("AMG"), None);
@@ -928,20 +1015,22 @@ mod tests {
             Options {
                 quick_pick: QuickPick::IfEmpty,
                 watch: false,
-                stop_at_selection: false
+                until: Until::Result
             }
         );
         let options = Options::parse(
             &json!({"quick_pick": "never", "mode": "watch", "until": "team_selection"}),
         )
         .unwrap();
-        assert!(options.watch && options.stop_at_selection);
+        assert!(options.watch && options.until == Until::TeamSelection);
         assert_eq!(options.quick_pick, QuickPick::Never);
         let error = Options::parse(&json!({"team_talk": "praise"})).unwrap_err();
         assert_eq!(error.code, Code::InvalidArgument);
         assert!(error.message.contains("skip"), "{}", error.message);
         assert!(Options::parse(&json!({"mode": "fast"})).is_err());
         assert!(Options::parse(&json!({"until": "kickoff"})).is_err());
+        let options = Options::parse(&json!({"until": "team_talk"})).unwrap();
+        assert_eq!(options.until, Until::TeamTalk);
         assert!(Options::parse(&json!({"quick_pick": "some"})).is_err());
     }
 

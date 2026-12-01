@@ -72,15 +72,15 @@ pub fn list() -> Vec<Value> {
                 },
                 "team_talk": {
                     "type": "string", "default": "skip",
-                    "description": "What to do with the team talk; only skip is supported."
+                    "description": "What to do with the team talk; only skip is supported: the talk's statements do not show to the bridge. until team_talk stops there to read the groups and the players' reactions."
                 },
                 "mode": {
                     "type": "string", "enum": ["instant_result", "watch"], "default": "instant_result",
                     "description": "instant_result simulates the match; watch stops once the match screen is up and reports its clock and score."
                 },
                 "until": {
-                    "type": "string", "enum": ["result", "team_selection"], "default": "result",
-                    "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; call again to go on."
+                    "type": "string", "enum": ["result", "team_selection", "team_talk"], "default": "result",
+                    "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; team_talk stops on the team talk and lists its choices. Call again to go on."
                 }
             }),
         ),
@@ -913,7 +913,7 @@ pub fn output(name: &str) -> Value {
         }),
         "game_match_play" => json!({
             "stages": {"type": "array", "items": {"type": "object"}, "description": "One entry per step done: {stage, did}."},
-            "stopped_at": {"type": "string", "description": "The stage the run ended in: finished, match or team_selection."},
+            "stopped_at": {"type": "string", "description": "The stage the run ended in: finished, match, team_talk or team_selection."},
             "flow_state": {"type": "string"},
             "score": {"type": ["string", "null"], "description": "As the game prints it, home side first, for example 0 - 5."},
             "goals": {"type": ["array", "null"], "description": "The printed score as [home, away]."},
@@ -924,7 +924,8 @@ pub fn output(name: &str) -> Value {
             "outcome": {"type": ["string", "null"], "enum": ["win", "draw", "loss", null]},
             "source": {"type": "string", "description": "fixtures, inbox or none."},
             "headline": {"type": ["string", "null"]},
-            "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen."}
+            "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen. The match runs on live; call again without watch for the instant result."},
+            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], players [{name, reaction}], talk_supported false."}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

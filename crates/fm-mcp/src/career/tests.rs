@@ -530,7 +530,10 @@ fn tactic_server_from(start: i32) -> ScriptedServer {
         let request: Value = serde_json::from_str(line).unwrap();
         let mut elements = Vec::new();
         if stage < 0 {
-            elements.push(el("0/7/0", "VisualElement", "Add", "", &["tactics-picker"]));
+            let mut add = el("0/7/0", "VisualElement", "Add", "", &["tactics-picker"]);
+            // Stage -2: every slot used, the Add control hidden.
+            add["shown"] = json!(stage == -1);
+            elements.push(add);
             elements.push(el(
                 "0/7/1/0",
                 "SIDropdown",
@@ -686,6 +689,20 @@ fn the_tactic_wizard_opens_from_the_pickers_add_menu_when_a_tactic_is_shown() {
         &presses(&server.requests())[..3],
         ["0/7/1/0", "0/19/0/0", "0/2/0/0/0"]
     );
+}
+
+#[test]
+fn the_tactic_wizard_is_refused_when_every_tactic_slot_is_used() {
+    let server = tactic_server_from(-2);
+    let _env = BridgeEnv::set(server.addr());
+    let error = tactic_create(&json!({})).unwrap_err();
+    assert_eq!(error.code, Code::PreconditionFailed);
+    assert!(
+        error.message.contains("every tactic slot"),
+        "{}",
+        error.message
+    );
+    assert!(presses(&server.requests()).is_empty());
 }
 
 #[test]
