@@ -296,7 +296,15 @@ pub fn quick_pick(_: &Value) -> ToolResult {
     let before = selection()?;
     let dispatch =
         bridge::send_event(EVENT_QUICK_PICK, TEAM_TACTIC, Value::Null).map_err(refused)?;
-    let (confirmed, after) = read_back(|people| eleven(people).is_some())?;
+    // With the pitch already full, a full eleven proves nothing until the selection moves: wait
+    // for a change, and take an unchanged eleven only once the read-back has run out (the quick
+    // pick may well choose the same players).
+    let old: Option<Vec<Selected>> = eleven(&before).map(|old| old.into_iter().cloned().collect());
+    let (_moved, after) = read_back(|people| match (&old, eleven(people)) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(old), Some(new)) => new.into_iter().ne(old.iter()),
+    })?;
     let Some(pitch) = eleven(&after) else {
         let filled = (0..PITCH_SLOTS)
             .filter(|slot| {
@@ -313,7 +321,6 @@ pub fn quick_pick(_: &Value) -> ToolResult {
         )
         .with_details(json!({"dispatch": dispatch, "filled": filled})));
     };
-    debug_assert!(confirmed);
     let mut bench: Vec<&Selected> = after
         .iter()
         .filter(|person| {

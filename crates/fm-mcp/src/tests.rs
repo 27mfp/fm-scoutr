@@ -233,7 +233,17 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "{name} has no title"
         );
         let hints = tool["annotations"].as_object().unwrap();
-        let destructive = name == "game_inbox_respond";
+        // Tools whose effect a later call cannot undo: an answer, a bid, a contract, a
+        // registration sent, the calendar moved on, a save file overwritten.
+        let destructive = [
+            "game_inbox_respond",
+            "game_transfer_offer",
+            "game_contract_negotiate",
+            "game_squad_register",
+            "game_advance",
+            "game_save",
+        ]
+        .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");
         assert_eq!(hints["openWorldHint"], json!(false), "{name}");
         assert!(hints["readOnlyHint"].is_boolean(), "{name}");

@@ -940,6 +940,18 @@ fn press_action(root: &str, n: usize) -> Result<String, ToolError> {
     Ok(label)
 }
 
+/// A card that did not answer in time after its main action was pressed: the offer or the terms
+/// went out all the same, so saying so keeps the caller from sending them twice.
+fn already_sent(error: ToolError) -> ToolError {
+    let mut details = error.details.clone().unwrap_or_else(|| json!({}));
+    details["submitted"] = json!(true);
+    let mut error = error
+        .next("The action was sent: wait for the answer in the inbox (game_advance, then game_inbox_list) instead of sending it again.")
+        .with_details(details);
+    error.retryable = false;
+    error
+}
+
 /// After a card's main action: accept a confirmation if one opens, wait for the card to answer
 /// (a new bubble and its exit) or close, then leave by the exit. Returns the dialog answered and
 /// what the card said.
@@ -965,7 +977,8 @@ fn await_answer(
             .then(|| exit_text(&texts).cloned())
             .flatten()
             .map(|exit| (Some(exit), says)))
-    })?;
+    })
+    .map_err(already_sent)?;
     let (exit, says) = says;
     if let Some(exit) = exit {
         press(&exit)?;

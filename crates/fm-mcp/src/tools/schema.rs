@@ -693,13 +693,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_tactics_set",
-            "Change one of the managed club's tactic slots. Fields that are omitted keep their \
-             current value.",
+            "Change the managed club's active tactic. Fields that are omitted keep their \
+             current value; to change another slot, make it active first.",
             json!({
-                "tactic_slot": {
-                    "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
-                    "description": "Which of the three tactic slots to change, 1 to 3."
-                },
                 "formation": {
                     "type": "string",
                     "enum": ["4-4-2", "4-4-1-1", "4-2-3-1", "4-3-3", "4-1-4-1", "4-1-2-1-2", "4-3-1-2", "3-5-2", "3-4-3", "3-1-4-2", "5-3-2", "5-2-1-2"],

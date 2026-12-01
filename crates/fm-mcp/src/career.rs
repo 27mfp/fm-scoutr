@@ -608,7 +608,17 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
     if answer == Answer::FirstSilent {
-        for message in &pending {
+        for listed in &pending {
+            // An answer can add or remove rows, so the index from the first read may now name
+            // another message: find this one again by its id before reading or answering it.
+            let now = parse_messages(&bridge::inbox_list(false, false)?);
+            let Some(message) = now
+                .iter()
+                .find(|row| same_message(row, listed))
+                .filter(|row| row.can_respond && !row.responded)
+            else {
+                continue;
+            };
             let reply = bridge::inbox_options(message.index, true)?;
             let options = reply["options"].as_array().cloned().unwrap_or_default();
             match plan_answer(&options) {

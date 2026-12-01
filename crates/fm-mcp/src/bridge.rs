@@ -80,18 +80,52 @@ fn exchange(addr: &str, op: &str, request: &str) -> Result<Value, ToolError> {
     BufReader::new(&stream)
         .read_line(&mut reply)
         .map_err(|error| match error.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ToolError::new(
-                Code::Timeout,
-                Backend::GameBridge,
-                format!(
-                    "the game bridge at {addr} took op {op:?} but did not answer within {} s",
-                    REPLY_TIMEOUT.as_secs()
-                ),
-                "Call game_state to see whether the game is busy, then retry.",
-            ),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => timed_out(addr, op),
             _ => unavailable(addr, error),
         })?;
     decode(addr, op, &reply)
+}
+
+/// The ops that only read: repeating one after a timeout cannot change the game.
+const READ_ONLY_OPS: [&str; 12] = [
+    "club_values",
+    "ping",
+    "game_state",
+    "dump_ui",
+    "inbox_list",
+    "inbox_options",
+    "inbox_fields",
+    "reference_fields",
+    "board_requests",
+    "lineup_read",
+    "squad_read",
+    "ui_find",
+];
+
+/// A reply that did not come in time. A read is safe to repeat; a write may have run in the game
+/// before the reply was late (a press that sent an offer), so it is not retryable as it stands.
+fn timed_out(addr: &str, op: &str) -> ToolError {
+    let message = format!(
+        "the game bridge at {addr} took op {op:?} but did not answer within {} s",
+        REPLY_TIMEOUT.as_secs()
+    );
+    if READ_ONLY_OPS.contains(&op) {
+        return ToolError::new(
+            Code::Timeout,
+            Backend::GameBridge,
+            message,
+            "Call game_state to see whether the game is busy, then retry.",
+        );
+    }
+    let mut error = ToolError::new(
+        Code::Timeout,
+        Backend::GameBridge,
+        format!("{message}; the action may already have run in the game"),
+        "Read the screen or the inbox to see whether it took effect before repeating it.",
+    )
+    .with_details(json!({ "op": op, "may_have_run": true }));
+    error.retryable = false;
+    error
 }
 
 /// Connect to the first address the name resolves to that accepts, within [`CONNECT_TIMEOUT`] each.
@@ -581,6 +615,19 @@ pub(crate) mod tests {
             .expect("the request has an integer id")
     }
 
+    #[test]
+    fn a_late_read_is_retryable_and_a_late_write_is_not() {
+        let read = timed_out("127.0.0.1:1", "ui_find");
+        assert!(read.retryable);
+        let write = timed_out("127.0.0.1:1", "ui_press");
+        assert!(!write.retryable);
+        assert_eq!(write.code, Code::Timeout);
+        assert!(
+            write.message.contains("may already have run"),
+            "{}",
+            write.message
+        );
+    }
     #[test]
     fn a_successful_round_trip_returns_the_result() {
         let server = TestServer::start(|line| {
