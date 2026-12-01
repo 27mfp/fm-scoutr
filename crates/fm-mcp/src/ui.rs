@@ -188,6 +188,15 @@ pub(crate) fn shown_under(anchor: &str, kind: &str) -> Result<Vec<Element>, Tool
         .collect())
 }
 
+/// The innermost scroll view around `element`: the one that virtualises its list.
+pub(crate) fn scroll_of(element: &Element) -> Result<Option<String>, ToolError> {
+    Ok(find(json!({ "type": "SIScrollView" }))?
+        .into_iter()
+        .filter(|scroll| scroll.contains(element))
+        .max_by_key(|scroll| scroll.path.len())
+        .map(|scroll| scroll.path))
+}
+
 pub(crate) fn press(element: &Element) -> Result<Value, ToolError> {
     bridge::ui_press(&element.path, None, false)
 }

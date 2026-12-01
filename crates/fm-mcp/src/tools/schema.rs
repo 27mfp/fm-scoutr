@@ -143,7 +143,9 @@ pub fn list() -> Vec<Value> {
              coaching course), pressing \
              each item's action button and confirming it by the row's actioned text. Only \
              actions that apply at once are pressed; one that would open a screen is skipped \
-             and reported. Returns one result per item: applied, already_done, skipped or \
+             and reported. An action that opens a screen when pressed (approaching a staff member \
+             opens the contract negotiation) stops the run and is reported as opened, with the \
+             panel. Returns one result per item: applied, already_done, skipped, opened or \
              not_found.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list."},
@@ -151,6 +153,51 @@ pub fn list() -> Vec<Value> {
                     "type": ["array", "string"], "items": {"type": "integer", "minimum": 0},
                     "description": "Item numbers as game_inbox_view lists them, or \"all\" for every item still to be acted on."
                 }
+            }),
+        ),
+        tool(
+            "game_recruitment_read",
+            "Open the recruitment screen and read it: the budget and scouting tiles, the \
+             transfer window, and every scout report row (name, age, nation, club, division, \
+             positions, role, value range in euros, grade, recommendation, status flags), \
+             scrolling the virtualised table.",
+            json!({}),
+        ),
+        tool(
+            "game_player_read",
+            "Open a player's report by name (an open report, a name link on screen, or a scout \
+             report row) and read it: positions, roles, attributes by section, feet, height, \
+             reputation, personality and traits.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, full (\"Oliver Larraz\") or short (\"O. Larraz\")."}
+            }),
+        ),
+        tool(
+            "game_transfer_offer",
+            "Open a player's transfer offer from the report's transfer menu, shape it and send \
+             it: a fee, or the director of football's suggested terms, as a transfer or a loan. \
+             Returns the director's advice, the terms, the costs, the budgets, the player's \
+             transfer status and the answer to the submission. With submit false the card is \
+             read and left without sending.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it."},
+                "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},
+                "use_suggestion": {"type": "boolean", "description": "Take the director of football's suggested terms; excludes fee."},
+                "kind": {"type": "string", "enum": ["transfer", "loan"], "description": "A permanent transfer (default) or a loan."},
+                "submit": {"type": "boolean", "description": "Send the offer (default true); false reads it and leaves without sending."},
+                "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."}
+            }),
+        ),
+        tool(
+            "game_contract_negotiate",
+            "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
+             approached through advice or a player whose transfer was agreed: read the person, \
+             what they ask, the terms and the staff counts; optionally set the wage; then sign \
+             (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
+             decision may follow in the inbox.",
+            json!({
+                "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
+                "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
             }),
         ),
         tool(
@@ -897,8 +944,62 @@ pub fn output(name: &str) -> Value {
         }),
         "game_advice_apply" => json!({
             "message": {"type": "object"},
-            "results": {"type": "array", "items": {"type": "object"}, "description": "{index, subject, action, result, done}; result is applied, already_done, skipped or not_found."},
-            "pending": {"type": "integer", "description": "Items still to be acted on after the run."},
+            "results": {"type": "array", "items": {"type": "object"}, "description": "{index, subject, action, result, done, panel}; result is applied, already_done, skipped, opened or not_found."},
+            "pending": {"type": "integer", "description": "Items still to be acted on after the run; absent when a screen opened."},
+            "opened": {"type": "string", "description": "The panel an action opened, which ended the run."},
+            "next_step": {"type": "string"}
+        }),
+        "game_recruitment_read" => json!({
+            "tiles": {"type": "array", "items": {"type": "object"}, "description": "{label, value, extra} as the side tiles show them."},
+            "transfer_window": {"type": "array", "items": {"type": "string"}},
+            "scout_reports": {"type": "array", "items": {"type": "object"}, "description": "{name, age, nation, club, division, positions, role, value, value_low, value_high, grade, recommendation, flags}."},
+            "next_step": {"type": "string"}
+        }),
+        "game_player_read" => json!({
+            "name": {"type": "string"},
+            "positions": {"type": "array", "items": {"type": "string"}},
+            "roles": {"type": "array", "items": {"type": "string"}},
+            "attributes": {"type": "array", "items": {"type": "object"}, "description": "{section, attributes: [{name, value}]}."},
+            "left_foot": {"type": ["string", "null"]},
+            "right_foot": {"type": ["string", "null"]},
+            "height": {"type": ["string", "null"]},
+            "reputation": {"type": ["string", "null"]},
+            "personality": {"type": ["string", "null"]},
+            "traits": {"type": "array", "items": {"type": "string"}},
+            "next_step": {"type": "string"}
+        }),
+        "game_transfer_offer" => json!({
+            "player": {"type": ["string", "null"]},
+            "club": {"type": ["string", "null"]},
+            "menu_entry": {"type": "string"},
+            "kind": {"type": "string"},
+            "director_advice": {"type": "array", "items": {"type": "string"}},
+            "used_suggestion": {"type": ["string", "null"]},
+            "fee": {"type": ["object", "null"], "description": "{euros, shows}."},
+            "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
+            "transfer_cost": {"type": ["object", "null"], "description": "{text, euros}."},
+            "total_cost": {"type": ["object", "null"], "description": "{text, euros}."},
+            "budgets": {"type": "array", "items": {"type": "object"}, "description": "{label, available, euros}."},
+            "transfer_status": {"type": ["string", "null"]},
+            "player_info": {"type": "array", "items": {"type": "object"}},
+            "considerations": {"type": "array", "items": {"type": "string"}},
+            "submitted": {"type": "boolean"},
+            "pressed": {"type": "string"},
+            "dialog": {"type": ["object", "null"]},
+            "response": {"type": "array", "items": {"type": "string"}, "description": "What the director of football said after the offer was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_contract_negotiate" => json!({
+            "person": {"type": ["string", "null"]},
+            "job": {"type": ["string", "null"]},
+            "says": {"type": "array", "items": {"type": "string"}},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
+            "staff": {"type": "object", "description": "count/max per department."},
+            "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
+            "pressed": {"type": "string"},
+            "dialog": {"type": ["object", "null"]},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed, cancelled} after cancel."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({

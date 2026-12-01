@@ -348,6 +348,7 @@ pub fn advice_apply(arguments: &Value) -> ToolResult {
         ));
     }
     let mut results = Vec::new();
+    let mut opened: Option<String> = None;
     for n in chosen(arguments, &items)? {
         let wanted = &items[n];
         let now = all_items(&attachments)?;
@@ -368,20 +369,52 @@ pub fn advice_apply(arguments: &Value) -> ToolResult {
             }));
             continue;
         }
+        let before = open_panels()?;
         bridge::ui_press(&path, None, false)?;
-        let done = wait_tries(
+        // An action that approaches someone ("Abordar Para Assinar") opens its screen (a contract
+        // negotiation) over the message instead of marking the row.
+        let outcome = wait_tries(
             "advice",
             &format!("the advice for {} showing as actioned", current.subject),
             ACTIONED_TRIES,
             || {
+                if let Some(panel) = open_panels()?
+                    .into_iter()
+                    .find(|panel| !before.contains(panel))
+                {
+                    return Ok(Some(Err(panel)));
+                }
                 Ok(all_items(&attachments)?
                     .into_iter()
                     .find(|item| item.same(wanted) && item.action.is_none())
-                    .map(|item| item.done))
+                    .map(|item| Ok(item.done)))
             },
         )?;
-        results.push(json!({
-            "index": n, "subject": current.subject, "action": label, "result": "applied", "done": done,
+        match outcome {
+            Ok(done) => results.push(json!({
+                "index": n, "subject": current.subject, "action": label, "result": "applied", "done": done,
+            })),
+            Err(panel) => {
+                results.push(json!({
+                    "index": n, "subject": current.subject, "action": label, "result": "opened",
+                    "panel": panel,
+                }));
+                opened = Some(panel);
+                break;
+            }
+        }
+    }
+    if let Some(panel) = opened {
+        let next_step = if panel == "ContractNegotiationTool" {
+            "Call game_contract_negotiate to read the terms, then sign or cancel."
+        } else {
+            "Call game_state and game_ui_find to work the screen that opened."
+        };
+        return Ok(json!({
+            "message": { "index": message.index, "title": message.title },
+            "results": results,
+            "opened": panel,
+            "next_step": next_step,
         }));
     }
     let left = all_items(&attachments)?

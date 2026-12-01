@@ -23,6 +23,7 @@ mod game;
 mod lineup;
 mod match_day;
 mod profile;
+mod recruitment;
 mod reply;
 mod saves;
 mod screen;

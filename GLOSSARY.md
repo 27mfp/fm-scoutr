@@ -419,6 +419,35 @@ tactic the training is built on ("Principal Táctica Treinada", set from the tac
 "Definir como Principal…"), though the two should agree.
 _Avoid_: current tactic, selected tactic
 
+**Scout report**:
+One row of the recruitment screen's "Relatórios de olheiros": a player the scouts recommend, with
+age, club, positions and role, a transfer value range, a grade and the game's recommendation word.
+`game_recruitment_read` reads them all.
+_Avoid_: shortlist (the game's "Lista Preferencial" is a different list), scouting list, target
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Transfer offer**:
+A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
+a fee or the **director of football's advice**, as a transfer or a loan. `game_transfer_offer`
+sends one; the other club answers in the inbox days later.
+_Avoid_: bid (in tool names), deal, proposal
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Director of football's advice**:
+What the director of football says on a **transfer offer** before it is sent: whether the scouts
+rate the player, whether the budget covers him, an opening offer and a ceiling, and suggested
+instalments and clauses; "Usar sugestão de …" fills the offer with them.
+_Avoid_: staff advice (that is a card on a message), suggestion
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
+**Contract negotiation**:
+The `ContractNegotiationTool` card where a contract's terms are agreed with a person (staff
+approached through **staff advice**, or a player after an accepted **transfer offer**): role,
+wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
+it; after signing, the person may still give a final decision later.
+_Avoid_: contract offer, signing
+_(`crates/fm-mcp/src/recruitment.rs`)_
+
 **Desktop fallback**:
 The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through
 `desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
