@@ -169,7 +169,10 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   on match day. Messages with no options at all (match reports, staff recommendations, press
   questions) are left unanswered: they clear when read. When every message is read already the
   mark-all-read control is disabled and is not pressed. A continue whose day runs past the
-  plugin's 10 s settle (a match round) is a wait, not an error.
+  plugin's 10 s settle (a match round) is a wait, not an error. The post-match press conference
+  holds the game in its own flow state, `PressConference`, which counts as a message state: its
+  message answers silently ("Enviar Adjunto"), and the inbox is opened by its tab, because the
+  title-bar button then reads "Ir à Conferência de Imprensa" and would open the conference.
 - `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
   `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
   the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
