@@ -13,6 +13,7 @@ use crate::career;
 use crate::lineup;
 use crate::match_day;
 use crate::profile;
+use crate::recruitment;
 use crate::reply::{self, Backend, ToolResult};
 use crate::tactics;
 use crate::validate;
@@ -146,6 +147,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: advice::advice_apply,
+    },
+    Tool {
+        name: "game_recruitment_read",
+        title: "Read recruitment and scout reports",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: recruitment::recruitment_read,
+    },
+    Tool {
+        name: "game_player_read",
+        title: "Read a player's report",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: recruitment::player_read,
+    },
+    Tool {
+        name: "game_transfer_offer",
+        title: "Make a transfer offer",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: recruitment::transfer_offer,
+    },
+    Tool {
+        name: "game_contract_negotiate",
+        title: "Negotiate the open contract",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: recruitment::contract_negotiate,
     },
     Tool {
         name: "game_meeting",

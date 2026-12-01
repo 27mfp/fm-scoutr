@@ -1034,7 +1034,7 @@ pub(crate) fn parse_dialog(texts: &[Element]) -> Option<Dialog> {
 
 /// Answer the confirmation dialog a press opened: its primary button when `confirm`, else its
 /// secondary one. Returns what it asked and the answer given.
-fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
+pub(crate) fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
     let dialog = wait_for(
         "action",
         "the confirmation dialog binding its buttons",
@@ -1529,15 +1529,6 @@ fn option_rows(anchor: &str) -> Result<(Vec<Element>, Vec<String>), ToolError> {
         .zip(labels)
         .filter_map(|(radio, label)| label.map(|label| (radio, label)))
         .unzip())
-}
-
-/// The innermost scroll view around `element`: the one that virtualises its list.
-fn scroll_of(element: &Element) -> Result<Option<String>, ToolError> {
-    Ok(find(json!({ "type": "SIScrollView" }))?
-        .into_iter()
-        .filter(|scroll| scroll.contains(element))
-        .max_by_key(|scroll| scroll.path.len())
-        .map(|scroll| scroll.path))
 }
 
 /// Visit each page of a virtualised option list from the top, scrolling by [`SCROLL_STEP`],

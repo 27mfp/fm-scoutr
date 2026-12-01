@@ -322,10 +322,21 @@ Plantel", then "Sim" in `GenericModalDialog`) and "Houston envia lista" (`SquadR
 the button under `CanAskAssistant`, the one under `CanConfirm`, then the modal's primary
 button). For both, `game_advance` stops on a `needs_navigation` "Responder" option.
 
-### Transfers and staff hiring: mapped, not composed
+### Transfers and staff hiring
 
-No named tool makes an offer or hires staff yet. The screens below were walked live (2026-12-01,
-Houston career) with the primitives only, and nothing was sent or signed.
+Four tools in `crates/fm-mcp/src/recruitment.rs` compose these screens on the primitives:
+`game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
+`game_player_read` (a player report by name), `game_transfer_offer` (a fee, the director of
+football's suggestion, or a loan; `submit: false` reads the card and leaves by `BackButton`) and
+`game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation).
+`game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
+contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
+on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
+
+Two things the tools rely on and the screens do not name. The menu entries and the transfer tab are
+matched by the game's Portuguese labels. On both speak-to cards the actions and the exit share
+`NewsResponseOptionalButtons`; the actions carry a `TitleFrame` and the exit ("Sair", shown once
+the card has answered) does not.
 
 Two primitives were added for them:
 
