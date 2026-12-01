@@ -29,6 +29,8 @@ use gpui_component::{
 };
 
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod ui_tests;
 
 pub(crate) mod player_profile_data;
