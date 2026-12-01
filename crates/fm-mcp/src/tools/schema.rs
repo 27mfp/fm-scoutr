@@ -180,6 +180,20 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_tactic_choose",
+            "Make one of the club's tactics (slots 1 to 3) the active one, the tactic the team \
+             selection fields and the match is played with, through the tactics screen's tactic \
+             picker; opens the screen from the menu bar when it is closed. Choose by slot, or by \
+             text the tactic's label contains (\"4-3-3\", \"Posse\"), ignoring case: the slots are \
+             tried in turn and, with no match, the tactic that was active is made active again. \
+             With neither, nothing is pressed and the active tactic and the slots are reported. \
+             Confirms the switch by the picker's header.",
+            json!({
+                "slot": {"type": "integer", "minimum": 1, "maximum": 3, "description": "The tactic slot to make active."},
+                "name": {"type": "string", "description": "Text the tactic's label contains, as the picker shows it."}
+            }),
+        ),
+        tool(
             "game_set_pieces_setup",
             "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
              staff's suggestion on each (the first option when none is marked), then press \
@@ -885,6 +899,14 @@ pub fn output(name: &str) -> Value {
             "ended_with": {"type": ["string", "null"], "description": "The end option's label, or exit; null when the last choice closed the card."},
             "transcript": {"type": "array", "items": {"type": "object"}},
             "groups": {"type": "array", "description": "With list_only: the groups and options on screen."},
+            "next_step": {"type": "string"}
+        }),
+        "game_tactic_choose" => json!({
+            "slot": {"type": "integer"},
+            "tactic": {"type": "string", "description": "The active tactic's label as the picker shows it."},
+            "changed": {"type": "boolean"},
+            "previous": {"type": "object", "description": "{slot, tactic} active before."},
+            "slots": {"type": "array", "items": {"type": "integer"}, "description": "The slots the club has a tactic in."},
             "next_step": {"type": "string"}
         }),
         "game_tactic_create" => json!({

@@ -91,7 +91,7 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     match screen, and reads the score;
     `game_state` reports `in_match` during one. `game_inbox_view` reads a message's attachments
     (match analyses, scouting lists, reports) and its **staff advice**, and `game_advice_apply`
-    takes the advice's actions. **Still open:** giving a team talk (its
+    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one. **Still open:** giving a team talk (its
     statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
     blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
     the lineup's clear action (the

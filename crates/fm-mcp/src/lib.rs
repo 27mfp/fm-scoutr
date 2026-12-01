@@ -27,6 +27,7 @@ mod reply;
 mod saves;
 mod screen;
 mod squad;
+mod tactics;
 mod tools;
 mod transfers;
 mod ui;
