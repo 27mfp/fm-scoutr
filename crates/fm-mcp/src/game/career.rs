@@ -152,7 +152,7 @@ fn labelled_as(text: &str, labels: &[&str]) -> bool {
 
 /// Add `details` keys to an error without losing the ones it has.
 fn with_extra(mut error: ToolError, extra: Vec<(&str, Value)>) -> ToolError {
-    let mut details = match error.details.take() {
+    let mut details = match error.details.take().map(|details| *details) {
         Some(Value::Object(details)) => details,
         Some(other) => {
             let mut details = Map::new();
