@@ -471,7 +471,9 @@ is ever sent (ADR 0011, ADR 0006: clicks stay last).
   navigatable element that cannot submit itself (dropdown rows). `submit_event: true` sends that
   event to any element; events only bubble upward, so it must target the element that handles it
   (`main-container` inside the quick-start tile, not the tile). `expect` refuses when the text
-  differs.
+  differs. A table row's `SelectionCell` (the load list's radio mark), or anything inside it, is
+  selected through its `StreamedListView.SetListSelection` with the cell's `SelectionIndex`; the
+  row takes neither a press nor a submit event.
 - `{"op":"ui_set_value","path":"…","value":V}` sets a `TextField`, `Slider`, `SliderInt`, `Toggle`
   or a `ScrollView`'s vertical offset. A scroll reply carries `max`, and moving the offset rebinds
   a virtualised list's ~32 rows, which is how a long dropdown is reached.

@@ -257,7 +257,7 @@ internal static class UiControl
             {
                 // A table row's selection cell (the save list's radio mark): neither its toggle
                 // nor a submit event selects the row; its table's SetListSelection with the cell's
-                // own SelectionIndex is what the row's click does (live 2026-12-01).
+                // own SelectionIndex does, as a click would (live 2026-12-01, the load list).
                 var table = Ancestor<StreamedListView>(cell);
                 if (table != null)
                 {
