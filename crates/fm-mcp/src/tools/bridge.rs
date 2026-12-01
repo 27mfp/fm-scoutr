@@ -288,6 +288,16 @@ pub fn ui_find(arguments: &Value) -> ToolResult {
 
 /// The `game_ui_press` tool: press one element's game control, by a path `game_ui_find` reported.
 pub fn ui_press(arguments: &Value) -> ToolResult {
+    if let Some(link) = arguments.get("link").and_then(Value::as_u64) {
+        return bridge::ui_follow_link(
+            text(arguments, "path").unwrap_or_default(),
+            text(arguments, "expect"),
+            link,
+        )
+        .map_err(refused(
+            "Pass the path of an SIText from game_ui_find whose text holds that <link=\"n\"> tag.",
+        ));
+    }
     bridge::ui_press(
         text(arguments, "path").unwrap_or_default(),
         text(arguments, "expect"),
@@ -305,6 +315,6 @@ pub fn ui_set_value(arguments: &Value) -> ToolResult {
         arguments.get("value").cloned().unwrap_or(Value::Null),
     )
     .map_err(refused(
-        "Call game_ui_find for the field's path (type TextField, Slider, SliderInt, Toggle or a ScrollView) and retry.",
+        "Call game_ui_find for the field's path (type TextField, SILongField, IntegerField, Slider, SliderInt, Toggle or a ScrollView) and retry.",
     ))
 }

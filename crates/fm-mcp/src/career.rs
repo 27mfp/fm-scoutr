@@ -480,8 +480,10 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
         return open_inbox_through_portal(step);
     }
     if flow.in_state(&[PRESS_CONFERENCE]) {
+        // From a screen other than the portal (a player's profile, live 2026-12-01) the tab event
+        // opens nothing: the portal's messages tab still does.
         bridge::open_tab(Some(INBOX))?;
-        return wait_for_panel(step, INBOX);
+        return wait_for_panel(step, INBOX).or_else(|_| open_inbox_through_portal(step));
     }
     let button = wait_for(step, "the title bar's continue button appearing", || {
         first_named(CONTINUE_BUTTON)

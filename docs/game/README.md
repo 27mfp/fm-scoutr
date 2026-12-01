@@ -322,6 +322,52 @@ Plantel", then "Sim" in `GenericModalDialog`) and "Houston envia lista" (`SquadR
 the button under `CanAskAssistant`, the one under `CanConfirm`, then the modal's primary
 button). For both, `game_advance` stops on a `needs_navigation` "Responder" option.
 
+### Transfers and staff hiring: mapped, not composed
+
+No named tool makes an offer or hires staff yet. The screens below were walked live (2026-12-01,
+Houston career) with the primitives only, and nothing was sent or signed.
+
+Two primitives were added for them:
+
+- **Following a link.** A person's or club's name in a list is an `SIText` whose text holds a
+  `<link="0">` tag. Pressing the text, or the `NavigableLink` around it, does nothing. Instead,
+  `game_ui_press` with `link: 0` calls the text's own `SIText.InvokeLink`, as a click on the name
+  does. From a scout report row it opens `PlayerReport`.
+- **A number inside a combobox.** A transfer fee is an `FMCombobox`. It is made of a display button
+  showing "155m €", a hidden `SILongField` and −/+ buttons. Setting the field alone changes nothing
+  on screen. `game_ui_set_value` on the `SILongField` sets the value and then runs the combobox's
+  `OnLostFocusInput`, the step that leaving the typed field takes. That step sends the validation
+  value and hides the input, and the reply's `field` is `FMCombobox`. Live, 155m € became 165m €
+  in the value and in both budget costs.
+
+The screens, in order:
+
+1. **Recruitment.** Open it with `game_open_panel` `RecruitmentScreen`. It shows the transfer and
+   wage budget, the window's remaining days, the scout report rows
+   (`player-name-button-template`, age, nation, `ClubLink`, position, value range, grade and
+   recommendation), the staff role tiles and the incoming offers count.
+2. **`PlayerReport`.** Reached through the player's link. Document `0/6/0` holds the attributes
+   (label plus `badge-text`), positions, roles, personality, traits and stats. The title bar's
+   secondary tabs include "Transferência", which is an `SIDropdown`. Pressing it calls
+   `ShowDropdown`, and the menu's `ActionEntry` rows appear under `0/19`. The rows change with the
+   player: "Fazer proposta de negócio" and the loan or exchange entries for a player with a club,
+   and "Fazer Proposta" with "Perguntar a agente sobre disponibilidade" for others. Pressing a row
+   goes through `NavigationSubmitEvent`.
+3. **`TransferOfferTool`.** The director of football's advice comes first, with the opening offer,
+   the ceiling and suggested clauses. The actions are "Apresentar Proposta", "Sugerir Termos" and
+   "Usar sugestão de …". After them come the offer type (transfer or loan), "Negociável" and "Sem
+   data-limite". The fee is the combobox above. Then come the transfer date, add-ons and clauses
+   ("Adicionar"), Undo and Reverter, the budget costs (`Text_TransferCostValue`,
+   `Text_TotalCostValue`) and the budgets still available. The player panel and the director's key
+   considerations close the screen; for the MLS these include roster rules. The title bar's
+   `BackButton` leaves without sending.
+4. **`ContractNegotiationTool`, for staff.** A staff advice card's "Abordar Para Assinar"
+   (`SuggestionActionButtonLabel` in `PortalMessagesTool`) opens it. It shows the person and job,
+   "Finalizar Acordo" and "Cancelar negociações", the role and secondary role, the contract type,
+   the wage combobox ("2 900 € p/s"), the start date and duration, bonuses and clauses, and the
+   staff counts per department (for example "Preparadores 11/15"). "Cancelar negociações" asks for
+   confirmation in `GenericModalDialog`, and the primary button ("Confirmar") closes the screen.
+
 ## Desktop fallback
 
 `linux_ui.py` is the sensor and hand of last resort on this Hyprland desktop: it lists windows,
