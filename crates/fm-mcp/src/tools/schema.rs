@@ -782,6 +782,23 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["player", "slot"]),
         ),
+        tool_requiring(
+            "game_lineup_clear",
+            "Take whoever holds one team selection slot out of the selection, the clear a slot's \
+             dropdown sends (\"Remove from position\"), and confirm it by reading the selection \
+             back. The slot is its selection index, 0 the goalkeeper to 10, 11 and up the bench. \
+             An empty slot sends nothing. It fails as not_confirmed when the slot still holds a \
+             person. Requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The slot's selection index, as game_people's selection_index numbers it: 0-10 the pitch, 11 and up the bench."
+                }
+            }),
+            json!(["slot"]),
+        ),
         tool(
             "game_team_sheet",
             "Read the team selection screen's player table by name: the eleven (selection \
@@ -1099,6 +1116,12 @@ pub fn output(name: &str) -> Value {
             "slot": {"type": "integer"},
             "from": {"type": ["integer", "null"], "description": "The player's selection index before the pick."},
             "displaced": {"description": "The slot's previous occupant and where the game moved him, or null."}
+        }),
+        "game_lineup_clear" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed clear is an error."},
+            "changed": {"type": "boolean"},
+            "slot": {"type": "integer"},
+            "cleared": {"description": "The person taken out (person, player_index, and now: the selection index the game left him at — -1 for a bench player still bound but out of the selection, null for a pitch player the screen no longer binds, who game_lineup_set therefore cannot put back; use the slot's dropdown or game_quick_pick), or null when the slot was empty."}
         }),
         "game_team_sheet" => json!({
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
