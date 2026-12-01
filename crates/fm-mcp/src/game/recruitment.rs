@@ -1239,7 +1239,11 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     }
     let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
     let wage_set = match wage {
-        Some(wage) => Some(set_money(&root, wage)?),
+        Some(wage) => Some(set_money(&root, wage).map_err(|error| {
+            error.next(
+                "The card kept its wage: a contract type such as a minimum-wage contract fixes it. Read the terms, then sign without wage or cancel.",
+            )
+        })?),
         None => None,
     };
     pause();
