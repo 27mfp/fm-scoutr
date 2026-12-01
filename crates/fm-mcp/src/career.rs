@@ -25,6 +25,8 @@ const INBOX: &str = "PortalMessagesTool";
 const MEETING: &str = "TeamSpeakToDynamicCard";
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
+const REGISTRATION_CARD: &str = "SquadRegistrationCard";
+const NUMBERS_TOOL: &str = "SquadNumbersTool";
 
 /// Element names that anchor the controls.
 const CONTINUE_BUTTON: &str = "continue-button";
@@ -32,6 +34,8 @@ const CONTINUE_BUTTON: &str = "continue-button";
 const PORTAL: &str = "PortalScreen";
 const MENU_BAR: &str = "MenuBar";
 const PORTAL_BUTTON: &str = "PortalButton";
+/// A full-screen view's title bar button back to the previous screen.
+const BACK_BUTTON: &str = "BackButton";
 const PORTAL_MESSAGES_TILE: &str = "Messages";
 const HEADING: &str = "Heading";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
@@ -394,12 +398,23 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     if open(SET_PIECES_TOOL) {
         return Some("game_set_pieces_setup");
     }
+    if open(REGISTRATION_CARD) {
+        return Some("game_squad_register");
+    }
+    if open(NUMBERS_TOOL) {
+        return Some("game_squad_numbers_set");
+    }
     let text = texts.join(" ").to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
         Some("game_set_pieces_setup")
     } else if has(&["táctic", "tactic"]) {
         Some("game_tactic_create")
+    } else if has(&["inscrição", "registration"]) {
+        // Before "plantel": a signing's "Inscrição do Plantel" is the squad registration.
+        Some("game_squad_register")
+    } else if has(&["numeração", "squad number"]) {
+        Some("game_squad_numbers_set")
     } else if has(&[
         "plantel",
         "reuni",
@@ -498,10 +513,22 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
 /// label matches the heading of the portal's own messages tile.
 fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
     if !open_panels()?.iter().any(|panel| panel == PORTAL) {
-        let button = shown_under(PORTAL_BUTTON, "SIText")?
-            .into_iter()
-            .find(|element| element.under(MENU_BAR))
-            .ok_or_else(|| not_confirmed(step, "the menu bar shows no portal button"))?;
+        let portal_button = || -> Result<Option<Element>, ToolError> {
+            Ok(shown_under(PORTAL_BUTTON, "SIText")?
+                .into_iter()
+                .find(|element| element.under(MENU_BAR)))
+        };
+        let mut button = portal_button()?;
+        if button.is_none() {
+            // A full-screen view (the team selection, live 2026-12-01) hides the menu bar behind
+            // its own title bar; its back button, which sends nothing, brings the menu bar back.
+            if let Some(back) = shown(json!({ "name": BACK_BUTTON }))?.into_iter().next() {
+                press(&back)?;
+                button = wait_tries(step, "the menu bar coming back", 10, portal_button).ok();
+            }
+        }
+        let button =
+            button.ok_or_else(|| not_confirmed(step, "the menu bar shows no portal button"))?;
         press(&button)?;
         wait_for_panel(step, PORTAL)?;
     }

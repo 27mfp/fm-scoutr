@@ -412,6 +412,24 @@ One of the positions on the team selection screen, numbered by the game's team-s
 tactic.
 _Avoid_: slot (alone), position, lineup slot
 
+**Team sheet**:
+The team selection screen's player table read by name: the eleven in **selection slot** order, the
+bench ("S1" to "S9", selection index 10 + n) and the players left out, each with shirt number,
+positions and status badge; `game_team_sheet` reads it.
+_Avoid_: lineup list, squad table
+
+**Squad registration**:
+The list of players the club has registered for its competitions, sent from the registration card
+("Inscrição do Plantel"). A player off the list shows "NIn" on the **team sheet** and cannot be
+picked. While the registration window is closed the card locks the rows it will not let change.
+_Avoid_: inscription, squad list
+_(`crates/fm-mcp/src/registration.rs`)_
+
+**Squad number**:
+The shirt number a player wears, from 1 to 99, chosen on the squad numbers screen ("Numeração") and
+sent with its confirmation; no two players share one.
+_Avoid_: shirt (alone), kit number
+
 **Active tactic**:
 The one of the club's three tactics (slots 1 to 3 on the tactics screen's picker) that the team
 selection fields and the match is played with; `game_tactic_choose` sets it. It is not the main

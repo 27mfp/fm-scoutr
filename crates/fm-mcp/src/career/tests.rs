@@ -146,6 +146,19 @@ fn a_blocker_names_the_tool_for_its_screen_or_its_words() {
         Some("game_meeting")
     );
     assert_eq!(tool_for(&[], &["Boas-vindas"]), None);
+    // A signing's message: its registration action says "Plantel" too, but is no meeting.
+    assert_eq!(
+        tool_for(&[], &["Hoyos assina pelo Houston", "Inscrição do Plantel"]),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        tool_for(&open(REGISTRATION_CARD), &["x"]),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        tool_for(&open(NUMBERS_TOOL), &["Atribuir Numeração"]),
+        Some("game_squad_numbers_set")
+    );
 
     let step = blocker_next_step(Some("game_meeting"), &[], Some(3));
     assert!(
