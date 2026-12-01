@@ -374,7 +374,7 @@ _Avoid_: tutorial (the game's `TutorialDialog` is a different thing), onboarding
 **Match day**:
 The run of screens from the fixtures list to the result — team selection, the start dialog, the
 match loading screen, team news, team talk, the line-ups and the match — that `game_match_play`
-walks. `game_state` reports `phase` `in_match` while one of the match screens is open.
+walks. By default it skips the match screens through the team selection's own instant result. `game_state` reports `phase` `in_match` while one of the match screens is open.
 _Avoid_: match flow, game day
 _(`crates/fm-mcp/src/match_day.rs`)_
 

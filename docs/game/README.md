@@ -198,9 +198,16 @@ labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
   it stopped, so the reply says `concluded: false`. The pre-season expectations meeting runs past
   a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
   make promises ("podemos alcançar o Play-off").
-- `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it:
-  "Jogos de Hoje" → "Confirmar Equipa" → `FullScreenTeamSelection` (quick pick when the eleven
-  are not filled) → "Ir para o Jogo" → `TeamSelectionInfoDialog` "Sim" → `MatchLoadingScreen` →
+- `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
+  By default it takes the team selection's own instant result: "Jogos de Hoje" → "Confirmar
+  Equipa" → `FullScreenTeamSelection` (quick pick when the eleven are not filled) → "Resultado
+  Instantâneo" (the `label` under `InstantResultEnabled` in `TeamSelectionTitleBar`, beside "Ir
+  para o Jogo") → `InstantResultPanel` ("Tem a certeza que pretende deixar a gestão deste jogo ao
+  cuidado da sua equipa", its primary button) → `TeamSelectionInfoDialog` ("Continuar com a
+  simulação de jogo?", "Sim") → processing for a few seconds → the inbox. No match screen opens.
+  The panel gives way to the start dialog, which comes before it in the stage order, so that
+  press is confirmed by any other stage rather than a later one. With `mode: "watch"` or
+  `until: "team_talk"` it walks the match screens instead: "Ir para o Jogo" → `TeamSelectionInfoDialog` "Sim" → `MatchLoadingScreen` →
   `TeamNewsPanel` → `TeamTalkPanel` ("Ir para o Campo" skips the talk) → `TeamLineupPanel` →
   `OverviewPrototype`, where the `settings` button under `MatchPlaybackControls` opens the
   preferences, `InstantResultEnabled` opens `InstantResultPanel`, and its primary button
@@ -251,7 +258,14 @@ Extremos" by name in the open wizard, then created a third tactic (Contra-Ataque
 through the tactic picker's `Add` menu, after which `Add` was hidden. CF Montréal (home, 0 - 2,
 a loss) was played through `until: "team_talk"`, `mode: "watch"` and the instant result for
 the rest; Leones F.C. and CT United (away, 1 - 3 and 1 - 5, both wins) matched the news. Not
-composed: giving a team talk, orienting a neutral venue's score.
+composed: giving a team talk, orienting a neutral venue's score. Then the instant result from
+the team selection: Austin FC by the primitives, and St. Louis CITY (home, 2 - 0, a win) by
+`game_match_play` with no arguments in under seven seconds, no match screen opened. Two inbox
+blockers on the way were cleared by the primitives, not composed: "Numeração do plantel … a
+decidir" (`SquadNumbersTool`: "Pedir a adjunto para atribuir", "Confirmar Numeração do
+Plantel", then "Sim" in `GenericModalDialog`) and "Houston envia lista" (`SquadRegistrationCard`:
+the button under `CanAskAssistant`, the one under `CanConfirm`, then the modal's primary
+button). For both, `game_advance` stops on a `needs_navigation` "Responder" option.
 
 ## Desktop fallback
 
