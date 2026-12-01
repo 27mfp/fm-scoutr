@@ -22,7 +22,43 @@ fn message(index: i64, read: bool, can_respond: bool, responded: bool) -> Messag
         read,
         can_respond,
         responded,
+        priority: false,
     }
+}
+
+#[test]
+fn the_priority_message_is_the_one_holding_the_game() {
+    let update = message(1, true, true, false);
+    let injury = Message {
+        priority: true,
+        ..message(18, true, true, false)
+    };
+    let pending = [&update, &injury];
+    assert_eq!(holding(&pending).map(|message| message.index), Some(18));
+    assert_eq!(holding(&pending[..1]).map(|message| message.index), Some(1));
+    assert!(holding(&[]).is_none());
+}
+
+#[test]
+fn the_priority_message_leads_the_blockers() {
+    let update = message(5, true, true, false);
+    let report = message(6, true, true, false);
+    let injury = Message {
+        priority: true,
+        ..message(7, true, true, false)
+    };
+    let found = |message: &Message, reason: &str| blocker(message, reason, &[], &[]);
+    let mut blockers = vec![
+        found(&update, "no silent answer"),
+        found(&report, NEEDS_NAVIGATION),
+        found(&injury, "no silent answer"),
+    ];
+    order_blockers(&mut blockers, &[&update, &report, &injury]);
+    let order: Vec<&Value> = blockers.iter().map(|found| &found["index"]).collect();
+    assert_eq!(order, [&json!(7), &json!(6), &json!(5)]);
+
+    order_blockers(&mut blockers, &[&update, &report]);
+    assert_eq!(blockers[0]["index"], json!(6));
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
