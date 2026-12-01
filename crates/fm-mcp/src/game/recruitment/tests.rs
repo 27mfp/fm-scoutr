@@ -651,3 +651,78 @@ fn a_trade_item_without_a_value_is_kept() {
         json!({"kind": "Atribuição Geral de Fundos", "value": null})
     );
 }
+
+#[test]
+fn a_cash_offer_for_our_player_reads_as_an_incoming_transfer() {
+    let action = ["TitleFrame", "StandardButton"];
+    let texts = [
+        text("c/0", Some("Name"), "Pat Onstad", &[]),
+        text("c/1", Some("Job"), "Director de Futebol", &[]),
+        text(
+            "c/2",
+            Some("text"),
+            "Esta proposta é de 425m € garantidos.",
+            &["NPCBubbleFrame"],
+        ),
+        text("c/3", Some("text"), "Aceitar Proposta", &action),
+        text("c/4", Some("text"), "Adiar Proposta", &action),
+        text("c/5", Some("text"), "Rejeitar Proposta", &action),
+        text("c/6", Some("club-player-text"), "Stoke", &[]),
+        text("c/7", Some("player-text"), "(Lawrence Ennali)", &[]),
+        text(
+            "c/8",
+            Some("primary-text"),
+            "Valor",
+            &["primary-text-visible"],
+        ),
+        text("c/9", None, "325m €", &["combobox"]),
+        text("c/10", Some("Text_TransferCostValue"), "325m €", &[]),
+        text("c/11", Some("Text_TotalCostValue"), "500m €", &[]),
+        text(
+            "c/12",
+            Some("text"),
+            "Jogador de equipa que ainda pode melhorar.",
+            &["comments-list"],
+        ),
+    ];
+    let offer = trade::parse_incoming_transfer(&texts);
+    assert_eq!(offer["kind"], json!("transfer"));
+    assert_eq!(offer["club"], json!("Stoke"));
+    assert_eq!(offer["player"], json!("Lawrence Ennali"));
+    assert_eq!(
+        offer["advice"],
+        json!(["Esta proposta é de 425m € garantidos."])
+    );
+    assert_eq!(
+        offer["terms"],
+        json!([{"label": "Valor", "values": ["325m €"]}])
+    );
+    assert_eq!(
+        offer["total_cost"],
+        json!({"text": "500m €", "euros": 500_000})
+    );
+    assert_eq!(
+        offer["notes"],
+        json!(["Jogador de equipa que ainda pode melhorar."])
+    );
+}
+
+#[test]
+fn our_own_offer_card_is_not_an_incoming_offer() {
+    let labels = |labels: &[&str]| {
+        labels
+            .iter()
+            .map(|label| label.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(trade::is_incoming(&labels(&[
+        "Aceitar Proposta",
+        "Adiar Proposta",
+        "Rejeitar Proposta"
+    ])));
+    assert!(!trade::is_incoming(&labels(&[
+        "Apresentar Proposta",
+        "Sugerir Termos",
+        "Usar sugestão de Onstad"
+    ])));
+}

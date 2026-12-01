@@ -219,11 +219,12 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_trade_offer",
-            "Read an incoming offer for one of the club's own players (TradeOfferTool), opened from \
-             its inbox message's \"Ver Prop.\" action: what the other club gives and asks for, \
-             the Director of Football's advice and the actions; optionally answer it. accept and \
-             reject cannot be taken back; advice asks the Director of Football first and keeps \
-             the offer open.",
+            "Read an incoming offer for one of the club's own players, opened from its inbox \
+             message's \"Ver Prop.\" action: a trade (TradeOfferTool, kind trade: what each club \
+             gives) or a cash offer (TransferOfferTool, kind transfer: the club, the player, the \
+             terms and the costs), with the Director of Football's advice and the actions; \
+             optionally answer it. accept and reject cannot be taken back; advice, on a trade only, \
+             asks the Director of Football first and keeps the offer open.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open."},
                 "action": {"type": "string", "enum": ["read", "accept", "reject", "advice"], "description": "read (default), accept or reject the offer, or advice to ask the Director of Football."}
@@ -1153,6 +1154,7 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_trade_offer" => json!({
+            "kind": {"type": "string", "enum": ["trade", "transfer"], "description": "trade (TradeOfferTool) or a cash offer (transfer, TransferOfferTool)."},
             "title": {"type": ["string", "null"]},
             "speaker": {"type": ["string", "null"]},
             "role": {"type": ["string", "null"]},
@@ -1160,6 +1162,12 @@ pub fn output(name: &str) -> Value {
             "actions": {"type": "array", "items": {"type": "string"}},
             "receive": {"type": "object", "description": "What the club would receive: {club, items [{kind, value}]}."},
             "give": {"type": "object", "description": "What the club would give: {club, items [{kind, value}]}."},
+            "club": {"type": ["string", "null"], "description": "A cash offer: the club offering."},
+            "player": {"type": ["string", "null"], "description": "A cash offer: the club's player it is for."},
+            "terms": {"type": "array", "description": "A cash offer: each term's label and the values shown under it (fee, instalments, add-ons)."},
+            "transfer_cost": {"type": ["object", "null"], "description": "A cash offer: the fee, {text, euros}."},
+            "total_cost": {"type": ["object", "null"], "description": "A cash offer: the fee with every add-on, {text, euros}."},
+            "notes": {"type": "array", "items": {"type": "string"}, "description": "A cash offer: the Director of Football's notes (deadline, sell-on, solidarity)."},
             "pressed": {"type": ["string", "null"]},
             "dialog": {"type": ["object", "null"]},
             "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},

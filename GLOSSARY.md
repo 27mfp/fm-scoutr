@@ -516,9 +516,11 @@ _(`crates/fm-mcp/src/game/recruitment/selling.rs`)_
 
 **Incoming offer**:
 Another club's offer for one of the club's own players, arriving as an inbox message ("… propõe
-troca com o Houston") and read on `TradeOfferTool` ("Ver Prop."): what each club gives, and the
-director of football's verdict. In the MLS it is often a trade of players, draft picks and General
-Allocation Money. `game_trade_offer` reads, accepts or rejects it.
+troca com o Houston", "… faz oferta de … por …") and opened by "Ver Prop.". A trade is read on
+`TradeOfferTool`: what each club gives, and the director of football's verdict. In the MLS it is
+often a trade of players, draft picks and General Allocation Money. A cash offer opens
+`TransferOfferTool`, the **transfer offer** card: the fee, the instalments and add-ons, and the
+director's notes. `game_trade_offer` reads, accepts or rejects either.
 _Avoid_: bid (that is our **transfer offer**), proposal, trade proposal
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
