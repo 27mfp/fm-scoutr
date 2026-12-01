@@ -300,6 +300,8 @@ pub(crate) struct Message {
     read: bool,
     can_respond: bool,
     responded: bool,
+    /// The game's priority flag: the message that holds the calendar (an injury to decide on).
+    priority: bool,
 }
 
 fn parse_messages(list: &Value) -> Vec<Message> {
@@ -316,6 +318,7 @@ fn parse_messages(list: &Value) -> Vec<Message> {
                     read: message["read"].as_bool().unwrap_or(false),
                     can_respond: message["can_respond"].as_bool().unwrap_or(false),
                     responded: message["responded"].as_bool().unwrap_or(false),
+                    priority: message["priority"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })
@@ -337,6 +340,30 @@ fn respondable<'a>(messages: &'a [Message], state: &str) -> Vec<&'a Message> {
         .filter(|message| message.can_respond && !message.responded)
         .filter(|message| !message.read || state == "NeedAction")
         .collect()
+}
+
+/// Put first the blocker the game waits on: the priority message (an injury), then one that
+/// needs a screen. Live (2026-12-01) a recruitment update with no silent answer was named while an
+/// injury held the game.
+fn order_blockers(blockers: &mut [Value], pending: &[&Message]) {
+    let held = holding(pending).filter(|message| message.priority);
+    blockers.sort_by_key(|found| {
+        (
+            held.is_none_or(|message| found["title"] != json!(message.title)),
+            found["reason"] != json!(NEEDS_NAVIGATION),
+        )
+    });
+}
+
+/// The message that holds the game once every message is read: the priority one, else the first
+/// still waiting. Live (2026-12-01) an injury ("Guilherme lesionado", priority) held it while a
+/// recruitment update with nothing to answer was listed first.
+fn holding<'a>(pending: &[&'a Message]) -> Option<&'a Message> {
+    pending
+        .iter()
+        .find(|message| message.priority)
+        .or_else(|| pending.first())
+        .copied()
 }
 
 /// The message `game_inbox_open_action` opens: the one asked for, else the first unread one, else
@@ -625,7 +652,8 @@ enum Outcome {
 /// rest read. Stops with a blocker when a message needs a screen.
 fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
     let state = flow.state.clone().unwrap_or_default();
-    let messages = parse_messages(&bridge::inbox_list(false, false)?);
+    // Detail, because the plugin binds the priority flag (`holding`) only in the detailed rows.
+    let messages = parse_messages(&bridge::inbox_list(true, false)?);
     let pending = respondable(&messages, &state);
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
@@ -698,13 +726,13 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         run.log.push(json!({ "action": "all_read_already" }));
     }
     // Still held back: a message that needs a screen is the blocker, else what is left to answer.
-    blockers.sort_by_key(|found| found["reason"] != json!(NEEDS_NAVIGATION));
+    order_blockers(&mut blockers, &pending);
     if let Some(first) = blockers.first() {
         let mut first = first.clone();
         first["others"] = json!(blockers.len() - 1);
         return Ok(Outcome::Blocked(first));
     }
-    Ok(Outcome::Blocked(match pending.first() {
+    Ok(Outcome::Blocked(match holding(&pending) {
         Some(message) => blocker(
             message,
             "it still waits for an answer after every message was marked read",
