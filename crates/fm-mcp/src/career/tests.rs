@@ -1239,3 +1239,78 @@ fn a_press_conference_opens_the_inbox_by_its_tab_not_by_the_conference_button() 
     open_inbox_with_button("messages").unwrap();
     assert!(opened.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+#[test]
+fn with_nothing_waiting_the_inbox_opens_through_the_portal_and_its_messages_tab() {
+    // 0: nothing open, 1: the portal open, 2: the inbox open.
+    let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let seen = stage.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
+        let text = |path: &str, text: &str, ancestors: &[&str]| json!({"path": path, "text": text, "shown": true, "ancestors": ancestors});
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "CanContinue",
+                "open_panels": match now { 0 => json!(["TrainingScreen"]), 1 => json!([PORTAL]), _ => json!([PORTAL, INBOX]) },
+            }),
+            "ui_find" => {
+                let mut matches = vec![text("m/0", "PORTAL", &["PortalButton", "MenuBar"])];
+                if now >= 1 {
+                    matches.push(text(
+                        "p/0",
+                        "MENSAGENS",
+                        &["Heading", "Messages", "Overview", "PortalScreen"],
+                    ));
+                    matches.push(text("t/0", "Visão Geral", &["View", "SecondaryTabsList"]));
+                    matches.push(text("t/1", "Mensagens", &["View", "SecondaryTabsList"]));
+                }
+                json!({"matches": matches, "complete": true})
+            }
+            "ui_press" => {
+                match (now, request["path"].as_str().unwrap()) {
+                    (0, "m/0") => seen.store(1, std::sync::atomic::Ordering::SeqCst),
+                    (1, "t/1") => seen.store(2, std::sync::atomic::Ordering::SeqCst),
+                    (stage, path) => panic!("pressed {path} at stage {stage}"),
+                }
+                json!({"via": "SIButton.Submit"})
+            }
+            op => panic!("unexpected op {op}: the continue button must not be pressed"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_inbox_with_button("messages").unwrap();
+    assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_page_of_headlines_is_placed_by_its_run_of_titles_not_by_one_title() {
+    let titles = ["Lista", "Resumo", "Relatório", "Conselho", "Lista", "Plano"];
+    let messages: Vec<Message> = titles
+        .iter()
+        .enumerate()
+        .map(|(index, title)| Message {
+            title: title.to_string(),
+            ..message(index as i64, true, false, false)
+        })
+        .collect();
+    let page = |titles: &[&str]| -> Vec<Element> {
+        titles
+            .iter()
+            .map(|title| Element::parse(&json!({"text": title, "shown": true})))
+            .collect()
+    };
+    // The second "Lista" is the row after "Conselho": the run decides.
+    assert_eq!(
+        page_start(&page(&["Conselho", "Lista", "Plano"]), &messages, 0),
+        Some(3)
+    );
+    assert_eq!(
+        page_start(&page(&["Lista", "Resumo"]), &messages, 5),
+        Some(0)
+    );
+    // A lone ambiguous title goes to the fit nearest the row wanted.
+    assert_eq!(page_start(&page(&["Lista"]), &messages, 4), Some(4));
+    assert_eq!(page_start(&page(&["Outro"]), &messages, 0), None);
+}

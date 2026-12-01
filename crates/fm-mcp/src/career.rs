@@ -28,6 +28,13 @@ const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 
 /// Element names that anchor the controls.
 const CONTINUE_BUTTON: &str = "continue-button";
+/// The portal screen, the menu bar's first tab, and what leads to the inbox from it.
+const PORTAL: &str = "PortalScreen";
+const MENU_BAR: &str = "MenuBar";
+const PORTAL_BUTTON: &str = "PortalButton";
+const PORTAL_MESSAGES_TILE: &str = "Messages";
+const HEADING: &str = "Heading";
+const SECONDARY_TABS: &str = "SecondaryTabsList";
 const MARK_ALL_READ: &str = "MarkAllReadEnabled";
 const NEWS_ITEM_BUTTON: &str = "NewsItemButton";
 const HEADLINE: &str = "MessageHeadline";
@@ -81,6 +88,8 @@ const MAX_ROUNDS: usize = 40;
 const OPTION_TRIES: u32 = 12;
 /// Polls a screen opened by the tab event gets before the flow falls back to the title-bar button.
 const OPEN_TRIES: u32 = 10;
+/// Pages scrolled at most to bring a message's headline into the inbox's virtualised list.
+const HEADLINE_SCROLLS: u32 = 30;
 /// The most steps the set-piece wizard may be walked through (it has six).
 const SET_PIECE_PASSES: u32 = 12;
 /// How far one scroll step moves a virtualised list: less than the rows it keeps bound, so
@@ -462,15 +471,7 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
     }
     let flow = Flow::read()?;
     if !flow.in_state(&MESSAGE_STATES) {
-        return Err(ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            format!(
-                "{step}: the inbox is closed and the game is in {:?}, where the title-bar button would not open it",
-                flow.state
-            ),
-            "Open the inbox with game_open_panel (PortalMessagesTool), then retry.",
-        ));
+        return open_inbox_through_portal(step);
     }
     if flow.in_state(&[PRESS_CONFERENCE]) {
         bridge::open_tab(Some(INBOX))?;
@@ -480,6 +481,50 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
         first_named(CONTINUE_BUTTON)
     })?;
     press(&button)?;
+    wait_for_panel(step, INBOX)
+}
+
+/// Open the inbox the way a manager does when nothing is waiting: the menu bar's portal, then the
+/// portal's messages tab. Outside the message states the tab event opens nothing and the title-bar
+/// button continues the game instead. The tab carries no name, so it is the secondary tab whose
+/// label matches the heading of the portal's own messages tile.
+fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
+    if !open_panels()?.iter().any(|panel| panel == PORTAL) {
+        let button = shown_under(PORTAL_BUTTON, "SIText")?
+            .into_iter()
+            .find(|element| element.under(MENU_BAR))
+            .ok_or_else(|| not_confirmed(step, "the menu bar shows no portal button"))?;
+        press(&button)?;
+        wait_for_panel(step, PORTAL)?;
+    }
+    let heading = wait_for(
+        step,
+        "the portal's messages tile showing its heading",
+        || {
+            Ok(shown_under(PORTAL_MESSAGES_TILE, "SIText")?
+                .into_iter()
+                .find(|element| element.under(HEADING) && element.under(PORTAL))
+                .and_then(|element| element.text.map(|text| strip_markup(&text).to_lowercase())))
+        },
+    )?;
+    // The tile's heading is upper-cased, the tab's label is not.
+    let tab = shown_under(SECONDARY_TABS, "SIText")?
+        .into_iter()
+        .find(|element| {
+            element
+                .text
+                .as_deref()
+                .map(|text| strip_markup(text).to_lowercase())
+                .as_deref()
+                == Some(&*heading)
+        })
+        .ok_or_else(|| {
+            not_confirmed(
+                step,
+                format!("no secondary tab reads {heading:?}, the messages tile's heading"),
+            )
+        })?;
+    press(&tab)?;
     wait_for_panel(step, INBOX)
 }
 
@@ -786,8 +831,6 @@ fn action_labels(actions: &[Element]) -> Vec<String> {
         .collect()
 }
 
-/// Open the inbox: the tab event first, the title-bar button when the game is in a message state
-/// and the event opened nothing.
 /// The headlines of the inbox screen itself. The portal's overview shows a copy of the list
 /// (live 2026-12-01, under `PortalScreen`) whose rows open nothing, so only the headlines under the
 /// `PortalMessagesTool` panel element count.
@@ -801,6 +844,8 @@ fn inbox_headlines() -> Result<Vec<Element>, ToolError> {
     shown(json!({ "name": HEADLINE, "under": panel.path }))
 }
 
+/// Open the inbox: the tab event first; when it opened nothing, the title-bar button in a message
+/// state, else the portal's messages tab.
 fn open_inbox() -> Result<(), ToolError> {
     // The panel can be listed open while the portal's overview is what shows: the list on screen
     // decides, not open_panels.
@@ -821,41 +866,97 @@ fn open_inbox() -> Result<(), ToolError> {
     }
 }
 
+/// Where a page of headlines sits in the inbox list: the start whose titles run as the page's do.
+/// One title can be ambiguous (two "Lista de Dispensados da MLS" a week apart), a run of them
+/// rarely is; of several fits the one nearest `near` wins.
+fn page_start(page: &[Element], messages: &[Message], near: usize) -> Option<usize> {
+    if page.is_empty() || page.len() > messages.len() {
+        return None;
+    }
+    (0..=messages.len() - page.len())
+        .filter(|&start| {
+            page.iter()
+                .zip(&messages[start..])
+                .all(|(headline, message)| {
+                    find_headline(std::slice::from_ref(headline), &message.title).is_some()
+                })
+        })
+        .min_by_key(|&start| start.abs_diff(near))
+}
+
+/// The headline of `messages[position]` on the inbox screen. The list is virtualised: it draws a
+/// window of rows, in the inbox's order, so the window is placed by its run of titles and the
+/// list scrolled until it holds the row.
+fn locate_headline(messages: &[Message], position: usize) -> Result<Element, ToolError> {
+    let title = &messages[position].title;
+    let missing = || {
+        not_confirmed(
+            "message",
+            format!("message {title:?} is not among the headlines the inbox shows"),
+        )
+        .next("Call game_ui_find with name MessageHeadline to see the list, or scroll it with game_ui_set_value.")
+    };
+    let page = wait_for("message", "the message list showing", || {
+        let headlines = inbox_headlines()?;
+        Ok((!headlines.is_empty()).then_some(headlines))
+    })?;
+    let Some(start) = page_start(&page, messages, 0) else {
+        // The list on screen does not run as the inbox does (a filter tab): the title decides.
+        return find_headline(&page, title)
+            .map(|row| page[row].clone())
+            .ok_or_else(missing);
+    };
+    if let Some(row) = position.checked_sub(start).and_then(|row| page.get(row)) {
+        return Ok(row.clone());
+    }
+    let scroll = scroll_of(&page[0])?.ok_or_else(missing)?;
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .max(0.0);
+    // A first guess in proportion, then a page at a time towards the row.
+    let mut offset = max * position as f64 / messages.len().max(1) as f64;
+    for _ in 0..HEADLINE_SCROLLS {
+        bridge::ui_set_value(&scroll, json!(offset))?;
+        pause();
+        let page = inbox_headlines()?;
+        let start = page_start(&page, messages, position).ok_or_else(missing)?;
+        let next = if position < start {
+            (offset - SCROLL_STEP).max(0.0)
+        } else if position >= start + page.len() {
+            (offset + SCROLL_STEP).min(max)
+        } else {
+            return Ok(page[position - start].clone());
+        };
+        if next == offset {
+            break;
+        }
+        offset = next;
+    }
+    Err(missing())
+}
+
 /// Open one message in the inbox screen: the one at `index`, else the first unread one, else the
 /// first waiting for an answer. Returns it and its action buttons (none for a message without).
 pub(crate) fn open_message(index: Option<i64>) -> Result<(Message, Vec<Element>), ToolError> {
     let messages = parse_messages(&bridge::inbox_list(false, false)?);
-    let message = pick_message(&messages, index)
-        .map(|position| messages[position].clone())
-        .ok_or_else(|| {
-            ToolError::new(
-                Code::NotFound,
-                Backend::GameBridge,
-                match index {
-                    Some(index) => format!("the inbox has no message with index {index}"),
-                    None => "the inbox holds no unread message and none waiting for an answer"
-                        .to_string(),
-                },
-                "Call game_inbox_list and pass the index of the message to open.",
-            )
-        })?;
-
-    open_inbox()?;
-    let headlines = wait_for("message", "the message list showing", || {
-        let headlines = inbox_headlines()?;
-        Ok((!headlines.is_empty()).then_some(headlines))
-    })?;
-    let headline = find_headline(&headlines, &message.title).ok_or_else(|| {
-        not_confirmed(
-            "message",
-            format!(
-                "message {:?} is not among the headlines the inbox shows",
-                message.title
-            ),
+    let position = pick_message(&messages, index).ok_or_else(|| {
+        ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            match index {
+                Some(index) => format!("the inbox has no message with index {index}"),
+                None => {
+                    "the inbox holds no unread message and none waiting for an answer".to_string()
+                }
+            },
+            "Call game_inbox_list and pass the index of the message to open.",
         )
-        .next("Call game_ui_find with name MessageHeadline to see the list, or scroll it with game_ui_set_value.")
     })?;
-    let headline = &headlines[headline];
+
+    let message = messages[position].clone();
+    open_inbox()?;
+    let headline = &locate_headline(&messages, position)?;
     let item = shown_named(NEWS_ITEM_BUTTON)?
         .into_iter()
         .find(|button| button.contains(headline));
