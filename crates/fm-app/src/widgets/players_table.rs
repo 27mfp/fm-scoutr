@@ -8,6 +8,7 @@
 //! filtered indices rather than over them, so a filter change reorders what it keeps and a new
 //! row set — which rebuilds this delegate — starts from the table's own order.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -18,6 +19,17 @@ use crate::filters::PlayerView;
 use crate::graphics::{self, Graphics};
 use crate::panes::Sort;
 use crate::table_width;
+
+/// A row's height in rems: 32 px at the default scale, as the component's own medium rows.
+const ROW_HEIGHT: gpui::Rems = gpui::Rems(2.);
+
+/// The star's click target in the name cell; the name column grows by it and its gap.
+const STAR_WIDTH: f32 = 20.;
+
+/// The managed club's row tint: faint, and a hue the selection does not use.
+fn my_club_tint(cx: &App) -> gpui::Hsla {
+    cx.theme().success.opacity(0.08)
+}
 
 pub struct PlayerTable {
     players: Rc<Vec<PlayerView>>,
@@ -30,7 +42,20 @@ pub struct PlayerTable {
     highlight_club_uid: Option<u32>,
     columns: Vec<Column>,
     sort: Sort,
+    /// The player the reader last clicked, by row uid. A row position names a different player
+    /// after every filter or sort, so the selection is kept by uid and found again.
+    selected_uid: Option<i64>,
+    /// Whether the table's own row highlight was cleared by a reorder, so the delegate draws
+    /// the selection itself on whichever row now holds that player.
+    draws_selection: bool,
+    /// The uids the reader starred in this career, drawn as a filled star in the name cell.
+    shortlisted: Rc<HashSet<i64>>,
+    /// What a click on a row's star does; the window owns the shortlist and its file.
+    on_star: Option<StarHandler>,
 }
+
+/// Called with the uid of the player whose star was clicked.
+pub type StarHandler = Rc<dyn Fn(i64, &mut Window, &mut App)>;
 
 impl PlayerTable {
     pub fn new(
@@ -72,7 +97,10 @@ impl PlayerTable {
         let club = table_width::fit(observed[1], "Club", 34., 170., 620.);
         let positions = table_width::fit(observed[2], "Position", 0., 120., 330.);
         let columns = vec![
-            Column::new("name", "Name").width(px(name)).fixed_left(),
+            // The star sits in the name cell, so the name column is wider by its width.
+            Column::new("name", "Name")
+                .width(px(name + STAR_WIDTH + 8.))
+                .fixed_left(),
             Column::new("club", "Club").width(px(club)),
             Column::new("positions", "Position").width(px(positions)),
             Column::new("age", "Age").width(px(64.)).text_right(),
@@ -89,7 +117,44 @@ impl PlayerTable {
             visible,
             columns,
             sort: Sort::default(),
+            selected_uid: None,
+            draws_selection: false,
+            shortlisted: Rc::new(HashSet::new()),
+            on_star: None,
         }
+    }
+
+    /// Remember the clicked player; the table's own highlight is on his row until a reorder.
+    pub fn select_uid(&mut self, uid: i64) {
+        self.selected_uid = Some(uid);
+        self.draws_selection = false;
+    }
+
+    /// The selected player's uid, wherever the current filter and sort put him.
+    #[cfg(test)]
+    pub fn selected_uid(&self) -> Option<i64> {
+        self.selected_uid
+    }
+
+    /// The row the selected player is shown on now, if the filter still keeps him.
+    #[cfg(test)]
+    pub fn selected_row(&self) -> Option<usize> {
+        let uid = self.selected_uid?;
+        self.visible.iter().position(|&index| {
+            self.players
+                .get(index as usize)
+                .is_some_and(|player| player.row.uid == uid)
+        })
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        self.draws_selection
+            && self.selected_uid.is_some_and(|uid| {
+                self.visible
+                    .get(row)
+                    .and_then(|&index| self.players.get(index as usize))
+                    .is_some_and(|player| player.row.uid == uid)
+            })
     }
 
     /// The rows a filter keeps, in the order the current sort asks for. Every filter change
@@ -101,6 +166,21 @@ impl PlayerTable {
 
     pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
         self.graphics = graphics;
+    }
+
+    /// Whether the row's player is drawn starred.
+    #[cfg(test)]
+    pub fn is_starred_row(&self, row: usize) -> bool {
+        self.row_at(row)
+            .is_some_and(|(_, player)| self.shortlisted.contains(&player.uid))
+    }
+
+    pub fn set_shortlisted(&mut self, shortlisted: Rc<HashSet<i64>>) {
+        self.shortlisted = shortlisted;
+    }
+
+    pub fn set_on_star(&mut self, on_star: StarHandler) {
+        self.on_star = Some(on_star);
     }
 
     pub fn set_highlight_club(&mut self, uid: Option<u32>) {
@@ -206,12 +286,36 @@ impl TableDelegate for PlayerTable {
         div()
             .id(("row", row))
             .debug_selector(move || format!("player-row-{row}"))
+            .relative()
+            // The component sizes rows in pixels; a rem height grows with the interface scale,
+            // so text at 125% does not spill over the row below or the header.
+            .h(ROW_HEIGHT)
             .cursor_pointer()
+            // Only rows that hold a player are striped: no blank filler rows below a short list.
+            .when(row % 2 == 1, |line| line.bg(cx.theme().table_even))
             .when(self.is_my_club(row), |row| {
-                row.bg(cx.theme().list_active)
-                    .border_l_2()
-                    .border_color(cx.theme().primary)
+                // A tint of its own and a drawn rule rather than a left border: a border colour
+                // would also paint the row's bottom border, and the selection's colour would
+                // make a club row look selected.
+                row.bg(my_club_tint(cx)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(cx.theme().success.opacity(0.7)),
+                )
             })
+            .when(self.is_selected(row), |row| row.bg(cx.theme().table_active))
+    }
+
+    fn render_header(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div().id("header").h(ROW_HEIGHT)
     }
 
     /// The column's name and the arrow saying where it stands, as one click target: the header
@@ -232,6 +336,7 @@ impl TableDelegate for PlayerTable {
             .cursor_pointer()
             .on_click(cx.listener(move |state, _: &ClickEvent, _window, cx| {
                 state.delegate_mut().sort_by(col_ix);
+                reordered(state, cx);
                 // The header cell would otherwise take the click as a column selection.
                 cx.stop_propagation();
                 cx.notify();
@@ -273,6 +378,33 @@ impl TableDelegate for PlayerTable {
             }
             _ => None,
         };
+        let star = (column == 0).then(|| {
+            let uid = player.row.uid;
+            let starred = self.shortlisted.contains(&uid);
+            let on_star = self.on_star.clone();
+            div()
+                .id(("player-star", row))
+                .debug_selector(move || format!("player-star-{row}"))
+                .w(px(STAR_WIDTH))
+                .flex_shrink_0()
+                .text_center()
+                .cursor_pointer()
+                .text_color(if starred {
+                    cx.theme().warning
+                } else {
+                    cx.theme().muted_foreground.opacity(0.6)
+                })
+                .hover(|star| star.text_color(cx.theme().warning))
+                .child(if starred { "★" } else { "☆" })
+                // The star is not a row click: it must not open the profile.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(on_star) = &on_star {
+                        on_star(uid, window, cx);
+                    }
+                })
+        });
         match portrait {
             Some(portrait) => div()
                 .w_full()
@@ -280,6 +412,7 @@ impl TableDelegate for PlayerTable {
                 .flex()
                 .items_center()
                 .gap_2()
+                .children(star)
                 .child(portrait)
                 .when(column == 0 && self.is_my_club(row), |cell| {
                     cell.child(
@@ -287,7 +420,7 @@ impl TableDelegate for PlayerTable {
                             .size(px(6.))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(cx.theme().primary),
+                            .bg(cx.theme().success),
                     )
                 })
                 .child(div().flex_1().min_w(px(0.)).truncate().child(text))
@@ -344,6 +477,34 @@ pub fn state(
     )
     .sortable(false)
     .col_movable(false)
+}
+
+/// Show the rows a filter keeps. When they differ from the rows shown, the table goes back to
+/// its first row — the best matches of a sort are at the top — and the selection follows the
+/// player rather than the row position.
+pub fn show_rows(
+    state: &mut PlayerTableState,
+    visible: Rc<Vec<u32>>,
+    cx: &mut Context<PlayerTableState>,
+) {
+    let unchanged = state.delegate().filtered == visible;
+    state.delegate_mut().show(visible);
+    if !unchanged {
+        reordered(state, cx);
+    }
+    cx.notify();
+}
+
+/// After a sort or a new filter: the table's own selection names a row position, which now
+/// holds someone else, so it is dropped and the delegate highlights the selected player's new
+/// row; the view returns to the top so the first results are not hidden above the fold.
+fn reordered(state: &mut PlayerTableState, cx: &mut Context<PlayerTableState>) {
+    if state.selected_row().is_some() {
+        state.clear_selection(cx);
+    }
+    let delegate = state.delegate_mut();
+    delegate.draws_selection = delegate.selected_uid.is_some();
+    state.scroll_to_row(0, cx);
 }
 
 /// A row count for the section header.

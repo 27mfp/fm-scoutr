@@ -75,40 +75,96 @@ fn newest_first(a: &SaveEntry, b: &SaveEntry) -> Ordering {
 
 /// A group's heading under the career name: how many saves it holds, and its newest save's
 /// in-game date and last-saved time.
+#[cfg(test)]
 pub fn group_heading(group: &Group, entries: &[SaveEntry], display: &Preferences) -> String {
+    group_heading_parts(group, entries, display).join("  ·  ")
+}
+
+/// The same heading as the units a narrow sidebar may move onto another line: a date or a
+/// date with its time is never split in the middle.
+pub fn group_heading_parts(
+    group: &Group,
+    entries: &[SaveEntry],
+    display: &Preferences,
+) -> Vec<String> {
     let newest = group.saves.first().and_then(|index| entries.get(*index));
     let count = count_of(group.saves.len(), "save");
     match newest {
-        Some(newest) => format!(
-            "{count}  ·  {}  ·  saved {}",
+        Some(newest) => vec![
+            count,
             date_label(newest, display),
-            display.optional_timestamp(newest.modified)
-        ),
-        None => count,
+            format!("saved {}", display.optional_timestamp(newest.modified)),
+        ],
+        None => vec![count],
     }
 }
 
 /// One save's line under its career: its in-game date, then when the game last wrote the file.
+#[cfg(test)]
 pub fn save_line(entry: &SaveEntry, display: &Preferences) -> String {
-    format!(
-        "{}  ·  saved {}",
+    save_parts(entry, display).join("  ·  ")
+}
+
+/// The same line as the units that wrap whole.
+pub fn save_parts(entry: &SaveEntry, display: &Preferences) -> Vec<String> {
+    vec![
         date_label(entry, display),
-        display.optional_timestamp(entry.modified)
-    )
+        format!("saved {}", display.optional_timestamp(entry.modified)),
+    ]
+}
+
+/// The sidebar's count beside "Careers": nothing at all for an empty list, which the main pane
+/// already explains, rather than `0 · 0 saves`.
+pub fn careers_count(careers: usize, saves: usize) -> Option<String> {
+    if saves == 0 {
+        return None;
+    }
+    Some(format!("{careers} · {}", count_of(saves, "save")))
 }
 
 /// A save's row title: its file name without the career the group above it already names, so
 /// the part that tells two saves apart is the part that survives a narrow sidebar. A file that
-/// does not start with its career's name keeps the whole name.
+/// does not start with its career's name keeps the whole name, and so does a file named exactly
+/// for its career — `123.fm` in the career `123` — which would otherwise be titled `.fm`.
 pub fn row_name(entry: &SaveEntry, career: &str) -> String {
     let file = entry.file_name.as_str();
-    if let Some(rest) = file.strip_prefix(career) {
+    let (stem, extension) = match file.rfind('.') {
+        Some(dot) if dot > 0 => file.split_at(dot),
+        _ => (file, ""),
+    };
+    if let Some(rest) = stem.strip_prefix(career) {
         let rest = rest.trim_start_matches([' ', '-', '_']);
-        if !rest.is_empty() {
-            return rest.to_owned();
+        if !rest.trim().is_empty() {
+            return format!("{rest}{extension}");
         }
     }
     file.to_owned()
+}
+
+/// A row title cut into the pieces a narrow sidebar may wrap between: after a `-`, `_`, `.` or
+/// space, each separator staying at the end of the piece before it. The extension is glued to the
+/// last piece, so `.fm` never stands on a line of its own.
+pub fn name_units(name: &str) -> Vec<String> {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut units = Vec::new();
+    let mut unit = String::new();
+    for ch in stem.chars() {
+        unit.push(ch);
+        if matches!(ch, '-' | '_' | '.' | ' ') {
+            units.push(std::mem::take(&mut unit));
+        }
+    }
+    match units.last_mut() {
+        Some(last) if unit.is_empty() => last.push_str(extension),
+        _ => {
+            unit.push_str(extension);
+            units.push(unit);
+        }
+    }
+    units
 }
 
 /// A save's in-game date, or that its own metadata did not read.
@@ -409,6 +465,61 @@ mod tests {
         assert_eq!(
             row_name(&entries[2], "Some Other Career"),
             entries[2].file_name
+        );
+    }
+
+    #[test]
+    fn a_row_title_wraps_at_its_separators_and_keeps_its_extension_whole() {
+        assert_eq!(
+            name_units("before-direct-display.fm"),
+            ["before-", "direct-", "display.fm"]
+        );
+        assert_eq!(
+            name_units("last save overwrite backup.fm"),
+            ["last ", "save ", "overwrite ", "backup.fm"]
+        );
+        assert_eq!(name_units("a_b.2027.fm"), ["a_", "b.", "2027.fm"]);
+        assert_eq!(name_units("123.fm"), ["123.fm"]);
+        assert_eq!(name_units("trailing-.fm"), ["trailing-.fm"]);
+        assert_eq!(name_units("noext"), ["noext"]);
+        assert_eq!(name_units("").concat(), "");
+        for name in ["before-direct-display.fm", "a_b.2027.fm", "x - y.fm"] {
+            assert_eq!(name_units(name).concat(), name);
+        }
+    }
+
+    #[test]
+    fn a_file_named_for_its_career_keeps_its_name_rather_than_becoming_dot_fm() {
+        let named = save("123", "123.fm", date(2026, 7, 13), 1_780_000_000);
+        assert_eq!(row_name(&named, "123"), "123.fm");
+        let auto = save("Auto", "Auto.fm", date(2026, 7, 13), 1_780_000_000);
+        assert_eq!(row_name(&auto, "Auto"), "Auto.fm");
+        // Only separators after the career: still the whole name.
+        let dashed = save("Club", "Club - .fm", date(2026, 7, 13), 1_780_000_000);
+        assert_eq!(row_name(&dashed, "Club"), "Club - .fm");
+        let tail = save(
+            "Club",
+            "Club - Autosave 2.fm",
+            date(2026, 7, 13),
+            1_780_000_000,
+        );
+        assert_eq!(row_name(&tail, "Club"), "Autosave 2.fm");
+    }
+
+    #[test]
+    fn an_empty_list_has_no_count_and_dates_wrap_whole() {
+        assert_eq!(careers_count(0, 0), None);
+        assert_eq!(careers_count(2, 5).as_deref(), Some("2 · 5 saves"));
+        assert_eq!(careers_count(1, 1).as_deref(), Some("1 · 1 save"));
+        let entries = machine();
+        assert_eq!(
+            save_parts(&entries[2], &iso_utc()),
+            ["2027-06-06", "saved 2026-07-25 17:20"]
+        );
+        let groups = group_saves(&entries);
+        assert_eq!(
+            group_heading_parts(&groups[0], &entries, &iso_utc()),
+            ["3 saves", "2028-07-25", "saved 2026-09-21 14:13"]
         );
     }
 

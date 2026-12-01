@@ -15,6 +15,7 @@ pub struct ScoutrAssets;
 const SVG_PATHS: &[&str] = &[
     "icons/archive.svg",
     "icons/arrow-left.svg",
+    "icons/banknote.svg",
     "icons/building.svg",
     "icons/calendar-clock.svg",
     "icons/chevron-down.svg",
@@ -48,6 +49,7 @@ impl AssetSource for ScoutrAssets {
         let bytes: Option<&'static [u8]> = match path {
             "icons/archive.svg" => Some(include_bytes!("../assets/icons/archive.svg")),
             "icons/arrow-left.svg" => Some(include_bytes!("../assets/icons/arrow-left.svg")),
+            "icons/banknote.svg" => Some(include_bytes!("../assets/icons/banknote.svg")),
             "icons/building.svg" => Some(include_bytes!("../assets/icons/building.svg")),
             "icons/calendar-clock.svg" => {
                 Some(include_bytes!("../assets/icons/calendar-clock.svg"))
@@ -99,6 +101,7 @@ impl AssetSource for ScoutrAssets {
 pub enum Glyph {
     Archive,
     ArrowLeft,
+    Money,
     Building,
     CalendarClock,
     ChevronDown,
@@ -129,6 +132,7 @@ impl IconNamed for Glyph {
         let filename = match self {
             Self::Archive => "archive",
             Self::ArrowLeft => "arrow-left",
+            Self::Money => "banknote",
             Self::Building => "building",
             Self::CalendarClock => "calendar-clock",
             Self::ChevronDown => "chevron-down",
@@ -164,7 +168,7 @@ mod tests {
     #[test]
     fn icon_pack_is_complete_and_embedded_in_the_release_binary() {
         let assets = ScoutrAssets;
-        assert_eq!(assets.list("icons").unwrap().len(), 27);
+        assert_eq!(assets.list("icons").unwrap().len(), 28);
         for path in assets.list("icons").unwrap() {
             let svg = assets.load(&path).unwrap().expect("missing icon file");
             assert!(svg.starts_with(b"<svg"), "invalid SVG at {path}");

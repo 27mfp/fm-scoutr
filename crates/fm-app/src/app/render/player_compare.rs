@@ -94,15 +94,15 @@ impl FmScoutr {
                 .into_any_element()
         };
 
-        let mut context = v_flex().gap_1().child(context_header(&comparison, cx));
+        let mut context = v_flex().gap_1();
         for (label, left, right) in context_rows(&comparison, &self.display_preferences) {
-            context = context.child(value_row(
-                &label,
-                &left,
-                &right,
-                higher_text(&left, &right),
-                cx,
-            ));
+            // Age is a fact, not a merit: neither side is marked as the better one.
+            let higher = if label == "Age" {
+                Higher::Equal
+            } else {
+                higher_text(&left, &right)
+            };
+            context = context.child(value_row(&label, &left, &right, higher, cx));
         }
 
         let mut attributes = v_flex().gap_3();
@@ -159,7 +159,6 @@ impl FmScoutr {
                     .rounded_lg()
                     .border_1()
                     .border_color(cx.theme().border)
-                    .child(context_header(&comparison, cx))
                     .child(attributes),
             );
 
@@ -174,6 +173,14 @@ impl FmScoutr {
             .border_l_1()
             .border_color(cx.theme().border)
             .child(header)
+            // The players' names stay above the scrolling rows, so a row far down still says
+            // which column is whose.
+            .child(
+                div()
+                    .debug_selector(|| String::from("player-comparison-columns"))
+                    .px_3()
+                    .child(context_header(&comparison, cx)),
+            )
             .child(body)
             .child(
                 div()
@@ -248,24 +255,17 @@ fn context_header(comparison: &PlayerComparison, cx: &App) -> AnyElement {
         .border_b_1()
         .border_color(cx.theme().border)
         .child(div().w(px(132.)).flex_shrink_0())
-        .child(
+        .children([&comparison.left.name, &comparison.right.name].map(|name| {
+            // Right-aligned like the values under it.
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .text_xs()
+                .text_right()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .truncate()
-                .child(comparison.left.name.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .truncate()
-                .child(comparison.right.name.clone()),
-        )
+                .child(name.clone())
+        }))
         .into_any_element()
 }
 

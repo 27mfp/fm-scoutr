@@ -22,9 +22,32 @@ impl FmScoutr {
         if !summary.is_empty() {
             heading = heading.child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(summary),
+            );
+        }
+        // A club picked in Clubs: say so, and offer the way back to the manager's own.
+        let picked = self
+            .selected_entry()
+            .and_then(|entry| self.squad.chosen_for(&entry.path))
+            .is_some();
+        if picked {
+            heading = heading.child(
+                div()
+                    .debug_selector(|| String::from("squad-own-club"))
+                    .child(
+                        Button::new("squad-own-club")
+                            .small()
+                            .outline()
+                            .icon(Glyph::ArrowLeft)
+                            .label("Back to my club")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_own_squad(cx);
+                            })),
+                    ),
             );
         }
         let body: AnyElement = match (error, reading, club) {
@@ -54,7 +77,11 @@ impl FmScoutr {
             .min_h(px(0.))
             .gap_2()
             .child(heading)
-            .child(self.render_squad_actions(cx))
+            // Squad actions write the manager's own players; a club picked from Clubs is shown
+            // to be read, not edited in bulk.
+            .when(!picked || self.bulk_running, |pane| {
+                pane.child(self.render_squad_actions(cx))
+            })
             .child(body)
             .into_any_element()
     }
@@ -67,7 +94,7 @@ impl FmScoutr {
         }
         let first_team = rows
             .iter()
-            .filter(|row| row.cells.get(6).is_some_and(|slot| slot == "0"))
+            .filter(|row| squad_view::first_team(row))
             .count();
         let players = if self.bulk_first_team_only {
             first_team
@@ -119,10 +146,25 @@ impl FmScoutr {
                     .justify_between()
                     .gap_2()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Squad actions · {players} players")),
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Squad actions"),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("squad-actions-scope"))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(squad_view::scope_line(
+                                        self.bulk_first_team_only,
+                                        players,
+                                        rows.len(),
+                                    )),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -164,7 +206,7 @@ impl FmScoutr {
                     preset
                         .fields
                         .iter()
-                        .map(|field| field.field.name())
+                        .map(|field| labels::label(&field.field.name()))
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -180,18 +222,16 @@ impl FmScoutr {
                         div()
                             .text_xs()
                             .child(format!(
-                                "Apply {name} to {players} players? Fields: {fields}. Every change is verified and journaled."
+                                "Apply {name} to {}? It changes {fields}. Every change is verified and journaled.",
+                                squad_view::players_text(players, self.bulk_first_team_only)
                             )),
                     )
                     .when(borrowed, |confirm| {
-                        confirm.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(
-                                    "This build has no registered layout. Confirm you have a backup before writing.",
-                                ),
-                        )
+                        confirm.child(super::shell::warning_notice(
+                            "squad-bulk-borrowed-warning",
+                            "This build has no registered layout. Confirm you have a backup before writing.",
+                            cx,
+                        ))
                     })
                     .child(
                         h_flex()
@@ -254,9 +294,15 @@ impl FmScoutr {
         if self.bulk_running {
             card = card.child(
                 div()
+                    .debug_selector(|| String::from("squad-bulk-phase"))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Writing and verifying the bulk copy…"),
+                    .child(if self.bulk_outcome.is_some() {
+                        // An undo keeps the outcome it reverses on screen and names no phases.
+                        String::from("Restoring the fields through the journal…")
+                    } else {
+                        squad_view::phase_line(self.bulk_phase)
+                    }),
             );
         }
         if let Some(outcome) = &self.bulk_outcome {
@@ -349,34 +395,50 @@ impl FmScoutr {
         } else {
             (0..squad_view::HEADERS.len()).collect()
         };
-        let widths: [f32; 7] = [230., 52., 90., 52., 52., 96., 56.];
+        let widths: [f32; 7] = [230., 52., 90., 52., 52., 120., 96.];
+        let sort = self.squad.sort();
+        // The header stays above the scrolling rows, and every column sorts on a click, as
+        // every other list in the window does.
         let mut header = h_flex()
             .gap_2()
-            .px_2()
+            .px_3()
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border);
         for column in &columns {
+            let column = *column;
             header = header.child(
                 div()
-                    .w(px(widths[*column]))
+                    .id(("squad-sort", column))
+                    .debug_selector(move || format!("squad-sort-{column}"))
+                    .w(px(widths[column]))
+                    .flex_shrink_0()
                     .truncate()
                     .text_xs()
+                    .cursor_pointer()
                     .text_color(cx.theme().muted_foreground)
-                    .when(*column == 0, |label| label.pl(px(34.)))
-                    .child(squad_view::HEADERS[*column]),
+                    .hover(|style| style.text_color(cx.theme().foreground))
+                    .when(column == 0, |label| label.pl(px(34.)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.squad.sort_by(column);
+                        cx.notify();
+                    }))
+                    .child(sort.heading(column, squad_view::HEADERS[column])),
             );
         }
         let mut list = v_flex()
             .id("squad-list")
             .debug_selector(|| String::from("squad-list"))
+            .flex_1()
+            .min_h(px(0.))
             .gap_1()
             .p_1()
-            .max_h(px(420.))
             .overflow_y_scroll()
-            .child(header);
-        let shown = rows.len().min(squad_view::CAP);
-        for (index, row) in rows.iter().take(shown).enumerate() {
+            .track_scroll(&self.squad.list_scroll);
+        let order = self.squad.order();
+        let shown = order.len().min(squad_view::CAP);
+        for index in order.into_iter().take(shown) {
+            let row = &rows[index];
             let selected = opened == Some(row.uid);
             let mut cells = h_flex().gap_2().items_center();
             for column in &columns {
@@ -384,6 +446,7 @@ impl FmScoutr {
                     cells = cells.child(
                         h_flex()
                             .w(px(widths[0]))
+                            .flex_shrink_0()
                             .gap_2()
                             .items_center()
                             .child(crate::graphics::picture(
@@ -401,16 +464,29 @@ impl FmScoutr {
                                     .flex_1()
                                     .truncate()
                                     .text_sm()
+                                    .when(selected, |name| {
+                                        name.font_weight(gpui::FontWeight::SEMIBOLD)
+                                    })
                                     .child(row.name.clone()),
                             ),
                     );
                 } else {
+                    let raw = &row.cells[*column];
+                    let text = match *column {
+                        squad_view::VALUE => raw
+                            .parse::<i64>()
+                            .map(|value| self.display_preferences.money(value))
+                            .unwrap_or_else(|_| raw.clone()),
+                        squad_view::TEAM => squad_view::team_label(raw),
+                        _ => raw.clone(),
+                    };
                     cells = cells.child(
                         div()
                             .w(px(widths[*column]))
+                            .flex_shrink_0()
                             .truncate()
                             .text_sm()
-                            .child(row.cells[*column].clone()),
+                            .child(text),
                     );
                 }
             }
@@ -422,8 +498,15 @@ impl FmScoutr {
                     .rounded_sm()
                     .px_2()
                     .py_1p5()
+                    .border_l_2()
+                    .border_color(gpui::transparent_black())
                     .hover(|style| style.bg(cx.theme().list_hover))
-                    .when(selected, |this| this.bg(cx.theme().list_active))
+                    // The open player is marked the way the sidebar marks the open save: a
+                    // filled row and a rule in the accent colour, not a tint alone.
+                    .when(selected, |this| {
+                        this.bg(cx.theme().list_active)
+                            .border_color(cx.theme().primary)
+                    })
                     .child(cells)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.squad.open(index);
@@ -447,14 +530,9 @@ impl FmScoutr {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("{} · every field the save holds", row.name)),
                     );
-                for line in squad_view::profile_lines(&row.json) {
-                    block = block.child(
-                        div()
-                            .text_xs()
-                            .pl(px(12. * line.depth as f32))
-                            .child(line.text),
-                    );
-                }
+                block = block.child(super::player_profile_sections::all_fields_table(
+                    &row.json, cx,
+                ));
                 block.into_any_element()
             }
             None => div()
@@ -476,11 +554,13 @@ impl FmScoutr {
                     )),
             );
         }
+        // The list and the open player's fields share the room below the actions, so a long
+        // squad is no longer cut at a fixed height above an empty pane.
         v_flex()
             .flex_1()
             .min_h(px(0.))
             .gap_2()
-            .child(list)
+            .child(v_flex().flex_1().min_h(px(160.)).child(header).child(list))
             .child(profile)
             .into_any_element()
     }

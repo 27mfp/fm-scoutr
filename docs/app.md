@@ -25,13 +25,26 @@ the tabs above them or by `Alt+1` to `Alt+7`:
   subtle highlighting for the human manager's club and a CSV export of the filtered rows to
   `~/.local/share/fm-scoutr/exports/`. The rows are
   decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
-- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order.
+- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order. The save
+  stores no nation names and the window has no name list for them, so the nation stays a number;
+  its header's tooltip says it is the nation's position in the save's own nations table.
+  Clicking a club opens its squad in the Squad tab.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
-  last so the first screen is not a run of empty names.
+  last so the first screen is not a run of empty names. Clicking a row opens a read-only
+  **profile drawer** with that staff member's archived row from the selected snapshot, grouped
+  as Person, Club and job, Contract, then each object the reader wrote (ability, personality,
+  attributes, preferences). Only that one row is decoded, on a worker, and a read that finishes
+  after another row was clicked is dropped. **Back** or a click on the dimmed table closes it.
 
 The club and staff views share one virtualized table whose cells are strings from the store, so
-a new browsable table is a query and a header list rather than another widget. They filter on
-the same search box, scoped to their own FTS5 kind, and export the visible rows the same way.
+a new browsable table is a query and a header list rather than another widget. Each tab keeps its
+own search box, scoped to its own FTS5 kind — a query typed in Clubs is still there on the way
+back and never filters Staff (or Players) — and export the visible rows the same way. Their
+columns end at the table's right edge: the widest text column that is not the pinned name takes
+whatever room the others leave, refitted as the window changes width until a column is dragged
+by hand, so no empty strip after the last column reads as a column of its own. Every table stripes
+only the rows it holds: a short result ends at its last row instead of a run of blank striped
+rows that look like data.
 
 Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
 saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s, 34,246
@@ -49,7 +62,11 @@ The sidebar narrows from 340 px to 280 px below 1050 px and 220 px below 780 px.
 save stays visibly marked, and the first-run screen explains that saves appear automatically
 and offers **Choose save folder** to search one folder for the session.
 An upper-right toggle collapses it to a 60 px icon rail with an expand control, saves shortcut
-and Settings. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
+and Settings, which stays highlighted while the Settings screen is open. Folding the sidebar away
+and back keeps the save list where it was scrolled, and resizing the window or changing the
+interface scale — which rewraps the rows above the selected save — scrolls just enough to keep that
+save in view. With no saves found, the sidebar shows no count
+and leaves the explanation to the main pane. The width transitions smoothly over 200 ms (also when using `Ctrl+B`), reverses
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
 table's available width now accounts for the rail instead of an always-open sidebar.
@@ -68,7 +85,8 @@ without extra installation or network requests.
 
 **Settings → Dates & time** is a dedicated card with date pattern (European/ISO/US/written),
 12/24-hour time, seconds, local/UTC display time zone and relative/exact import timestamps. All
-choices update a live preview and are saved atomically to the XDG config directory, separate from
+choices update a live preview of a fixed past instant, 17 August 2024 at 14:05 UTC, whose day and
+month cannot be mistaken for each other, and are saved atomically to the XDG config directory, separate from
 the catalog and graphics folder preference. Display formatters are applied to careers, saves,
 selected save metadata, backups/restore prompts, prune snapshots and Compare labels. The source
 game's calendar dates are never shifted for time zones. Raw save rows, internal comparisons,
@@ -92,15 +110,21 @@ visible, and the column dividers can be dragged to override starting widths. Sea
 graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
 where it can: the seven tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
-(`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) and their two dates wrap instead
-of being cut, the filter bar wraps, and the squad list adapts from seven to five, three, or two
+(`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) — a file named for its career
+alone, such as `123.fm` in the career `123`, keeps its whole name — career names wrap rather
+than being cut, a save name wraps only after a `-`, `_`, `.` or space so no word is split and the
+extension stays on its last piece (a piece wider than the sidebar is cut with an ellipsis, and
+the row's tooltip names the whole file), dates in the sidebar and the identity line wrap between facts but never
+inside a date or its time, the filter bar wraps, and the squad list adapts from seven to five, three, or two
 columns based on the width left after the sidebar, always keeping the player's name and age.
 
 The **Players** tab reads the `managed-clubs` identity of the selected save on a worker thread,
 independently of imported player data. The resulting club UID matches the catalog's player
 `club_uid`, so senior and youth team players are highlighted without relying on names. A
 subtle tinted row, narrow leading rule and small marker make the membership visible even in a
-long virtualized table. The **My club · On/Off** action enables or disables only the styling;
+long virtualized table; their green is not the selection's blue, so a club row never reads as the
+selected one. Rows and the header are sized in rems, so they grow with the interface scale
+instead of letting 125% text overlap the next row. The **My club · On/Off** action enables or disables only the styling;
 the table delegate is updated in place, leaving filters, sort, scroll and manual column widths
 intact. Results from a previous save or an older revision are discarded. If no human-managed
 club exists or the read fails, no highlight or toggle is shown.
@@ -113,14 +137,32 @@ just that row using the imported table's zstd dictionary. The panel shows a grap
 when available, club and key stats. Its own navigation switches between **Attributes**
 (Technical, Mental, Physical, Goalkeeping, Set Pieces in the FM taxonomy),
 **Info** (player, club, eligibility, foot ratings, hidden attributes and personality),
-**Traits**, and **Contract** (readable terms, loan, clauses and registration history).
+**Traits**, **Contract** (readable terms, loan, clauses and registration history) and **History**.
 Each category has compact, readable rows; lower-priority hidden ratings stay outside visible
 attribute categories. Monetary amounts retain raw save units rather than assuming a currency
-or wage period, and contract calendar dates use the app's date preference. **All fields**
-still exposes every original archived key, including unresolved values. Closing via Back or the backdrop returns
+or wage period, and contract calendar dates use the app's date preference. **All fields** is a
+tab like the others and still exposes every original archived key, including unresolved values:
+keys are written as words, nested records are indented under a heading, and a value the record
+holds empty is a dimmed dash rather than `null`. The header lists every position the table does,
+**Compare** and **Edit** share one row, and high attribute ratings keep their colour legible on a
+dark theme. The club name under the player's name is a link: it puts that name in the Players
+**Club** filter, leaves the other filters as they were and closes the drawer on the filtered
+table. The club filter matches names that contain its text, so a club whose name another club's
+contains (a B team) brings that club's players too. The table behind the drawer is dimmed; when the strip left beside a 470 px drawer
+would be too narrow to read, the drawer takes the whole pane. Closing via Back or the backdrop returns
 to the same table position, filters, sort and column widths. Missing profiles and read errors
 are shown without blocking the window. A stale worker response for another selected player,
 closed panel or snapshot cannot replace the active profile; no save file is modified.
+
+**History** lists the player's past seasons from the snapshot's `player-season-history` **catalog
+table**: one line per season, club and kind of competition (league, cup, continental,
+international, friendly), newest season first, with appearances (starts plus substitute
+appearances), goals, assists and average rating; a value the row does not carry is a dash, not a
+zero. It is read when the tab is first shown, on a worker, by `Catalog::player_season_history`,
+which finds the player's rows by the projected `player_uid` column and decompresses only those.
+A snapshot imported without that table says so instead of showing an empty list. A reply for
+another player or snapshot, or a second reply for the same one, is dropped; a failed read is
+tried again the next time the tab is shown.
 
 Images are optional and local. A graphics worker scans the user's configured FM `graphics`
 folders and parses each pack's `config.xml` mappings (rather than guessing filenames), indexing
@@ -129,7 +171,8 @@ FM **person UID** (`unique_id`, read from the person object that closes the play
 the player row's own id: the two are different entities and a graphics pack is keyed by the person one.
 A row imported without a person UID draws initials instead of a stranger's face. The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
-initials badge so cell geometry remains stable. When several sources map the same club, the
+initials badge so cell geometry remains stable. The badge takes two characters, digits included,
+so `Schalke 04` reads `S0` and `1860 München` reads `1M` rather than one letter or `?`. When several sources map the same club, the
 largest crest wins (read from the file header, never decoded at scan time), so installing a
 higher-resolution pack improves a badge even if a smaller pack is scanned first. Crests draw at
 26 px and portraits at 26 px, and a non-square crest is letterboxed rather than cropped. A native *Choose folder* dialog lets readers pick
@@ -146,17 +189,28 @@ output is `club/<uid>.png` and `person/<uid>.png`, so no third-party pack is req
 
 Every list can be sorted by clicking a column header — unsorted, ascending, descending, and back
 — with numbers compared as numbers, text with its accents folded, and a row with no value always
-last in either direction. Machine names are written as words where the window shows them
+last in either direction. In **Players**, a sort or a filter that changes the rows returns the
+table to its first row, so the best matches are not left above the fold, and the selected player
+stays selected by uid on whatever row he now holds — or on none, if the filter dropped him —
+rather than the highlight staying on a row position that now shows someone else. Machine names are written as words where the window shows them
 (`head_physio` reads as *Head Physio*, `player-season-history` as *Player Season History*), while
 a value a reader checks against the file keeps the file's own spelling.
 
 **Tables** is the sixth tab (`Alt+6`) and it is the one that reads the save file rather than the
 catalog: the compact **Choose table** control expands to show all 32 tables and folds away after
-a selection. The selected table decodes straight out of the save, showing the
+a selection. Its words stay the same either way; a chevron and the selected style say whether the
+list is open, as the Players filter toggles do. The selected table decodes straight out of the save, showing the
 first 200 rows, the read's own summary — `77205 rows decoded in 2.20 s; the first 200 of them
 kept` — and, for the row clicked, **every field it holds**, in the JSON's order, nested objects
 indented a level per depth. That is the answer to "can I see everything": no import, no catalog,
-about two seconds for the largest player table and a second or less for most.
+about two seconds for the largest player table and a second or less for most. The list numbers
+rows from 1, as the detail's `row 1 of 200` does, and lays each row's leading fields out as cells
+under their own headers. Where a read stops decoding once it holds the 200 rows the list keeps —
+the season history narrowed to one season does — its summary counts those 200, and the note
+under the list says the table may hold more rather than claiming the summary counts every row.
+The list and the detail share the room below the chooser, so opening it does not push the detail
+off the window: the list takes what is left, and the detail is as tall as the row it shows, up to
+two fifths of the room, so a short row does not leave a tall empty box under a ten-row list.
 
 The one table that reads slowly is the season history, and the pane gives it a season row: the
 save's own in-game year first, then every season the archive holds, then *all seasons* — 2028,
@@ -185,14 +239,31 @@ instead of all 77,205 — with each player's age, position, ability and value in
 whole row one click below it. On the machine's save the club is SL Benfica and the read is 107
 players in 1.9 s, of which 1.2 s is the players decode the Players tab pays anyway; the list
 carries its team slot because the club field holds every team it runs, youth and loans included.
+A club clicked in the Clubs tab takes the manager's club's place: the same read runs for that
+club's UID, its name heads the list, and **Back to my club** returns to the manager's own. Squad
+actions are not offered for a club picked this way, since a preset is meant for the squad being
+managed. A read that finishes after another club was chosen is dropped.
+The slot reads as *First team* or *Team slot 2* rather than a bare number, the value uses the
+Settings money format, and every column sorts on a header click like the other lists. The list
+and the open player's fields share the pane's height, and the open player is marked with the
+same filled row and accent rule as the selected save. His fields are drawn as the profile
+drawer's **All fields** table — keys in words, values right-aligned, an empty field as a dim
+"—" — from the same code, so the two never disagree about how a record reads.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
 the date it holds, restore one, or prune the catalog. A copy older than the save asks before it
 is put back — the question names both dates, and *Restore anyway* is the `--force` path — and a
-refused restore keeps the list it came from. Pruning always shows what it would delete and how
-much of the catalog that is, with a dry run beside the button, because the vacuum is the one
-action here that cannot be undone. Each of the three runs on a worker thread and disables only
+refused restore keeps the list it came from, and the line about what Restore does appears only
+once there is a copy to restore. The backups are counted in words; the backup folder's path sits
+behind *Show technical details*, and an outcome names the copy's file rather than its whole path.
+Pruning always shows what it would delete, with a dry run beside the button, because the vacuum
+is the one action here that cannot be undone. Its heading counts the snapshots in the whole
+catalog, the catalog file's size and how many a prune would take, so a catalog with nothing to
+prune never reads as an empty one. A snapshot records the size of the save it came from, not of
+its rows, so a listed snapshot says *148 MB save* and no byte count is promised before a prune;
+the outcome names the catalog's size before and after the vacuum. The list is counted again
+whenever the catalog's snapshots change, after an import as after a prune. Each of the three runs on a worker thread and disables only
 its own buttons.
 
 **Compare** is the fourth tab (`Alt+4`), and it reads what `fm compare` reads: one row per table
@@ -202,7 +273,15 @@ fields that moved. Two steppers choose the pair by walking the catalog's snapsho
 and never onto the snapshot the other stepper holds; with fewer than two snapshots the tab says
 so rather than showing an empty table, and a table whose rows were imported before hashes
 existed shows its counts with a note rather than zeroes. The read happens on a worker thread and
-the pane keeps what it read, so leaving the tab and coming back costs nothing.
+the pane keeps what it read, so leaving the tab and coming back costs nothing: the key lines are
+built on the worker that read them, and a value longer than 120 characters — a league table's
+`rows` is one JSON array of tens of thousands — is cut with a count of what it left out. Clicking
+it shows up to 4,000 characters, and **Copy value** puts the whole `old -> new` on the clipboard.
+The summary takes the pane's height until a table is picked, then shares it with that table's
+keys. Its header stays put over its scrolling rows, and a window too narrow for its nine columns
+scrolls the counts sideways under a pinned table name, as the Players table pins its names; counts
+carry thousands separators, a key with no indexed name is titled
+by its key, and both lists keep their scroll position across clicks and visits.
 
 Measured on a scratch catalog holding `current.fm` and a save two seasons earlier: the window
 opened in 305 ms, listed its 8 saves in 426 ms, read 77,205 players in 786 ms, and compared the
@@ -211,8 +290,12 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 61 - - - no row key; compared by row content` and `clubs 34245 34246 20193 14052 14052 1 0
 14052`.
 
-**Advanced filters** extend the Players bar without a new catalog query. `Ability filters` holds
-CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
+**Advanced filters** extend the Players bar without a new catalog query. Each group folds behind
+a button whose words do not change: the open group's button is shown selected, and a folded group
+holding values says how many (`Ability filters · 2`). `Saved filters` counts something else — the
+filters kept under a name, none of them necessarily in force — so it reads `Saved filters (1
+saved)` rather than borrowing the active count's `· 1`. The toggles wrap together as one group.
+`Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
 The values are read from the archived player JSON at import time (`wage`, `contract.end`,
@@ -220,11 +303,37 @@ The values are read from the archived player JSON at import time (`wage`, `contr
 migration is involved. Invalid text refuses the filter and leaves the previous row set in place;
 a bound on a field drops rows that do not carry it.
 
+**Shortlist.** The star at the start of each name cell, and the drawer's **Shortlist** button,
+star a player in the selected **career**'s **shortlist**; a click on a row's star does not open
+the drawer. `Shortlist only` in the filter bar keeps the starred players, and unstarring one under
+it drops his row at once. The list is keyed by career name and player uid, so every save and
+snapshot of one career shares it and a re-import keeps it. Two playthroughs the game stores under
+the same name share one list: the container's name is the only career identity a save exposes —
+the sidebar groups by it and backups and restores match on it — and the one candidate beside it,
+the human manager read out of `managed-clubs`, is not known to be unique across playthroughs (its staff
+uid is assigned from the database the career starts from) and is not known until a save read
+finishes. Naming a new career
+distinctly in the game keeps its shortlist apart. It is written to
+`~/.local/share/fm-scoutr/shortlist.json` (or under `$XDG_DATA_HOME`) through a temporary file and a
+rename, so an interrupted write leaves the previous list; a failed write is said above the table.
+Nothing about it is written into a save or the catalog.
+
+**Saved filters.** The `Saved filters` toggle opens a row with a name field, **Save filter** (or
+Enter) and one chip per saved filter. Saving keeps the text of every filter input that holds some,
+plus `My club only` and `Shortlist only`, under that name; a name already used is replaced where it
+stands. A chip's name applies the filter — inputs it does not hold are cleared, and the groups
+holding its values open — and its bin deletes it. Saved filters are not tied to a career. They are
+written to `~/.config/fm-scoutr/saved-filters.json` (or under `$XDG_CONFIG_HOME`) through a
+temporary file and a rename.
+
 **Player comparison** is a read-only overlay inside the Players pane. The profile drawer's
 **Compare** button stores the decoded profile; opening another player and pressing **Compare
 with …** builds the pair. The overlay shows identity, age, CA/PA, position, contract, height,
-preferred foot and all five visible attribute groups, with the higher value marked on each row.
-**Swap** and **Close** are in the header. No worker, catalog query or save read is involved: both
+preferred foot and all five visible attribute groups, with the higher value marked on each row
+— except age, which is shown without a verdict. The two players' names stay pinned above the
+scrolling rows, aligned with their values, so a row far down still says whose column is whose.
+**Swap** and **Close** are in the header; the comparison covers the drawer while it is open, and
+closing it returns to the drawer. No worker, catalog query or save read is involved: both
 profiles were already decoded for their drawers.
 
 **Player editing** keeps the same rule as the CLI: the source save is never replaced. The profile
@@ -236,20 +345,35 @@ original → staged, and Apply sends the changed `(uid, Field, value)` triples t
 journal under the catalog's `edits/` folder, verifies every unedited section, and reads every
 field back before the window shows the result. The drawer then offers **Undo this edit**, which
 calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
-than the imported snapshot, and a borrowed layout needs an explicit acknowledgement.
+than the imported snapshot — the **Edit** button is disabled before any click, with the reason
+written under it — and a borrowed layout needs an explicit acknowledgement, said in the same
+warning notice the identity uses.
 
 **Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
 (condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
-scope is first team only by default; the toggle includes every team the club runs. A preset is
-staged behind a confirmation that names the preset and the player count, then runs on a worker
-with the same gate, verification and journal as a player edit. The result keeps its journal and
-offers the same undo.
+scope is first team only by default; the toggle includes every team the club runs. The card says
+which players that is — `Applies to 26 first-team players of the 105 in the squad` — so its count
+and the squad's never read as two answers to one question. A preset is
+staged behind a confirmation that names the preset, the player count and the fields it changes
+in words, then runs on a worker
+with the same gate, verification and journal as a player edit. While it runs the card names the
+**apply phase** it has reached — `Step 3 of 4 · Verifying the copy…` — as
+`fm_core::patch::apply_preset_with_progress` reports it: reading players, writing the copy,
+verifying it, reading it back. A phase from a preset or player edit the window has moved on from
+is dropped. A player edit reports its phases the same way through `apply_with_progress`; the
+window keeps the open player's phase for the edit panel. The CLI still calls `apply` and
+`apply_preset`, which report nothing. The result keeps its journal and offers the same undo.
 
 **Settings** now carries appearance, money and automatic imports beside dates and time. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
 the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
-a currency code and a units-per-raw-unit factor format profile and comparison values, while CSV,
-backups and the catalog keep raw numbers. Automatic import is opt-in and off by default; when on,
+a currency code and a divisor for raw values (1 as stored, 10, 100 or 1,000) format profile and
+comparison values, while CSV, backups and the catalog keep raw numbers. The wage period starts at
+*As stored*, which shows the raw figure with no period after it; choosing Weekly, Monthly or Yearly
+reads the stored figure as weekly and converts it. The Money card has its own banknote icon, so it
+no longer shares the Local data card's. The warnings under a save's identity — compatibility mode
+and newer save data — sit on a tinted panel with a warning rule and are written in the body text
+colour, readable in both themes. Automatic import is opt-in and off by default; when on,
 a save the game has written since its snapshot is imported by the existing worker, and the
 revision it tried is remembered so a failed import does not loop.
 
@@ -268,5 +392,11 @@ and carries the same virtualized `Table` and `Input`. `gpui 0.2.2` is also the l
 `xattr`, so the vendored patch above is what makes this pair build on Linux.
 
 The virtualized table needs a pixel-tall parent: a percentage height leaves its uniform list
-with no viewport until the next layout, so the players table is given the viewport height less
-the fixed header, filter bar and identity above it.
+with no viewport until the next layout. The Players, Clubs and Staff tables get theirs measured
+rather than guessed: the pane is laid out in the room below the tabs, its region and its content
+are read back as they paint, and the difference corrects the next frame's height. Every filter
+row, error line, warning banner, wrap at a narrow width and interface scale above the table is
+counted that way, so the last rows and the horizontal scrollbar stay inside the window; a window
+too short even for the shortest table (140 px) scrolls the pane instead of cutting it off. The
+other panes' lists — Compare, Tables, Squad — share the column's height through flex layout
+rather than a fixed cap.

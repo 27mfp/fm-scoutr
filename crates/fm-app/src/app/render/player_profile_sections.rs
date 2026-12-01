@@ -39,6 +39,9 @@ impl FmScoutr {
                         button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.player_profile_section = section;
                             this.player_profile_all_fields = false;
+                            if section == ProfileSection::History {
+                                this.load_player_history(cx);
+                            }
                             cx.notify();
                         })),
                     ),
@@ -48,17 +51,19 @@ impl FmScoutr {
             div()
                 .debug_selector(|| String::from("player-profile-fields-toggle"))
                 .child({
+                    // One more tab, styled and named like the others: it is selected rather
+                    // than toggled, and a section tab leaves it.
                     let button = Button::new("player-profile-fields")
                         .small()
                         .compact()
-                        .label(if raw { "Overview" } else { "All fields" });
+                        .label("All fields");
                     let button = if raw {
                         button.primary()
                     } else {
-                        button.outline()
+                        button.ghost()
                     };
                     button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.player_profile_all_fields = !this.player_profile_all_fields;
+                        this.player_profile_all_fields = true;
                         cx.notify();
                     }))
                 }),
@@ -73,6 +78,7 @@ impl FmScoutr {
                     ProfileSection::Info => self.render_profile_info(object, cx),
                     ProfileSection::Traits => self.render_profile_traits(object, cx),
                     ProfileSection::Contract => self.render_profile_contract(object, cx),
+                    ProfileSection::History => self.render_profile_history(cx),
                 },
                 _ => div()
                     .p_3()
@@ -125,6 +131,48 @@ impl FmScoutr {
         body.into_any_element()
     }
 
+    /// The seasons the catalog archived for this player, one line per club and competition.
+    fn render_profile_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let intro = section_intro(
+            "Season history",
+            "Past seasons from the snapshot's player-season-history table",
+            cx,
+        );
+        let uid = self.player_profile.as_ref().map(|profile| profile.row.uid);
+        let load = self
+            .player_history
+            .as_ref()
+            .filter(|history| Some(history.uid) == uid)
+            .map(|history| &history.load);
+        let body: AnyElement = match load {
+            None | Some(HistoryLoad::Loading) => empty_section("Reading the season history…", cx),
+            Some(HistoryLoad::NotImported) => empty_section(
+                "This snapshot was imported without the player-season-history table, so there \
+                 is no season history to show. Import the save again with that table to read it.",
+                cx,
+            ),
+            Some(HistoryLoad::Failed(error)) => div()
+                .p_4()
+                .rounded_md()
+                .bg(cx.theme().group_box)
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("Could not read the season history: {error}"))
+                .into_any_element(),
+            Some(HistoryLoad::Ready(lines)) if lines.is_empty() => {
+                empty_section("The snapshot holds no past seasons for this player.", cx)
+            }
+            Some(HistoryLoad::Ready(lines)) => season_table(lines, cx),
+        };
+        v_flex()
+            .debug_selector(|| String::from("player-history"))
+            .gap_3()
+            .pb_3()
+            .child(intro)
+            .child(body)
+            .into_any_element()
+    }
+
     fn render_profile_traits(
         &self,
         object: &Map<String, Value>,
@@ -142,16 +190,26 @@ impl FmScoutr {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let body = v_flex().gap_3().pb_3().child(section_intro(
-            "Player traits",
-            &format!("{} learned traits", traits.len()),
-            cx,
-        ));
         if traits.is_empty() {
-            return body
-                .child(empty_section("No player traits are recorded.", cx))
+            return v_flex()
+                .gap_3()
+                .pb_3()
+                .child(section_intro(
+                    "Player traits",
+                    "Preferred moves the player has learned",
+                    cx,
+                ))
+                .child(empty_section("This player has learned no traits.", cx))
                 .into_any_element();
         }
+        let count = match traits.len() {
+            1 => String::from("1 learned trait"),
+            count => format!("{count} learned traits"),
+        };
+        let body = v_flex()
+            .gap_3()
+            .pb_3()
+            .child(section_intro("Player traits", &count, cx));
         let mut card = v_flex().gap_2();
         for trait_name in traits {
             card = card.child(
@@ -171,23 +229,17 @@ impl FmScoutr {
     }
 
     fn render_profile_raw(&self, json: &str, cx: &mut Context<Self>) -> AnyElement {
-        let mut content = v_flex().gap_1().pb_3().child(section_intro(
-            "Full record",
-            "All archived fields · read-only",
-            cx,
-        ));
-        for line in squad_view::profile_lines(json) {
-            content = content.child(
-                div()
-                    .pl(px(10. * line.depth as f32))
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .child(line.text),
-            );
-        }
-        content.into_any_element()
+        v_flex()
+            .gap_0()
+            .pb_3()
+            .child(section_intro(
+                "Full record",
+                "Every archived field, in the record's order · read-only · — is a field the \
+                 record holds empty",
+                cx,
+            ))
+            .child(all_fields_table(json, cx))
+            .into_any_element()
     }
 
     fn render_profile_info(
@@ -491,6 +543,65 @@ impl FmScoutr {
     }
 }
 
+/// Every key of an archived record as a two-column table: humanized keys, values right-aligned,
+/// nested objects as indented headings and an empty field as a dim "—". The drawer's All fields
+/// tab and the Squad tab's open player both draw a record this way.
+pub(crate) fn all_fields_table(json: &str, cx: &App) -> AnyElement {
+    use crate::app::player_profile_data::{FieldValue, profile_fields};
+
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) else {
+        return empty_section("The archived record could not be decoded.", cx);
+    };
+    let mut content = v_flex().gap_0();
+    for field in profile_fields(&object) {
+        let indent = px(12. * field.depth as f32);
+        let line = h_flex()
+            .pl(indent)
+            .py_1()
+            .gap_2()
+            .items_start()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        let line = match field.value {
+            FieldValue::Heading => line.pt_2().child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(field.label),
+            ),
+            FieldValue::Text(value) => line
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(field.label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_right()
+                        .text_xs()
+                        .child(value),
+                ),
+            FieldValue::Missing => line
+                .text_color(cx.theme().muted_foreground.opacity(0.6))
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .child(field.label),
+                )
+                .child(div().flex_1().text_right().text_xs().child("—")),
+        };
+        content = content.child(line);
+    }
+    content.into_any_element()
+}
+
 fn push_value(
     items: &mut Vec<(String, String)>,
     object: &Map<String, Value>,
@@ -693,6 +804,65 @@ fn section_intro(title: &str, description: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The history as a small table: numbers right-aligned under their headings, and a value the
+/// row does not carry shown as a dash rather than a zero.
+fn season_table(lines: &[crate::app::player_profile_data::SeasonLine], cx: &App) -> AnyElement {
+    let number = |value: Option<i64>| value.map_or_else(|| String::from("—"), |v| v.to_string());
+    let row = |cells: [String; 7], heading: bool| {
+        let widths = [52., 0., 92., 40., 36., 36., 40.];
+        let mut line = h_flex()
+            .gap_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for (index, (cell, width)) in cells.into_iter().zip(widths).enumerate() {
+            let mut cell = div().text_xs().truncate().child(cell);
+            cell = if width == 0. {
+                cell.flex_1().min_w(px(0.))
+            } else {
+                cell.w(px(width)).flex_shrink_0()
+            };
+            if index >= 3 {
+                cell = cell.text_right();
+            }
+            if heading {
+                cell = cell.text_color(cx.theme().muted_foreground);
+            }
+            line = line.child(cell);
+        }
+        line
+    };
+    let mut table = v_flex().child(row(
+        [
+            "Season",
+            "Club",
+            "Competition",
+            "Apps",
+            "Gls",
+            "Ast",
+            "Rating",
+        ]
+        .map(String::from),
+        true,
+    ));
+    for line in lines {
+        table = table.child(row(
+            [
+                number(line.season),
+                line.club.clone().unwrap_or_else(|| String::from("—")),
+                line.kind.to_owned(),
+                number(line.appearances),
+                number(line.goals),
+                number(line.assists),
+                line.rating
+                    .map_or_else(|| String::from("—"), |rating| format!("{rating:.2}")),
+            ],
+            false,
+        ));
+    }
+    table.into_any_element()
+}
+
 fn empty_section(message: &str, cx: &App) -> AnyElement {
     div()
         .p_4()
@@ -738,9 +908,9 @@ fn attribute_card(
         let mut row = h_flex().gap_3();
         for (label, value) in pair {
             let color = if graded && *value >= 16 {
-                cx.theme().success
+                readable(cx.theme().success, cx)
             } else if graded && *value >= 13 {
-                cx.theme().primary
+                readable(cx.theme().primary, cx)
             } else {
                 cx.theme().foreground
             };
@@ -774,4 +944,17 @@ fn attribute_card(
         card = card.child(row);
     }
     card.into_any_element()
+}
+
+/// A grading colour with enough contrast for small bold digits: lighter on a dark theme, darker
+/// on a light one, keeping its hue.
+fn readable(color: gpui::Hsla, cx: &App) -> gpui::Hsla {
+    let mut color = color;
+    if cx.theme().is_dark() {
+        color.l = color.l.max(0.68);
+    } else {
+        color.l = color.l.min(0.36);
+    }
+    color.a = 1.;
+    color
 }
