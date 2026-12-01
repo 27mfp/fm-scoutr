@@ -1,9 +1,10 @@
-//! The desktop fallback: screenshot, click, key and type on the Linux desktop.
+//! The `desktop_*` tools: screenshot, click, key and type on the Linux desktop.
 //!
 //! A fallback for what has no bridge op, never an alternative path to one.
 
 use serde_json::Value;
 
+use crate::reply::ToolResult;
 use crate::screen;
 
 const WINDOW: &str = "Football Manager";
@@ -15,40 +16,37 @@ fn window(arguments: &Value) -> &str {
         .unwrap_or(WINDOW)
 }
 
-pub fn windows() -> Result<String, String> {
-    screen::windows().map(|value| screen::describe("window_list", value))
+fn text<'a>(arguments: &'a Value, name: &str) -> &'a str {
+    arguments.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
-pub fn capture(arguments: &Value) -> Result<String, String> {
+pub fn windows(_: &Value) -> ToolResult {
+    screen::windows()
+}
+
+pub fn capture(arguments: &Value) -> ToolResult {
     screen::capture(
         window(arguments),
         arguments.get("out").and_then(Value::as_str),
     )
-    .map(|value| screen::describe("screen_capture", value))
 }
 
-pub fn click(arguments: &Value) -> Result<String, String> {
+pub fn click(arguments: &Value) -> ToolResult {
     screen::click(
         window(arguments),
         arguments.get("x").and_then(Value::as_i64).unwrap_or(-1),
         arguments.get("y").and_then(Value::as_i64).unwrap_or(-1),
     )
-    .map(|value| screen::describe("screen_click", value))
 }
 
-pub fn key(arguments: &Value) -> Result<String, String> {
+pub fn key(arguments: &Value) -> ToolResult {
     screen::key(
         window(arguments),
-        arguments.get("key").and_then(Value::as_str).unwrap_or(""),
-        arguments.get("mods").and_then(Value::as_str).unwrap_or(""),
+        text(arguments, "key"),
+        text(arguments, "mods"),
     )
-    .map(|value| screen::describe("screen_key", value))
 }
 
-pub fn type_text(arguments: &Value) -> Result<String, String> {
-    screen::type_text(
-        window(arguments),
-        arguments.get("text").and_then(Value::as_str).unwrap_or(""),
-    )
-    .map(|value| screen::describe("screen_type", value))
+pub fn type_text(arguments: &Value) -> ToolResult {
+    screen::type_text(window(arguments), text(arguments, "text"))
 }

@@ -1,61 +1,320 @@
-//! The bridge-backed tools: ping, the UI tree, and the inbox's read and gated reply ops.
+//! The `game_*` tools: each unpacks its arguments, sends one bridge op and names the next step
+//! when the game refuses.
 //!
-//! Arguments are unpacked here so the dispatch in [`super::call`] stays a table.
+//! Arguments arrive already checked against the input schema, so a default here is the schema's
+//! own default, never a guess for an argument the caller forgot.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::bridge;
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 
-fn text(value: Value) -> String {
-    value.to_string()
+/// Replace the generic next step of a refusal from the game, and keep transport failures as they
+/// are (their next step is already about reaching the bridge).
+fn refused(next_step: &'static str) -> impl Fn(ToolError) -> ToolError {
+    move |error| {
+        if error.code == Code::BackendError {
+            error.next(next_step)
+        } else {
+            error
+        }
+    }
 }
 
-pub fn ping() -> Result<String, String> {
-    bridge::ping().map(text)
-}
-
-pub fn dump_ui() -> Result<String, String> {
-    bridge::dump_ui().map(text)
-}
-
-pub fn inbox_list(arguments: &Value) -> Result<String, String> {
-    let detail = arguments
-        .get("detail")
+fn flag(arguments: &Value, name: &str, default: bool) -> bool {
+    arguments
+        .get(name)
         .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let sender = arguments
-        .get("sender")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    bridge::inbox_list(detail, sender).map(text)
+        .unwrap_or(default)
 }
 
-pub fn inbox_options(arguments: &Value) -> Result<String, String> {
-    let index = arguments.get("index").and_then(Value::as_i64).unwrap_or(0);
-    let chain = arguments
-        .get("chain")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    bridge::inbox_options(index, chain).map(text)
+fn integer(arguments: &Value, name: &str) -> Option<i64> {
+    arguments.get(name).and_then(Value::as_i64)
 }
 
-pub fn inbox_respond(arguments: &Value) -> Result<String, String> {
-    let index = arguments.get("index").and_then(Value::as_i64).unwrap_or(0);
-    let option_index = arguments
-        .get("option_index")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let confirm = arguments
-        .get("confirm")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let accept_confirmation = arguments
-        .get("accept_confirmation")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    bridge::inbox_respond(index, option_index, confirm, accept_confirmation).map(text)
+fn text<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+    arguments.get(name).and_then(Value::as_str)
 }
 
-pub fn inbox_fields() -> Result<String, String> {
-    bridge::inbox_fields().map(text)
+/// The `game_state` tool: the game's phase, flow state and open panels, read without acting.
+pub fn game_state(_: &Value) -> ToolResult {
+    bridge::game_state()
+}
+
+/// The Steam app id `game_launch` starts; `FM_STEAM_APP_ID` overrides it.
+const DEFAULT_APP_ID: &str = "4530370";
+
+/// The `game_launch` tool: start the game through Steam and wait until its bridge answers.
+///
+/// A bridge that already answers means the game is running, and nothing is launched. Otherwise
+/// `steam -applaunch` is spawned with this server's environment (the display variables decide
+/// which desktop the game opens on when Steam is started by this call) and the bridge is pinged
+/// until it answers or `wait_seconds` pass. The reply never claims a running game it did not reach.
+pub fn game_launch(arguments: &Value) -> ToolResult {
+    if let Ok(ping) = bridge::ping() {
+        return Ok(json!({
+            "launched": false,
+            "already_running": true,
+            "bridge": ping,
+            "next_step": "Call game_state.",
+        }));
+    }
+    let wait = integer(arguments, "wait_seconds")
+        .unwrap_or(240)
+        .clamp(10, 900) as u64;
+    let app_id = std::env::var("FM_STEAM_APP_ID").unwrap_or_else(|_| DEFAULT_APP_ID.to_string());
+    std::process::Command::new("steam")
+        .args(["-applaunch", &app_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            ToolError::new(
+                Code::BackendUnavailable,
+                Backend::GameBridge,
+                format!("starting `steam -applaunch {app_id}` failed: {error}"),
+                "Start Steam on this desktop, or start the game by hand and call game_state.",
+            )
+        })?;
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < wait {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Ok(ping) = bridge::ping() {
+            return Ok(json!({
+                "launched": true,
+                "already_running": false,
+                "app_id": app_id,
+                "elapsed_seconds": started.elapsed().as_secs(),
+                "bridge": ping,
+                "next_step": "Poll game_state until phase is main_menu, then call game_load_career.",
+            }));
+        }
+    }
+    Err(ToolError::new(
+        Code::Timeout,
+        Backend::GameBridge,
+        format!(
+            "steam -applaunch {app_id} was started but the game's bridge did not answer within {wait} s"
+        ),
+        "Check that the FmAgent plugin is installed and FM_BRIDGE_ADDR matches the game's \
+         FM_BRIDGE_PORT, then call game_state.",
+    ))
+}
+
+pub fn ui_tree(_: &Value) -> ToolResult {
+    bridge::dump_ui().map_err(refused(
+        "Call game_state; the UI tree is only there once the game has drawn a screen.",
+    ))
+}
+
+/// The `game_inbox_list` tool: the live inbox, optionally only the unread rows and a few of them.
+///
+/// `unread` always counts the unread rows the game reported, before `unread_only` and `limit`.
+pub fn inbox_list(arguments: &Value) -> ToolResult {
+    let unread_only = flag(arguments, "unread_only", false);
+    let limit = integer(arguments, "limit").map(|limit| limit.max(1) as usize);
+    let mut reply = bridge::inbox_list(
+        flag(arguments, "detail", true),
+        flag(arguments, "sender", true),
+    )
+    .map_err(refused(
+        "Call game_state; the inbox is read only while a career is open (phase in_game).",
+    ))?;
+    let messages: Vec<Value> = reply
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let unread = |message: &Value| message.get("read").and_then(Value::as_bool) == Some(false);
+    let unread_count = messages.iter().filter(|message| unread(message)).count();
+    let kept: Vec<Value> = messages
+        .into_iter()
+        .filter(|message| !unread_only || unread(message))
+        .take(limit.unwrap_or(usize::MAX))
+        .collect();
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("unread".into(), json!(unread_count));
+        object.insert("returned".into(), json!(kept.len()));
+        object.insert("messages".into(), Value::Array(kept));
+    }
+    Ok(reply)
+}
+
+pub fn inbox_options(arguments: &Value) -> ToolResult {
+    bridge::inbox_options(
+        integer(arguments, "index").unwrap_or_default(),
+        flag(arguments, "chain", false),
+    )
+    .map_err(refused(
+        "Pass chain=true and an index from game_inbox_list.",
+    ))
+}
+
+pub fn inbox_respond(arguments: &Value) -> ToolResult {
+    bridge::inbox_respond(
+        integer(arguments, "index").unwrap_or_default(),
+        integer(arguments, "option_index").unwrap_or_default(),
+        flag(arguments, "confirm", false),
+        flag(arguments, "accept_confirmation", false),
+    )
+    .map_err(refused(
+        "Call game_inbox_options for the message and pick an option it reports as silent; pass confirm=true.",
+    ))
+}
+
+pub fn inbox_fields(_: &Value) -> ToolResult {
+    bridge::inbox_fields().map_err(refused(
+        "Call game_inbox_list first; the inbox must hold a message.",
+    ))
+}
+
+pub fn game_continue(arguments: &Value) -> ToolResult {
+    bridge::continue_game(
+        integer(arguments, "times").unwrap_or(1),
+        flag(arguments, "stop_on_match_day", true),
+    )
+    .map_err(refused(
+        "Call game_state; continue needs a career open and a CanContinue flow state.",
+    ))
+}
+
+pub fn reference_fields(arguments: &Value) -> ToolResult {
+    bridge::reference_fields(text(arguments, "type").unwrap_or_default()).map_err(refused(
+        "Pass type as a full FM.UI reference type name, e.g. FM.UI.TacticReference.",
+    ))
+}
+
+pub fn board_requests(_: &Value) -> ToolResult {
+    bridge::board_requests().map_err(refused(
+        "Call game_state; board requests are read only while a career is open.",
+    ))
+}
+
+pub fn load_career(_: &Value) -> ToolResult {
+    bridge::load_career().map_err(refused(
+        "Call game_state; loading needs phase main_menu with last_save_loadable true.",
+    ))
+}
+
+/// The `game_save` tool: save the open career to its own file, without a click or a shortcut.
+///
+/// The reply is the dispatch, not the bytes: the game writes the save after the call returns, so
+/// `save_list` shows the file once it is written.
+pub fn save_game(_: &Value) -> ToolResult {
+    bridge::save_game().map_err(refused(
+        "Call game_state; saving needs a career open (phase in_game).",
+    ))
+}
+
+/// The `game_event_log` tool: start, drain or stop the game's passive event log.
+pub fn event_log(arguments: &Value) -> ToolResult {
+    bridge::event_log(text(arguments, "action").unwrap_or("read")).map_err(refused(
+        "Call game_event_log with action start before reading.",
+    ))
+}
+
+pub fn tactics_set(arguments: &Value) -> ToolResult {
+    bridge::tactics_set(
+        text(arguments, "formation"),
+        text(arguments, "mentality"),
+        text(arguments, "pressing_intensity"),
+        text(arguments, "passing_directness"),
+        text(arguments, "tempo"),
+    )
+    .map_err(refused(
+        "Open the tactics screen with game_open_panel, then retry.",
+    ))
+}
+
+/// The `game_people` tool: the persons the open screens have bound, with their identities.
+pub fn people(arguments: &Value) -> ToolResult {
+    bridge::people(text(arguments, "filter")).map_err(refused(
+        "Open a screen that shows people (game_open_panel), then retry.",
+    ))
+}
+
+/// The `game_open_panel` tool: open a loaded game-world panel by name, or list the loaded panels.
+pub fn open_panel(arguments: &Value) -> ToolResult {
+    bridge::open_tab(text(arguments, "panel")).map_err(refused(
+        "Call game_open_panel without panel to list the loaded panels.",
+    ))
+}
+
+/// The `game_lineup_read` tool: the selection slots of the bound tactic.
+///
+/// The bridge's reply is unchanged: `verified: false` with `filled: null` is that read's honest
+/// failure, not an empty lineup.
+pub fn lineup_read(_: &Value) -> ToolResult {
+    bridge::lineup_read().map_err(refused(
+        "Open FullScreenTeamSelection with game_open_panel, then retry.",
+    ))
+}
+
+pub fn club_values(arguments: &Value) -> ToolResult {
+    let properties: Vec<String> = arguments
+        .get("properties")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    bridge::club_values(&properties).map_err(refused(
+        "Call game_debug_reference_fields for the club's reference type to list the names it accepts.",
+    ))
+}
+
+/// The `game_ui_find` tool: the live UI elements that match, with the paths the other `game_ui_*`
+/// tools take.
+pub fn ui_find(arguments: &Value) -> ToolResult {
+    let mut query = serde_json::Map::new();
+    for name in ["text", "name", "type", "under"] {
+        if let Some(value) = text(arguments, name) {
+            query.insert(name.into(), json!(value));
+        }
+    }
+    query.insert(
+        "limit".into(),
+        json!(integer(arguments, "limit").unwrap_or(50)),
+    );
+    bridge::ui_find(query).map_err(refused(
+        "Pass at least one of text, name, type or under; an under path comes from an earlier game_ui_find.",
+    ))
+}
+
+/// The `game_ui_press` tool: press one element's game control, by a path `game_ui_find` reported.
+pub fn ui_press(arguments: &Value) -> ToolResult {
+    if let Some(link) = arguments.get("link").and_then(Value::as_u64) {
+        return bridge::ui_follow_link(
+            text(arguments, "path").unwrap_or_default(),
+            text(arguments, "expect"),
+            link,
+        )
+        .map_err(refused(
+            "Pass the path of an SIText from game_ui_find whose text holds that <link=\"n\"> tag.",
+        ));
+    }
+    bridge::ui_press(
+        text(arguments, "path").unwrap_or_default(),
+        text(arguments, "expect"),
+        flag(arguments, "submit_event", false),
+    )
+    .map_err(refused(
+        "Call game_ui_find again for a fresh path; pass submit_event=true for an element with no control.",
+    ))
+}
+
+/// The `game_ui_set_value` tool: set a field's value, or scroll a scroll view.
+pub fn ui_set_value(arguments: &Value) -> ToolResult {
+    bridge::ui_set_value(
+        text(arguments, "path").unwrap_or_default(),
+        arguments.get("value").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(refused(
+        "Call game_ui_find for the field's path (type TextField, SILongField, IntegerField, Slider, SliderInt, Toggle or a ScrollView) and retry.",
+    ))
 }

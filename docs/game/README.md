@@ -1,0 +1,482 @@
+# The live game
+
+The control surface for Football Manager 27. It reads what the save already knows, asks the running
+game for what the save does not, and falls back to the Linux desktop only when neither can answer.
+
+## Stack
+
+```
+MCP client ──stdio──> fm-mcp ──> fm-core      (save files)
+                              ├─> game bridge (TCP, BepInEx 6 plugin in the game)
+                              └─> linux_ui.py (screenshots and clicks, fallback)
+```
+
+The server is `crates/fm-mcp`, a Rust MCP server over stdio: JSON-RPC 2.0, one object per line,
+stdout reserved for protocol traffic and diagnostics on stderr.
+
+```sh
+cargo run -p fm-mcp
+```
+
+It exposes squad and fixture reads, the transfer search, finances, save discovery, the game
+bridge, and the desktop fallback. The tool schemas in `crates/fm-mcp/src/lib.rs` are the contract a client reads.
+
+## Save files
+
+`fm-core` opens a save directly and decodes its container, metadata and tables. No game install,
+scripting runtime or injected code is involved. The MCP tools that use it are `save_list`,
+`save_squad_list`, `save_squad_analyze`, `save_tactics_read` and `save_next_match`.
+
+Saves are searched under `Sports Interactive/Football Manager <n>` in the local `games/` folder and
+in the Steam cloud folder `cloud/games/`. A Proton install keeps both inside its prefix, one per
+Steam app id, so the search also walks `compatdata/*/pfx/drive_c/users/*/Documents` and the
+`AppData/Local` cloud location. The game defaults to cloud saves, so `cloud/games` is usually the
+one that is current.
+
+`FM_SCOUTR_SAVES` replaces the search with a list of directories, separated the way the platform
+separates `PATH` entries:
+
+```sh
+FM_SCOUTR_SAVES=$HOME/Games/saves:$HOME/Games/backup cargo run -p fm-mcp
+```
+
+## Game bridge
+
+The bridge is a TCP listener on `127.0.0.1:27127`, one JSON object per line:
+
+```json
+{"id":7,"op":"ping"}
+{"id":7,"ok":true,"result":{...}}
+```
+
+A failure replies `{"id":7,"ok":false,"error":"..."}`. `id` and `op` are required; the rest of the
+request is op-specific. The client in `crates/fm-mcp/src/bridge.rs` is generic: a new op needs no
+change on the Rust side. Today it exposes `ping` (no MCP tool of its own; `server_status` and
+`game_state` cover it), `dump_ui` (`game_ui_tree`), `reference_fields` (`game_debug_reference_fields`, the property-vocabulary
+discovery instrument), `club_values` (`game_club_values`, named live values of the club), the
+inbox reader (`game_inbox_list`, `game_inbox_read`, `game_inbox_options`, `game_inbox_respond`,
+`game_debug_inbox_fields`), `continue_game` (`game_continue`, the game's own Continue button)
+and `board_requests` (`game_board_requests`, the club's live board requests). `tactics_set` (`game_tactics_set`) writes formation and
+mentality onto the live tactic, verified by the game's own read-back; `game_open_panel` opens a
+loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab event;
+`game_quick_pick` and `game_lineup_set` are composed in Rust (`crates/fm-mcp/src/lineup.rs`) on
+the `send_event` bridge primitive, and each is confirmed by reading the selection back: the quick
+pick by eleven filled pitch slots, a slot pick by the player showing in it. `game_people` lists the persons
+the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
+eleven, the bench, the players left out, with shirt number, positions and status badge such as
+`NIn`, not registered) and joins each selected row to its identity by selection index
+(`crates/fm-mcp/src/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
+for **squad registration** and a **squad number**: `game_squad_register` (on the
+`SquadRegistrationCard` its "Inscrição do Plantel" action opens) and `game_squad_numbers_set` (on
+the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equipa Principal" menu,
+"Numeração") find each row by name in the virtualised table, write it at that scroll offset and
+read the same row back, then send the list through the screen's confirmation dialog
+(`crates/fm-mcp/src/registration.rs`). A new signing arrives ticked, so only sending the list
+answers his message. `game_manager_profile_create`, `game_new_career`,
+`game_new_career_club` and `game_new_career_begin` create a profile and a new career on the
+`ui_*` primitives (below). `game_launch` starts the game and waits for the bridge, and
+`game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
+launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
+records under `pitch` and keeps the bound tactic's property-channel results at the top level.
+Each source reports a null filled count when occupancy is unknown. `save_game` (`game_save`)
+is the game's own save; `event_log_start`,
+`event_log_read` and `event_log_stop` are one MCP surface (`game_event_log`) that starts, drains and
+stops the passive observer of every event the game dispatches.
+
+The listener will be hosted by a BepInEx 6 C# plugin running inside the game. That placement is the
+point: the plugin already lives in the game's managed runtime, so it runs requests on the game's
+own thread instead of calling IL2CPP from a foreign one, and it needs no proxy DLL or crack slot.
+
+`FM_BRIDGE_ADDR` points the client at another address:
+
+```sh
+FM_BRIDGE_ADDR=127.0.0.1:27128 cargo run -p fm-mcp
+```
+
+### New manager profile and career
+
+`game_manager_profile_create` walks the game's profile wizard from the main menu, and
+`game_new_career` starts a career with a **manager profile** and stops on the quick start's
+"choose a team" screen (`GameCreationQuickStart`). Both are composed in Rust
+(`crates/fm-mcp/src/profile.rs`) on the `ui_find`, `ui_press` and `ui_set_value` primitives.
+Anchors are element names, never translated text; the panel names come from `open_panels`.
+
+Every choice the caller leaves out is drawn from a seeded RNG (`seed` is in the reply, so a run can
+be repeated). Choices are labels in the game's language, matched case-insensitively, and a wrong one
+is refused with the options seen. The flow:
+
+1. The profiles button (`manager-button-container`), then `AddNewManagerButtonNewGame` opens
+   `ManagerCreationScreen`. `game_state` reports `main_menu` before the buttons are drawn, so the
+   button is waited for.
+2. A preset appearance, then confirm. The confirm is disabled until a preset is pressed, and
+   confirming while the 3D avatar is still loading crashed the game natively, so the tool waits
+   3 s before both presses. That wait is a workaround, not a signal.
+3. Name, pronoun and date of birth. The date is the `DateSelectorWidget`'s calendar: the year
+   and month lists under `MonthandYearBar`, then a `DayCell` counted from the grid's first "1"
+   (the grid opens with the previous month's tail), then `confirmButton`; `dateSelectedText` is
+   read back.
+4. Nationality, language and birthplace (country → initial → city): nested `SIDropdown`s, opened
+   with `ShowDropdown()`, rows reached by scrolling the virtualised list. A nested list reuses the
+   path of the one it replaces, so a list counts as open when its path or its labels are new.
+5. The favourite club (`favourite-club-dropdown`, an `FMSearchableCombobox`): its button opens
+   continent → nation → men's or women's football → initial → club, after two leading rows ("none
+   selected", "recent teams"). A nation with few clubs (South Africa) skips the initials and lists
+   the clubs at once; the list counts as initials only when every label is one character, because
+   opening the child of a club row throws in `SIDropdown.ShowDropdown`. Typing into its search
+   field filters nothing.
+6. Playing career and qualification as radio pages. The technical role page is an area radio;
+   every area but "none" then needs the job in its row (the enabled `SIDropdown` under
+   `RoleOptionsContainer`) and `ReputationRankDropdown`, and its counter reads 2/2.
+7. Three styles and two personality traits as checkbox pages (`SelectionText` counts them).
+8. The summary page is read back: the reply's `attributes` are the `coaching-attributes` and
+   `mental-attributes` lists, label to level.
+
+`game_new_career` selects the named profile (refused with the list when absent, or when the first
+name is shared), presses "start new career" under `newGameSelection`, and sends a submit event to
+`main-container` inside `QuickStartTilePanel`. A full profile run takes one to two minutes.
+
+From the team choice screen the career is finished in two calls and saved with `game_save`:
+
+1. `game_new_career_club` first sets the nation when one is asked for: the `SIDropdown` under
+   `ClubSectionLHS` lists continents, each opening its nations, and a nation given without a
+   continent is looked for in each. The league is a radio under `LeagueSelectionScroll`,
+   confirmed by the grid's header (`Description` under `TopBlock`). The club named, or a random
+   one, comes from the `ClubName` texts under `GridSelector`. The tile's `SIButton` ignores a press; the submit goes to
+   the `NavigatableVisualElement` two levels above the name. `GameStart` loads the database, and
+   the game setup screen (`GameCreationGameSummaryScreen`) names the club under `ClubInfo`, which
+   is the read that confirms the choice. Its next button (under `NavButtons`) returns to the
+   profile screen, where the profile is still selected, and the start game button under
+   `RightSideButtons` opens `GameCreationLoadingScreen`.
+2. Creating the world took between 50 s and five minutes. The screen then shows a `continue-button`
+   ("Iniciar Carreira"), and `game_new_career_begin` presses it (waiting up to `wait_seconds`),
+   then waits for `phase` `in_game`.
+
+Live (2026-11-30), fresh boot in the isolated session, MCP calls only: a random profile
+("Bernardo Quaresma", Montserratian, born in Jacó) came back with nine coaching and five mental
+attributes; `game_new_career`, then `game_new_career_club` with no club drew Real Salt Lake and
+the setup screen confirmed it; `game_new_career_begin` opened the career 50 s later, and
+`game_save` wrote `Bernardo Quaresma - Real Salt Lake.fm` (47 MB). From boot to save: 3 min 20 s.
+
+Live (2026-12-01), same session: a random profile drew a birth date of 1952-08-18, Suíça → Aarau
+as favourite club and Árbitros e Oficiais de Jogo → Árbitro assistente → Amadora as technical
+role. A profile with every choice given (born 1985-03-14 in Braga, Benfica as favourite club,
+Técnica → Treinador Adjunto → Reconhecido Localmente) came back with each choice as asked;
+`game_new_career_club` with Portugal, Liga Portugal and Benfica confirmed "Começar a treinar o
+Benfica", the world was ready in under a minute, and `game_save` wrote `Vasco Pereira - Benfica.fm`
+(45 MB). A wrong label is refused with the game's options, but the wizard stays open on that
+page: the game has to be restarted, or the wizard closed by hand, before the next profile.
+
+### Playing on: the inbox, the induction and match day
+
+Composed in Rust on the same primitives: `crates/fm-mcp/src/career.rs` (`game_advance`,
+`game_inbox_open_action`, `game_meeting`, `game_tactic_create`, `game_set_pieces_setup`) and
+`crates/fm-mcp/src/match_day.rs` (`game_match_play`) and `crates/fm-mcp/src/advice.rs`
+(`game_inbox_view`, `game_advice_apply`). Shared moves (find, press, wait, strip the
+labels' rich text) are in `crates/fm-mcp/src/ui.rs`.
+
+- `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
+  pending message's first silent option, marks everything read (`MarkAllReadEnabled`), and stops on
+  an **inbox blocker** (a message whose only actions need a screen) with the tool to call next, or
+  on match day. Messages with no options at all (match reports, staff recommendations, press
+  questions) are left unanswered: they clear when read. When every message is read already the
+  mark-all-read control is disabled and is not pressed. A continue whose day runs past the
+  plugin's 10 s settle (a match round) is a wait, not an error. The post-match press conference
+  holds the game in its own flow state, `PressConference`, which counts as a message state: its
+  message answers silently ("Enviar Adjunto"), and the inbox is opened by its tab, because the
+  title-bar button then reads "Ir à Conferência de Imprensa" and would open the conference.
+- `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
+  `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
+  record of the message instead, which holds only the first paragraph; the substance is in the
+  attachments: a post-match analysis (xG per side, the summary, "Conclusões Importantes", the top
+  performer), a scouting update (33 recommended players with age, club, position, estimated value
+  and grade), a report. A **staff advice** card is parsed into items: the card's `TopicLabelText`
+  and provider, then per `ActionsList` a group heading, and per item the subject (`primary-text`
+  under `IsPlayer` or `IsNonPlayer`), its description, the advice and the action
+  (`SuggestionActionButtonLabel`). `game_advice_apply` presses the actions that apply at once (under
+  `SuggestionActionButtonServerProcess`) and confirms each by the row's `SuggestionActionedText`
+  ("Treino definido", "Tarefa adicionada"; for a trait to train the game shows the action's own
+  label again). Live (2026-12-01) the training advice set Héctor Herrera's individual focus to
+  "Resistência", as the training screen's `TeamIndividualTrainingTool` then showed. A tactical
+  advice card ("Conselho táctico", 11 items read live) names the team as the subject of its
+  mentality and team-instruction items (`text` under `TeamVisible`) and players for its
+  opposition instructions; its actions, "Aplicar no próximo jogo" (`text` under
+  `SuggestionActionButtonVisible`/`TacticsCategorySwitch`), apply at once too: pressed live
+  (2026-12-01, before Minnesota) the row gave way to "Instrução adicionada", and `game_advice_apply` on the mentality item
+  turned the tactics screen's mentality from "Positiva" to "Equilibrada" ("Alterar Mentalidade").
+- `game_inbox_open_action` opens a message in the inbox and presses one of its action buttons (the
+  `Title` texts under `PortalMessagesToolActionBar`). The portal's overview shows a second copy of
+  the message list whose rows open nothing; only headlines under the `PortalMessagesTool` panel
+  element count, and the panel can be listed in `open_panels` while the overview is what shows.
+  Headlines carry rich text (`<link="0"><style="Norml">Houston</style></link>`), stripped before
+  matching. Some actions ask first: "Usar equipa sugerida" on a team selection recommendation
+  opens `GenericModalDialog` ("Tem a certeza que pretende utilizar a equipa sugerida por Juan
+  Guerra?", `dialog-title` and `dialog-description`), whose buttons' `text` sit under
+  `si-visible-primary` ("Sim") and `si-visible-secondary` ("Não"). The tool answers yes, or no
+  with `confirm: false`, waits for the dialog to close and returns the question (live
+  2026-12-01, the Orlando City recommendation). Outside the message states (`CanContinue`, on the training screen) the inbox tab
+  event opens nothing and the title-bar button would continue the game, so the inbox tools open
+  it as a manager does: the menu bar's `PortalButton`, then the secondary tab (under
+  `SecondaryTabsList`, nameless) whose label matches the heading of the portal's `Messages` tile,
+  compared without case ("MENSAGENS" against "Mensagens"). The headline list is virtualised (about
+  14 rows drawn, in the inbox's order): the drawn window is placed by its run of titles, since one
+  title can repeat ("Lista de Dispensados da MLS" weekly), and the list's `SIScrollView` is scrolled
+  until the window holds the message. Live (2026-12-01) this opened message 20 of 40 and the older
+  of two "Lista de Dispensados da MLS".
+- `game_tactic_create` walks `TacticalPlannerCreateNewTactic`: style (radios under
+  `tac-styles-options`), in-possession and out-of-possession formation (`ip-formation`,
+  `oop-formation`), each page's next button under `ip-vis`, `oop-vis`, `confirm-vis`. A row's label
+  is its SIText named `title`; a suggested formation also carries a "Sugerido" badge named `title`
+  under `suggested-visible`, which is skipped. The induction opens the wizard by itself. Once the
+  club has a tactic the screen opens on it, and the wizard is behind the tactic picker
+  (`tactics-picker`): the `SIDropdown` beside the element named `Add` opens a floating menu
+  (`DropdownRow`s under `FloatingElement`: "Criar Nova Táctica", "Carregar Táctica", "Copiar
+  Táctica"), whose first row is taken by position. With three tactics the picker keeps `Add`
+  but hides it, and the tool refuses with "every tactic slot is in use". The picker's other
+  dropdown (`tactics-picker-focusser`) is the tactic's own menu ("Definir como Principal…",
+  "Gravar", "Carregar…"); it is not the add control.
+- `game_tactic_choose` makes one of the three tactic slots the **active tactic** by pressing its
+  number in the `tactics-picker`. The active slot sits under `active`: its number under `number`,
+  its label the SIText `text` under `text-icon`; every other slot is a button whose SIText holds
+  only its number, and inactive slots show no label, so choosing by name presses the slots in turn
+  and makes the first one active again when none matches. Live (2026-12-01, Houston): slot 3 held
+  "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while training ran on slot 1's
+  "4-3-3 MD Com Extremos Positivo - Controlo da Posse de Bola", and the Minnesota report named
+  the 4-3-3 MD Com Extremos as a shape that troubles them; choosing "posse" moved the header and
+  the starting XI (11 filled) to slot 1. The tactics screen opens from the menu bar's
+  `ClubTacticsButton`.
+- `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
+  suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
+  follows.
+- `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
+  `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
+  "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not
+  conclude the meeting: its message still waits, and reopening it resumes the conversation where
+  it stopped, so the reply says `concluded: false`. The pre-season expectations meeting runs past
+  a dozen rounds on first options (league, cup, promises, code of conduct), and the first options
+  make promises ("podemos alcançar o Play-off").
+- `game_match_play` reads the stage from `open_panels` and the flow state, and resumes from it.
+  By default it takes the team selection's own instant result: "Jogos de Hoje" → "Confirmar
+  Equipa" → `FullScreenTeamSelection` (quick pick when the eleven are not filled) → "Resultado
+  Instantâneo" (the `label` under `InstantResultEnabled` in `TeamSelectionTitleBar`, beside "Ir
+  para o Jogo") → `InstantResultPanel` ("Tem a certeza que pretende deixar a gestão deste jogo ao
+  cuidado da sua equipa", its primary button) → `TeamSelectionInfoDialog` ("Continuar com a
+  simulação de jogo?", "Sim") → processing for a few seconds → the inbox. No match screen opens.
+  The panel gives way to the start dialog, which comes before it in the stage order, so that
+  press is confirmed by any other stage rather than a later one. With `mode: "watch"` or
+  `until: "team_talk"` it walks the match screens instead: "Ir para o Jogo" → `TeamSelectionInfoDialog` "Sim" → `MatchLoadingScreen` →
+  `TeamNewsPanel` → `TeamTalkPanel` ("Ir para o Campo" skips the talk) → `TeamLineupPanel` →
+  `OverviewPrototype`, where the `settings` button under `MatchPlaybackControls` opens the
+  preferences, `InstantResultEnabled` opens `InstantResultPanel`, and its primary button
+  simulates the match. When the game holds on `PostMatchNewsPanel` (flow state
+  `PressConference`, live 2026-12-01) it ignores the portal's tab event, so the result comes from
+  the panel: the opponent is the text under `TeamBlock` in the `TopBar` of the separate
+  `PostMatchNewsPanelTitle` document, and the round's results ("Noutros campos",
+  `PostMatchNewsBlock_Fixtures`) list each match as the `ClubLink` text under `HomeTeam`, the
+  score under `ResultLink`, and the `ClubLink` text under `AwayTeam`; the club's row is the one
+  with the opponent, and its side gives the venue (Houston 4 - 0 Charlotte FC read as a home
+  win). The bridge lists at most twelve ancestors, too few for a row to name its block, so the
+  rows are searched under the block's path, as the fixtures lists are under theirs (a search
+  across the screen hit the 200-match cap before the latest rows). Otherwise the result is read
+  from a fixtures list (`FixtureSchedule`): the one on screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
+  `CompetitionFixturesTool` (whose tab event was ignored from the tactics screen and from the
+  portal). The score is the last `primary-text` under `CellButton` that reads as one; the
+  opponent the `ClubLink` text before it; the venue the one-letter text between them ("C"/"F"/"N",
+  casa, fora, neutro). The list prints the home side first (a 1-3 home loss to St. Louis read
+  "1 - 3"), so the tool turns it into `goals_for`, `goals_against` and `outcome` at home and
+  away. At a neutral venue the nominal home side is unknown (a 1-0 win over Chicago Fire read
+  "0 - 1") and those stay null: the match screen's scorebar names the sides only by code
+  (`ClubHomeTeamText` "LEO", `ClubAwayTeamText` "HOU"), too loose to match against the list's
+  club name. A row read while the list is still binding has its score before its club and
+  venue; the tool waits for all three.
+  - `until: "team_talk"` stops on `TeamTalkPanel` and reads its groups (`SIButton`s under
+    `GroupsVisible`: "Plantel", "Defesas", …, with their enabled state) and each player's
+    reaction (`PreMatchTable` rows). Giving the talk is not composed: on a friendly only "Plantel"
+    was enabled, and pressing it showed no statements or tones to the bridge.
+  - `mode: "watch"` stops on the match screen with the clock and score; the match runs on live
+    (00:01 → 06:31 between two reads), and a call without `watch` takes the instant result for
+    the rest.
+  - The start dialog warns instead of asking when the lineup cannot play ("… está lesionado e
+    assim indisponível para este jogo.", a lone `button-secondary-label` "Ok", the text in
+    `dialog-description`): the tool acknowledges it, runs the quick pick, and goes on.
+  - A continue press that lands while a match panel is still settling is dropped; the tool
+    presses again, up to three times.
+  - Between two match screens the game has no continue module and no match panel for a moment;
+    that read is a transition, never the end of the match.
+
+Live (2026-12-01), isolated session, MCP calls only: on the New England career
+`game_match_play` played Toronto FC (1 - 4, through the injured-player warning), Portland (1 - 0)
+and FC Dallas (1 - 0) from the fixtures screen; `game_advance` cleared trade offers, match reports
+and press questions between them and stopped on match day. A new career (Tiago Ramos → Houston,
+random profile, world ready in under a minute) went from its first day to its first match with
+`game_advance` → blocker "Introdução às tácticas" → `game_inbox_open_action` ("Começar
+Introdução") → `game_tactic_create` (Controlo da Posse de Bola, the suggested formations) →
+`game_advance` → blocker "Tutorial de Bolas Paradas" → `game_inbox_open_action` →
+`game_set_pieces_setup` (six staff suggestions) → `game_advance` → `game_match_play` (Alianza
+Atlético 2 - 2). During that match `game_state` reported `in_match` with `MatchLoadingScreen`,
+`TeamTalkPanel`, `TeamLineupPanel` and `OverviewPrototype`, and once `main_menu` in the moment
+between the line-ups and the match, when no panel is open. Later the same day: the pre-season
+"Reunião sobre expectativas e promessas" blocker went through `game_inbox_open_action` and
+`game_meeting` (first left by its exit after the old 12-round cap and resumed, then concluded with
+"Terminar conversa"); `game_match_play` read Chicago Fire (neutral, 0 - 1, a win) and St. Louis
+CITY (home, 1 - 3, a loss, matching the news); `game_tactic_create` took "4-2-3-1 MD com
+Extremos" by name in the open wizard, then created a third tactic (Contra-Ataque Directo, 3-4-3)
+through the tactic picker's `Add` menu, after which `Add` was hidden. CF Montréal (home, 0 - 2,
+a loss) was played through `until: "team_talk"`, `mode: "watch"` and the instant result for
+the rest; Leones F.C. and CT United (away, 1 - 3 and 1 - 5, both wins) matched the news. Not
+composed: giving a team talk, orienting a neutral venue's score. Then the instant result from
+the team selection: Austin FC by the primitives, and St. Louis CITY (home, 2 - 0, a win) by
+`game_match_play` with no arguments in under seven seconds, no match screen opened. Two inbox
+blockers on the way were cleared by the primitives, not composed: "Numeração do plantel … a
+decidir" (`SquadNumbersTool`: "Pedir a adjunto para atribuir", "Confirmar Numeração do
+Plantel", then "Sim" in `GenericModalDialog`) and "Houston envia lista" (`SquadRegistrationCard`:
+the button under `CanAskAssistant`, the one under `CanConfirm`, then the modal's primary
+button). For both, `game_advance` stops on a `needs_navigation` "Responder" option.
+
+### Transfers and staff hiring
+
+Four tools in `crates/fm-mcp/src/recruitment.rs` compose these screens on the primitives:
+`game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
+`game_player_read` (a player report by name, found on screen, in the scout reports or through the
+player database), `game_transfer_offer` (a fee, the director of
+football's suggestion, or a loan; `submit: false` reads the card and leaves by `BackButton`) and
+`game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation).
+`game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
+contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
+on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
+
+The answers arrive in the inbox from the director of football over the next days, and the player's
+personal terms are agreed without a negotiation card. "<Name> certo no Houston" ("X chegou a acordo
+para juntar-se ao clube") asks for "Aceitar"; after it comes "<Name> assina pelo Houston". A staff
+hire has the same "certo no" message, then "concretiza transferência". "Transferência de X … adiada?"
+asks whether to postpone a transfer that cannot complete now: "Não" cancels it. Live, an offer over
+the transfer budget with the Designated Player slots full was cancelled that way, so read the body
+before answering.
+
+A player missing from the scout reports is found through the player database, the recruitment
+screen's "Base de dados de Jogadores" tab (`PlayerSearchReport`). It has no name box. Instead, its
+"Editar Pesquisa" button opens `PlayerSearchConditionFiltersCard`, where "Adicionar Condição" adds a
+"Nome" condition with a `TextField`. "Aplicar" filters the table. The full name is tried first,
+then the last name, because the game may hold a longer name than the save's ("Daniel Aguirre").
+The table binds only the rows in view, so it is scrolled. The database lists only players the
+club's scouting knows. Live, LAFC's Hugo Lloris was found this way, but Guadalajara's Daniel
+Aguirre was not listed at all. The condition stays on the card, and the next search reuses it.
+
+Two things the tools rely on and the screens do not name. The menu entries and the transfer tab are
+matched by the game's Portuguese labels. On both speak-to cards the actions and the exit share
+`NewsResponseOptionalButtons`; the actions carry a `TitleFrame` and the exit ("Sair", shown once
+the card has answered) does not.
+
+Two primitives were added for them:
+
+- **Following a link.** A person's or club's name in a list is an `SIText` whose text holds a
+  `<link="0">` tag. Pressing the text, or the `NavigableLink` around it, does nothing. Instead,
+  `game_ui_press` with `link: 0` calls the text's own `SIText.InvokeLink`, as a click on the name
+  does. From a scout report row it opens `PlayerReport`.
+- **A number inside a combobox.** A transfer fee is an `FMCombobox`. It is made of a display button
+  showing "155m €", a hidden `SILongField` and −/+ buttons. Setting the field alone changes nothing
+  on screen. `game_ui_set_value` on the `SILongField` sets the value and then runs the combobox's
+  `OnLostFocusInput`, the step that leaving the typed field takes. That step sends the validation
+  value and hides the input, and the reply's `field` is `FMCombobox`. Live, 155m € became 165m €
+  in the value and in both budget costs.
+
+The screens, in order:
+
+1. **Recruitment.** Open it with `game_open_panel` `RecruitmentScreen`. It shows the transfer and
+   wage budget, the window's remaining days, the scout report rows
+   (`player-name-button-template`, age, nation, `ClubLink`, position, value range, grade and
+   recommendation), the staff role tiles and the incoming offers count.
+2. **`PlayerReport`.** Reached through the player's link. Document `0/6/0` holds the attributes
+   (label plus `badge-text`), positions, roles, personality, traits and stats. The title bar's
+   secondary tabs include "Transferência", which is an `SIDropdown`. Pressing it calls
+   `ShowDropdown`, and the menu's `ActionEntry` rows appear under `0/19`. The rows change with the
+   player: "Fazer proposta de negócio" and the loan or exchange entries for a player with a club,
+   and "Fazer Proposta" with "Perguntar a agente sobre disponibilidade" for others. Pressing a row
+   goes through `NavigationSubmitEvent`.
+3. **`TransferOfferTool`.** The director of football's advice comes first, with the opening offer,
+   the ceiling and suggested clauses. The actions are "Apresentar Proposta", "Sugerir Termos" and
+   "Usar sugestão de …". After them come the offer type (transfer or loan), "Negociável" and "Sem
+   data-limite". The fee is the combobox above. Then come the transfer date, add-ons and clauses
+   ("Adicionar"), Undo and Reverter, the budget costs (`Text_TransferCostValue`,
+   `Text_TotalCostValue`) and the budgets still available. The player panel and the director's key
+   considerations close the screen; for the MLS these include roster rules. The title bar's
+   `BackButton` leaves without sending.
+4. **`ContractNegotiationTool`, for staff.** A staff advice card's "Abordar Para Assinar"
+   (`SuggestionActionButtonLabel` in `PortalMessagesTool`) opens it. It shows the person and job,
+   "Finalizar Acordo" and "Cancelar negociações", the role and secondary role, the contract type,
+   the wage combobox ("2 900 € p/s"), the start date and duration, bonuses and clauses, and the
+   staff counts per department (for example "Preparadores 11/15"). "Cancelar negociações" asks for
+   confirmation in `GenericModalDialog`, and the primary button ("Confirmar") closes the screen.
+
+## Desktop fallback
+
+`linux_ui.py` is the sensor and hand of last resort on this Hyprland desktop: it lists windows,
+captures one with `grim`, clicks, presses keys and types with `wtype`. Point `FM_UI_DRIVER` at it
+when it is not in the checkout, and `FM_UI_PYTHON` at the interpreter.
+
+Clicks go through `vptr`, a virtual pointer, not the shared cursor, so the person at the keyboard
+cannot steal the press between the move and the button. It binds
+`zwlr_virtual_pointer_manager_v1` and sends an absolute motion plus the button as a separate device;
+the physical cursor never moves. Build it once next to the script:
+
+```sh
+cd desktop
+wayland-scanner client-header wlr-virtual-pointer-unstable-v1.xml vptr-protocol.h
+wayland-scanner private-code  wlr-virtual-pointer-unstable-v1.xml vptr-protocol.c
+cc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client)
+```
+
+The driver refuses to act unless the window is visible on its monitor and the point is inside it.
+Use it only for what neither the save nor the bridge can do.
+
+### Isolated desktop for live tests
+
+Run live tests in a dedicated nested Hyprland session. On this host, `~/.config/hypr/fm-agent.lua`
+places the nested compositor's `aquamarine` window on `fm-agent`. Its three settings keep the
+session usable in the background.
+
+Exercise lineup operations through MCP and verify the result with structured game data from the
+bridge. An action's dispatch only confirms it was sent. Use a second MCP read to confirm the
+affected slots.
+
+- `workspace = "name:fm-agent silent"` on a workspace that belongs to the second monitor, so the
+  game never opens on a workspace in use and the host's view does not switch when it starts.
+- `render_unfocused = true`, because a compositor whose window is not visible stops producing
+  frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
+- `no_initial_focus = true` keeps focus on the user's current window when the compositor starts.
+
+1. Use `hyprctl instances` to identify the nested Wayland socket and instance signature. Use the
+   nested compositor's Xwayland display for Steam. Confirm that the parent `aquamarine` window is
+   on `fm-agent` before launching Steam in the nested session. A Steam client already running on
+   the host can reuse the host display, so verify game placement independently.
+2. Run `fm-mcp` and direct desktop driver calls with the nested `DISPLAY`, `WAYLAND_DISPLAY`
+   and `HYPRLAND_INSTANCE_SIGNATURE`. Launch the test game with `FM_BRIDGE_PORT=27128` and set
+   `FM_BRIDGE_ADDR=127.0.0.1:27128` on the MCP server.
+3. Before using `desktop_*` or calling a live game action, confirm that `desktop_window_list` finds Football
+   Manager under the nested instance and that `game_state` reaches its test bridge. Use
+   `desktop_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
+   pause the live test and continue any checks that can run without the game.
+
+To start a new nested instance, run `Hyprland -c <test-config>` from the host Wayland
+session with the host's `WAYLAND_DISPLAY` and unset `DISPLAY` and
+`HYPRLAND_INSTANCE_SIGNATURE` in the launcher. Use a separate config with Xwayland enabled.
+An `exec-once` command in that config can write the three new display variables to a private
+session file for later MCP invocations.
+
+Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
+(what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
+(what a Lua-config session answers); each refuses the other's form, and `linux_ui.py` sends both.
+Keyboard input uses `wtype` on the nested session's Wayland socket.
+
+## Reference
+
+- `API-MAP.md` — the managed API of the build, resolved by name from the IL2CPP metadata.
+- `INBOX-PLAN.md` — how the inbox is reachable in-process, and what is native-only.
+- `injection-spike.md` — the retired DLL injection, VM image tooling, UnityFS reader and OCR probe
+  (the code is in git history before this move).
+
+## Licence
+
+Scoutr is MIT (`LICENSE` at the repository root). `wlr-virtual-pointer-unstable-v1.xml` and the
+`vptr-protocol.*` files generated from it come from the wlr-protocols project, MIT, copyright ©
+2019 Josef Gajdusek; their copyright and permission notice is retained in the XML and generated
+files.

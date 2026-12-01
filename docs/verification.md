@@ -33,12 +33,16 @@ rows were hashed. The real invariant is the same test at scale: `fm compare <cat
 
 `cargo test --release` runs the whole suite, and it passes. **88 of 88 container differential
 checks agree with `fmsave` across all 8 saves on this machine**, including the SHA-256 hashes of
-all 80 decompressed sections of the live save.
+all 80 decompressed sections of the live save. The newest build's career adds **11 of 11** of its
+own, and a `--discover` run over every save the search finds agrees **297 of 297** — those eight,
+the copies and live snapshots the folders also hold, and that career.
 
-The table sweep is complete: **all 32 tables, 252 of 252 comparisons, 0 mismatches** — 25 tables
+The table sweep is complete: **all 32 tables, 284 of 284 comparisons, 0 mismatches** — 25 tables
 over the eight saves, `players`, `contracts`, `suspensions` and `player-match-stats` over the
 eight, the two season tables over the eight with `--ordered`, and `officials` and `squad-planner`
-over the two saves of the build that registers their layout.
+over the two saves of the build that registers their layout. The last comparison is the 27.1.1
+career the newest build wrote: **32 of 32 tables, 4 673 224 fields, 0 mismatches**, the whole
+registry on the build whose club table needed a registration of its own.
 
 ### The window, without a display
 

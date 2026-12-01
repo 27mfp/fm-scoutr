@@ -8,22 +8,64 @@ fn respond(line: &str) -> Value {
     serde_json::from_str(&response).expect("the response is JSON")
 }
 
+/// Call `name` with `arguments` and return the whole JSON-RPC response.
+fn call(name: &str, arguments: Value) -> Value {
+    respond(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        .to_string(),
+    )
+}
+
 fn tools_call(name: &str) -> Value {
-    respond(&format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#
-    ))
+    call(name, json!({}))
+}
+
+/// The `structuredContent` of a call, after checking that the text block mirrors it.
+fn structured(response: &Value) -> Value {
+    let result = &response["result"];
+    let text = result["content"][0]["text"].as_str().expect("a text block");
+    let mirrored: Value = serde_json::from_str(text).expect("the text block is JSON");
+    assert_eq!(
+        mirrored, result["structuredContent"],
+        "text and structuredContent differ"
+    );
+    result["structuredContent"].clone()
+}
+
+/// The error object of a failed call.
+fn error_of(response: &Value) -> Value {
+    assert_eq!(response["result"]["isError"], json!(true), "{response}");
+    structured(response)["error"].clone()
+}
+
+/// A loopback address that refuses connections: bound, then released.
+fn closed_addr() -> String {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = closed.local_addr().expect("the bound address").to_string();
+    drop(closed);
+    addr
+}
+
+fn tool_list() -> Vec<Value> {
+    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    response["result"]["tools"].as_array().unwrap().clone()
 }
 
 #[test]
 fn a_request_line_parses() {
     let request = parse_request(
-        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fm_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"server_status","arguments":{}}}"#,
     )
     .unwrap();
     assert_eq!(request.id, Some(json!(7)));
     assert_eq!(request.method, "tools/call");
     let params = request.params.unwrap();
-    assert_eq!(params["name"], "fm_status");
+    assert_eq!(params["name"], "server_status");
     assert_eq!(params["arguments"], json!({}));
 }
 
@@ -58,8 +100,7 @@ fn initialized_is_a_notification_with_no_response() {
 
 #[test]
 fn the_tool_catalog_lists_every_tool_with_a_schema() {
-    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-    let tools = response["result"]["tools"].as_array().unwrap();
+    let tools = tool_list();
     let names: Vec<_> = tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
@@ -67,44 +108,72 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
     assert_eq!(
         names,
         [
-            "fm_continue",
-            "fm_status",
-            "game_bridge_ping",
-            "game_ui_dump",
-            "saves_list",
-            "window_list",
-            "screen_capture",
-            "screen_click",
-            "screen_key",
-            "screen_type",
-            "game_inbox",
-            "game_inbox_message",
+            "server_status",
+            "game_launch",
+            "game_state",
+            "game_load_career",
+            "game_manager_profile_create",
+            "game_new_career",
+            "game_new_career_club",
+            "game_new_career_begin",
+            "game_continue",
+            "game_advance",
+            "game_inbox_open_action",
+            "game_inbox_view",
+            "game_advice_apply",
+            "game_recruitment_read",
+            "game_player_read",
+            "game_transfer_offer",
+            "game_contract_negotiate",
+            "game_meeting",
+            "game_tactic_create",
+            "game_tactic_choose",
+            "game_set_pieces_setup",
+            "game_match_play",
+            "game_save",
+            "game_open_panel",
+            "game_inbox_list",
+            "game_inbox_read",
             "game_inbox_options",
             "game_inbox_respond",
-            "game_inbox_fields",
-            "next_match",
-            "squad_list",
-            "squad_analyze",
-            "tactics_get",
-            "tactics_set",
-            "lineup_set",
-            "transfers_search",
-            "transfer_offer_make",
-            "transfer_offer_respond",
-            "contract_renew",
-            "inbox_list",
-            "inbox_reply",
-            "match_play",
-            "board_requests",
-            "finances_get",
+            "game_lineup_read",
+            "game_lineup_set",
+            "game_quick_pick",
+            "game_team_sheet",
+            "game_squad_register",
+            "game_squad_numbers_set",
+            "game_tactics_set",
+            "game_people",
+            "game_club_values",
+            "game_board_requests",
+            "game_event_log",
+            "game_ui_tree",
+            "game_ui_find",
+            "game_ui_press",
+            "game_ui_set_value",
+            "game_debug_reference_fields",
+            "game_debug_inbox_fields",
+            "save_list",
+            "save_squad_list",
+            "save_squad_analyze",
+            "save_tactics_read",
+            "save_next_match",
+            "save_finances_read",
+            "save_transfers_search",
+            "desktop_window_list",
+            "desktop_capture",
+            "desktop_click",
+            "desktop_key",
+            "desktop_type",
         ]
     );
-    for tool in tools {
+    for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         let description = tool["description"].as_str().unwrap();
         assert!(!description.trim().is_empty(), "{name} has no description");
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object", "{name} is not an object schema");
+        assert_eq!(schema["additionalProperties"], json!(false), "{name}");
         let properties = schema["properties"].as_object().unwrap();
         for (property, definition) in properties {
             let description = definition["description"].as_str().unwrap_or_default();
@@ -114,6 +183,12 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             );
         }
         assert!(schema["required"].is_array(), "{name} has no required list");
+        assert_eq!(tool["outputSchema"]["type"], json!("object"), "{name}");
+        assert!(
+            tool["outputSchema"]["properties"]["error"].is_object(),
+            "{name}"
+        );
+        assert!(tool["_meta"]["backend"].is_string(), "{name}");
     }
 }
 
@@ -148,8 +223,8 @@ fn initialize_echoes_a_version_it_supports_and_offers_its_own_otherwise() {
 
 #[test]
 fn every_tool_carries_a_title_and_read_only_hints() {
-    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-    for tool in response["result"]["tools"].as_array().unwrap() {
+    let tools = tool_list();
+    for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         assert!(
             tool["title"]
@@ -158,23 +233,31 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "{name} has no title"
         );
         let hints = tool["annotations"].as_object().unwrap();
-        let destructive = name == "game_inbox_respond";
+        // Tools whose effect a later call cannot undo: an answer, a bid, a contract, a
+        // registration sent, the calendar moved on, a save file overwritten.
+        let destructive = [
+            "game_inbox_respond",
+            "game_transfer_offer",
+            "game_contract_negotiate",
+            "game_squad_register",
+            "game_advance",
+            "game_save",
+        ]
+        .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");
         assert_eq!(hints["openWorldHint"], json!(false), "{name}");
         assert!(hints["readOnlyHint"].is_boolean(), "{name}");
     }
 
-    let tools = response["result"]["tools"].as_array().unwrap();
-    let capture = tools
-        .iter()
-        .find(|tool| tool["name"] == json!("screen_capture"))
-        .unwrap();
-    assert_eq!(capture["annotations"]["readOnlyHint"], json!(true));
-    let click = tools
-        .iter()
-        .find(|tool| tool["name"] == json!("screen_click"))
-        .unwrap();
-    assert_eq!(click["annotations"]["readOnlyHint"], json!(false));
+    let hint = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == json!(name))
+            .unwrap()["annotations"]["readOnlyHint"]
+            .clone()
+    };
+    assert_eq!(hint("desktop_capture"), json!(true));
+    assert_eq!(hint("desktop_click"), json!(false));
 }
 
 #[test]
@@ -185,49 +268,95 @@ fn an_unknown_method_is_method_not_found() {
 }
 
 #[test]
-fn fm_status_returns_parseable_json() {
-    let response = tools_call("fm_status");
+fn an_unknown_tool_is_invalid_params() {
+    let response = tools_call("fm_teleport");
+    assert_eq!(response["error"]["code"], json!(-32602));
+    let message = response["error"]["message"].as_str().unwrap();
+    assert!(message.contains("fm_teleport"), "{message}");
+    assert!(message.contains("tools/list"), "{message}");
+}
+
+#[test]
+fn an_old_name_is_not_kept_as_an_alias() {
+    for old in [
+        "fm_status",
+        "quick_pick",
+        "lineup_set",
+        "squad_list",
+        "screen_capture",
+    ] {
+        assert_eq!(tools_call(old)["error"]["code"], json!(-32602), "{old}");
+    }
+}
+
+#[test]
+fn server_status_reports_each_backend() {
+    let _env = BridgeEnv::set(&closed_addr());
+    let response = tools_call("server_status");
     assert_eq!(response["result"]["isError"], json!(false));
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    let status: Value = serde_json::from_str(text).unwrap();
+    let status = structured(&response);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
     let backends = status["backends"].as_object().unwrap();
-    assert_eq!(backends["save_files"], json!(true));
-    assert_eq!(backends["game_bridge"], json!(true));
+    assert_eq!(backends["save_reader"], json!(true));
+    assert_eq!(backends["game_bridge"]["answering"], json!(false));
+    assert!(backends["game_bridge"]["error"].is_object(), "{status}");
     assert!(status["saves"].is_u64());
     assert!(status["save_roots"].is_array());
 }
 
+/// Every schema is closed, so an unknown argument is refused before any backend runs: this
+/// reaches every tool, including the ones that would launch the game or click the desktop.
 #[test]
-fn a_stub_tool_is_an_error_naming_itself() {
-    let response = tools_call("contract_renew");
-    assert_eq!(response["result"]["isError"], json!(true));
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("contract_renew"), "{text}");
-    assert!(text.contains("not wired yet"), "{text}");
+fn invalid_arguments_never_reach_a_backend() {
+    let _env = BridgeEnv::set(&closed_addr());
+    for tool in tool_list() {
+        let name = tool["name"].as_str().unwrap();
+        let error = error_of(&call(name, json!({"no_such_argument": true})));
+        assert_eq!(error["code"], json!("invalid_argument"), "{name}");
+        assert_eq!(error["backend"], json!("none"), "{name}");
+        assert_eq!(error["retryable"], json!(false), "{name}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("no_such_argument"), "{name}: {message}");
+        let next = error["next_step"].as_str().unwrap();
+        assert!(next.contains(name), "{name}: {next}");
+    }
 }
 
 #[test]
-fn an_unknown_tool_is_a_tool_error() {
-    let response = tools_call("fm_teleport");
-    assert_eq!(response["result"]["isError"], json!(true));
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("unknown tool"), "{text}");
-    assert!(text.contains("fm_teleport"), "{text}");
+fn a_missing_or_mistyped_argument_names_itself() {
+    let error = error_of(&tools_call("game_inbox_respond"));
+    assert_eq!(error["code"], json!("invalid_argument"));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("index is required")
+    );
+
+    let error = error_of(&call("game_inbox_read", json!({"index": "3"})));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("must be integer")
+    );
+
+    let error = error_of(&call("game_inbox_list", json!({"limit": 0})));
+    assert!(error["message"].as_str().unwrap().contains("at least 1"));
 }
 
 #[test]
 fn the_inbox_options_tool_lists_its_chain_flag() {
-    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-    let tools = response["result"]["tools"].as_array().unwrap();
+    let tools = tool_list();
     let options = tools
         .iter()
         .find(|tool| tool["name"] == json!("game_inbox_options"))
         .expect("game_inbox_options is listed");
-    let properties = &options["inputSchema"]["properties"];
+    let schema = &options["inputSchema"];
+    let properties = &schema["properties"];
     assert_eq!(properties["index"]["type"], json!("integer"));
     assert_eq!(properties["index"]["minimum"], json!(0));
-    assert_eq!(properties["index"]["default"], json!(0));
+    assert_eq!(schema["required"], json!(["index"]));
     assert_eq!(properties["chain"]["type"], json!("boolean"));
     assert_eq!(properties["chain"]["default"], json!(false));
     assert_eq!(options["annotations"]["readOnlyHint"], json!(true));
@@ -242,10 +371,9 @@ fn inbox_options_forwards_the_index_and_the_chain_flag() {
         )
     });
     let _env = BridgeEnv::set(server.addr());
-    let response = respond(
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_inbox_options","arguments":{"index":3,"chain":true}}}"#,
-    );
+    let response = call("game_inbox_options", json!({"index": 3, "chain": true}));
     assert_eq!(response["result"]["isError"], json!(false));
+    assert_eq!(structured(&response), json!({"options": []}));
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("inbox_options"));
     assert_eq!(request["index"], json!(3));
@@ -254,19 +382,18 @@ fn inbox_options_forwards_the_index_and_the_chain_flag() {
 
 #[test]
 fn the_inbox_respond_tool_lists_its_write_flags() {
-    let response = respond(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-    let tools = response["result"]["tools"].as_array().unwrap();
+    let tools = tool_list();
     let respond_tool = tools
         .iter()
         .find(|tool| tool["name"] == json!("game_inbox_respond"))
         .expect("game_inbox_respond is listed");
-    let properties = &respond_tool["inputSchema"]["properties"];
+    let schema = &respond_tool["inputSchema"];
+    let properties = &schema["properties"];
     assert_eq!(properties["index"]["type"], json!("integer"));
     assert_eq!(properties["index"]["minimum"], json!(0));
-    assert_eq!(properties["index"]["default"], json!(0));
     assert_eq!(properties["option_index"]["type"], json!("integer"));
     assert_eq!(properties["option_index"]["minimum"], json!(0));
-    assert_eq!(properties["option_index"]["default"], json!(0));
+    assert_eq!(schema["required"], json!(["index", "option_index"]));
     assert_eq!(properties["confirm"]["type"], json!("boolean"));
     assert_eq!(properties["confirm"]["default"], json!(false));
     assert_eq!(properties["accept_confirmation"]["type"], json!("boolean"));
@@ -284,8 +411,9 @@ fn inbox_respond_forwards_every_write_flag() {
         )
     });
     let _env = BridgeEnv::set(server.addr());
-    let response = respond(
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"game_inbox_respond","arguments":{"index":4,"option_index":2,"confirm":true,"accept_confirmation":true}}}"#,
+    let response = call(
+        "game_inbox_respond",
+        json!({"index": 4, "option_index": 2, "confirm": true, "accept_confirmation": true}),
     );
     assert_eq!(response["result"]["isError"], json!(false));
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
@@ -305,14 +433,25 @@ fn inbox_respond_defaults_to_failing_closed() {
         )
     });
     let _env = BridgeEnv::set(server.addr());
-    let response = tools_call("game_inbox_respond");
-    assert_eq!(response["result"]["isError"], json!(true));
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("confirm=true"), "{text}");
+    let error = error_of(&call(
+        "game_inbox_respond",
+        json!({"index": 0, "option_index": 0}),
+    ));
+    assert_eq!(error["code"], json!("backend_error"));
+    assert_eq!(error["backend"], json!("game_bridge"));
+    assert!(
+        error["message"].as_str().unwrap().contains("confirm=true"),
+        "{error}"
+    );
+    assert!(
+        error["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("game_inbox_options"),
+        "{error}"
+    );
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("inbox_respond"));
-    assert_eq!(request["index"], json!(0));
-    assert_eq!(request["option_index"], json!(0));
     assert_eq!(request["confirm"], json!(false));
     assert_eq!(request["accept_confirmation"], json!(false));
 }
@@ -326,12 +465,126 @@ fn inbox_options_defaults_to_failing_closed() {
         )
     });
     let _env = BridgeEnv::set(server.addr());
-    let response = tools_call("game_inbox_options");
-    assert_eq!(response["result"]["isError"], json!(true));
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("chain=true"), "{text}");
+    let error = error_of(&call("game_inbox_options", json!({"index": 0})));
+    assert_eq!(error["code"], json!("backend_error"));
+    assert!(
+        error["message"].as_str().unwrap().contains("chain=true"),
+        "{error}"
+    );
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("inbox_options"));
-    assert_eq!(request["index"], json!(0));
     assert_eq!(request["chain"], json!(false));
+}
+
+/// A game tool with no bridge answering fails as `backend_unavailable`, retryable, naming the
+/// address it tried and `game_launch` as the next step.
+#[test]
+fn game_tools_fail_honestly_without_a_bridge() {
+    for name in [
+        "game_quick_pick",
+        "game_save",
+        "game_lineup_read",
+        "game_state",
+    ] {
+        let addr = closed_addr();
+        let _env = BridgeEnv::set(&addr);
+        let error = error_of(&tools_call(name));
+        assert_eq!(error["code"], json!("backend_unavailable"), "{name}");
+        assert_eq!(error["backend"], json!("game_bridge"), "{name}");
+        assert_eq!(error["retryable"], json!(true), "{name}");
+        assert!(
+            error["message"].as_str().unwrap().contains(&addr),
+            "{name}: {error}"
+        );
+        assert!(
+            error["next_step"].as_str().unwrap().contains("game_launch"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn game_event_log_maps_each_action_to_its_op() {
+    for (action, op) in [
+        ("start", "event_log_start"),
+        ("read", "event_log_read"),
+        ("stop", "event_log_stop"),
+    ] {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"recording":true,"entries":[]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let response = call("game_event_log", json!({"action": action}));
+        assert_eq!(response["result"]["isError"], json!(false), "{action}");
+        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+        assert_eq!(request["op"], json!(op), "{action}");
+    }
+}
+
+#[test]
+fn game_event_log_refuses_an_unknown_action_without_a_bridge() {
+    let error = error_of(&call("game_event_log", json!({"action": "clear"})));
+    assert_eq!(error["code"], json!("invalid_argument"));
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("\"start\""), "{message}");
+    assert!(message.contains("\"clear\""), "{message}");
+}
+
+#[test]
+fn inbox_list_keeps_only_unread_rows_and_reports_the_counts() {
+    let server = TestServer::start(|line| {
+        assert!(line.contains(r#""op":"inbox_list""#), "{line}");
+        assert!(line.contains(r#""detail":true"#), "{line}");
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"count":3,"messages":[{{"index":0,"id":"a","read":true}},{{"index":1,"id":"b","read":false}},{{"index":2,"id":"c","read":false}}]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = call("game_inbox_list", json!({"unread_only": true, "limit": 1}));
+    assert_eq!(response["result"]["isError"], json!(false));
+    let reply = structured(&response);
+    assert_eq!(reply["count"], json!(3));
+    assert_eq!(reply["unread"], json!(2));
+    assert_eq!(reply["returned"], json!(1));
+    let messages = reply["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], json!("b"));
+}
+
+#[test]
+fn inbox_list_without_the_unread_filter_keeps_every_row() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"count":2,"messages":[{{"index":0,"id":"a","read":true}},{{"index":1,"id":"b","read":false}}]}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_inbox_list"));
+    assert_eq!(reply["unread"], json!(1));
+    assert_eq!(reply["returned"], json!(2));
+    assert_eq!(reply["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn game_launch_does_not_launch_when_the_bridge_already_answers() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"agent":"fmagent-bepinex"}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let response = tools_call("game_launch");
+    assert_eq!(response["result"]["isError"], json!(false));
+    let reply = structured(&response);
+    assert_eq!(reply["launched"], json!(false));
+    assert_eq!(reply["already_running"], json!(true));
+    assert!(reply["next_step"].as_str().unwrap().contains("game_state"));
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("ping"));
 }

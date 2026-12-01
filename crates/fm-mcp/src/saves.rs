@@ -12,6 +12,18 @@ use std::time::SystemTime;
 use fm_core::container::Container;
 use fm_core::info::SaveInfo;
 
+use crate::reply::{Backend, Code, ToolError};
+
+/// A save that would not open or decode, as a tool error.
+pub fn save_failed(error: impl std::fmt::Display) -> ToolError {
+    ToolError::new(
+        Code::BackendError,
+        Backend::SaveReader,
+        format!("the save could not be read: {error}"),
+        "Call save_list; its error field says why a save will not open. Pass another save.",
+    )
+}
+
 /// The newest save this reader can open, with the facts the save carries about itself.
 #[derive(Debug, Clone)]
 pub struct FoundSave {

@@ -1,10 +1,24 @@
-//! The tool registry: one entry per tool, and the one place that says what it is, whether it only
-//! reads, and how to run it.
+//! The tool registry: one entry per tool, and the one place that says what it is, which backend
+//! answers it, whether it only reads, and how to run it.
 //!
-//! The schemas are in [`schema`]; the work is in the per-domain modules beside this one. A tool
-//! that is advertised but not wired says so instead of pretending to be absent.
+//! Names carry the backend as a prefix: `save_*` is the save reader, `game_*` the game bridge,
+//! `desktop_*` the desktop fallback, and `server_status` spans them. The input schemas are in
+//! [`schema`]; the work is in the per-domain modules beside this one. Every call is checked against
+//! its input schema before it runs, and every answer goes through [`crate::reply::render`].
 
 use serde_json::{Value, json};
+
+use crate::advice;
+use crate::career;
+use crate::lineup;
+use crate::match_day;
+use crate::profile;
+use crate::recruitment;
+use crate::registration;
+use crate::reply::{self, Backend, ToolResult};
+use crate::tactics;
+use crate::team_sheet;
+use crate::validate;
 
 mod bridge;
 mod game;
@@ -13,233 +27,480 @@ mod schema;
 mod screen;
 mod squad;
 mod status;
-pub mod stubs;
+mod transfers;
 
-/// What the server says about a tool before it is called.
+/// What the server says about a tool before it is called, and how it runs.
 pub struct Tool {
     pub name: &'static str,
     /// A short display name, because a client shows tools by title when it has one.
     pub title: &'static str,
+    /// The backend that answers it.
+    pub backend: Backend,
     /// Whether the tool only reads. A writing tool is never advertised as read-only.
     pub read_only: bool,
     /// Whether the tool changes something a replay cannot undo.
     pub destructive: bool,
-    /// Whether this build wires the tool to a backend. An unwired tool stays advertised and
-    /// says so when called, rather than disappearing from the registry.
-    pub wired: bool,
+    /// The handler, given arguments that already fit the input schema.
+    pub run: fn(&Value) -> ToolResult,
 }
 
 /// Every tool this server advertises, in the order the registry lists them.
 pub const TOOLS: &[Tool] = &[
     Tool {
-        name: "fm_continue",
+        name: "server_status",
+        title: "Server status",
+        backend: Backend::None,
+        read_only: true,
+        destructive: false,
+        run: status::run,
+    },
+    Tool {
+        name: "game_launch",
+        title: "Launch game",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::game_launch,
+    },
+    Tool {
+        name: "game_state",
+        title: "Game state",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: bridge::game_state,
+    },
+    Tool {
+        name: "game_load_career",
+        title: "Load career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::load_career,
+    },
+    Tool {
+        name: "game_manager_profile_create",
+        title: "Create manager profile",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::create,
+    },
+    Tool {
+        name: "game_new_career",
+        title: "Start new career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::new_career,
+    },
+    Tool {
+        name: "game_new_career_club",
+        title: "Choose new career club",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::choose_club,
+    },
+    Tool {
+        name: "game_new_career_begin",
+        title: "Begin new career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::begin,
+    },
+    Tool {
+        name: "game_continue",
         title: "Continue game",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        wired: false,
+        run: bridge::game_continue,
     },
     Tool {
-        name: "fm_status",
-        title: "Game status",
-        read_only: true,
-        destructive: false,
-        wired: true,
+        name: "game_advance",
+        title: "Advance game",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: career::advance,
     },
     Tool {
-        name: "game_bridge_ping",
-        title: "Game bridge ping",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "game_ui_dump",
-        title: "Dump game UI",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "saves_list",
-        title: "List saves",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "window_list",
-        title: "List windows",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "screen_capture",
-        title: "Capture screen",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "screen_click",
-        title: "Click",
+        name: "game_inbox_open_action",
+        title: "Open message action",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        wired: true,
+        run: career::inbox_open_action,
     },
     Tool {
-        name: "screen_key",
-        title: "Press key",
+        name: "game_inbox_view",
+        title: "View message",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: advice::inbox_view,
+    },
+    Tool {
+        name: "game_advice_apply",
+        title: "Apply staff advice",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        wired: true,
+        run: advice::advice_apply,
     },
     Tool {
-        name: "screen_type",
-        title: "Type text",
+        name: "game_recruitment_read",
+        title: "Read recruitment and scout reports",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: recruitment::recruitment_read,
+    },
+    Tool {
+        name: "game_player_read",
+        title: "Read a player's report",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: recruitment::player_read,
+    },
+    Tool {
+        name: "game_transfer_offer",
+        title: "Make a transfer offer",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: recruitment::transfer_offer,
+    },
+    Tool {
+        name: "game_contract_negotiate",
+        title: "Negotiate the open contract",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: recruitment::contract_negotiate,
+    },
+    Tool {
+        name: "game_meeting",
+        title: "Hold team meeting",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        wired: true,
+        run: career::meeting,
     },
     Tool {
-        name: "game_inbox",
+        name: "game_tactic_create",
+        title: "Create tactic",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::tactic_create,
+    },
+    Tool {
+        name: "game_tactic_choose",
+        title: "Choose active tactic",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::tactic_choose,
+    },
+    Tool {
+        name: "game_set_pieces_setup",
+        title: "Set up set pieces",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::set_pieces_setup,
+    },
+    Tool {
+        name: "game_match_play",
+        title: "Play match day",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: match_day::play,
+    },
+    Tool {
+        name: "game_save",
+        title: "Save game",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: bridge::save_game,
+    },
+    Tool {
+        name: "game_open_panel",
+        title: "Open game panel",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::open_panel,
+    },
+    Tool {
+        name: "game_inbox_list",
         title: "Read inbox",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: true,
+        run: bridge::inbox_list,
     },
     Tool {
-        name: "game_inbox_message",
+        name: "game_inbox_read",
         title: "Read message",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: true,
+        run: game::inbox_read,
     },
     Tool {
         name: "game_inbox_options",
         title: "Message responses",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: true,
+        run: bridge::inbox_options,
     },
     Tool {
         name: "game_inbox_respond",
         title: "Reply to message",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: true,
-        wired: true,
+        run: bridge::inbox_respond,
     },
     Tool {
-        name: "game_inbox_fields",
-        title: "Inspect inbox fields",
+        name: "game_lineup_read",
+        title: "Read lineup",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: true,
+        run: bridge::lineup_read,
     },
     Tool {
-        name: "next_match",
-        title: "Next match",
+        name: "game_lineup_set",
+        title: "Set lineup slot",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: lineup::lineup_set,
+    },
+    Tool {
+        name: "game_quick_pick",
+        title: "Quick pick",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: lineup::quick_pick,
+    },
+    Tool {
+        name: "game_team_sheet",
+        title: "Read team sheet",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: true,
+        run: team_sheet::team_sheet,
     },
     Tool {
-        name: "squad_list",
-        title: "List squad",
-        read_only: true,
+        name: "game_squad_register",
+        title: "Register players",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: registration::squad_register,
+    },
+    Tool {
+        name: "game_squad_numbers_set",
+        title: "Set squad numbers",
+        backend: Backend::GameBridge,
+        read_only: false,
         destructive: false,
-        wired: true,
+        run: registration::squad_numbers_set,
     },
     Tool {
-        name: "squad_analyze",
-        title: "Analyse squad",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "tactics_get",
-        title: "Read tactics",
-        read_only: true,
-        destructive: false,
-        wired: true,
-    },
-    Tool {
-        name: "tactics_set",
+        name: "game_tactics_set",
         title: "Set tactics",
+        backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
-        wired: false,
+        run: bridge::tactics_set,
     },
     Tool {
-        name: "lineup_set",
-        title: "Set lineup",
-        read_only: false,
+        name: "game_people",
+        title: "Read bound people",
+        backend: Backend::GameBridge,
+        read_only: true,
         destructive: false,
-        wired: false,
+        run: bridge::people,
     },
     Tool {
-        name: "transfers_search",
-        title: "Search transfers",
-        read_only: false,
+        name: "game_club_values",
+        title: "Club values",
+        backend: Backend::GameBridge,
+        read_only: true,
         destructive: false,
-        wired: false,
+        run: bridge::club_values,
     },
     Tool {
-        name: "transfer_offer_make",
-        title: "Make offer",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "transfer_offer_respond",
-        title: "Answer offer",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "contract_renew",
-        title: "Renew contract",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "inbox_list",
-        title: "List messages",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "inbox_reply",
-        title: "Reply to message",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "match_play",
-        title: "Play match",
-        read_only: false,
-        destructive: false,
-        wired: false,
-    },
-    Tool {
-        name: "board_requests",
+        name: "game_board_requests",
         title: "Board requests",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: false,
+        run: bridge::board_requests,
     },
     Tool {
-        name: "finances_get",
-        title: "Read finances",
+        name: "game_event_log",
+        title: "Game event log",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::event_log,
+    },
+    Tool {
+        name: "game_ui_tree",
+        title: "Game UI tree",
+        backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
-        wired: false,
+        run: bridge::ui_tree,
+    },
+    Tool {
+        name: "game_ui_find",
+        title: "Find UI elements",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: bridge::ui_find,
+    },
+    Tool {
+        name: "game_ui_press",
+        title: "Press UI element",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_press,
+    },
+    Tool {
+        name: "game_ui_set_value",
+        title: "Set UI value",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_set_value,
+    },
+    Tool {
+        name: "game_debug_reference_fields",
+        title: "Reference fields",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: bridge::reference_fields,
+    },
+    Tool {
+        name: "game_debug_inbox_fields",
+        title: "Inspect inbox fields",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: bridge::inbox_fields,
+    },
+    Tool {
+        name: "save_list",
+        title: "List saves",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: saves::list,
+    },
+    Tool {
+        name: "save_squad_list",
+        title: "List squad",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: squad::list,
+    },
+    Tool {
+        name: "save_squad_analyze",
+        title: "Analyse squad",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: squad::analyze,
+    },
+    Tool {
+        name: "save_tactics_read",
+        title: "Read stored tactics",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::tactics,
+    },
+    Tool {
+        name: "save_next_match",
+        title: "Next match",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::save_next_match,
+    },
+    Tool {
+        name: "save_finances_read",
+        title: "Read finances",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::finances,
+    },
+    Tool {
+        name: "save_transfers_search",
+        title: "Search transfers",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: transfers::search,
+    },
+    Tool {
+        name: "desktop_window_list",
+        title: "List windows",
+        backend: Backend::DesktopFallback,
+        read_only: true,
+        destructive: false,
+        run: screen::windows,
+    },
+    Tool {
+        name: "desktop_capture",
+        title: "Capture window",
+        backend: Backend::DesktopFallback,
+        read_only: true,
+        destructive: false,
+        run: screen::capture,
+    },
+    Tool {
+        name: "desktop_click",
+        title: "Click",
+        backend: Backend::DesktopFallback,
+        read_only: false,
+        destructive: false,
+        run: screen::click,
+    },
+    Tool {
+        name: "desktop_key",
+        title: "Press key",
+        backend: Backend::DesktopFallback,
+        read_only: false,
+        destructive: false,
+        run: screen::key,
+    },
+    Tool {
+        name: "desktop_type",
+        title: "Type text",
+        backend: Backend::DesktopFallback,
+        read_only: false,
+        destructive: false,
+        run: screen::type_text,
     },
 ];
 
@@ -248,14 +509,30 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The registry, each schema stamped with its title and hints.
+/// The input schema the registry advertises for `name`.
+fn input_schema(name: &str) -> Option<Value> {
+    schema::list()
+        .into_iter()
+        .find(|tool| tool["name"] == name)
+        .map(|tool| tool["inputSchema"].clone())
+}
+
+/// The registry in its own order (grouped by prefix), each schema stamped with its title, hints
+/// and output schema.
 pub fn describe() -> Vec<Value> {
     let mut tools = schema::list();
+    let rank = |tool: &Value| {
+        TOOLS
+            .iter()
+            .position(|entry| tool["name"] == entry.name)
+            .unwrap_or(usize::MAX)
+    };
+    tools.sort_by_key(rank);
     for tool in &mut tools {
-        let Some(name) = tool["name"].as_str() else {
+        let Some(name) = tool["name"].as_str().map(str::to_string) else {
             continue;
         };
-        let meta = find(name);
+        let meta = find(&name);
         tool["title"] = json!(meta.map_or("Tool", |meta| meta.title));
         let reads = meta.is_some_and(|meta| meta.read_only);
         let destructive = meta.is_some_and(|meta| meta.destructive);
@@ -265,46 +542,21 @@ pub fn describe() -> Vec<Value> {
             "idempotentHint": reads,
             "openWorldHint": false,
         });
+        tool["outputSchema"] = reply::output_schema(schema::output(&name));
+        if let Some(meta) = meta {
+            tool["_meta"] = json!({"backend": meta.backend});
+        }
     }
     tools
 }
 
-/// Run one tool call and return the MCP result object.
-pub fn call(name: &str, arguments: &Value) -> Value {
-    let outcome = match name {
-        "fm_status" => Ok(status::text()),
-        "game_bridge_ping" => bridge::ping(),
-        "game_ui_dump" => bridge::dump_ui(),
-        "saves_list" => saves::list(arguments),
-        "squad_list" => squad::list(arguments),
-        "squad_analyze" => squad::analyze(arguments),
-        "window_list" => screen::windows(),
-        "screen_capture" => screen::capture(arguments),
-        "screen_click" => screen::click(arguments),
-        "screen_key" => screen::key(arguments),
-        "screen_type" => screen::type_text(arguments),
-        "tactics_get" => game::tactics(arguments),
-        "game_inbox" => bridge::inbox_list(arguments),
-        "game_inbox_message" => game::inbox_message(arguments),
-        "game_inbox_options" => bridge::inbox_options(arguments),
-        "game_inbox_respond" => bridge::inbox_respond(arguments),
-        "game_inbox_fields" => bridge::inbox_fields(),
-        "next_match" => game::next_match(arguments),
-        _ if find(name).is_some_and(|tool| !tool.wired) => Err(stubs::not_wired(name)),
-        _ => Err(format!("unknown tool {name:?}")),
-    };
-    match outcome {
-        Ok(text) => result(text, false),
-        Err(text) => result(text, true),
-    }
-}
-
-/// One MCP tool result: a single text block and the error flag.
-fn result(text: String, is_error: bool) -> Value {
-    json!({
-        "content": [{"type": "text", "text": text}],
-        "isError": is_error,
-    })
+/// Run one tool call and return the MCP result object, or `None` when no such tool exists (a
+/// protocol fault the caller answers as JSON-RPC `-32602`).
+pub fn call(name: &str, arguments: &Value) -> Option<Value> {
+    let tool = find(name)?;
+    let schema = input_schema(name).unwrap_or_else(|| json!({"type": "object"}));
+    let result = validate::check(name, &schema, arguments).and_then(|()| (tool.run)(arguments));
+    Some(reply::render(result))
 }
 
 #[cfg(test)]
@@ -333,5 +585,36 @@ mod tests {
             TOOLS.len(),
             "the registry and the schemas disagree"
         );
+    }
+
+    #[test]
+    fn every_name_carries_its_backend_prefix() {
+        for tool in TOOLS {
+            let prefix = match tool.backend {
+                Backend::SaveReader => "save_",
+                Backend::GameBridge => "game_",
+                Backend::DesktopFallback => "desktop_",
+                Backend::None => "server_",
+            };
+            assert!(
+                tool.name.starts_with(prefix),
+                "{} is not {prefix}*",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_tool_advertises_an_output_schema_with_the_error_shape() {
+        for tool in describe() {
+            let output = &tool["outputSchema"];
+            assert_eq!(output["type"], "object", "{}", tool["name"]);
+            assert_eq!(
+                output["properties"]["error"]["required"],
+                json!(["code", "message", "next_step", "backend", "retryable"]),
+                "{}",
+                tool["name"]
+            );
+        }
     }
 }

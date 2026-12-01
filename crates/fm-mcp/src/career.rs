@@ -1,0 +1,2047 @@
+//! Playing a career forward and the screens that block it, composed in Rust over the UI bridge
+//! primitives and the inbox ops (ADR 0011).
+//!
+//! `game_advance` presses Continue until something needs a decision and hands that decision to a
+//! named tool: `game_inbox_open_action` opens a message's action, `game_meeting` holds the team
+//! meeting it opens, `game_tactic_create` and `game_set_pieces_setup` drive the two induction
+//! wizards. None of them sends a pointer event; every step is confirmed by a read.
+//!
+//! The anchors are element names and screen (panel) names, so the flows do not depend on the
+//! game's language. The places where the only anchor seen was on-screen text (the set-piece
+//! wizard's start, next and confirm buttons, its staff-suggestion marker, the meeting's end
+//! option, the message keywords behind a next-step hint) are named in the doc comment of the
+//! constant or function that holds them. The choices a caller makes are the labels the game shows.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
+
+use crate::bridge;
+use crate::reply::{Backend, Code, ToolError, ToolResult};
+use crate::ui::*;
+
+/// Screens, as `game_state` lists them in `open_panels`.
+const INBOX: &str = "PortalMessagesTool";
+const MEETING: &str = "TeamSpeakToDynamicCard";
+const TACTIC_TOOL: &str = "TacticalPlannerTool";
+const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
+const REGISTRATION_CARD: &str = "SquadRegistrationCard";
+const NUMBERS_TOOL: &str = "SquadNumbersTool";
+
+/// Element names that anchor the controls.
+const CONTINUE_BUTTON: &str = "continue-button";
+/// The portal screen, the menu bar's first tab, and what leads to the inbox from it.
+const PORTAL: &str = "PortalScreen";
+const MENU_BAR: &str = "MenuBar";
+const PORTAL_BUTTON: &str = "PortalButton";
+/// A full-screen view's title bar button back to the previous screen.
+const BACK_BUTTON: &str = "BackButton";
+const PORTAL_MESSAGES_TILE: &str = "Messages";
+const HEADING: &str = "Heading";
+const SECONDARY_TABS: &str = "SecondaryTabsList";
+const MARK_ALL_READ: &str = "MarkAllReadEnabled";
+const NEWS_ITEM_BUTTON: &str = "NewsItemButton";
+const HEADLINE: &str = "MessageHeadline";
+const ACTION_BARS: [&str; 2] = [
+    "MessagesActionButtonRemapper",
+    "PortalMessagesToolActionBar",
+];
+const ACTION_TITLE: &str = "Title";
+const MEETING_OPTIONS: &str = "NewsResponseOptionalButtons";
+const OPTION_BUTTON: &str = "StandardButton";
+const OPTION_TEXT: &str = "text";
+const GROUP_TITLE: &str = "GroupTitle";
+const MEETING_EXIT: &str = "continue-text";
+const TACTIC_WIZARD: &str = "TacticalPlannerCreateNewTactic";
+const TACTICS_INTRO: &str = "TacticsIntroductionDynamicCard";
+const CLUB_TACTICS_BUTTON: &str = "ClubTacticsButton";
+const CLOSE_BUTTON: &str = "close-button";
+/// The tactic picker on a tactics screen that shows a tactic, its add control and the floating
+/// menu that control opens.
+const TACTIC_PICKER: &str = "tactics-picker";
+const ADD_TACTIC: &str = "Add";
+/// The "Sugerido" badge on a suggested formation: an SIText also named `title`, inside the row
+/// beside the formation's own `title` (live 2026-12-01).
+const SUGGESTED_BADGE: &str = "suggested-visible";
+const DROPDOWN_ROW: &str = "DropdownRow";
+const FLOATING_MENU: &str = "FloatingElement";
+const STYLE_OPTIONS: &str = "tac-styles-options";
+const STYLE_NEXT: &str = "ip-vis";
+const IN_POSSESSION_OPTIONS: &str = "ip-formation";
+const IN_POSSESSION_NEXT: &str = "oop-vis";
+const OUT_OF_POSSESSION_OPTIONS: &str = "oop-formation";
+const TACTIC_CONFIRM: &str = "confirm-vis";
+const RADIO_TITLE: &str = "title";
+const SET_PIECE_WIZARD: &str = "SetPieceWizard";
+/// The game's "are you sure" dialog, which some message actions open ("Usar equipa sugerida").
+const CONFIRM_DIALOG: &str = "GenericModalDialog";
+const DIALOG_TITLE: &str = "dialog-title";
+const DIALOG_QUESTION: &str = "dialog-description";
+const DIALOG_YES: &str = "si-visible-primary";
+const DIALOG_NO: &str = "si-visible-secondary";
+
+/// Continue presses a `game_advance` call makes unless told otherwise.
+const DEFAULT_PRESSES: u64 = 10;
+/// The most presses one call may ask for.
+const MAX_PRESSES: u64 = 50;
+/// A safety stop on the advance loop, far above any real run (every press is one pass or a few).
+const MAX_PASSES: u32 = 1_000;
+/// Polls the game gets to leave the messages state after they are marked read.
+const MARK_READ_TRIES: u32 = 12;
+/// Polls a posted answer gets to show in the inbox.
+const ANSWER_TRIES: u32 = 10;
+/// Rounds a meeting may run on the first option before it is ended.
+/// Live (2026-12-01) the expectations meeting ran past 12 rounds on first options: it walks
+/// every topic (league, cup, promises, code of conduct) before the game offers its end.
+const MAX_ROUNDS: usize = 40;
+/// Polls the next set of meeting options gets to appear.
+const OPTION_TRIES: u32 = 12;
+/// Polls a screen opened by the tab event gets before the flow falls back to the title-bar button.
+const OPEN_TRIES: u32 = 10;
+/// Pages scrolled at most to bring a message's headline into the inbox's virtualised list.
+const HEADLINE_SCROLLS: u32 = 30;
+/// The most steps the set-piece wizard may be walked through (it has six).
+const SET_PIECE_PASSES: u32 = 12;
+/// How far one scroll step moves a virtualised list: less than the rows it keeps bound, so
+/// consecutive steps overlap and no row is skipped.
+const SCROLL_STEP: f64 = 600.0;
+
+/// The flow states in which the game waits on the inbox, as `game_state` names them.
+const MESSAGE_STATES: [&str; 4] = [
+    "Messages",
+    "NextUnreadMessage",
+    "NeedAction",
+    PRESS_CONFERENCE,
+];
+/// The flow state of a press conference due (live 2026-12-01, after a match): its message answers
+/// silently ("Enviar Adjunto"), but the title-bar button reads "Ir à Conferência de Imprensa" and
+/// would open the conference, not the inbox.
+const PRESS_CONFERENCE: &str = "PressConference";
+/// The flow states that belong to a match day: the lineup, the tactics and the match itself.
+const MATCH_STATES: [&str; 4] = ["Fixtures", "Tactics", "SubmitTeam", "Match"];
+
+/// Set-piece wizard buttons are SIText elements and the only anchor seen is their label (FM27,
+/// Portuguese and English); these are the labels, normalised by [`norm`].
+const SET_PIECE_START: [&str; 2] = ["vamos lá", "let's go"];
+const SET_PIECE_NEXT: [&str; 2] = ["seguinte", "next"];
+const SET_PIECE_CONFIRM: [&str; 2] = ["confirmar", "confirm"];
+/// The badge on the option the staff suggests ("Sug. da Eq. Técnica"): any text starting so.
+const SUGGESTION_PREFIX: &str = "sug";
+/// The meeting's closing option ("Terminar conversa"), by label: the only anchor seen for it.
+const MEETING_END: [&str; 3] = ["terminar conversa", "end conversation", "end meeting"];
+
+fn text_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// A label as compared: lower case, without padding or a closing "!".
+fn norm(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(['!', '.', '…'])
+        .trim()
+        .to_lowercase()
+}
+
+fn labelled_as(text: &str, labels: &[&str]) -> bool {
+    labels.contains(&norm(text).as_str())
+}
+
+/// Add `details` keys to an error without losing the ones it has.
+fn with_extra(mut error: ToolError, extra: Vec<(&str, Value)>) -> ToolError {
+    let mut details = match error.details.take() {
+        Some(Value::Object(details)) => details,
+        Some(other) => {
+            let mut details = Map::new();
+            details.insert("details".into(), other);
+            details
+        }
+        None => Map::new(),
+    };
+    for (key, value) in extra {
+        details.insert(key.into(), value);
+    }
+    error.with_details(Value::Object(details))
+}
+
+fn shown_named(name: &str) -> Result<Vec<Element>, ToolError> {
+    shown(json!({ "name": name }))
+}
+
+fn first_named(name: &str) -> Result<Option<Element>, ToolError> {
+    Ok(shown_named(name)?.into_iter().next())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where the game is
+// ---------------------------------------------------------------------------------------------
+
+/// What `game_state` says about a career, as the advance loop reads it.
+#[derive(Clone, Debug, PartialEq)]
+struct Flow {
+    phase: String,
+    state: Option<String>,
+    processing: bool,
+    panels: Vec<String>,
+}
+
+impl Flow {
+    fn parse(state: &Value) -> Self {
+        Self {
+            phase: state["phase"].as_str().unwrap_or_default().to_string(),
+            state: state["flow_state"].as_str().map(str::to_string),
+            processing: state["is_processing"].as_bool().unwrap_or(false),
+            panels: state["open_panels"]
+                .as_array()
+                .map(|panels| {
+                    panels
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    fn read() -> Result<Self, ToolError> {
+        Ok(Self::parse(&bridge::game_state()?))
+    }
+
+    fn in_state(&self, names: &[&str]) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|state| names.contains(&state))
+    }
+}
+
+/// Why an advance ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// The asked number of Continue presses was made.
+    MaxContinues,
+    /// A match day: the lineup, the tactics or the match itself.
+    MatchDay,
+    /// A flow state this tool does not know how to leave.
+    UnknownState,
+    /// No career is open, or the game never settled.
+    NotInGame,
+}
+
+impl Stop {
+    fn code(self) -> &'static str {
+        match self {
+            Stop::MaxContinues => "max_continues",
+            Stop::MatchDay => "match_day",
+            Stop::UnknownState => "unknown_state",
+            Stop::NotInGame => "not_in_game",
+        }
+    }
+}
+
+/// What to do next from a state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    /// The game is busy: read again.
+    Wait,
+    /// Press Continue once.
+    Continue,
+    /// The inbox holds the game back.
+    Messages,
+    Stop(Stop),
+}
+
+/// The advance decision: pure, from the state read and the presses still allowed.
+///
+/// Continue is pressed only from `CanContinue` and never while the game processes or saves; the
+/// inbox states go to the message handling; a match-day state or any state not named here stops
+/// the advance, because leaving it is another tool's work.
+fn decide(flow: &Flow, presses_left: u64) -> Move {
+    match flow.phase.as_str() {
+        "in_game" => {}
+        "not_ready" => return Move::Wait,
+        _ => return Move::Stop(Stop::NotInGame),
+    }
+    let Some(state) = flow.state.as_deref() else {
+        return Move::Stop(Stop::UnknownState);
+    };
+    if flow.processing || state == "Saving" {
+        return Move::Wait;
+    }
+    if state == "CanContinue" {
+        return if presses_left == 0 {
+            Move::Stop(Stop::MaxContinues)
+        } else {
+            Move::Continue
+        };
+    }
+    if MESSAGE_STATES.contains(&state) {
+        Move::Messages
+    } else if MATCH_STATES.contains(&state) {
+        Move::Stop(Stop::MatchDay)
+    } else {
+        Move::Stop(Stop::UnknownState)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------------------------
+
+/// One inbox row, as `inbox_list` reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Message {
+    pub(crate) index: i64,
+    id: Option<String>,
+    pub(crate) title: String,
+    read: bool,
+    can_respond: bool,
+    responded: bool,
+}
+
+fn parse_messages(list: &Value) -> Vec<Message> {
+    list["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .enumerate()
+                .map(|(position, message)| Message {
+                    index: message["index"].as_i64().unwrap_or(position as i64),
+                    id: message["id"].as_str().map(str::to_string),
+                    title: message["title"].as_str().unwrap_or_default().to_string(),
+                    read: message["read"].as_bool().unwrap_or(false),
+                    can_respond: message["can_respond"].as_bool().unwrap_or(false),
+                    responded: message["responded"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn same_message(left: &Message, right: &Message) -> bool {
+    match (&left.id, &right.id) {
+        (Some(left), Some(right)) => left == right,
+        _ => left.index == right.index,
+    }
+}
+
+/// The messages waiting for an answer: ones that can be answered and were not, unread, or any
+/// while the game says `NeedAction` (the message it needs an action on may have been read).
+fn respondable<'a>(messages: &'a [Message], state: &str) -> Vec<&'a Message> {
+    messages
+        .iter()
+        .filter(|message| message.can_respond && !message.responded)
+        .filter(|message| !message.read || state == "NeedAction")
+        .collect()
+}
+
+/// The message `game_inbox_open_action` opens: the one asked for, else the first unread one, else
+/// the first one still waiting for an answer.
+fn pick_message(messages: &[Message], index: Option<i64>) -> Option<usize> {
+    match index {
+        Some(index) => messages.iter().position(|message| message.index == index),
+        None => messages
+            .iter()
+            .position(|message| !message.read)
+            .or_else(|| {
+                messages
+                    .iter()
+                    .position(|message| message.can_respond && !message.responded)
+            }),
+    }
+}
+
+const NO_OPTIONS: &str = "the inbox lists no response options for it; its action is on screen";
+const NEEDS_NAVIGATION: &str =
+    "none of its options can be answered silently; each needs a screen or a popup";
+
+/// What to do with one message's options.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Answer { option_index: i64, label: String },
+    Blocked(&'static str),
+}
+
+/// The first option the inbox can answer silently (`dispatchable`, not disabled).
+fn plan_answer(options: &[Value]) -> Plan {
+    if options.is_empty() {
+        return Plan::Blocked(NO_OPTIONS);
+    }
+    options
+        .iter()
+        .find(|option| option["dispatchable"] == json!(true) && option["disabled"] != json!(true))
+        .map_or(Plan::Blocked(NEEDS_NAVIGATION), |option| Plan::Answer {
+            option_index: option["index"].as_i64().unwrap_or_default(),
+            label: option["label"].as_str().unwrap_or_default().to_string(),
+        })
+}
+
+/// The tool a blocking screen or message points at, or `None` when the first move is to open the
+/// message's action.
+///
+/// A screen already open decides (by its name, in any language). Otherwise the message's title
+/// and action labels are matched against the words of the induction messages seen so far
+/// ("táctica", "bolas paradas", "plantel", "reunião" and their English forms): text, because a
+/// closed message has no other anchor, so this is a hint and never a decision the flow acts on.
+fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
+    let open = |name: &str| panels.iter().any(|panel| panel == name);
+    if open(MEETING) {
+        return Some("game_meeting");
+    }
+    if open(TACTIC_TOOL) {
+        return Some("game_tactic_create");
+    }
+    if open(SET_PIECES_TOOL) {
+        return Some("game_set_pieces_setup");
+    }
+    if open(REGISTRATION_CARD) {
+        return Some("game_squad_register");
+    }
+    if open(NUMBERS_TOOL) {
+        return Some("game_squad_numbers_set");
+    }
+    let text = texts.join(" ").to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
+        Some("game_set_pieces_setup")
+    } else if has(&["táctic", "tactic"]) {
+        Some("game_tactic_create")
+    } else if has(&["inscrição", "registration"]) {
+        // Before "plantel": a signing's "Inscrição do Plantel" is the squad registration.
+        Some("game_squad_register")
+    } else if has(&["numeração", "squad number"]) {
+        Some("game_squad_numbers_set")
+    } else if has(&[
+        "plantel",
+        "reuni",
+        "meeting",
+        "squad",
+        "apresentar",
+        "conhecer os jogadores",
+        "meet the players",
+    ]) {
+        Some("game_meeting")
+    } else {
+        None
+    }
+}
+
+/// The sentence that names what to call for a blocker.
+fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) -> String {
+    let open_it = match index {
+        Some(index) => format!("game_inbox_open_action with index {index}"),
+        None => "game_inbox_open_action".to_string(),
+    };
+    let screen_open = |name: &str| panels.iter().any(|panel| panel == name);
+    match tool {
+        Some(tool)
+            if screen_open(MEETING) || screen_open(TACTIC_TOOL) || screen_open(SET_PIECES_TOOL) =>
+        {
+            format!("Call {tool}.")
+        }
+        Some(tool) => format!("Call {open_it} to open the message's action, then {tool}."),
+        None => format!(
+            "Call {open_it} to open the message's action (it lists the actions when none is named), then continue with game_advance."
+        ),
+    }
+}
+
+fn option_summary(options: &[Value]) -> Vec<Value> {
+    options
+        .iter()
+        .map(|option| {
+            json!({
+                "index": option["index"],
+                "label": option["label"],
+                "dispatchable": option["dispatchable"],
+                "needs_navigation": option["needs_navigation"],
+            })
+        })
+        .collect()
+}
+
+fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]) -> Value {
+    let labels: Vec<&str> = options
+        .iter()
+        .filter_map(|option| option["label"].as_str())
+        .collect();
+    let mut texts = vec![message.title.as_str()];
+    texts.extend(labels);
+    let tool = tool_for(panels, &texts);
+    json!({
+        "index": message.index,
+        "title": message.title,
+        "reason": reason,
+        "options": option_summary(options),
+        "tool": tool,
+        "next_step": blocker_next_step(tool, panels, Some(message.index)),
+    })
+}
+
+/// Press the title bar's continue button to open the inbox. Only in a message state, where that
+/// button reads "Mensagens", "Próxima mensagem" or "Resposta necessária" and opens the inbox; from
+/// `CanContinue` the same button advances the calendar, so any other state is refused. A press
+/// conference opens the inbox by its tab instead.
+fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
+    if open_panels()?.iter().any(|panel| panel == INBOX) {
+        return Ok(());
+    }
+    let flow = Flow::read()?;
+    if !flow.in_state(&MESSAGE_STATES) {
+        return open_inbox_through_portal(step);
+    }
+    if flow.in_state(&[PRESS_CONFERENCE]) {
+        // From a screen other than the portal (a player's profile, live 2026-12-01) the tab event
+        // opens nothing: the portal's messages tab still does.
+        bridge::open_tab(Some(INBOX))?;
+        return wait_for_panel(step, INBOX).or_else(|_| open_inbox_through_portal(step));
+    }
+    let button = wait_for(step, "the title bar's continue button appearing", || {
+        first_named(CONTINUE_BUTTON)
+    })?;
+    press(&button)?;
+    wait_for_panel(step, INBOX)
+}
+
+/// Open the inbox the way a manager does when nothing is waiting: the menu bar's portal, then the
+/// portal's messages tab. Outside the message states the tab event opens nothing and the title-bar
+/// button continues the game instead. The tab carries no name, so it is the secondary tab whose
+/// label matches the heading of the portal's own messages tile.
+fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
+    if !open_panels()?.iter().any(|panel| panel == PORTAL) {
+        let portal_button = || -> Result<Option<Element>, ToolError> {
+            Ok(shown_under(PORTAL_BUTTON, "SIText")?
+                .into_iter()
+                .find(|element| element.under(MENU_BAR)))
+        };
+        let mut button = portal_button()?;
+        if button.is_none() {
+            // A full-screen view (the team selection, live 2026-12-01) hides the menu bar behind
+            // its own title bar; its back button, which sends nothing, brings the menu bar back.
+            if let Some(back) = shown(json!({ "name": BACK_BUTTON }))?.into_iter().next() {
+                press(&back)?;
+                button = wait_tries(step, "the menu bar coming back", 10, portal_button).ok();
+            }
+        }
+        let button =
+            button.ok_or_else(|| not_confirmed(step, "the menu bar shows no portal button"))?;
+        press(&button)?;
+        wait_for_panel(step, PORTAL)?;
+    }
+    let heading = wait_for(
+        step,
+        "the portal's messages tile showing its heading",
+        || {
+            Ok(shown_under(PORTAL_MESSAGES_TILE, "SIText")?
+                .into_iter()
+                .find(|element| element.under(HEADING) && element.under(PORTAL))
+                .and_then(|element| element.text.map(|text| strip_markup(&text).to_lowercase())))
+        },
+    )?;
+    // The tile's heading is upper-cased, the tab's label is not.
+    let tab = shown_under(SECONDARY_TABS, "SIText")?
+        .into_iter()
+        .find(|element| {
+            element
+                .text
+                .as_deref()
+                .map(|text| strip_markup(text).to_lowercase())
+                .as_deref()
+                == Some(&*heading)
+        })
+        .ok_or_else(|| {
+            not_confirmed(
+                step,
+                format!("no secondary tab reads {heading:?}, the messages tile's heading"),
+            )
+        })?;
+    press(&tab)?;
+    wait_for_panel(step, INBOX)
+}
+
+fn wait_responded(message: &Message) -> Result<(), ToolError> {
+    wait_tries(
+        "answer",
+        &format!("the answer to {:?} showing in the inbox", message.title),
+        ANSWER_TRIES,
+        || {
+            let list = parse_messages(&bridge::inbox_list(false, false)?);
+            Ok(list
+                .iter()
+                .find(|row| same_message(row, message))
+                .filter(|row| row.responded || !row.can_respond)
+                .map(|_| ()))
+        },
+    )
+}
+
+/// The record of one advance, kept so a failure can still say what was done.
+#[derive(Default)]
+struct Run {
+    log: Vec<Value>,
+    presses: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    FirstSilent,
+    None,
+}
+
+enum Outcome {
+    /// The game left the message state it was in, or an answer changed it.
+    Moved,
+    /// A message needs a screen: the blocker and the others behind it.
+    Blocked(Value),
+}
+
+/// Clear the inbox's hold on the calendar: answer what can be answered silently, then mark the
+/// rest read. Stops with a blocker when a message needs a screen.
+fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
+    let state = flow.state.clone().unwrap_or_default();
+    let messages = parse_messages(&bridge::inbox_list(false, false)?);
+    let pending = respondable(&messages, &state);
+    let mut blockers: Vec<Value> = Vec::new();
+    let mut answered = 0;
+    if answer == Answer::FirstSilent {
+        for listed in &pending {
+            // An answer can add or remove rows, so the index from the first read may now name
+            // another message: find this one again by its id before reading or answering it.
+            let now = parse_messages(&bridge::inbox_list(false, false)?);
+            let Some(message) = now
+                .iter()
+                .find(|row| same_message(row, listed))
+                .filter(|row| row.can_respond && !row.responded)
+            else {
+                continue;
+            };
+            let reply = bridge::inbox_options(message.index, true)?;
+            let options = reply["options"].as_array().cloned().unwrap_or_default();
+            match plan_answer(&options) {
+                Plan::Answer {
+                    option_index,
+                    label,
+                } => {
+                    bridge::inbox_respond(message.index, option_index, true, true)?;
+                    wait_responded(message)?;
+                    run.log.push(json!({
+                        "action": "answer",
+                        "index": message.index,
+                        "title": message.title,
+                        "option_index": option_index,
+                        "option": label,
+                    }));
+                    answered += 1;
+                }
+                Plan::Blocked(reason) => {
+                    blockers.push(blocker(message, reason, &options, &flow.panels));
+                }
+            }
+        }
+    }
+    if answered > 0 && !Flow::read()?.in_state(&MESSAGE_STATES) {
+        return Ok(Outcome::Moved);
+    }
+    // A message with no silent answer holds the calendar only sometimes: match reports and staff
+    // recommendations list no options yet clear when read (live 2026-12-01). Mark everything read
+    // first; a message counts as the blocker only when the game is still held after that.
+    for found in &blockers {
+        run.log.push(json!({
+            "action": "left_unanswered",
+            "index": found["index"],
+            "title": found["title"],
+            "reason": found["reason"],
+        }));
+    }
+
+    open_inbox_with_button("messages")?;
+    let button = wait_for("messages", "the mark-all-read control appearing", || {
+        first_named(MARK_ALL_READ)
+    })?;
+    // Disabled once every message is read: then the flow is held by an answer, not by unread mail.
+    if button.enabled {
+        press(&button)?;
+        run.log.push(json!({ "action": "mark_all_read" }));
+        for _ in 0..MARK_READ_TRIES {
+            pause();
+            if Flow::read()?.state.as_deref() != Some(state.as_str()) {
+                return Ok(Outcome::Moved);
+            }
+        }
+    } else {
+        run.log.push(json!({ "action": "all_read_already" }));
+    }
+    // Still held back: a message that needs a screen is the blocker, else what is left to answer.
+    blockers.sort_by_key(|found| found["reason"] != json!(NEEDS_NAVIGATION));
+    if let Some(first) = blockers.first() {
+        let mut first = first.clone();
+        first["others"] = json!(blockers.len() - 1);
+        return Ok(Outcome::Blocked(first));
+    }
+    Ok(Outcome::Blocked(match pending.first() {
+        Some(message) => blocker(
+            message,
+            "it still waits for an answer after every message was marked read",
+            &[],
+            &flow.panels,
+        ),
+        None => json!({
+            "index": null,
+            "title": null,
+            "reason": format!("the game still reports {state} after every message was marked read"),
+            "options": [],
+            "tool": null,
+            "next_step": blocker_next_step(None, &flow.panels, None),
+        }),
+    }))
+}
+
+fn report(run: &Run, flow: &Flow, stopped: &str, blocker: Value, next_step: String) -> Value {
+    json!({
+        "stopped": stopped,
+        "continues": run.presses,
+        "log": run.log,
+        "flow_state": flow.state,
+        "is_processing": flow.processing,
+        "phase": flow.phase,
+        "open_panels": flow.panels,
+        "blocker": blocker,
+        "next_step": next_step,
+    })
+}
+
+fn stop_next_step(stop: Stop, flow: &Flow) -> String {
+    match stop {
+        Stop::MaxContinues => {
+            "Call game_advance again to play on, or game_save to keep this point.".to_string()
+        }
+        Stop::MatchDay => format!(
+            "A match day is due (flow_state {}): call game_match_play to play it; game_quick_pick or game_lineup_set first if the lineup needs work.",
+            flow.state.as_deref().unwrap_or("unknown")
+        ),
+        Stop::UnknownState => format!(
+            "The game is in {:?}, which game_advance does not leave: call game_ui_find to see what it waits for.",
+            flow.state
+        ),
+        Stop::NotInGame => format!(
+            "game_state says phase {}: if a match is on screen (open_panels) call game_match_play, otherwise game_load_career.",
+            flow.phase
+        ),
+    }
+}
+
+fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
+    let mut waits = 0u32;
+    for _ in 0..MAX_PASSES {
+        let flow = Flow::read()?;
+        match decide(&flow, max - run.presses) {
+            Move::Wait => {
+                waits += 1;
+                if waits > WAIT_TRIES {
+                    return Ok(report(
+                        run,
+                        &flow,
+                        "busy",
+                        Value::Null,
+                        "The game kept processing: call game_state until is_processing is false, then game_advance again.".into(),
+                    ));
+                }
+                pause();
+            }
+            Move::Continue => {
+                waits = 0;
+                let reply = match bridge::continue_game(1, true) {
+                    Ok(reply) => reply,
+                    // The plugin gives a dispatched cycle ten seconds to settle; a long day (a
+                    // match round, the transfer window) takes longer. The press happened: the
+                    // loop's next read waits for the processing to end.
+                    Err(error) if error.message.contains("did not settle") => {
+                        json!({ "flow_state": null, "stopped_reason": "still_processing" })
+                    }
+                    Err(error) => return Err(error),
+                };
+                run.presses += 1;
+                run.log.push(json!({
+                    "action": "continue",
+                    "n": run.presses,
+                    "flow_state": reply["flow_state"],
+                    "stopped_reason": reply["stopped_reason"],
+                }));
+            }
+            Move::Messages => {
+                waits = 0;
+                if let Outcome::Blocked(found) = handle_messages(&flow, answer, run)? {
+                    let next_step = found["next_step"].as_str().unwrap_or_default().to_string();
+                    return Ok(report(run, &flow, "blocked", found, next_step));
+                }
+            }
+            Move::Stop(stop) => {
+                return Ok(report(
+                    run,
+                    &flow,
+                    stop.code(),
+                    Value::Null,
+                    stop_next_step(stop, &flow),
+                ));
+            }
+        }
+    }
+    let flow = Flow::read()?;
+    Ok(report(
+        run,
+        &flow,
+        "stalled",
+        Value::Null,
+        "The advance made no lasting progress: call game_state and game_ui_find to see what the game waits for.".into(),
+    ))
+}
+
+/// The `game_advance` tool: press Continue up to `days_or_times` times, clearing the inbox on the
+/// way, and stop where the game needs a decision this tool does not take.
+pub fn advance(arguments: &Value) -> ToolResult {
+    let max = arguments
+        .get("days_or_times")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_PRESSES)
+        .clamp(1, MAX_PRESSES);
+    let answer = if text_arg(arguments, "answer") == Some("none") {
+        Answer::None
+    } else {
+        Answer::FirstSilent
+    };
+    let mut run = Run::default();
+    advance_loop(max, answer, &mut run).map_err(|error| {
+        let (continues, log) = (run.presses, run.log.clone());
+        with_extra(
+            error,
+            vec![("continues", json!(continues)), ("log", json!(log))],
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Opening a message's action
+// ---------------------------------------------------------------------------------------------
+
+/// The headline that shows `title`: equal ignoring case and padding first, then one containing
+/// the other (the list may cut a long title).
+fn find_headline(headlines: &[Element], title: &str) -> Option<usize> {
+    let want = title.trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let texts: Vec<String> = headlines
+        .iter()
+        .map(|headline| strip_markup(headline.text.as_deref().unwrap_or_default()))
+        .collect();
+    position(&texts, title).or_else(|| {
+        texts.iter().position(|text| {
+            let text = text.trim().to_lowercase();
+            !text.is_empty() && (text.contains(&want) || want.contains(&text))
+        })
+    })
+}
+
+/// The action buttons the open message offers: the `Title` texts of the action bar, in order.
+fn action_titles(elements: &[Element]) -> Vec<Element> {
+    elements
+        .iter()
+        .filter(|element| {
+            element.shown
+                && element.name.as_deref() == Some(ACTION_TITLE)
+                && ACTION_BARS.iter().any(|bar| element.under(bar))
+                && element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+        })
+        .cloned()
+        .collect()
+}
+
+fn read_actions() -> Result<Vec<Element>, ToolError> {
+    Ok(action_titles(&find(
+        json!({ "type": "SIText", "name": ACTION_TITLE }),
+    )?))
+}
+
+fn action_labels(actions: &[Element]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|action| action.text.clone())
+        .collect()
+}
+
+/// The headlines of the inbox screen itself. The portal's overview shows a copy of the list
+/// (live 2026-12-01, under `PortalScreen`) whose rows open nothing, so only the headlines under the
+/// `PortalMessagesTool` panel element count.
+fn inbox_headlines() -> Result<Vec<Element>, ToolError> {
+    let Some(panel) = find(json!({ "name": INBOX, "type": "Panel" }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
+    };
+    shown(json!({ "name": HEADLINE, "under": panel.path }))
+}
+
+/// Open the inbox: the tab event first; when it opened nothing, the title-bar button in a message
+/// state, else the portal's messages tab.
+fn open_inbox() -> Result<(), ToolError> {
+    // The panel can be listed open while the portal's overview is what shows: the list on screen
+    // decides, not open_panels.
+    if !inbox_headlines()?.is_empty() {
+        return Ok(());
+    }
+    bridge::open_tab(Some(INBOX))?;
+    if wait_tries("inbox", "the message list showing", OPEN_TRIES, || {
+        Ok((!inbox_headlines()?.is_empty()).then_some(()))
+    })
+    .is_ok()
+    {
+        return Ok(());
+    }
+    match wait_for_panel_tries("inbox", INBOX, OPEN_TRIES) {
+        Err(error) if error.code == Code::NotConfirmed => open_inbox_with_button("inbox"),
+        other => other,
+    }
+}
+
+/// Where a page of headlines sits in the inbox list: the start whose titles run as the page's do.
+/// One title can be ambiguous (two "Lista de Dispensados da MLS" a week apart), a run of them
+/// rarely is; of several fits the one nearest `near` wins.
+fn page_start(page: &[Element], messages: &[Message], near: usize) -> Option<usize> {
+    if page.is_empty() || page.len() > messages.len() {
+        return None;
+    }
+    (0..=messages.len() - page.len())
+        .filter(|&start| {
+            page.iter()
+                .zip(&messages[start..])
+                .all(|(headline, message)| {
+                    find_headline(std::slice::from_ref(headline), &message.title).is_some()
+                })
+        })
+        .min_by_key(|&start| start.abs_diff(near))
+}
+
+/// The headline of `messages[position]` on the inbox screen. The list is virtualised: it draws a
+/// window of rows, in the inbox's order, so the window is placed by its run of titles and the
+/// list scrolled until it holds the row.
+fn locate_headline(messages: &[Message], position: usize) -> Result<Element, ToolError> {
+    let title = &messages[position].title;
+    let missing = || {
+        not_confirmed(
+            "message",
+            format!("message {title:?} is not among the headlines the inbox shows"),
+        )
+        .next("Call game_ui_find with name MessageHeadline to see the list, or scroll it with game_ui_set_value.")
+    };
+    let page = wait_for("message", "the message list showing", || {
+        let headlines = inbox_headlines()?;
+        Ok((!headlines.is_empty()).then_some(headlines))
+    })?;
+    let Some(start) = page_start(&page, messages, 0) else {
+        // The list on screen does not run as the inbox does (a filter tab): the title decides.
+        return find_headline(&page, title)
+            .map(|row| page[row].clone())
+            .ok_or_else(missing);
+    };
+    if let Some(row) = position.checked_sub(start).and_then(|row| page.get(row)) {
+        return Ok(row.clone());
+    }
+    let scroll = scroll_of(&page[0])?.ok_or_else(missing)?;
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .max(0.0);
+    // A first guess in proportion, then a page at a time towards the row.
+    let mut offset = max * position as f64 / messages.len().max(1) as f64;
+    for _ in 0..HEADLINE_SCROLLS {
+        bridge::ui_set_value(&scroll, json!(offset))?;
+        pause();
+        let page = inbox_headlines()?;
+        let start = page_start(&page, messages, position).ok_or_else(missing)?;
+        let next = if position < start {
+            (offset - SCROLL_STEP).max(0.0)
+        } else if position >= start + page.len() {
+            (offset + SCROLL_STEP).min(max)
+        } else {
+            return Ok(page[position - start].clone());
+        };
+        if next == offset {
+            break;
+        }
+        offset = next;
+    }
+    Err(missing())
+}
+
+/// Open one message in the inbox screen: the one at `index`, else the first unread one, else the
+/// first waiting for an answer. Returns it and its action buttons (none for a message without).
+pub(crate) fn open_message(index: Option<i64>) -> Result<(Message, Vec<Element>), ToolError> {
+    let messages = parse_messages(&bridge::inbox_list(false, false)?);
+    let position = pick_message(&messages, index).ok_or_else(|| {
+        ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            match index {
+                Some(index) => format!("the inbox has no message with index {index}"),
+                None => {
+                    "the inbox holds no unread message and none waiting for an answer".to_string()
+                }
+            },
+            "Call game_inbox_list and pass the index of the message to open.",
+        )
+    })?;
+
+    let message = messages[position].clone();
+    open_inbox()?;
+    let headline = &locate_headline(&messages, position)?;
+    let item = shown_named(NEWS_ITEM_BUTTON)?
+        .into_iter()
+        .find(|button| button.contains(headline));
+    press(item.as_ref().unwrap_or(headline))?;
+    pause();
+
+    let actions = wait_tries(
+        "message",
+        "the message's action buttons showing",
+        OPEN_TRIES,
+        || {
+            let actions = read_actions()?;
+            Ok((!actions.is_empty()).then_some(actions))
+        },
+    );
+    let actions = match actions {
+        Ok(actions) => actions,
+        Err(error) if error.code == Code::NotConfirmed => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    Ok((message, actions))
+}
+
+/// The `game_inbox_open_action` tool: open one message in the inbox and press one of its action
+/// buttons, the ones the silent answer cannot reach (`needs_navigation`).
+/// A confirmation dialog: its title, its question, and its two buttons' texts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Dialog {
+    pub(crate) title: Option<String>,
+    pub(crate) question: Option<String>,
+    pub(crate) yes: Option<Element>,
+    pub(crate) no: Option<Element>,
+}
+
+/// Read a [`CONFIRM_DIALOG`] from the texts under it. Live (2026-12-01, "Usar equipa sugerida" on
+/// a team selection recommendation): `dialog-title` and `dialog-description` hold the title and
+/// the question, and the buttons' `text` sit under `si-visible-primary` ("Sim") and
+/// `si-visible-secondary` ("Não").
+pub(crate) fn parse_dialog(texts: &[Element]) -> Option<Dialog> {
+    let plain = |name: &str| {
+        texts
+            .iter()
+            .find(|text| text.shown && text.name.as_deref() == Some(name))
+            .and_then(|text| text.text.as_deref().map(strip_markup))
+    };
+    let button = |frame: &str| {
+        texts
+            .iter()
+            .find(|text| {
+                text.shown
+                    && text.under(frame)
+                    && text
+                        .text
+                        .as_deref()
+                        .is_some_and(|label| !strip_markup(label).trim().is_empty())
+            })
+            .cloned()
+    };
+    let dialog = Dialog {
+        title: plain(DIALOG_TITLE),
+        question: plain(DIALOG_QUESTION),
+        yes: button(DIALOG_YES),
+        no: button(DIALOG_NO),
+    };
+    dialog.yes.is_some().then_some(dialog)
+}
+
+/// Answer the confirmation dialog a press opened: its primary button when `confirm`, else its
+/// secondary one. Returns what it asked and the answer given.
+pub(crate) fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
+    let dialog = wait_for(
+        "action",
+        "the confirmation dialog binding its buttons",
+        || {
+            let Some(root) = find(json!({ "name": CONFIRM_DIALOG }))?
+                .into_iter()
+                .find(|element| element.name.as_deref() == Some(CONFIRM_DIALOG))
+            else {
+                return Ok(None);
+            };
+            Ok(parse_dialog(&shown(
+                json!({ "type": "SIText", "under": root.path }),
+            )?))
+        },
+    )?;
+    let button = if confirm { &dialog.yes } else { &dialog.no };
+    let button = button.as_ref().ok_or_else(|| {
+        not_confirmed(
+            "action",
+            "the confirmation dialog shows no button to decline with",
+        )
+    })?;
+    press(button)?;
+    wait_for("action", "the confirmation dialog closing", || {
+        Ok((!open_panels()?.iter().any(|panel| panel == CONFIRM_DIALOG)).then_some(()))
+    })?;
+    Ok(json!({
+        "title": dialog.title,
+        "question": dialog.question,
+        "answer": button.text.as_deref().map(strip_markup),
+        "confirmed": confirm,
+    }))
+}
+
+pub fn inbox_open_action(arguments: &Value) -> ToolResult {
+    let index = arguments.get("index").and_then(Value::as_i64);
+    let (message, actions) = open_message(index)?;
+    let labels = action_labels(&actions);
+    let panels_before = open_panels()?;
+
+    let want = text_arg(arguments, "action");
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let chosen = match want {
+        Some(want) => {
+            Some(position(&labels, want).ok_or_else(|| invalid_choice("action", want, &labels))?)
+        }
+        None if labels.len() == 1 => Some(0),
+        None => None,
+    };
+    let Some(chosen) = chosen else {
+        return Ok(json!({
+            "pressed": null,
+            "message": { "index": message.index, "title": message.title },
+            "actions": labels,
+            "open_panels": panels_before,
+            "next_step": if labels.is_empty() {
+                "The message shows no action button: call game_inbox_options for its silent responses, or game_advance."
+            } else {
+                "Call game_inbox_open_action again with action set to one of the listed actions."
+            },
+        }));
+    };
+
+    press(&actions[chosen])?;
+    pause();
+    let panels = wait_for("action", "the screen changing after the press", || {
+        let panels = open_panels()?;
+        if panels != panels_before {
+            return Ok(Some(panels));
+        }
+        let now = action_labels(&read_actions()?);
+        Ok((now != labels).then_some(panels))
+    })?;
+    let mut panels = panels;
+    let mut dialog = Value::Null;
+    if panels.iter().any(|panel| panel == CONFIRM_DIALOG)
+        && !panels_before.iter().any(|panel| panel == CONFIRM_DIALOG)
+    {
+        dialog = answer_dialog(confirm)?;
+        panels = open_panels()?;
+    }
+    let opened: Vec<&String> = panels
+        .iter()
+        .filter(|panel| !panels_before.contains(panel))
+        .collect();
+    let texts = [message.title.as_str(), labels[chosen].as_str()];
+    let tool = tool_for(&panels, &texts);
+    Ok(json!({
+        "pressed": labels[chosen],
+        "message": { "index": message.index, "title": message.title },
+        "actions": labels,
+        "open_panels": panels,
+        "opened": opened,
+        "dialog": dialog,
+        "next_step": match tool {
+            Some(tool) => format!("Call {tool}."),
+            None if !dialog.is_null() && opened.is_empty() => "The action is done: continue with game_advance, or game_match_play on match day.".to_string(),
+            None => "Call game_state to see the screen the action opened.".to_string(),
+        },
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Team meeting
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+struct Opt {
+    /// Position among all the options on screen, across groups.
+    index: usize,
+    label: String,
+    path: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Group {
+    title: Option<String>,
+    options: Vec<Opt>,
+}
+
+/// A path as numbers, so `0/10` sorts after `0/9`, as the tree does.
+fn path_key(path: &str) -> Vec<u32> {
+    path.split('/')
+        .map(|segment| segment.parse().unwrap_or(u32::MAX))
+        .collect()
+}
+
+/// Sort titles and options into tree order and deal each option to the nearest title before it.
+/// Options before any title (or with no title at all) form one untitled group.
+fn group_options(titles: &[(String, String)], options: &[(String, String)]) -> Vec<Group> {
+    let mut entries: Vec<(Vec<u32>, bool, &str, &str)> = titles
+        .iter()
+        .map(|(path, text)| (path_key(path), true, path.as_str(), text.as_str()))
+        .chain(
+            options
+                .iter()
+                .map(|(path, text)| (path_key(path), false, path.as_str(), text.as_str())),
+        )
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut groups: Vec<Group> = Vec::new();
+    let mut index = 0;
+    for (_, is_title, path, text) in entries {
+        if is_title {
+            groups.push(Group {
+                title: Some(text.to_string()),
+                options: Vec::new(),
+            });
+            continue;
+        }
+        if groups.is_empty() {
+            groups.push(Group {
+                title: None,
+                options: Vec::new(),
+            });
+        }
+        if let Some(group) = groups.last_mut() {
+            group.options.push(Opt {
+                index,
+                label: text.to_string(),
+                path: path.to_string(),
+            });
+            index += 1;
+        }
+    }
+    groups.retain(|group| !group.options.is_empty());
+    groups
+}
+
+fn flat(groups: &[Group]) -> Vec<&Opt> {
+    groups.iter().flat_map(|group| &group.options).collect()
+}
+
+/// One meeting choice: an option's position on screen (0-based, across groups) or its label.
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    Index(usize),
+    Label(String),
+}
+
+fn parse_choices(arguments: &Value) -> Result<Option<Vec<Choice>>, ToolError> {
+    let Some(values) = arguments.get("choices").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    values
+        .iter()
+        .enumerate()
+        .map(|(round, value)| match value {
+            Value::Number(number) => number.as_u64().map(|n| Choice::Index(n as usize)),
+            Value::String(label) if !label.trim().is_empty() => {
+                Some(Choice::Label(label.clone()))
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            ToolError::invalid(
+                format!("choices[{round}] is {value}, not an option number or a label"),
+                "Pass each choice as an option's number (0 is the first) or its label as the game shows it.",
+            )
+        }))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The position among `labels` a choice names, or `None` when it is out of range or unknown.
+fn resolve_choice(choice: &Choice, labels: &[String]) -> Option<usize> {
+    match choice {
+        Choice::Index(index) => (*index < labels.len()).then_some(*index),
+        Choice::Label(label) => position(labels, label),
+    }
+}
+
+fn is_end_label(label: &str) -> bool {
+    labelled_as(label, &MEETING_END)
+}
+
+/// The options on the meeting card now, grouped under their titles.
+fn read_meeting() -> Result<Vec<Group>, ToolError> {
+    let mut titles = Vec::new();
+    let mut options = Vec::new();
+    let mut seen = BTreeSet::new();
+    for container in shown_named(MEETING_OPTIONS)? {
+        for text in shown(json!({ "type": "SIText", "under": container.path }))? {
+            let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
+                continue;
+            };
+            if !seen.insert(text.path.clone()) {
+                continue;
+            }
+            if text.name.as_deref() == Some(GROUP_TITLE) {
+                titles.push((text.path.clone(), label));
+            } else if text.name.as_deref() == Some(OPTION_TEXT) && text.under(OPTION_BUTTON) {
+                options.push((text.path.clone(), label));
+            }
+        }
+    }
+    Ok(group_options(&titles, &options))
+}
+
+fn groups_json(groups: &[Group]) -> Vec<Value> {
+    groups
+        .iter()
+        .map(|group| {
+            json!({
+                "title": group.title,
+                "options": group.options.iter().map(|option| json!({
+                    "index": option.index,
+                    "label": option.label,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+fn meeting_open() -> Result<bool, ToolError> {
+    Ok(open_panels()?.iter().any(|panel| panel == MEETING))
+}
+
+/// What the meeting card shows.
+enum Card {
+    Closed,
+    Options(Vec<Group>),
+    /// No options, only the exit.
+    Exit,
+}
+
+/// Read the card, giving the next set of options a few polls to appear.
+fn read_card() -> Result<Card, ToolError> {
+    for _ in 0..OPTION_TRIES {
+        if !meeting_open()? {
+            return Ok(Card::Closed);
+        }
+        let groups = read_meeting()?;
+        if !groups.is_empty() {
+            return Ok(Card::Options(groups));
+        }
+        if first_named(MEETING_EXIT)?.is_some() {
+            return Ok(Card::Exit);
+        }
+        pause();
+    }
+    Err(not_confirmed(
+        "meeting",
+        "the meeting shows neither options nor an exit",
+    ))
+}
+
+/// Close the card: the end option when it is on screen, the exit otherwise.
+fn end_meeting(groups: &[Group]) -> Result<String, ToolError> {
+    let end = flat(groups)
+        .into_iter()
+        .find(|option| is_end_label(&option.label));
+    let (label, element) = match end {
+        Some(option) => (
+            option.label.clone(),
+            Element::parse(&json!({ "path": option.path, "shown": true })),
+        ),
+        None => match first_named(MEETING_EXIT)? {
+            Some(exit) => ("exit".to_string(), exit),
+            None => {
+                return Err(not_confirmed(
+                    "meeting",
+                    "the meeting offers neither an end option nor an exit",
+                ));
+            }
+        },
+    };
+    press(&element)?;
+    pause();
+    wait_for_panel_closed("meeting", MEETING)?;
+    Ok(label)
+}
+
+/// The `game_meeting` tool: hold the team meeting that is open, round by round.
+///
+/// Each round picks `choices[round]`, or the first option when none is given; after the last
+/// given choice, or after [`MAX_ROUNDS`] rounds, the meeting is ended with its end option or its
+/// exit and the closing is confirmed. With no `choices` the meeting runs on first options until
+/// the game itself offers the end.
+pub fn meeting(arguments: &Value) -> ToolResult {
+    let choices = parse_choices(arguments)?;
+    let list_only = arguments["list_only"].as_bool().unwrap_or(false);
+    if !meeting_open()? {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("no team meeting is open ({MEETING} is not in open_panels)"),
+            "Open it with game_inbox_open_action (the message's meeting action), then call game_meeting.",
+        ));
+    }
+    if list_only {
+        let card = read_card()?;
+        let groups = match &card {
+            Card::Options(groups) => groups_json(groups),
+            _ => Vec::new(),
+        };
+        return Ok(json!({
+            "listed": true,
+            "open": true,
+            "exit_only": matches!(card, Card::Exit),
+            "groups": groups,
+            "next_step": "Call game_meeting with choices, one option number or label per round.",
+        }));
+    }
+
+    let mut transcript: Vec<Value> = Vec::new();
+    let mut round = 0usize;
+    let ended_with = loop {
+        let groups = match read_card()? {
+            Card::Closed => break None,
+            Card::Exit => break Some(end_meeting(&[])?),
+            Card::Options(groups) => groups,
+        };
+        let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
+        if explicit_done || round >= MAX_ROUNDS {
+            break Some(end_meeting(&groups)?);
+        }
+        let options = flat(&groups);
+        let labels: Vec<String> = options.iter().map(|option| option.label.clone()).collect();
+        let choice = choices
+            .as_ref()
+            .and_then(|given| given.get(round).cloned())
+            .unwrap_or(Choice::Index(0));
+        let picked = resolve_choice(&choice, &labels).ok_or_else(|| {
+            let want = match &choice {
+                Choice::Index(index) => format!("option {index}"),
+                Choice::Label(label) => label.clone(),
+            };
+            with_extra(
+                invalid_choice(&format!("round {}", round + 1), &want, &labels),
+                vec![("transcript", json!(transcript))],
+            )
+        })?;
+        let option = options[picked];
+        let group = groups.iter().find(|group| {
+            group
+                .options
+                .iter()
+                .any(|candidate| candidate.index == option.index)
+        });
+        transcript.push(json!({
+            "round": round + 1,
+            "groups": groups_json(&groups),
+            "chosen": {
+                "index": option.index,
+                "label": option.label,
+                "group": group.and_then(|group| group.title.clone()),
+            },
+        }));
+        let before: Vec<(&str, &str)> = options
+            .iter()
+            .map(|option| (option.path.as_str(), option.label.as_str()))
+            .collect();
+        press(&Element::parse(
+            &json!({ "path": option.path, "shown": true }),
+        ))?;
+        pause();
+        wait_for("meeting", "the meeting moving on after the choice", || {
+            if !meeting_open()? {
+                return Ok(Some(()));
+            }
+            let now = read_meeting()?;
+            let after: Vec<(&str, &str)> = flat(&now)
+                .into_iter()
+                .map(|option| (option.path.as_str(), option.label.as_str()))
+                .collect();
+            let exit = after.is_empty() && first_named(MEETING_EXIT)?.is_some();
+            Ok((exit || (!after.is_empty() && after != before)).then_some(()))
+        })
+        .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
+        round += 1;
+    };
+    wait_for_panel_closed("meeting", MEETING)
+        .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
+    // The exit leaves the meeting half held: live (2026-12-01) its message still waited for an
+    // answer and reopening it resumed the conversation where it was left.
+    let concluded = ended_with.as_deref() != Some("exit");
+    Ok(json!({
+        "closed": true,
+        "concluded": concluded,
+        "rounds": round,
+        "ended_with": ended_with,
+        "transcript": transcript,
+        "open_panels": open_panels()?,
+        "next_step": if concluded {
+            "Call game_advance to carry on; the meeting is over."
+        } else {
+            "The meeting was left by its exit and its message still waits: open it again with \
+             game_inbox_open_action and call game_meeting to resume where it stopped."
+        },
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tactic wizard
+// ---------------------------------------------------------------------------------------------
+
+/// How a wizard page's option is chosen.
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    First,
+    Random,
+    Label(String),
+}
+
+impl Pick {
+    fn of(label: Option<&str>, random: bool) -> Self {
+        match label {
+            Some(label) => Pick::Label(label.to_string()),
+            None if random => Pick::Random,
+            None => Pick::First,
+        }
+    }
+}
+
+/// The position a pick takes among `options`, or `None` for a label the page does not offer.
+fn pick_index(pick: &Pick, options: &[String], rng: &mut Rng) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    match pick {
+        Pick::First => Some(0),
+        Pick::Random => Some(rng.below(options.len())),
+        Pick::Label(label) => position(options, label),
+    }
+}
+
+/// Add labels not yet seen, keeping the order they first showed in.
+fn merge_seen(seen: &mut Vec<String>, labels: Vec<String>) {
+    for label in labels {
+        if !seen.contains(&label) {
+            seen.push(label);
+        }
+    }
+}
+
+/// The radio rows under `anchor` that are bound now, with their labels (the `title` text of the
+/// row when it has one).
+fn option_rows(anchor: &str) -> Result<(Vec<Element>, Vec<String>), ToolError> {
+    let radios = shown_under(anchor, "SIRadioButton")?;
+    let named = labels_named_except(&radios, Some(RADIO_TITLE), &[SUGGESTED_BADGE])?;
+    let labels = if named.iter().any(Option::is_some) {
+        named
+    } else {
+        labels(&radios)?
+    };
+    Ok(radios
+        .into_iter()
+        .zip(labels)
+        .filter_map(|(radio, label)| label.map(|label| (radio, label)))
+        .unzip())
+}
+
+/// Visit each page of a virtualised option list from the top, scrolling by [`SCROLL_STEP`],
+/// until `visit` returns a value or the list ends.
+fn walk<T>(
+    anchor: &str,
+    scroll: Option<&str>,
+    mut visit: impl FnMut(Vec<Element>, Vec<String>) -> Option<T>,
+) -> Result<Option<T>, ToolError> {
+    let max = match scroll {
+        Some(scroll) => {
+            let top = bridge::ui_set_value(scroll, json!(0))?;
+            pause();
+            top["max"].as_f64().unwrap_or(0.0).max(0.0)
+        }
+        None => 0.0,
+    };
+    let mut offset = 0.0;
+    loop {
+        let (rows, labels) = option_rows(anchor)?;
+        if let Some(found) = visit(rows, labels) {
+            return Ok(Some(found));
+        }
+        let Some(scroll) = scroll else {
+            return Ok(None);
+        };
+        if offset >= max {
+            return Ok(None);
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(scroll, json!(offset))?;
+        pause();
+    }
+}
+
+/// Choose one option of the page under `anchor`: read every option (scrolling), pick, scroll to
+/// it and press it. Returns the label chosen and every option the page offers.
+fn choose_option(
+    step: &str,
+    anchor: &str,
+    pick: &Pick,
+    rng: &mut Rng,
+) -> Result<(String, Vec<String>), ToolError> {
+    let first = shown_under(anchor, "SIRadioButton")?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed(step, format!("{step}: the options are not on screen")))?;
+    let scroll = scroll_of(&first)?;
+    let mut options: Vec<String> = Vec::new();
+    walk::<()>(anchor, scroll.as_deref(), |_, labels| {
+        merge_seen(&mut options, labels);
+        None
+    })?;
+    if options.is_empty() {
+        return Err(not_confirmed(step, format!("{step}: no labelled options")));
+    }
+    let index = pick_index(pick, &options, rng).ok_or_else(|| {
+        let want = match pick {
+            Pick::Label(label) => label.as_str(),
+            _ => "",
+        };
+        invalid_choice(step, want, &options)
+    })?;
+    let label = options[index].clone();
+    let radio = walk(anchor, scroll.as_deref(), |rows, labels| {
+        position(&labels, &label).map(|found| rows[found].clone())
+    })?
+    .ok_or_else(|| {
+        not_confirmed(
+            step,
+            format!("{step}: {label:?} could not be brought back on screen"),
+        )
+    })?;
+    press(&radio)?;
+    pause();
+    Ok((label, options))
+}
+
+fn wait_for_options(step: &str, anchor: &str) -> Result<(), ToolError> {
+    wait_for(step, "its options appearing", || {
+        Ok((!shown_under(anchor, "SIRadioButton")?.is_empty()).then_some(()))
+    })
+}
+
+/// Press the enabled button under `anchor` that moves the wizard on.
+fn press_next(step: &str, anchor: &str) -> Result<(), ToolError> {
+    let button = shown_under(anchor, "SIButton")?
+        .into_iter()
+        .find(|button| button.enabled)
+        .ok_or_else(|| {
+            not_confirmed(
+                step,
+                format!(
+                    "{step}: the page's next button is not enabled; the choice did not register"
+                ),
+            )
+        })?;
+    press(&button)?;
+    pause();
+    Ok(())
+}
+
+/// Bring the new tactic wizard up: it may be open, behind the tactics screen's intro card, or
+/// the tactics screen may be closed. The intro card ("Sem Tácticas Escolhidas") is closed with
+/// its close button; whether that alone leads to the wizard is confirmed by the wizard showing.
+fn ensure_tactic_wizard() -> Result<(), ToolError> {
+    let wizard_shown = || -> Result<bool, ToolError> { Ok(first_named(TACTIC_WIZARD)?.is_some()) };
+    if wizard_shown()? {
+        return Ok(());
+    }
+    if !open_panels()?.iter().any(|panel| panel == TACTIC_TOOL) {
+        let button = first_named(CLUB_TACTICS_BUTTON)?.ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the tactics screen is not open and the club's tactics button is not on screen",
+                "Open the tactics screen: game_inbox_open_action for the tactics induction message, or return to the club overview, then retry.",
+            )
+        })?;
+        press(&button)?;
+        wait_for_panel("tactics", TACTIC_TOOL)?;
+    }
+    if let Some(card) = first_named(TACTICS_INTRO)? {
+        let close = find(json!({ "name": CLOSE_BUTTON, "under": card.path }))?
+            .into_iter()
+            .find(|close| close.shown)
+            .ok_or_else(|| {
+                not_confirmed("tactics", "the tactics intro card has no close button")
+            })?;
+        press(&close)?;
+        pause();
+        wait_for("tactics", "the intro card closing", || {
+            Ok(first_named(TACTICS_INTRO)?.is_none().then_some(()))
+        })?;
+    }
+    if wait_tries(
+        "tactics",
+        "the new tactic wizard appearing",
+        OPEN_TRIES,
+        || Ok(wizard_shown()?.then_some(())),
+    )
+    .is_ok()
+    {
+        return Ok(());
+    }
+    // Live (2026-12-01): once the club has a tactic, the tactics screen opens on it and the
+    // wizard comes from the tactic picker's "Add" dropdown instead.
+    open_wizard_from_picker()?;
+    wait_for("tactics", "the new tactic wizard appearing", || {
+        Ok(wizard_shown()?.then_some(()))
+    })
+}
+
+/// Open the new tactic wizard from the tactic picker: the `SIDropdown` beside the element named
+/// `Add` lists its rows in a floating menu, and the first row is "Criar Nova Táctica" (then
+/// "Carregar Táctica", "Copiar Táctica"). The row is taken by position, the only anchor that does
+/// not depend on the language.
+fn open_wizard_from_picker() -> Result<(), ToolError> {
+    let adds: Vec<Element> = find(json!({ "name": ADD_TACTIC }))?
+        .into_iter()
+        .filter(|add| add.under(TACTIC_PICKER))
+        .collect();
+    let Some(add) = adds.iter().find(|add| add.shown).cloned() else {
+        // Live (2026-12-01): with three tactics the picker keeps its Add control but hides it.
+        let (message, next) = if adds.is_empty() {
+            (
+                "the tactics screen shows neither the new tactic wizard nor the tactic picker's Add control",
+                "Open the tactics screen (game_open_panel TacticalPlannerTool) and retry.",
+            )
+        } else {
+            (
+                "every tactic slot is in use: the tactic picker hides its Add control",
+                "The club has three tactics; a new one needs a slot freed in the game first.",
+            )
+        };
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            message,
+            next,
+        ));
+    };
+    let dropdown = shown(json!({ "type": "SIDropdown", "under": parent(&add.path) }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            not_confirmed("tactics", "the tactic picker's Add control has no dropdown")
+        })?;
+    press(&dropdown)?;
+    let first_row = wait_for("tactics", "the tactic picker's menu opening", || {
+        Ok(shown(json!({ "type": DROPDOWN_ROW }))?
+            .into_iter()
+            .find(|row| row.under(FLOATING_MENU)))
+    })?;
+    press(&first_row)?;
+    pause();
+    Ok(())
+}
+
+/// The `game_tactic_create` tool: create a tactic through the wizard in three choices (style,
+/// in-possession formation, out-of-possession formation), each the label the game shows. A
+/// choice left out is the first option, or a random one with `random`.
+pub fn tactic_create(arguments: &Value) -> ToolResult {
+    let random = arguments["random"].as_bool().unwrap_or(false);
+    let (mut rng, seed) = match arguments.get("seed").and_then(Value::as_u64) {
+        Some(seed) => (Rng::new(seed), seed),
+        None => Rng::from_clock(),
+    };
+    let style = Pick::of(text_arg(arguments, "style"), random);
+    let in_possession = Pick::of(text_arg(arguments, "in_possession"), random);
+    let out_of_possession = Pick::of(text_arg(arguments, "out_of_possession"), random);
+
+    ensure_tactic_wizard()?;
+    wait_for_options("style", STYLE_OPTIONS)?;
+    let (style, style_options) = choose_option("style", STYLE_OPTIONS, &style, &mut rng)?;
+    press_next("style", STYLE_NEXT)?;
+    wait_for_options("in_possession", IN_POSSESSION_OPTIONS)?;
+    let (in_possession, in_possession_options) = choose_option(
+        "in_possession",
+        IN_POSSESSION_OPTIONS,
+        &in_possession,
+        &mut rng,
+    )?;
+    press_next("in_possession", IN_POSSESSION_NEXT)?;
+    wait_for_options("out_of_possession", OUT_OF_POSSESSION_OPTIONS)?;
+    let (out_of_possession, out_of_possession_options) = choose_option(
+        "out_of_possession",
+        OUT_OF_POSSESSION_OPTIONS,
+        &out_of_possession,
+        &mut rng,
+    )?;
+    press_next("out_of_possession", TACTIC_CONFIRM)?;
+    wait_for("confirm", "the new tactic wizard closing", || {
+        Ok(first_named(TACTIC_WIZARD)?.is_none().then_some(()))
+    })?;
+    dismiss_tutorials()?;
+    Ok(json!({
+        "created": true,
+        "style": style,
+        "in_possession": in_possession,
+        "out_of_possession": out_of_possession,
+        "options": {
+            "style": style_options,
+            "in_possession": in_possession_options,
+            "out_of_possession": out_of_possession_options,
+        },
+        "random": random,
+        "seed": seed,
+        "open_panels": open_panels()?,
+        "next_step": "Call game_state; if the inbox still holds the game back, call game_advance.",
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Set-piece wizard
+// ---------------------------------------------------------------------------------------------
+
+/// The `N` and `M` of a step counter ("Etapa 2 de 6"), whatever the language around them: exactly
+/// two numbers, `1 <= N <= M`, in a short text that has a word or a slash (so a score or a
+/// formation such as "4-4" is not one).
+fn parse_step(text: &str) -> Option<(u32, u32)> {
+    if text.chars().count() > 40 || !text.chars().any(|c| c.is_alphabetic() || c == '/') {
+        return None;
+    }
+    let numbers: Vec<u32> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    match numbers.as_slice() {
+        [done, total] if *done >= 1 && done <= total => Some((*done, *total)),
+        _ => None,
+    }
+}
+
+fn is_suggestion(text: &str) -> bool {
+    text.trim().to_lowercase().starts_with(SUGGESTION_PREFIX)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SetPieceOption {
+    element: Element,
+    label: String,
+    suggested: bool,
+}
+
+/// The step counter and the options of the wizard page, from the wizard's texts and the radios
+/// shown in it. An option's label is its first text that is not the staff-suggestion badge; it
+/// is suggested when the badge is one of its texts.
+fn read_page(texts: &[Element], radios: &[Element]) -> (Option<(u32, u32)>, Vec<SetPieceOption>) {
+    let counter = texts
+        .iter()
+        .filter(|text| text.shown)
+        .find_map(|text| text.text.as_deref().and_then(parse_step));
+    let options = radios
+        .iter()
+        .enumerate()
+        .map(|(position, radio)| {
+            let inside: Vec<&str> = texts
+                .iter()
+                .filter(|text| radio.contains(text))
+                .filter_map(|text| text.text.as_deref())
+                .filter(|text| !text.trim().is_empty())
+                .collect();
+            SetPieceOption {
+                element: radio.clone(),
+                label: inside.iter().find(|text| !is_suggestion(text)).map_or_else(
+                    || format!("option {}", position + 1),
+                    |text| text.to_string(),
+                ),
+                suggested: inside.iter().any(|text| is_suggestion(text)),
+            }
+        })
+        .collect();
+    (counter, options)
+}
+
+/// The staff-suggested option, or the first when none is marked.
+fn choose_suggested(options: &[SetPieceOption]) -> Option<usize> {
+    options
+        .iter()
+        .position(|option| option.suggested)
+        .or_else(|| (!options.is_empty()).then_some(0))
+}
+
+struct SetPiecePage {
+    wizard: Element,
+    texts: Vec<Element>,
+    counter: Option<(u32, u32)>,
+    options: Vec<SetPieceOption>,
+}
+
+fn read_set_piece_page() -> Result<SetPiecePage, ToolError> {
+    let wizard = first_named(SET_PIECE_WIZARD)?.ok_or_else(|| {
+        not_confirmed("set_pieces", "the set-piece wizard is not on screen")
+            .next("Call game_open_panel with OnThePitchSetPiecesTool and retry; if the tool opens on the editor the wizard was finished already.")
+    })?;
+    let texts = shown(json!({ "type": "SIText", "under": wizard.path }))?;
+    let radios = shown(json!({ "type": "SIRadioButton", "under": wizard.path }))?;
+    let (counter, options) = read_page(&texts, &radios);
+    Ok(SetPiecePage {
+        wizard,
+        texts,
+        counter,
+        options,
+    })
+}
+
+fn find_label<'a>(texts: &'a [Element], labels: &[&str]) -> Option<&'a Element> {
+    texts.iter().find(|text| {
+        text.shown
+            && text
+                .text
+                .as_deref()
+                .is_some_and(|text| labelled_as(text, labels))
+    })
+}
+
+/// The `game_set_pieces_setup` tool: take the staff's suggested set-piece setup through the
+/// wizard, six steps, and confirm. Nothing is pressed in the editor that follows.
+pub fn set_pieces_setup(_: &Value) -> ToolResult {
+    if first_named(SET_PIECE_WIZARD)?.is_none() {
+        if !open_panels()?.iter().any(|panel| panel == SET_PIECES_TOOL) {
+            bridge::open_tab(Some(SET_PIECES_TOOL))?;
+            wait_for_panel("set_pieces", SET_PIECES_TOOL)?;
+        }
+        wait_for("set_pieces", "the set-piece wizard appearing", || {
+            Ok(first_named(SET_PIECE_WIZARD)?.map(|_| ()))
+        })?;
+    }
+
+    let mut steps: Vec<Value> = Vec::new();
+    let mut page = read_set_piece_page()?;
+    if page.counter.is_none() {
+        // The start page: the wizard's own start button, or its only button.
+        let start = match find_label(&page.texts, &SET_PIECE_START) {
+            Some(text) => text.clone(),
+            None => shown(json!({ "type": "SIButton", "under": page.wizard.path }))?
+                .into_iter()
+                .find(|button| button.enabled)
+                .ok_or_else(|| {
+                    not_confirmed(
+                        "set_pieces",
+                        "the wizard's start page shows no start button",
+                    )
+                })?,
+        };
+        press(&start)?;
+        pause();
+        wait_for("set_pieces", "the first step appearing", || {
+            let page = read_set_piece_page()?;
+            Ok(page.counter.map(|_| ()))
+        })?;
+        page = read_set_piece_page()?;
+    }
+
+    for _ in 0..SET_PIECE_PASSES {
+        let Some((step, total)) = page.counter else {
+            break;
+        };
+        let chosen = choose_suggested(&page.options).ok_or_else(|| {
+            not_confirmed(
+                "set_pieces",
+                format!("step {step} of {total} shows no options"),
+            )
+        })?;
+        let option = &page.options[chosen];
+        press(&option.element)?;
+        pause();
+        steps.push(json!({
+            "step": step,
+            "of": total,
+            "options": page.options.iter().map(|option| json!({
+                "label": option.label,
+                "suggested": option.suggested,
+            })).collect::<Vec<_>>(),
+            "chosen": option.label,
+            "staff_suggestion": option.suggested,
+        }));
+        let last = step >= total;
+        let (labels, what) = if last {
+            (&SET_PIECE_CONFIRM, "confirm")
+        } else {
+            (&SET_PIECE_NEXT, "next")
+        };
+        // The page's texts as they are after the choice: the button may appear only now.
+        let after = read_set_piece_page()?;
+        let button = find_label(&after.texts, labels).ok_or_else(|| {
+            not_confirmed(
+                "set_pieces",
+                format!("step {step} of {total} shows no {what} button"),
+            )
+        })?;
+        press(button)?;
+        pause();
+        if last {
+            wait_for(
+                "set_pieces",
+                "the wizard closing after the confirmation",
+                || {
+                    if first_named(SET_PIECE_WIZARD)?.is_none() {
+                        return Ok(Some(()));
+                    }
+                    Ok(read_set_piece_page()?.counter.is_none().then_some(()))
+                },
+            )?;
+            return Ok(json!({
+                "confirmed": true,
+                "steps": steps,
+                "open_panels": open_panels()?,
+                "next_step": "The set-piece editor is open and nothing was pressed in it; call game_state, or game_advance to carry on.",
+            }));
+        }
+        let mut next = None;
+        wait_for(
+            "set_pieces",
+            &format!(
+                "step {} of {total} appearing; the choice may not have registered",
+                step + 1
+            ),
+            || {
+                let now = read_set_piece_page()?;
+                if now.counter == Some((step + 1, total)) {
+                    next = Some(now);
+                    return Ok(Some(()));
+                }
+                Ok(None)
+            },
+        )?;
+        page = next.ok_or_else(|| not_confirmed("set_pieces", "the next step did not load"))?;
+    }
+    Err(not_confirmed(
+        "set_pieces",
+        "the wizard did not reach its last step",
+    ))
+}
+
+#[cfg(test)]
+mod tests;
