@@ -128,6 +128,11 @@ const PRIMARY_ICON_LABEL: &str = "button-primary-leading-icon-label";
 /// Pages scrolled at most through the scout reports.
 const SCOUT_SCROLLS: u32 = 20;
 const SCROLL_STEP: f64 = 400.0;
+/// The offer card's action that takes the director of football's suggestion (after submit and
+/// suggest terms).
+const SUGGESTION_ACTION: usize = 2;
+/// What `used_suggestion` says when the card already held the suggestion.
+const SUGGESTION_IN_PLACE: &str = "already in the card's terms";
 /// Polls for the filtered player database to bind the wanted name.
 const DATABASE_TRIES: u32 = 10;
 /// Polls for a submitted offer or contract to show its answer.
@@ -559,16 +564,20 @@ fn name_condition_field() -> Result<Element, ToolError> {
 /// that player has), so the last name follows, and its longer list is scrolled.
 fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
     if !panel_open(PLAYER_DATABASE)? {
+        let database_tab = || -> Result<Option<Element>, ToolError> {
+            Ok(shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
+                .into_iter()
+                .find(|text| {
+                    text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB)
+                }))
+        };
         open_recruitment()?;
-        let tab = shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
-            .into_iter()
-            .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB))
-            .ok_or_else(|| {
-                not_confirmed(
-                    "search",
-                    "the recruitment screen shows no player database tab",
-                )
-            })?;
+        // A player report over the recruitment screen shows its own tabs: the recruitment tab
+        // brings the screen's back.
+        if database_tab()?.is_none() {
+            bridge::open_tab(Some(RECRUITMENT))?;
+        }
+        let tab = wait_for("search", "the player database tab showing", database_tab)?;
         press(&tab)?;
         wait_for_panel("search", PLAYER_DATABASE)?;
     }
@@ -1080,9 +1089,15 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         pause();
     }
     let used_suggestion = if suggestion {
-        let label = press_action(&root, 2)?;
-        pause();
-        Some(label)
+        // The card keeps the terms it last showed: once the suggestion is in them (an earlier
+        // read pressed it), the card drops its third action.
+        if action_texts(&card_texts(&root)?).len() == SUGGESTION_ACTION {
+            Some(SUGGESTION_IN_PLACE.to_string())
+        } else {
+            let label = press_action(&root, SUGGESTION_ACTION)?;
+            pause();
+            Some(label)
+        }
     } else {
         None
     };
