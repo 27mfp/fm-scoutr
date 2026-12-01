@@ -531,12 +531,38 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
     let tool = tool_for(panels, &texts);
     json!({
         "index": message.index,
+        "id": message.id,
         "title": message.title,
         "reason": reason,
         "options": option_summary(options),
         "tool": tool,
         "next_step": blocker_next_step(tool, panels, Some(message.index)),
     })
+}
+
+/// The blocker with its index as the inbox lists it `now`. The index was read before the
+/// messages were answered and marked read, and a message arriving meanwhile shifts the list: live
+/// (2026-12-01) "Negócio de Lawrence Ennali cancelado" arrived at the top and the injury named as
+/// message 0 was message 1. The message's id finds it again; the id is not part of the reply.
+fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
+    let id = found
+        .as_object_mut()
+        .and_then(|found| found.remove("id"))
+        .and_then(|id| id.as_str().map(str::to_string));
+    let Some(message) = id.and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(&id)))
+    else {
+        return found;
+    };
+    if found["index"] != json!(message.index) {
+        found["index"] = json!(message.index);
+        let tool = found["tool"].as_str().map(str::to_string);
+        found["next_step"] = json!(blocker_next_step(
+            tool.as_deref(),
+            panels,
+            Some(message.index)
+        ));
+    }
+    found
 }
 
 /// Press the title bar's continue button to open the inbox. Only in a message state, where that
@@ -862,6 +888,8 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
             Move::Messages => {
                 waits = 0;
                 if let Outcome::Blocked(found) = handle_messages(&flow, answer, run)? {
+                    let now = parse_messages(&bridge::inbox_list(false, false)?);
+                    let found = reindexed(found, &now, &flow.panels);
                     let next_step = found["next_step"].as_str().unwrap_or_default().to_string();
                     return Ok(report(run, &flow, "blocked", found, next_step));
                 }
