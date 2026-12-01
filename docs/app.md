@@ -278,7 +278,9 @@ pane was checked in the running window, not only compiled: it shows `affiliates 
 
 **Advanced filters** extend the Players bar without a new catalog query. Each group folds behind
 a button whose words do not change: the open group's button is shown selected, and a folded group
-holding values says how many (`Ability filters · 2`). The toggles wrap together as one group.
+holding values says how many (`Ability filters · 2`). `Saved filters` counts something else — the
+filters kept under a name, none of them necessarily in force — so it reads `Saved filters (1
+saved)` rather than borrowing the active count's `· 1`. The toggles wrap together as one group.
 `Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.

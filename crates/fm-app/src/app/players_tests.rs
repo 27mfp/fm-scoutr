@@ -703,3 +703,24 @@ fn the_drawer_s_club_link_filters_the_table_to_that_club_and_closes(cx: &mut Tes
     assert_eq!(uids, vec![1, 3, 5]);
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[test]
+fn a_saved_filter_count_does_not_read_as_an_active_one() {
+    use super::render::players::{ToggleCount, filter_toggle_label};
+    assert_eq!(
+        filter_toggle_label("More filters", ToggleCount::Active(1)),
+        "More filters · 1"
+    );
+    assert_eq!(
+        filter_toggle_label("Saved filters", ToggleCount::Saved(1)),
+        "Saved filters (1 saved)"
+    );
+    assert_eq!(
+        filter_toggle_label("Saved filters", ToggleCount::Saved(0)),
+        "Saved filters"
+    );
+    assert_eq!(
+        filter_toggle_label("More filters", ToggleCount::Active(0)),
+        "More filters"
+    );
+}
