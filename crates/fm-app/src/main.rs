@@ -14,6 +14,7 @@ mod player_compare;
 mod player_edit;
 mod preferences;
 mod saves;
+mod shortlist;
 mod widgets;
 
 use panes::{compare_view, saves_list, saves_view, squad_view, tables_view};

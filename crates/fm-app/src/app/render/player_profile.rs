@@ -275,6 +275,33 @@ impl FmScoutr {
             _ => div().into_any_element(),
         };
 
+        let star_uid = profile.row.uid;
+        let starred = self.is_shortlisted(star_uid);
+        let star_action = div()
+            .debug_selector(|| String::from("player-shortlist-toggle"))
+            .child({
+                let button = Button::new("toggle-player-shortlist")
+                    .small()
+                    .label(if starred {
+                        "★ Shortlisted"
+                    } else {
+                        "☆ Shortlist"
+                    })
+                    .tooltip(if starred {
+                        "Remove this player from the career's shortlist"
+                    } else {
+                        "Star this player in the career's shortlist; the save is not changed"
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_shortlist(star_uid, cx);
+                    }));
+                if starred {
+                    button.primary()
+                } else {
+                    button.outline()
+                }
+            });
+
         let panel = v_flex()
             .debug_selector(|| String::from("player-profile-popup"))
             .occlude()
@@ -322,6 +349,7 @@ impl FmScoutr {
                     .gap_2()
                     .items_center()
                     .flex_wrap()
+                    .child(star_action)
                     .children(compare_action)
                     .child(edit_action),
             )

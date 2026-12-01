@@ -357,3 +357,94 @@ fn edit_is_disabled_with_its_reason_before_the_click(cx: &mut TestAppContext) {
     );
     let _ = std::fs::remove_file(&catalog);
 }
+
+#[gpui::test]
+fn a_star_from_the_table_or_the_drawer_is_kept_and_filters_the_rows(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("shortlist");
+    let file = catalog.with_extension("shortlist.json");
+    let _ = std::fs::remove_file(&file);
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(4));
+    let table = table(&view, cx);
+    let visible_uids = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            let this = view.read(app);
+            this.visible
+                .iter()
+                .map(|&index| this.players[index as usize].row.uid)
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // A star in the table stars that row's player and is not a row click: no drawer opens.
+    let star = cx.debug_bounds("player-star-2").expect("row 2's star");
+    cx.simulate_click(star.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).is_shortlisted(2)));
+    assert!(
+        cx.update(|_, app| view.read(app).player_profile.is_none()),
+        "the star opened the profile"
+    );
+
+    // The drawer's button stars the open player.
+    cx.update(|_, app| table.update(app, |state, cx| state.set_selected_row(1, cx)));
+    cx.run_until_parked();
+    let toggle = cx
+        .debug_bounds("player-shortlist-toggle")
+        .expect("the drawer's shortlist button");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).is_shortlisted(1)));
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.player_profile = None;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+
+    let filter = cx
+        .debug_bounds("shortlist-filter")
+        .expect("shortlist filter");
+    cx.simulate_click(filter.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(visible_uids(cx), vec![1, 2]);
+
+    // Unstarring under the filter drops the row at once.
+    let star = cx.debug_bounds("player-star-0").expect("row 0's star");
+    cx.simulate_click(star.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(visible_uids(cx), vec![2]);
+
+    // The file beside the catalog holds the career's stars; the save path is never written.
+    let stored = crate::shortlist::load_from(&file);
+    assert!(stored.contains("Synthetic", 2));
+    assert!(!stored.contains("Synthetic", 1));
+    assert!(!std::path::Path::new("/nonexistent/synthetic.fm").exists());
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn the_shortlist_is_read_back_when_the_window_opens(cx: &mut TestAppContext) {
+    let catalog = scratch_catalog("shortlist-reload");
+    let file = catalog.with_extension("shortlist.json");
+    let mut stored = crate::shortlist::Shortlist::default();
+    stored.toggle("Synthetic", 3);
+    stored.toggle("Another career", 1);
+    crate::shortlist::save_to(&file, &stored).expect("write the shortlist");
+    let (view, cx) = open(cx, catalog.clone());
+    load(&view, cx, roster(4));
+    assert!(cx.update(|_, app| view.read(app).is_shortlisted(3)));
+    assert!(
+        !cx.update(|_, app| view.read(app).is_shortlisted(1)),
+        "another career's star leaked into this one"
+    );
+    let starred = cx.update(|_, app| {
+        let state = view.read(app).table.clone().expect("table");
+        state.read(app).delegate().is_starred_row(3)
+    });
+    assert!(starred, "the table does not draw the stored star");
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(&catalog);
+}

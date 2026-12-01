@@ -232,6 +232,15 @@ The values are read from the archived player JSON at import time (`wage`, `contr
 migration is involved. Invalid text refuses the filter and leaves the previous row set in place;
 a bound on a field drops rows that do not carry it.
 
+**Shortlist.** The star at the start of each name cell, and the drawer's **Shortlist** button,
+star a player in the selected **career**'s **shortlist**; a click on a row's star does not open
+the drawer. `Shortlist only` in the filter bar keeps the starred players, and unstarring one under
+it drops his row at once. The list is keyed by career name and player uid, so every save and
+snapshot of one career shares it and a re-import keeps it. It is written to
+`~/.local/share/fm-scoutr/shortlist.json` (or under `$XDG_DATA_HOME`) through a temporary file and a
+rename, so an interrupted write leaves the previous list; a failed write is said above the table.
+Nothing about it is written into a save or the catalog.
+
 **Player comparison** is a read-only overlay inside the Players pane. The profile drawer's
 **Compare** button stores the decoded profile; opening another player and pressing **Compare
 with …** builds the pair. The overlay shows identity, age, CA/PA, position, contract, height,
