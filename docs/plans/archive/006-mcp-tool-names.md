@@ -116,7 +116,7 @@ Revisit once the plugin exposes a live tactics read. Transfers and contracts hav
 
 ## 4. Rename impact
 
-Bridge op names stay as they are (ADR 0007), so the plugin's op dispatch in `plugin/TcpBridge.cs` does
+Bridge op names stay as they are (ADR 0007), so the plugin's op dispatch in `plugin/Bridge/TcpBridge.cs` does
 not change. Plugin files below mention tool names only in comments/docs and need a read-through, because
 several op names are identical to old tool names (`lineup_set`, `inbox_list`, `quick_pick`) and must
 not be renamed by a blind find-replace.
@@ -129,7 +129,7 @@ not be renamed by a blind find-replace.
 | `crates/fm-mcp/src/tools/bridge.rs` | Doc comments and error text (`saves_list`, `lineup_read`, `game_inbox_fields`, `game_state`, `game_launch`...) |
 | `crates/fm-mcp/src/tools/screen.rs` | `describe("window_list" / "screen_*")` labels |
 | `crates/fm-mcp/src/tools/{saves,squad,game,transfers,status}.rs` | Module docs |
-| `crates/fm-mcp/src/bridge.rs`, `crates/fm-mcp/src/game.rs` | Comments and error strings (`ask for game_inbox first`) |
+| `crates/fm-mcp/src/game/bridge.rs`, `crates/fm-mcp/src/save/club.rs` | Comments and error strings (`ask for game_inbox first`) |
 | `crates/fm-mcp/src/tests.rs` | Calls to `game_inbox_respond`, `inbox_list`, `game_inbox_options`, `fm_status`, `lineup_set`, `game_events`, `contract_renew`, `screen_*`, `quick_pick`, `lineup_read`, `inbox_reply`, `game_launch`, `game_inbox_fields`, `fm_save`, `window_list` |
 | `tools/live/cold-start.sh`, `tools/live/README.md` | `game_launch`, `game_state`, `fm_load_career`, `game_open_panel`, `lineup_read`; the script could collapse into `career_open` |
 | `docs/game/README.md`, `docs/game/API-MAP.md`, `docs/roadmap.md` | Tool name lists (many) |

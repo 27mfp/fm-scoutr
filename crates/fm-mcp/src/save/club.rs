@@ -10,7 +10,7 @@ use fm_core::SaveFile;
 use serde_json::{Value, json};
 
 use crate::reply::{Backend, Code, ToolError};
-use crate::saves::save_failed;
+use crate::save::saves::save_failed;
 
 fn open(path: &Path) -> Result<SaveFile, ToolError> {
     SaveFile::open(path).map_err(save_failed)
@@ -487,7 +487,7 @@ fn current_season(game_date: Option<fm_core::Date>) -> Option<Season> {
 /// One inbox message: the clean row from `inbox_list` joined with every property the game
 /// exposes for that index, so the caller sees the offered actions and attachments as raw data.
 pub fn inbox_message(index: i64) -> Result<Value, ToolError> {
-    let list = crate::bridge::inbox_list(true, true)?;
+    let list = crate::game::bridge::inbox_list(true, true)?;
     let row = list
         .get("messages")
         .and_then(Value::as_array)
@@ -506,7 +506,7 @@ pub fn inbox_message(index: i64) -> Result<Value, ToolError> {
             )
         })?;
 
-    let fields = crate::bridge::inbox_fields_at(index)?;
+    let fields = crate::game::bridge::inbox_fields_at(index)?;
     let mut properties: std::collections::BTreeMap<String, Value> =
         std::collections::BTreeMap::new();
     if let Some(list) = fields.get("properties").and_then(Value::as_array) {

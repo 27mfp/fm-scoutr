@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// A FourCC record key as the game stores it: the four ASCII bytes, big-endian.
@@ -425,7 +425,7 @@ pub fn quick_pick(_: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
     const STRIKER: &str = "825307168:28,1198877028:28268,1685218662:16783888";
 

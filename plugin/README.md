@@ -4,6 +4,17 @@ Minimal bridge plugin for Football Manager 27: a loopback TCP socket whose
 requests run on the game's main thread (`Update`), never on a foreign thread.
 No Harmony hooks and no compile-time game types.
 
+## Layout
+
+| Folder | What is in it |
+|---|---|
+| `Bridge/` | The plugin entry point, the loopback socket and op dispatch (`TcpBridge.cs`), runtime type lookups, structured strings |
+| `Primitives/` | The bridge primitives of ADR 0011: `send_event` and `ui_find` / `ui_press` / `ui_set_value` |
+| `Ops/` | One file per named bridge op: `continue_game`, `game_state`, `load_last_save`, `open_tab`, `save_game`, `squad_read` |
+| `Discovery/` | Instruments that find what the game exposes: the UI probe and dump, `reference_fields`, the event log |
+| `Inbox/` | The `Inbox` class and its partials: the inbox ops plus `board_requests`, `club_values`, `tactics_set`, `lineup_read` (with its pitch reader, `PitchLineup.cs`) |
+| `tests/` | The standalone structured-string test project |
+
 ## Build
 Requires the .NET 6 SDK and an installed FM27 with BepInEx in `BepInEx/core/`.
 ```sh
@@ -440,7 +451,7 @@ with empty id pairs, and the game accepts an event with either and changes nothi
 | `{"person": "id:value,…"}` | an `FM.UI.PersonReference`, checked to report the same identity back |
 
 The reply is the dispatch. The team selection writes are composed on it in
-`crates/fm-mcp/src/lineup.rs`, which reads every write back through `squad_read`:
+`crates/fm-mcp/src/game/lineup.rs`, which reads every write back through `squad_read`:
 `game_quick_pick` is event 43 with `null` on `FM.UI.TeamTacticReference`, and `game_lineup_set`
 is the pick record below. Live (2026-11-30), cold start then `game_quick_pick`: one filled slot
 became eleven and an eleven-man bench, confirmed by the read-back in 0.6 s.
@@ -468,9 +479,9 @@ is ever sent (ADR 0011, ADR 0006: clicks stay last).
 The MCP tools are `game_ui_find`, `game_ui_press` and `game_ui_set_value`;
 `game_manager_profile_create`, `game_new_career`, `game_new_career_club` and
 `game_new_career_begin` are composed on them in
-`crates/fm-mcp/src/profile.rs`; `game_advance`, `game_inbox_open_action`, `game_meeting`,
-`game_tactic_create` and `game_set_pieces_setup` in `crates/fm-mcp/src/career.rs`; and
-`game_match_play` in `crates/fm-mcp/src/match_day.rs`. None of them needed a new op.
+`crates/fm-mcp/src/game/profile.rs`; `game_advance`, `game_inbox_open_action`, `game_meeting`,
+`game_tactic_create` and `game_set_pieces_setup` in `crates/fm-mcp/src/game/career.rs`; and
+`game_match_play` in `crates/fm-mcp/src/game/match_day.rs`. None of them needed a new op.
 
 ### `squad_read` (read-only)
 
@@ -580,7 +591,7 @@ dropdown's target. The slot and the player ride in the `qvJ6` (`1903577654`) bag
 | 1414752632 | `TSix` | the slot's `TeamSelectionIndex` (0 the goalkeeper … 10) |
 | 1635149634, 1464367445 | `avgB`, `WHyU` | not needed for the pick |
 
-So `game_lineup_set {player, slot}` (composed in `crates/fm-mcp/src/lineup.rs`) sends
+So `game_lineup_set {player, slot}` (composed in `crates/fm-mcp/src/game/lineup.rs`) sends
 `DynamicReference{ptvl: 2, qvJ6: DynamicReference{plyr, pIdy, TSix}}` through `send_event` with the
 bound team tactic. The player index is read off the identity: its
 `1685218662` pair is `0x1000000 | PlayerIndex` (the goalkeeper `16783596` is `PlayerIndex` 6380).
@@ -624,7 +635,7 @@ menu is the picker's entry point.
 ## Note
 BepInEx 6.0.0-be.793 exposes `BasePlugin`, not `BaseUnityPlugin`, so a
 MonoBehaviour driver is injected at runtime and calls `Plugin.Update()`.
-Inbox reading (`Inbox.cs` and its `Inbox.*.cs` partials) is ported from **MadDogFG/fm27-assistant-mcp**
+Inbox reading (`Inbox/Inbox.cs` and its `Inbox.*.cs` partials) is ported from **MadDogFG/fm27-assistant-mcp**
 (<https://github.com/MadDogFG/fm27-assistant-mcp>), MIT-licensed: the property
 channel/subscription model (`LiveTools.cs`), inbox enumeration and field names
 (`NewsCommands.cs`, `InboxManagement.cs`) and the client contracts

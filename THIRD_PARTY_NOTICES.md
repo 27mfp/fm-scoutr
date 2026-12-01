@@ -5,7 +5,7 @@ licences.
 
 ## MadDogFG/fm27-assistant-mcp
 
-The plugin's inbox reader (`plugin/Inbox.cs` and the `plugin/Inbox.*.cs` partials) is ported from
+The plugin's inbox reader (`plugin/Inbox/Inbox.cs` and the `plugin/Inbox/Inbox.*.cs` partials) is ported from
 [MadDogFG/fm27-assistant-mcp](https://github.com/MadDogFG/fm27-assistant-mcp).
 
 ```text

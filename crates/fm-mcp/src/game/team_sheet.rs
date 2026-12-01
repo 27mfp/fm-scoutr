@@ -13,9 +13,9 @@
 
 use serde_json::{Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
+use crate::game::ui::{find, not_confirmed, open_panels, pause, shown, strip_markup};
 use crate::reply::{ToolError, ToolResult};
-use crate::ui::{find, not_confirmed, open_panels, pause, shown, strip_markup};
 
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 /// The role cell of a row: a pitch position, a bench slot, or the "Escolha" of a player left out.
@@ -146,7 +146,7 @@ fn rows_at(scroll: &str) -> Result<Vec<SheetRow>, ToolError> {
     let mut rows = Vec::new();
     for row in shown(json!({ "type": "BindingRoot", "under": content }))? {
         // A row is a direct child of the content; deeper binding roots are its badges.
-        if crate::ui::parent(&row.path) != content {
+        if crate::game::ui::parent(&row.path) != content {
             continue;
         }
         let texts: Vec<(Option<String>, String)> =

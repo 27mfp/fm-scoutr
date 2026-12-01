@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::bridge;
+use crate::game::bridge;
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 /// How long the appearance screen gets to load its 3D avatar, before a preset is pressed and
 /// again before the choice is confirmed. Confirming while the avatar was still loading crashed

@@ -23,10 +23,10 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::bridge;
-use crate::career::open_message;
+use crate::game::bridge;
+use crate::game::career::open_message;
+use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
-use crate::ui::*;
 
 /// The inbox screen's panel element; only what is under it belongs to the open message.
 const INBOX: &str = "PortalMessagesTool";
