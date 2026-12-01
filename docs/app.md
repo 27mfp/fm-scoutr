@@ -72,7 +72,8 @@ without extra installation or network requests.
 
 **Settings → Dates & time** is a dedicated card with date pattern (European/ISO/US/written),
 12/24-hour time, seconds, local/UTC display time zone and relative/exact import timestamps. All
-choices update a live preview and are saved atomically to the XDG config directory, separate from
+choices update a live preview of a fixed past instant, 17 August 2024 at 14:05 UTC, whose day and
+month cannot be mistaken for each other, and are saved atomically to the XDG config directory, separate from
 the catalog and graphics folder preference. Display formatters are applied to careers, saves,
 selected save metadata, backups/restore prompts, prune snapshots and Compare labels. The source
 game's calendar dates are never shifted for time zones. Raw save rows, internal comparisons,
@@ -281,8 +282,13 @@ offers the same undo.
 **Settings** now carries appearance, money and automatic imports beside dates and time. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
 the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
-a currency code and a units-per-raw-unit factor format profile and comparison values, while CSV,
-backups and the catalog keep raw numbers. Automatic import is opt-in and off by default; when on,
+a currency code and a divisor for raw values (1 as stored, 10, 100 or 1,000) format profile and
+comparison values, while CSV, backups and the catalog keep raw numbers. The wage period starts at
+*As stored*, which shows the raw figure with no period after it; choosing Weekly, Monthly or Yearly
+reads the stored figure as weekly and converts it. The Money card has its own banknote icon, so it
+no longer shares the Local data card's. The warnings under a save's identity — compatibility mode
+and newer save data — sit on a tinted panel with a warning rule and are written in the body text
+colour, readable in both themes. Automatic import is opt-in and off by default; when on,
 a save the game has written since its snapshot is imported by the existing worker, and the
 revision it tried is remembered so a failed import does not loop.
 
