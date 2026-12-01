@@ -209,7 +209,7 @@ same filled row and accent rule as the selected save.
 the date it holds, restore one, or prune the catalog. A copy older than the save asks before it
 is put back — the question names both dates, and *Restore anyway* is the `--force` path — and a
 refused restore keeps the list it came from, and the line about what Restore does appears only
-once there is a copy to restore. The copies are counted in words; the backup folder's path sits
+once there is a copy to restore. The backups are counted in words; the backup folder's path sits
 behind *Show technical details*, and an outcome names the copy's file rather than its whole path.
 Pruning always shows what it would delete, with a dry run beside the button, because the vacuum
 is the one action here that cannot be undone. Its heading counts the snapshots in the whole

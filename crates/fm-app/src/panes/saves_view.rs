@@ -316,12 +316,11 @@ impl SavesView {
         self.confirm.as_ref()
     }
 
-    /// How many copies this save has, in words.
+    /// How many backups this save has, in words.
     pub fn copies_label(&self) -> String {
         match self.backups.len() {
-            0 => String::from("no copies yet"),
-            1 => String::from("1 copy"),
-            count => format!("{count} copies"),
+            0 => String::from("no backups yet"),
+            count => count_of(count, "backup"),
         }
     }
 
@@ -978,12 +977,12 @@ mod tests {
     #[test]
     fn the_copies_label_names_no_path() {
         let mut pane = pane();
-        assert_eq!(pane.copies_label(), "no copies yet");
+        assert_eq!(pane.copies_label(), "no backups yet");
         pane.folder(
             Ok(vec![copy("a", Some(date(2033, 6, 30)), 1)]),
             Path::new("/backups"),
         );
-        assert_eq!(pane.copies_label(), "1 copy");
+        assert_eq!(pane.copies_label(), "1 backup");
         pane.folder(
             Ok(vec![
                 copy("a", Some(date(2033, 6, 30)), 1),
@@ -991,7 +990,7 @@ mod tests {
             ]),
             Path::new("/backups"),
         );
-        assert_eq!(pane.copies_label(), "2 copies");
+        assert_eq!(pane.copies_label(), "2 backups");
         assert!(!pane.shows_paths());
         pane.toggle_paths();
         assert!(pane.shows_paths());
