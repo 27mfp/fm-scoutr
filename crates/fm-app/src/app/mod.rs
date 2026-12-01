@@ -47,6 +47,7 @@ mod keys;
 pub(crate) mod player_profile_data;
 mod render;
 mod selection;
+mod shortlist;
 mod sidebar_animation;
 mod snapshot;
 mod state;
@@ -203,6 +204,12 @@ pub struct FmScoutr {
     show_more_filters: bool,
     /// The Players filter that keeps only the human manager's club.
     my_club_filter: bool,
+    /// The reader's starred players per career, its file, and the last failure to write it.
+    shortlist: crate::shortlist::Shortlist,
+    shortlist_path: PathBuf,
+    shortlist_error: Option<String>,
+    /// The Players filter that keeps only the selected career's starred players.
+    shortlist_filter: bool,
     filter: PlayerFilter,
     filter_error: Option<String>,
     search_error: Option<String>,
@@ -254,6 +261,11 @@ impl FmScoutr {
         #[cfg(not(test))]
         let display_preferences_path = preferences::config_path();
         let display_preferences = preferences::load_from(&display_preferences_path);
+        #[cfg(test)]
+        let shortlist_path = catalog_path.with_extension("shortlist.json");
+        #[cfg(not(test))]
+        let shortlist_path = crate::shortlist::data_path();
+        let shortlist = crate::shortlist::load_from(&shortlist_path);
         let mut this = Self {
             started,
             catalog_path,
@@ -322,6 +334,10 @@ impl FmScoutr {
             show_ability_filters: false,
             show_more_filters: false,
             my_club_filter: false,
+            shortlist,
+            shortlist_path,
+            shortlist_error: None,
+            shortlist_filter: false,
             filter: PlayerFilter::default(),
             filter_error: None,
             search_error: None,

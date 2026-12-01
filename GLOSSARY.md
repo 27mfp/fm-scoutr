@@ -300,6 +300,12 @@ _(`crates/fm-app/src/graphics.rs`)_
 A **graphics pack** built from the game's own bundles by `tools/gen/import-base-graphics.py`,
 indexed before any downloaded pack so official artwork wins.
 
+**Shortlist**:
+The players a reader has starred, kept per **career** by player uid in the app's data directory;
+it is the reader's own list and is never written into a **save** or the **catalog**.
+_Avoid_: favourites, watchlist, bookmarks
+_(`crates/fm-app/src/shortlist.rs`)_
+
 **Raw unit**:
 A number as the save stores it (wages, values, reputation), which display preferences may format
 but never rewrite in exports, backups or the catalog.

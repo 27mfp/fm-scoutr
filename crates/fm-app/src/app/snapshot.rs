@@ -57,6 +57,7 @@ impl FmScoutr {
         self.player_edit = None;
         self.edit_error = None;
         self.my_club_filter = false;
+        self.shortlist_filter = false;
         self.players_state = LoadState::Empty;
         self.loaded_for = None;
         self.export = None;
@@ -338,13 +339,22 @@ impl FmScoutr {
         } else {
             None
         };
-        self.visible = Rc::new(if search.is_empty() {
+        let mut visible = if search.is_empty() {
             self.filter.apply(&self.players, None, my_club_uid)
         } else {
             self.name_matches()
                 .map(|uids| self.filter.apply(&self.players, Some(uids), my_club_uid))
                 .unwrap_or_default()
-        });
+        };
+        if self.shortlist_filter {
+            let starred = self.shortlisted_uids();
+            visible.retain(|&index| {
+                self.players
+                    .get(index as usize)
+                    .is_some_and(|player| starred.contains(&player.row.uid))
+            });
+        }
+        self.visible = Rc::new(visible);
         if let Some(table) = self.table.clone() {
             let visible = self.visible.clone();
             table.update(cx, |state, cx| {

@@ -18,6 +18,12 @@ impl FmScoutr {
                 .text_color(cx.theme().danger)
                 .child(error.clone())
                 .into_any_element()
+        } else if let Some(error) = &self.shortlist_error {
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element()
         } else if let Some(error) = &self.search_error {
             div()
                 .text_xs()
@@ -196,6 +202,7 @@ impl FmScoutr {
         let show_abilities = self.show_ability_filters;
         let show_more = self.show_more_filters;
         let my_club_filter = self.my_club_filter;
+        let shortlist_filter = self.shortlist_filter;
         let has_managed_club = self.managed_club.is_some();
         let mut bar = v_flex().gap_2().child(
             h_flex()
@@ -237,6 +244,26 @@ impl FmScoutr {
                                     }),
                             )
                         })
+                        .child(
+                            div()
+                                .debug_selector(|| String::from("shortlist-filter"))
+                                .child({
+                                    let button = Button::new("toggle-shortlist-filter")
+                                        .small()
+                                        .label("★ Shortlist only");
+                                    let button = if shortlist_filter {
+                                        button.primary()
+                                    } else {
+                                        button.outline()
+                                    };
+                                    button
+                                        .tooltip("Keep only the players starred in this career")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.shortlist_filter = !this.shortlist_filter;
+                                            this.refilter(cx);
+                                        }))
+                                }),
+                        )
                         .child(filter_group_toggle(
                             "ability-filter-toggle",
                             "Ability filters",
@@ -267,7 +294,8 @@ impl FmScoutr {
                                         .label("Clear filters")
                                         .disabled(
                                             texts.iter().all(|text| text.is_empty())
-                                                && !my_club_filter,
+                                                && !my_club_filter
+                                                && !shortlist_filter,
                                         )
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
@@ -277,6 +305,7 @@ impl FmScoutr {
                                                     });
                                                 }
                                                 this.my_club_filter = false;
+                                                this.shortlist_filter = false;
                                                 this.refilter(cx);
                                             },
                                         )),
@@ -412,6 +441,7 @@ impl FmScoutr {
                         }
                     }));
                 self.table = Some(table);
+                self.show_shortlist_in_table(cx);
             }
             let table = self
                 .table

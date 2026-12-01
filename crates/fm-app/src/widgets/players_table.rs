@@ -8,6 +8,7 @@
 //! filtered indices rather than over them, so a filter change reorders what it keeps and a new
 //! row set — which rebuilds this delegate — starts from the table's own order.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -21,6 +22,9 @@ use crate::table_width;
 
 /// A row's height in rems: 32 px at the default scale, as the component's own medium rows.
 const ROW_HEIGHT: gpui::Rems = gpui::Rems(2.);
+
+/// The star's click target in the name cell; the name column grows by it and its gap.
+const STAR_WIDTH: f32 = 20.;
 
 /// The managed club's row tint: faint, and a hue the selection does not use.
 fn my_club_tint(cx: &App) -> gpui::Hsla {
@@ -44,7 +48,14 @@ pub struct PlayerTable {
     /// Whether the table's own row highlight was cleared by a reorder, so the delegate draws
     /// the selection itself on whichever row now holds that player.
     draws_selection: bool,
+    /// The uids the reader starred in this career, drawn as a filled star in the name cell.
+    shortlisted: Rc<HashSet<i64>>,
+    /// What a click on a row's star does; the window owns the shortlist and its file.
+    on_star: Option<StarHandler>,
 }
+
+/// Called with the uid of the player whose star was clicked.
+pub type StarHandler = Rc<dyn Fn(i64, &mut Window, &mut App)>;
 
 impl PlayerTable {
     pub fn new(
@@ -86,7 +97,10 @@ impl PlayerTable {
         let club = table_width::fit(observed[1], "Club", 34., 170., 620.);
         let positions = table_width::fit(observed[2], "Position", 0., 120., 330.);
         let columns = vec![
-            Column::new("name", "Name").width(px(name)).fixed_left(),
+            // The star sits in the name cell, so the name column is wider by its width.
+            Column::new("name", "Name")
+                .width(px(name + STAR_WIDTH + 8.))
+                .fixed_left(),
             Column::new("club", "Club").width(px(club)),
             Column::new("positions", "Position").width(px(positions)),
             Column::new("age", "Age").width(px(64.)).text_right(),
@@ -105,6 +119,8 @@ impl PlayerTable {
             sort: Sort::default(),
             selected_uid: None,
             draws_selection: false,
+            shortlisted: Rc::new(HashSet::new()),
+            on_star: None,
         }
     }
 
@@ -150,6 +166,21 @@ impl PlayerTable {
 
     pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
         self.graphics = graphics;
+    }
+
+    /// Whether the row's player is drawn starred.
+    #[cfg(test)]
+    pub fn is_starred_row(&self, row: usize) -> bool {
+        self.row_at(row)
+            .is_some_and(|(_, player)| self.shortlisted.contains(&player.uid))
+    }
+
+    pub fn set_shortlisted(&mut self, shortlisted: Rc<HashSet<i64>>) {
+        self.shortlisted = shortlisted;
+    }
+
+    pub fn set_on_star(&mut self, on_star: StarHandler) {
+        self.on_star = Some(on_star);
     }
 
     pub fn set_highlight_club(&mut self, uid: Option<u32>) {
@@ -345,6 +376,33 @@ impl TableDelegate for PlayerTable {
             }
             _ => None,
         };
+        let star = (column == 0).then(|| {
+            let uid = player.row.uid;
+            let starred = self.shortlisted.contains(&uid);
+            let on_star = self.on_star.clone();
+            div()
+                .id(("player-star", row))
+                .debug_selector(move || format!("player-star-{row}"))
+                .w(px(STAR_WIDTH))
+                .flex_shrink_0()
+                .text_center()
+                .cursor_pointer()
+                .text_color(if starred {
+                    cx.theme().warning
+                } else {
+                    cx.theme().muted_foreground.opacity(0.6)
+                })
+                .hover(|star| star.text_color(cx.theme().warning))
+                .child(if starred { "★" } else { "☆" })
+                // The star is not a row click: it must not open the profile.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(on_star) = &on_star {
+                        on_star(uid, window, cx);
+                    }
+                })
+        });
         match portrait {
             Some(portrait) => div()
                 .w_full()
@@ -352,6 +410,7 @@ impl TableDelegate for PlayerTable {
                 .flex()
                 .items_center()
                 .gap_2()
+                .children(star)
                 .child(portrait)
                 .when(column == 0 && self.is_my_club(row), |cell| {
                     cell.child(
