@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::game::bridge::tests::{BridgeEnv, TestServer, id_of};
+use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, TestServer, id_of};
 
 /// Send one line through the server and decode its single response.
 fn respond(line: &str) -> Value {
@@ -481,6 +481,28 @@ fn inbox_options_defaults_to_failing_closed() {
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("inbox_options"));
     assert_eq!(request["chain"], json!(false));
+}
+
+/// With the team selection screen closed the bridge reads no slot, so the tool refuses unsent.
+#[test]
+fn lineup_read_refuses_without_the_team_selection_screen() {
+    let server = ScriptedServer::start(|line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": ["PortalScreen"]}),
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let error = error_of(&tools_call("game_lineup_read"));
+    assert_eq!(error["code"], json!("precondition_failed"));
+    assert!(
+        error["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("FullScreenTeamSelection")
+    );
 }
 
 /// A game tool with no bridge answering fails as `backend_unavailable`, retryable, naming the

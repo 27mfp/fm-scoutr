@@ -241,11 +241,27 @@ pub fn open_panel(arguments: &Value) -> ToolResult {
     ))
 }
 
+/// The team selection screen, whose position records are the only part of the read that
+/// delivers in FM27 (live 2026-12-01: the tactic's property channels time out either way).
+const TEAM_SELECTION: &str = "FullScreenTeamSelection";
+
 /// The `game_lineup_read` tool: the selection slots of the bound tactic.
 ///
 /// The bridge's reply is unchanged: `verified: false` with `filled: null` is that read's honest
-/// failure, not an empty lineup.
+/// failure, not an empty lineup. With the team selection screen closed the bridge still answers,
+/// with no slot at all, so that case is refused before the read.
 pub fn lineup_read(_: &Value) -> ToolResult {
+    if !crate::game::ui::open_panels()?
+        .iter()
+        .any(|panel| panel == TEAM_SELECTION)
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the team selection screen is not open, so the lineup has no slots to read",
+            "Call game_open_panel with panel FullScreenTeamSelection, then retry; game_team_sheet reads the same lineup by name.",
+        ));
+    }
     bridge::lineup_read().map_err(refused(
         "Open FullScreenTeamSelection with game_open_panel, then retry.",
     ))
