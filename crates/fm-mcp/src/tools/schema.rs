@@ -787,6 +787,59 @@ pub fn list() -> Vec<Value> {
             json!(["player", "slot"]),
         ),
         tool(
+            "game_team_sheet",
+            "Read the team selection screen's player table by name: the eleven (selection \
+             indexes 0-10, each with its pitch position and role abbreviations), the bench (S1 \
+             to S9, selection index 10 + n) and the players left out, each with shirt number, \
+             positions, status badge (for example NIn not registered, Les injured), goals, \
+             assists and average rating. Selected players carry the person identity \
+             game_lineup_set takes. Read-only; requires the team selection screen \
+             (game_open_panel FullScreenTeamSelection).",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_squad_register",
+            "Register players for the competition on the open squad registration card (a \
+             signing message's \"Inscrição do Plantel\" action), or take them off it, then send \
+             the list. Each row is found by name, set, and read back. A locked row (a loanee, a \
+             closed window) is refused. The reply gives each player's registration, the \
+             card's quota lines and whether the list was sent. A player left unregistered shows \
+             NIn in the team sheet and cannot be picked.",
+            json!({
+                "players": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Player names as the card shows them (full, or initial and last name)."
+                },
+                "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."},
+                "confirm": {"type": "boolean", "description": "Send the list (default true), also when nothing changed: a new signing arrives ticked, and only sending the list answers his message."}
+            }),
+            json!(["players"]),
+        ),
+        tool_requiring(
+            "game_squad_numbers_set",
+            "Give players shirt numbers on the open squad numbers screen (a signing message's \
+             \"Atribuir Numeração\" action), then send the numbers. Each row is found by name, \
+             its number picked from its own list, and read back. A number another player wears \
+             is refused unsent, naming the holder and listing the free numbers.",
+            json!({
+                "numbers": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "number": {"type": "integer", "minimum": 1, "maximum": 99}
+                        },
+                        "required": ["name", "number"]
+                    },
+                    "description": "The players and the numbers they should wear."
+                },
+                "confirm": {"type": "boolean", "description": "Send the numbers (default true), also when nothing changed."}
+            }),
+            json!(["numbers"]),
+        ),
+        tool(
             "game_people",
             "List the persons the open game screens have bound, read from the game's bindings \
              without a click: one row per person, with the identity game_lineup_set takes, \
@@ -1050,6 +1103,24 @@ pub fn output(name: &str) -> Value {
             "slot": {"type": "integer"},
             "from": {"type": ["integer", "null"], "description": "The player's selection index before the pick."},
             "displaced": {"description": "The slot's previous occupant and where the game moved him, or null."}
+        }),
+        "game_team_sheet" => json!({
+            "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
+            "bench": {"type": "array", "items": {"type": "object"}},
+            "left_out": {"type": "array", "items": {"type": "object"}},
+            "complete": {"type": "boolean", "description": "Whether the table showed all eleven."}
+        }),
+        "game_squad_register" => json!({
+            "players": {"type": "array", "items": {"type": "object"}},
+            "quotas": {"type": "array", "items": {"type": "string"}},
+            "window_closed": {"type": "boolean"},
+            "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_squad_numbers_set" => json!({
+            "players": {"type": "array", "items": {"type": "object"}},
+            "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
+            "next_step": {"type": "string"}
         }),
         "game_quick_pick" => json!({
             "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed pick is an error."},

@@ -77,7 +77,9 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     A cold start runs through MCP alone — `game_launch`, `game_state`, `game_load_career`,
     `game_open_panel` — and on the team selection screen `game_quick_pick`, `game_people` (the eleven
     and the bench, with identities) and `game_lineup_set` (a person into a slot by its
-    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). Both writes now
+    `TeamSelectionIndex`, the slot dropdown's own pick event) are proven live (#21). The **team sheet** (`game_team_sheet`), **squad
+    registration** (`game_squad_register`) and **squad numbers** (`game_squad_numbers_set`) are
+    composed on the `ui_*` primitives and proven live on the Houston career (2026-12-01). Both writes now
     run in Rust on the `send_event` primitive and confirm themselves by reading the selection
     back (ADR 0011's pilot); the other composite ops are still in the plugin. A new career starts
     through MCP too: `game_manager_profile_create` fills the profile wizard with given or random

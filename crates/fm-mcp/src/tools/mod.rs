@@ -14,8 +14,10 @@ use crate::lineup;
 use crate::match_day;
 use crate::profile;
 use crate::recruitment;
+use crate::registration;
 use crate::reply::{self, Backend, ToolResult};
 use crate::tactics;
+use crate::team_sheet;
 use crate::validate;
 
 mod bridge;
@@ -291,6 +293,30 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: lineup::quick_pick,
+    },
+    Tool {
+        name: "game_team_sheet",
+        title: "Read team sheet",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: team_sheet::team_sheet,
+    },
+    Tool {
+        name: "game_squad_register",
+        title: "Register players",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: registration::squad_register,
+    },
+    Tool {
+        name: "game_squad_numbers_set",
+        title: "Set squad numbers",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: registration::squad_numbers_set,
     },
     Tool {
         name: "game_tactics_set",

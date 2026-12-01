@@ -62,7 +62,17 @@ loaded game screen (e.g. `FullScreenTeamSelection`) through the game's own tab e
 `game_quick_pick` and `game_lineup_set` are composed in Rust (`crates/fm-mcp/src/lineup.rs`) on
 the `send_event` bridge primitive, and each is confirmed by reading the selection back: the quick
 pick by eleven filled pitch slots, a slot pick by the player showing in it. `game_people` lists the persons
-the open screens have bound. `game_manager_profile_create`, `game_new_career`,
+the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
+eleven, the bench, the players left out, with shirt number, positions and status badge such as
+`NIn`, not registered) and joins each selected row to its identity by selection index
+(`crates/fm-mcp/src/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
+for **squad registration** and a **squad number**: `game_squad_register` (on the
+`SquadRegistrationCard` its "Inscrição do Plantel" action opens) and `game_squad_numbers_set` (on
+the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equipa Principal" menu,
+"Numeração") find each row by name in the virtualised table, write it at that scroll offset and
+read the same row back, then send the list through the screen's confirmation dialog
+(`crates/fm-mcp/src/registration.rs`). A new signing arrives ticked, so only sending the list
+answers his message. `game_manager_profile_create`, `game_new_career`,
 `game_new_career_club` and `game_new_career_begin` create a profile and a new career on the
 `ui_*` primitives (below). `game_launch` starts the game and waits for the bridge, and
 `game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
