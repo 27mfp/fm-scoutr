@@ -5,8 +5,8 @@
 //! for display only: an empty `currency_code` keeps those raw units and labels them (`12,345 raw`),
 //! while a configured code multiplies by `money_scale` and rounds to whole units. A one-character
 //! code is treated as a symbol and prefixed (`€1,234`); a longer code is suffixed (`1,234 EUR`).
-//! [`Preferences::wage`] converts a weekly raw amount to the chosen period and appends `/wk`,
-//! `/mo` or `/yr`. Negative amounts are shown as `unavailable` rather than guessed at. CSV exports,
+//! [`Preferences::wage`] shows the stored figure with no period until one is chosen; a chosen
+//! period reads the stored figure as weekly, converts it and appends `/wk`, `/mo` or `/yr`. Negative amounts are shown as `unavailable` rather than guessed at. CSV exports,
 //! backups, catalog timestamps and game dates keep their raw or UTC values unchanged.
 //!
 //! [`ThemeChoice`] intentionally has no `gpui_component::ThemeMode` mapping in this module:
@@ -112,7 +112,10 @@ impl ImportTime {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WagePeriod {
+    /// The figure the save stores, with no period named and nothing converted: the default,
+    /// because a reader who has not chosen a period has not said what the raw figure is.
     #[default]
+    AsStored,
     Weekly,
     Monthly,
     Yearly,
@@ -122,10 +125,11 @@ pub enum WagePeriod {
 // no caller outside the tests.
 #[allow(dead_code)]
 impl WagePeriod {
-    pub const ALL: [Self; 3] = [Self::Weekly, Self::Monthly, Self::Yearly];
+    pub const ALL: [Self; 4] = [Self::AsStored, Self::Weekly, Self::Monthly, Self::Yearly];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::AsStored => "As stored",
             Self::Weekly => "Weekly",
             Self::Monthly => "Monthly",
             Self::Yearly => "Yearly",
@@ -135,6 +139,7 @@ impl WagePeriod {
     /// Suffix used after a formatted wage, e.g. `€1,234/wk`.
     pub fn suffix(self) -> &'static str {
         match self {
+            Self::AsStored => "",
             Self::Weekly => "/wk",
             Self::Monthly => "/mo",
             Self::Yearly => "/yr",
@@ -259,7 +264,7 @@ impl Preferences {
             return UNAVAILABLE.to_owned();
         }
         let raw = match self.wage_period {
-            WagePeriod::Weekly => weekly_raw,
+            WagePeriod::AsStored | WagePeriod::Weekly => weekly_raw,
             WagePeriod::Monthly => (weekly_raw as f64 * 52.0 / 12.0).round() as i64,
             WagePeriod::Yearly => weekly_raw.saturating_mul(52),
         };
@@ -313,12 +318,17 @@ impl Preferences {
     }
 
     pub fn preview(&self) -> String {
-        // A fixed example is stable, so changing settings immediately shows what changes.
-        let example = DateTime::<Utc>::from_timestamp(1_796_210_400, 0)
+        // A fixed example is stable, so changing settings immediately shows what changes. It is
+        // in the past, as every file time is, and its day is past the 12th so the European and
+        // American orders differ visibly: 17 August 2024, 14:05 UTC.
+        let example = DateTime::<Utc>::from_timestamp(PREVIEW_TIMESTAMP, 0)
             .expect("the preview timestamp is valid");
         self.timestamp(SystemTime::from(example))
     }
 }
+
+/// The instant the date and time preview formats: 17 August 2024, 14:05 UTC.
+const PREVIEW_TIMESTAMP: i64 = 1_723_903_500;
 
 /// A whole number with its thousands separated by commas: `34,246`.
 pub(crate) fn group_thousands(value: i64) -> String {
@@ -434,7 +444,7 @@ mod tests {
         assert!(!older.auto_import);
         assert_eq!(older.currency_code, "");
         assert_eq!(older.money_scale, DEFAULT_MONEY_SCALE);
-        assert_eq!(older.wage_period, WagePeriod::Weekly);
+        assert_eq!(older.wage_period, WagePeriod::AsStored);
         assert_eq!(older.theme, ThemeChoice::System);
         assert_eq!(older.ui_scale, DEFAULT_UI_SCALE);
         std::fs::write(&path, b"not json").unwrap();
@@ -456,13 +466,15 @@ mod tests {
         assert!(!prefs.auto_import);
         assert_eq!(prefs.currency_code, "");
         assert_eq!(prefs.money_scale, 1.0);
-        assert_eq!(prefs.wage_period, WagePeriod::Weekly);
+        assert_eq!(prefs.wage_period, WagePeriod::AsStored);
         assert_eq!(prefs.theme, ThemeChoice::System);
         assert_eq!(prefs.ui_scale, 1.0);
         assert_eq!(
             WagePeriod::ALL.map(WagePeriod::label),
-            ["Weekly", "Monthly", "Yearly"]
+            ["As stored", "Weekly", "Monthly", "Yearly"]
         );
+        // No period is assumed until one is chosen.
+        assert_eq!(prefs.wage(95_000), "95,000 raw");
         assert_eq!(
             ThemeChoice::ALL.map(ThemeChoice::label),
             ["Match system", "Light", "Dark"]
@@ -495,6 +507,8 @@ mod tests {
             currency_code: String::from("€"),
             ..Preferences::default()
         };
+        assert_eq!(prefs.wage(1_000), "€1,000");
+        prefs.wage_period = WagePeriod::Weekly;
         assert_eq!(prefs.wage(1_000), "€1,000/wk");
         prefs.wage_period = WagePeriod::Monthly;
         assert_eq!(prefs.wage(1_000), "€4,333/mo");
@@ -595,5 +609,19 @@ mod tests {
         assert_eq!(loaded.ui_scale, MAX_UI_SCALE);
         assert_eq!(loaded.money_scale, 0.01);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_preview_is_a_past_time_whose_day_and_month_cannot_be_confused() {
+        let prefs = Preferences {
+            zone: Zone::Utc,
+            ..Preferences::default()
+        };
+        let preview = prefs.preview();
+        assert!(preview.starts_with("17/08/2024"), "{preview}");
+        assert!(preview.ends_with("14:05"), "{preview}");
+        let example =
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(PREVIEW_TIMESTAMP as u64);
+        assert!(example < SystemTime::now());
     }
 }

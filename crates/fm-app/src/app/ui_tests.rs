@@ -641,7 +641,7 @@ fn appearance_and_money_settings_are_display_only(cx: &mut TestAppContext) {
     );
 
     let wage = cx
-        .debug_bounds("wage-period-2")
+        .debug_bounds("wage-period-3")
         .expect("yearly wage choice");
     cx.simulate_click(wage.center(), gpui::Modifiers::none());
     cx.run_until_parked();

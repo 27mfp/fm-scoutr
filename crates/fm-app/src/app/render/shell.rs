@@ -782,22 +782,11 @@ impl FmScoutr {
         // carries layouts for needs no line at all. Everything else about the read — the build,
         // the database version, how long it took, which tables are ported — is in the log.
         if !info.known_build {
-            identity = identity.child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        Icon::new(Glyph::Info)
-                            .with_size(gpui_component::Size::Small)
-                            .text_color(cx.theme().warning),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().warning)
-                            .child("Compatibility mode · some values may differ from the game"),
-                    ),
-            );
+            identity = identity.child(warning_notice(
+                "compatibility-warning",
+                "Compatibility mode · some values may differ from the game",
+                cx,
+            ));
         }
         // The save was written after the snapshot was imported, so the catalog holds an older
         // save than the file does. The import button below is the one that fixes it.
@@ -805,10 +794,11 @@ impl FmScoutr {
             .and_then(|snapshot| saves_list::written_since_import(entry, snapshot))
             .is_some()
         {
-            identity =
-                identity.child(div().text_sm().text_color(cx.theme().warning).child(
-                    "New save data available. Update the catalog to see the latest changes.",
-                ));
+            identity = identity.child(warning_notice(
+                "outdated-warning",
+                "New save data available. Update the catalog to see the latest changes.",
+                cx,
+            ));
         }
         identity.into_any_element()
     }
@@ -987,4 +977,39 @@ pub(crate) fn whole_units(parts: Vec<String>) -> gpui::Div {
             };
             div().whitespace_nowrap().child(text)
         }))
+}
+
+/// A warning under the identity. The text is drawn in the foreground colour on a warning-tinted
+/// panel with a warning rule and icon: the theme's warning yellow is a fill and an accent, and as
+/// text on the window background it is too faint to read in the light theme.
+pub(crate) fn warning_notice(
+    selector: &'static str,
+    text: &'static str,
+    cx: &Context<FmScoutr>,
+) -> AnyElement {
+    h_flex()
+        .debug_selector(move || String::from(selector))
+        .gap_2()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(cx.theme().warning.opacity(0.14))
+        .border_l_2()
+        .border_color(cx.theme().warning)
+        .child(
+            Icon::new(Glyph::Info)
+                .with_size(gpui_component::Size::Small)
+                .text_color(cx.theme().warning_active),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_xs()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(cx.theme().foreground)
+                .child(text),
+        )
+        .into_any_element()
 }
