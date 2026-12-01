@@ -25,7 +25,9 @@ the tabs above them or by `Alt+1` to `Alt+7`:
   subtle highlighting for the human manager's club and a CSV export of the filtered rows to
   `~/.local/share/fm-scoutr/exports/`. The rows are
   decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
-- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order.
+- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order. The save
+  stores no nation names and the window has no name list for them, so the nation stays a number;
+  its header's tooltip says it is the nation's position in the save's own nations table.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
   last so the first screen is not a run of empty names.
 
@@ -133,7 +135,8 @@ FM **person UID** (`unique_id`, read from the person object that closes the play
 the player row's own id: the two are different entities and a graphics pack is keyed by the person one.
 A row imported without a person UID draws initials instead of a stranger's face. The table delegates resolve images only for
 visible rows via GPUI's image cache; loading, missing files and decode errors render a fixed-size
-initials badge so cell geometry remains stable. When several sources map the same club, the
+initials badge so cell geometry remains stable. The badge takes two characters, digits included,
+so `Schalke 04` reads `S0` and `1860 München` reads `1M` rather than one letter or `?`. When several sources map the same club, the
 largest crest wins (read from the file header, never decoded at scan time), so installing a
 higher-resolution pack improves a badge even if a smaller pack is scanned first. Crests draw at
 26 px and portraits at 26 px, and a non-square crest is letterboxed rather than cropped. A native *Choose folder* dialog lets readers pick
