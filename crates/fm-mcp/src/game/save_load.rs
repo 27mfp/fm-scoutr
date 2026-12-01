@@ -76,7 +76,14 @@ fn name_arg(arguments: &Value) -> Result<String, ToolError> {
             "Pass a plain file name without .fm and without \\ / : * ? \" < > |.",
         ));
     }
-    Ok(name.strip_suffix(".fm").unwrap_or(name).to_string())
+    let name = name.strip_suffix(".fm").unwrap_or(name).trim_end();
+    if name.is_empty() || name.ends_with('.') {
+        return Err(ToolError::invalid(
+            format!("name {name:?} is not a file name Windows keeps as written"),
+            "Pass a name that does not end in a dot.",
+        ));
+    }
+    Ok(name.to_string())
 }
 
 /// Refuse unless a career is open: both browsers are opened from its FM menu.
@@ -99,11 +106,17 @@ fn require_career(tool: &str) -> Result<(), ToolError> {
     }
 }
 
-/// The saves on disk whose file stem is exactly `name`.
+/// Whether two save names are the same file: the game writes in a Windows prefix, where case
+/// does not tell files apart.
+fn same_file(stem: &str, name: &str) -> bool {
+    stem.to_lowercase() == name.to_lowercase()
+}
+
+/// The saves on disk with the file stem `name`.
 fn on_disk(name: &str) -> Vec<String> {
     saves::scan_in(&saves::roots())
         .into_iter()
-        .filter(|save| save.name == name)
+        .filter(|save| same_file(&save.name, name))
         .map(|save| save.path.display().to_string())
         .collect()
 }
@@ -191,10 +204,13 @@ pub fn save_as(arguments: &Value) -> ToolResult {
 
     // The browser closes and the progress panel goes once the file is written.
     wait_tries("save as", "the save finishing", SAVE_READS, || {
-        let panels = open_panels()?;
-        let busy = panels
-            .iter()
-            .any(|panel| panel == SAVE_BROWSER || panel == PROGRESS);
+        let state = bridge::game_state()?;
+        let busy = state["is_processing"] == json!(true)
+            || state["open_panels"].as_array().is_some_and(|panels| {
+                panels
+                    .iter()
+                    .any(|panel| panel == SAVE_BROWSER || panel == PROGRESS)
+            });
         Ok((!busy).then_some(()))
     })?;
     let written = wait_for("save as", "the save file appearing", || {
@@ -267,13 +283,26 @@ fn selected_name(root: &str) -> Result<Option<String>, ToolError> {
         .map(|text| strip_markup(&text).trim().to_string()))
 }
 
+/// A load's progress over `game_state` reads. The old career stays `in_game` under the loading
+/// screen and for a moment after it closes; the loaded save's `in_game` is the first one after the
+/// phase has left it (live 2026-12-01: in_game with the loading screen, in_game, main_menu,
+/// in_game).
+#[derive(Default)]
+struct LoadWatch {
+    left: bool,
+}
+
+impl LoadWatch {
+    fn done(&mut self, phase: Option<&str>) -> bool {
+        let in_game = phase == Some("in_game");
+        self.left |= !in_game;
+        self.left && in_game
+    }
+}
+
 /// The `game_load_save` tool: load the save named `name` in place of the open career.
 pub fn load_save(arguments: &Value) -> ToolResult {
     let name = name_arg(arguments)?;
-    let save_first = arguments
-        .get("save_first")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     require_career("game_load_save")?;
     if on_disk(&name).is_empty() {
         return Err(ToolError::invalid(
@@ -294,18 +323,15 @@ pub fn load_save(arguments: &Value) -> ToolResult {
             .any(|panel| panel == CONFIRM_DIALOG)
             .then_some(true))
     })?;
+    // "Sim" does not save in place: it opens the save browser on the career's own name, a save
+    // over an existing file that is not mapped (live 2026-12-01). So the answer is always "Não",
+    // and a caller who wants the progress kept calls game_save first.
     let dialog = if asked {
-        Some(answer_dialog(save_first)?)
+        Some(answer_dialog(false)?)
     } else {
         None
     };
-    // Saving first writes the open career before the browser opens.
-    wait_tries("load", "the load browser opening", SAVE_READS, || {
-        Ok(open_panels()?
-            .iter()
-            .any(|panel| panel == LOAD_BROWSER)
-            .then_some(()))
-    })?;
+    wait_for_panel("load", LOAD_BROWSER)?;
     pause();
     let root = wait_for("load", "the load browser binding", || {
         panel_root(LOAD_BROWSER)
@@ -340,19 +366,14 @@ pub fn load_save(arguments: &Value) -> ToolResult {
     })?;
     bridge::ui_press(&button.path, Some(LOAD_BUTTON), false)?;
 
-    // The old career stays in_game under the loading screen and for a moment after it closes;
-    // the loaded save's in_game is the one after the phase has left it (the main menu, live
-    // 2026-12-01: in_game with the loading screen, in_game, main_menu, in_game).
-    let mut left = false;
+    let mut watch = LoadWatch::default();
     wait_tries("load", "the save loading", LOAD_READS, || {
-        let in_game = bridge::game_state()?["phase"].as_str() == Some("in_game");
-        left |= !in_game;
-        Ok((left && in_game).then_some(()))
+        let state = bridge::game_state()?;
+        Ok(watch.done(state["phase"].as_str()).then_some(()))
     })?;
     Ok(json!({
         "name": shown_name,
         "dialog": dialog,
-        "saved_first": asked && save_first,
         "next_step": "The save is open: the game's autosaves now write to this name. Call game_state or game_advance to go on.",
     }))
 }

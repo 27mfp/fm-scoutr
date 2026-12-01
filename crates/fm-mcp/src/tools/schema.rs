@@ -316,12 +316,11 @@ pub fn list() -> Vec<Value> {
             "Load the save named name in place of the open career, through the FM menu's \
              \"Carregar Jogo\" and the load browser, without a click: the row whose name is \
              exactly name is selected, the details pane must name it, and only then is it loaded. \
-             Progress since the last save is lost unless save_first is true (the game asks; the \
-             answer is given for you). Needs a career open; at the main menu use \
-             game_load_career. Returns once the loaded career is open, after tens of seconds.",
+             Progress since the last save is lost: when the game asks whether to save it, the \
+             answer is no, so call game_save first to keep it. Needs a career open; at the main \
+             menu use game_load_career. Returns once the loaded career is open, after tens of seconds.",
             json!({
-                "name": {"type": "string", "description": "The save's file name without .fm, exactly as the game lists it (save_list)."},
-                "save_first": {"type": "boolean", "default": false, "description": "Save the open career to its own file before loading, when the game asks."}
+                "name": {"type": "string", "description": "The save's file name without .fm, exactly as the game lists it (save_list)."}
             }),
             json!(["name"]),
         ),
@@ -1149,7 +1148,6 @@ pub fn output(name: &str) -> Value {
         "game_load_save" => json!({
             "name": {"type": "string", "description": "The save the details pane named before the load."},
             "dialog": {"type": ["object", "null"], "description": "The game's save-first question and the answer given, when it asked."},
-            "saved_first": {"type": "boolean"},
             "next_step": {"type": "string"}
         }),
         "game_trade_offer" => json!({

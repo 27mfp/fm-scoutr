@@ -175,7 +175,9 @@ sets the save browser's name field, presses "Gravar" and returns once the browse
 machine already has, because the overwrite question is not mapped and the folders hold other
 careers' saves. `game_load_save` goes through "Carregar Jogo". When there is progress since the last
 save, the game first asks "Deseja gravar o jogo antes de carregar outro jogo?" and the tool answers
-"Não" (or "Sim" with `save_first`). It then selects the row whose name is exactly the one asked for
+"Não". "Sim" does not save in place; it opens the save browser on the career's own name, which would
+be a save over an existing file and is not mapped. To keep the progress, call `game_save` first. The
+tool then selects the row whose name is exactly the one asked for
 ("Tiago Ramos - Houston" is part of "Tiago Ramos - Houston teste"), and requires the details pane
 (`FileSummaryDetails`) to name that row before it presses "Carregar". The load passes through
 `LoadGameLoadingScreen`, then `in_game` for a moment (the old career), then `main_menu`, then
@@ -186,10 +188,13 @@ The load list is a `StreamedTable`, and its rows take neither a press nor a subm
 a row's `SelectionCell` calls the table's own `StreamedListView.SetListSelection` with the cell's
 `SelectionIndex`, and that enables "Carregar".
 
-A loaded save is also where the career's autosaves go: they write to its name and shift the older
-copies to `(v02)` and `(v03)` (**save rotation**). So a fixture saved under one name and then played
-on is gone after three autosaves. Load the fixture, then `game_save_as` a working name before you
-advance.
+A loaded save is also where the career's saves go, `game_save_as` included. Observed on this install
+with its autosave settings: autosaves wrote to the loaded save's name and shifted the older copies to
+`(v02)` and `(v03)` (**save rotation**), so a fixture that is played on did not survive three
+autosaves. Load the fixture, then `game_save_as` a working name before you advance; a `game_save`
+after that wrote the working file and left the fixture as it was. If the row is not among the bound
+rows, the tool scrolls the list, but that path has not run live yet (every save loaded so far was in
+the first twelve rows); the details-pane check makes a wrong row fail rather than load.
 
 Live (2026-12-01, Houston): `game_save_as` wrote "Tiago Ramos - Houston fixture" (78 MB, in-game
 date 2026-05-10) and refused the same name again. `game_load_save` loaded "Tiago Ramos - Houston
