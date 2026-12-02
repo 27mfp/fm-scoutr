@@ -65,8 +65,33 @@ reading the selection back: the quick pick by eleven filled pitch slots, a slot 
 showing in it, a clear by nobody holding the slot. `game_people` lists the persons
 the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
 eleven, the bench, the players left out, with shirt number, positions and status badge such as
-`NIn`, not registered) and joins each selected row to its identity by selection index
-(`crates/fm-mcp/src/game/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
+`NIn`, not registered) and joins each selected pitch row to its identity by the table's position
+order (it sorts the eleven by the slot's `Position`, not by selection index) and each bench row by its
+"S{n}" label (`crates/fm-mcp/src/game/team_sheet.rs`). `game_roles_read` and `game_role_set`
+(`crates/fm-mcp/src/game/roles.rs`, plan 008) read and set a **tactical role** per **selection
+slot** and **phase**, from the team selection screen, whichever tactic is active. The read decodes
+each slot's `IPRole`/`OOPRole` from `squad_read` to the name in the game's `FM.UI.InPossessionRole`
+or `FM.UI.OutOfPossessionRole` flags enum. The constants were read from
+`BepInEx/interop/FM.UI.dll` with `System.Reflection.Metadata` (REA lists the names but not the
+values), so a new build regenerates them the same way. The set presses the slot's "Função CPB" or
+"Função SPB" cell, which opens `PlayerInstructionRoleEditCard`:
+
+- The cells sit deeper than `ui_find`'s depth limit from the root, so they are searched under the
+  table. The table's rows are sorted by position, not by selection index: goalkeeper, defenders,
+  wing-backs and defensive midfielders, midfielders, attacking midfielders, strikers, each band
+  right to left, and within a central position the right-sided one first. The tool sorts the
+  slots' `Position` masks the same way, and refuses when two slots share a position.
+- The card's radios are labelled by an `SIText` named `TacticalRole`. The label is matched
+  ignoring case and accents; the enum name is accepted only when the card's Portuguese label maps
+  to it. Every reply carries the enum name read back.
+- The scope is the card's `PositionButton` ("Posição", everyone in that position) or
+  `PersonalisedButton` ("Personalizado", that player only). After a scope press the radios show
+  the old role for under a second, so the tool closes and reopens the card before choosing.
+- The change goes through no game event, so it is confirmed by reading `squad_read` back, and
+  any other slot that changed is reported under `also_changed` and put back. The card is closed
+  on every path.
+
+A signing's message ("<player> assina pelo Houston") asks
 for **squad registration** and a **squad number**: `game_squad_register` (on the
 `SquadRegistrationCard` its "Inscrição do Plantel" action opens) and `game_squad_numbers_set` (on
 the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equipa Principal" menu,

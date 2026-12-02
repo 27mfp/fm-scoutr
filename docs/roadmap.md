@@ -94,7 +94,9 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     match screen, and reads the score;
     `game_state` reports `in_match` during one. `game_inbox_view` reads a message's attachments
     (match analyses, scouting lists, reports) and its **staff advice**, and `game_advice_apply`
-    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one. **Still open:** giving a team talk (its
+    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one; `game_roles_read` and
+    `game_role_set` read and set each slot's tactical role in both phases (plan 008). **Still open:**
+    player, team and opposition instructions; giving a team talk (its
     statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
     blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
     the board writes (#17); asking the board for a change (the BudgetAdjustment
