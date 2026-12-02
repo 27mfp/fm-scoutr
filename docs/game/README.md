@@ -65,8 +65,9 @@ reading the selection back: the quick pick by eleven filled pitch slots, a slot 
 showing in it, a clear by nobody holding the slot. `game_people` lists the persons
 the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
 eleven, the bench, the players left out, with shirt number, positions and status badge such as
-`NIn`, not registered) and joins each selected row to its identity by selection index
-(`crates/fm-mcp/src/game/team_sheet.rs`). `game_roles_read` and `game_role_set`
+`NIn`, not registered) and joins each selected pitch row to its identity by the table's position
+order (it sorts the eleven by the slot's `Position`, not by selection index) and each bench row by its
+"S{n}" label (`crates/fm-mcp/src/game/team_sheet.rs`). `game_roles_read` and `game_role_set`
 (`crates/fm-mcp/src/game/roles.rs`, plan 008) read and set a **tactical role** per **selection
 slot** and **phase**, from the team selection screen, whichever tactic is active. The read decodes
 each slot's `IPRole`/`OOPRole` from `squad_read` to the name in the game's `FM.UI.InPossessionRole`
