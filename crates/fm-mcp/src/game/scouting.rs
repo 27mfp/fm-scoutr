@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::recruitment::open_player;
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, find, matches_any, not_confirmed, panel_open, panel_opens, pause, plain, press, shown,
+    wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -31,20 +31,6 @@ const FOCUS_ENTRIES: [&str; 2] = ["foco de recrutamento", "recruitment focuses"]
 const ASSIGNMENTS_ENTRIES: [&str; 2] = ["tarefas", "assignments"];
 const RANGE_ENTRIES: [&str; 2] = ["âmbito de observação", "scouting range"];
 const PRIORITIES_ENTRIES: [&str; 2] = ["prioridades do olheiro", "scout priorities"];
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
-fn plain(el: &Element) -> Option<String> {
-    let text = strip_markup(el.text.as_deref()?);
-    (!text.is_empty()).then_some(text)
-}
-
-fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
-}
 
 /// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
 fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
@@ -667,14 +653,7 @@ const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
 const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
 
 fn confirm_modal_if_open() -> Result<bool, ToolError> {
-    let mut modal_open = false;
-    for _ in 0..10 {
-        if panel_open("GenericModalDialog")? {
-            modal_open = true;
-            break;
-        }
-        pause();
-    }
+    let modal_open = panel_opens("GenericModalDialog", 10)?;
     if !modal_open {
         return Ok(false);
     }

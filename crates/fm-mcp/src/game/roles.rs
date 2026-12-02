@@ -10,8 +10,6 @@
 //! (`docs/game/README.md`, "Tactical roles"); the Portuguese labels from the live sweep in
 //! `docs/plans/008-tactical-roles.md`.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use crate::game::bridge;
@@ -28,10 +26,6 @@ const PITCH_SLOTS: i64 = 11;
 
 /// How often, and how long apart, a role change is read back before it counts as not confirmed.
 const READ_BACK_TRIES: u32 = 8;
-#[cfg(not(test))]
-const READ_BACK_PAUSE: Duration = Duration::from_millis(400);
-#[cfg(test)]
-const READ_BACK_PAUSE: Duration = Duration::from_millis(1);
 
 const OPEN_SELECTION: &str = "Open FullScreenTeamSelection with game_open_panel, then retry.";
 
@@ -629,15 +623,7 @@ pub fn roles_read(_: &Value) -> ToolResult {
 
 /// Read the pitch until `done` holds, or give up after `READ_BACK_TRIES`.
 fn read_back(done: impl Fn(&[Slot]) -> bool) -> Result<(bool, Vec<Slot>), ToolError> {
-    let mut last = Vec::new();
-    for _ in 0..READ_BACK_TRIES {
-        std::thread::sleep(READ_BACK_PAUSE);
-        last = pitch()?;
-        if done(&last) {
-            return Ok((true, last));
-        }
-    }
-    Ok((false, last))
+    crate::game::ui::read_until(READ_BACK_TRIES, pitch, |slots: &Vec<Slot>| done(slots))
 }
 
 fn role_of(slots: &[Slot], index: i64, phase: Phase) -> Option<u64> {

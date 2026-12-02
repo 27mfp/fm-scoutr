@@ -1711,14 +1711,7 @@ pub fn press_conference(arguments: &Value) -> ToolResult {
             ));
         };
         press(&btn)?;
-        let mut closed = false;
-        for _ in 0..15 {
-            pause();
-            if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
-                closed = true;
-                break;
-            }
-        }
+        let closed = panel_closes(PRESS_CONFERENCE_CARD, 15)?;
         return Ok(json!({
             "finished": closed,
             "left_early": true,
@@ -1749,13 +1742,7 @@ pub fn press_conference(arguments: &Value) -> ToolResult {
             let mut closed = false;
             if let Some(exit_el) = exit_btn {
                 press(&exit_el)?;
-                for _ in 0..15 {
-                    pause();
-                    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
-                        closed = true;
-                        break;
-                    }
-                }
+                closed = panel_closes(PRESS_CONFERENCE_CARD, 15)?;
             }
             return Ok(json!({
                 "finished": closed,
