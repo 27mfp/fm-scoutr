@@ -313,8 +313,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while training ran on slot 1's
   "4-3-3 MD Com Extremos Positivo - Controlo da Posse de Bola", and the Minnesota report named
   the 4-3-3 MD Com Extremos as a shape that troubles them; choosing "posse" moved the header and
-  the starting XI (11 filled) to slot 1. The tactics screen opens from the menu bar's
-  `ClubTacticsButton`.
+  the starting XI (11 filled) to slot 1. The team selection screen
+  (`FullScreenTeamSelection`) heads its pitch with the same `tactics-picker`, so there the tool
+  presses the slot in place and leaves that screen open (live, 2026-12-02). From a screen with no
+  picker it opens the tactics screen from the menu bar's `ClubTacticsButton` and leaves that open.
+  Either way the choice is confirmed by the picker's header showing the slot and its label.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
   suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
   follows.
