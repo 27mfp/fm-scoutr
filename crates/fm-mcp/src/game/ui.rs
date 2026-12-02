@@ -258,6 +258,32 @@ pub(crate) fn read_until<T: Default>(
     Ok((false, last))
 }
 
+/// The screen's secondary navigation bar entry labelled one of `labels`, when the bar shows it.
+/// The bar shows as many entries as the window fits and folds the rest under "Mais"
+/// (`MoreText`): at 1896x1030 the recruitment bar shows "Listas Preferenciais" and
+/// "Recrutamento de Equipa Técnica" itself and keeps "Mais" hidden.
+pub(crate) fn nav_entry(labels: &[&str]) -> Result<Option<Element>, ToolError> {
+    for label in labels {
+        if let Some(entry) = shown(json!({ "text": label, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                el.under("ButtonOrDropdownSwitch")
+                    && plain(el).is_some_and(|text| matches_any(&text, labels))
+            })
+        {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// The bar's "Mais" button, when the window is too narrow for every entry.
+pub(crate) fn more_tab() -> Result<Option<Element>, ToolError> {
+    Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+        .into_iter()
+        .next())
+}
+
 /// Read with `read` until two reads in a row agree, up to `tries` reads, and return the last.
 /// For a screen that binds in stages: an element path read before it settles stops resolving.
 pub(crate) fn settled<T: PartialEq>(
