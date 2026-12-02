@@ -1822,6 +1822,18 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_friendly_arrange",
+            "Open ArrangeFriendlyCard (PortalScreen -> Calendário -> Agenda -> Marcar Amigável), \
+             optionally set `venue` (home/away), list available opponent categories/clubs (when \
+             `opponent` is omitted), or pick `opponent` and confirm the friendly.",
+            json!({
+                "venue": {"type": "string", "description": "Optional venue: home or away."},
+                "category": {"type": "string", "description": "Optional opponent category substring (e.g. Clubes Parceiros, Equipas Próximas)."},
+                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."},
+                "confirm": {"type": "boolean", "default": true, "description": "When true (default), presses Confirmar to arrange the friendly; false selects the opponent without confirming."}
+            }),
+        ),
+        tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
              automatic training intensity configured for each physical condition band. Read-only.",
@@ -2412,6 +2424,10 @@ pub fn output(name: &str) -> Value {
             "in": {"type": "array", "items": {"type": "object"}},
             "out_count": {"type": "integer"},
             "out": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_friendly_arrange" => json!({
+            "arranged": {"type": "boolean"},
+            "date": {"type": ["string", "null"]}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

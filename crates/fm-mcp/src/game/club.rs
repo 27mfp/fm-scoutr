@@ -3893,6 +3893,274 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
     }))
 }
 
+const ARRANGE_FRIENDLY_CARD: &str = "ArrangeFriendlyCard";
+const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
+const AGENDA_LABELS: [&str; 3] = ["Agenda", "Fixtures", "Schedule"];
+
+/// The `game_friendly_arrange` tool: open `ArrangeFriendlyCard` (`PortalScreen` -> `Calendário`
+/// -> `Agenda` -> `ArrangeFriendly`), optionally set `venue` (`home`/`away`), list available
+/// opponent categories/clubs (when `opponent` is omitted), or pick `opponent` (optionally
+/// narrowed by `category`) and confirm the friendly.
+pub fn friendly_arrange(arguments: &Value) -> ToolResult {
+    let want_venue = arguments
+        .get("venue")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_opponent = arguments
+        .get("opponent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    if !panel_open(ARRANGE_FRIENDLY_CARD)? {
+        if !panel_open(CALENDAR_FIXTURES_TAB)? {
+            bridge::open_tab(Some(PORTAL_SCREEN))?;
+            wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under(SECONDARY_TABS)
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
+                    }))
+            })?;
+            press(&cal_tab)?;
+            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+                .into_iter()
+                .find(|el| {
+                    plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &AGENDA_LABELS))
+                })
+                .ok_or_else(|| not_confirmed(PORTAL_SCREEN, "Agenda not found in Calendário"))?;
+            press(&item)?;
+            wait_for_panel(CALENDAR_FIXTURES_TAB, CALENDAR_FIXTURES_TAB)?;
+            pause();
+        }
+        let btn = wait_for(
+            CALENDAR_FIXTURES_TAB,
+            "ArrangeFriendly button showing",
+            || {
+                Ok(find(json!({ "name": "ArrangeFriendly", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.enabled))
+            },
+        )?;
+        press(&btn)?;
+        wait_for_panel(ARRANGE_FRIENDLY_CARD, ARRANGE_FRIENDLY_CARD)?;
+        pause();
+    }
+
+    let root = wait_for(ARRANGE_FRIENDLY_CARD, "ArrangeFriendlyCard showing", || {
+        Ok(find(json!({ "name": ARRANGE_FRIENDLY_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(ARRANGE_FRIENDLY_CARD)))
+    })?;
+
+    let date = shown(json!({ "name": "dateSelectedText", "under": root.path, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .and_then(|el| plain(&el));
+
+    if let Some(v) = want_venue {
+        let ancestor = match v.to_lowercase().as_str() {
+            "home" | "casa" => "Home",
+            "away" | "fora" => "Away",
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown venue {other:?}"),
+                    "Pass home or away.",
+                ));
+            }
+        };
+        if let Some(btn) = shown(json!({ "type": "SIButton", "under": root.path, "limit": 15 }))?
+            .into_iter()
+            .find(|el| el.under(ancestor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    let opp_dd = wait_for(
+        ARRANGE_FRIENDLY_CARD,
+        "opponent dropdown on ArrangeFriendlyCard",
+        || {
+            Ok(find(json!({
+                "name": "dropdown-secondary-club-name-icon",
+                "under": root.path,
+                "limit": 3,
+            }))?
+            .into_iter()
+            .find(|el| el.shown))
+        },
+    )?;
+
+    let open_opp_menu = || -> Result<Element, ToolError> {
+        if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        {
+            return Ok(m);
+        }
+        press(&opp_dd)?;
+        wait_for(ARRANGE_FRIENDLY_CARD, "opponent categories opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })
+    };
+
+    let open_cat_submenu = |cat_label: &str| -> Result<String, ToolError> {
+        for _ in 0..2 {
+            let active_menu = open_opp_menu()?;
+            let fresh_dd = dropdown_rows_under(&format!("{}/0", active_menu.path))?
+                .into_iter()
+                .find(|(lbl, _, _)| lbl == cat_label)
+                .and_then(|(_, _, dd)| dd)
+                .ok_or_else(|| {
+                    not_confirmed(
+                        ARRANGE_FRIENDLY_CARD,
+                        format!("category {cat_label} disappeared"),
+                    )
+                })?;
+            press(&fresh_dd)?;
+            pause();
+            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children >= 2)
+            {
+                return Ok(format!("{}/{}", m.path, m.children - 1));
+            }
+        }
+        Err(not_confirmed(
+            ARRANGE_FRIENDLY_CARD,
+            format!("opponent category submenu {cat_label} did not open"),
+        ))
+    };
+
+    let menu = open_opp_menu()?;
+    let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+    let categories: Vec<String> = top_rows.iter().map(|(lbl, _, _)| lbl.clone()).collect();
+
+    if want_opponent.is_none() {
+        let mut clubs_in_cat: Vec<String> = Vec::new();
+        if let Some(cat_q) = want_category {
+            if let Some(cat_name) = categories
+                .iter()
+                .find(|c| match_label_score(c, cat_q).is_some())
+            {
+                let sub = open_cat_submenu(cat_name)?;
+                clubs_in_cat = dropdown_rows_under(&sub)?
+                    .into_iter()
+                    .map(|(lbl, _, _)| lbl)
+                    .collect();
+            }
+        }
+        return Ok(json!({
+            "arranged": false,
+            "date": date,
+            "venue": want_venue,
+            "categories": categories,
+            "opponents": clubs_in_cat,
+            "note": "Pass `opponent` (and optionally `category`) to select a club and arrange the friendly.",
+        }));
+    }
+
+    let opp_q = want_opponent.unwrap();
+    let cats_to_search: Vec<String> = if let Some(cat_q) = want_category {
+        categories
+            .iter()
+            .filter(|c| match_label_score(c, cat_q).is_some())
+            .cloned()
+            .collect()
+    } else {
+        categories.clone()
+    };
+
+    let mut chosen: Option<(String, String, Element)> = None;
+    for cat_name in &cats_to_search {
+        let Ok(sub) = open_cat_submenu(cat_name) else {
+            continue;
+        };
+        let rows = dropdown_rows_under(&sub)?;
+        if let Some((lbl, el, _)) = rows
+            .into_iter()
+            .find(|(lbl, _, _)| match_label_score(lbl, opp_q).is_some())
+        {
+            chosen = Some((cat_name.clone(), lbl, el));
+            break;
+        }
+    }
+
+    let Some((matched_cat, matched_opp, opp_el)) = chosen else {
+        return Err(ToolError::invalid(
+            format!("no friendly opponent matching {opp_q:?}"),
+            format!("Searched categories: {}", cats_to_search.join(", ")),
+        ));
+    };
+
+    press(&opp_el)?;
+    pause();
+
+    if !confirm {
+        return Ok(json!({
+            "arranged": false,
+            "date": date,
+            "venue": want_venue,
+            "category": matched_cat,
+            "opponent": matched_opp,
+            "note": "Dry-run: opponent selected. Pass confirm: true to confirm the friendly.",
+        }));
+    }
+
+    let confirm_btn = wait_for(ARRANGE_FRIENDLY_CARD, "Confirm button enabled", || {
+        Ok(
+            find(json!({ "name": "Confirm", "under": root.path, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.enabled),
+        )
+    })?;
+    press(&confirm_btn)?;
+    let (dialog_title, dialog_message, dialog_handled) = wait_for_modal_and_handle(true)?;
+
+    let mut closed = false;
+    for _ in 0..15 {
+        pause();
+        if !panel_open(ARRANGE_FRIENDLY_CARD)? {
+            closed = true;
+            break;
+        }
+    }
+
+    Ok(json!({
+        "arranged": closed || dialog_handled,
+        "date": date,
+        "venue": want_venue,
+        "category": matched_cat,
+        "opponent": matched_opp,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
