@@ -1,5 +1,8 @@
 # Roadmap
 
+The checklist of what the agent surface covers in the live game, and its coverage score, is
+[`progress.md`](progress.md).
+
 1. **Done** — container, save identity, section digests, differential harness.
 2. **Done** — generated layouts, then `players`: record location and 47 of its 54 keys,
    byte-verified against the reference on two saves.
