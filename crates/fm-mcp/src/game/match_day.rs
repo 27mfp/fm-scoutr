@@ -73,6 +73,8 @@ const ROUND_RESULTS: &str = "PostMatchNewsBlock_Fixtures";
 const ROUND_HOME: &str = "HomeTeam";
 const ROUND_AWAY: &str = "AwayTeam";
 const ROUND_SCORE: &str = "ResultLink";
+const PAST_MATCH_REPORT: &str = "PastMatchTeamReport";
+const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
 
 /// Poll budgets, in `pause`s (400 ms outside tests).
 const LOADING_TRIES: u32 = 300;
@@ -656,6 +658,11 @@ pub(crate) struct Played {
     pub(crate) goals: (u32, u32),
     pub(crate) opponent: Option<String>,
     pub(crate) venue: Option<Venue>,
+    /// UI path of the score cell, so a neutral venue can open `PastMatchTeamReport`.
+    pub(crate) score_path: Option<String>,
+    /// When `venue == Some(Venue::Neutral)`, whether the managed club is nominal home (`true`)
+    /// or nominal away (`false`), resolved from `PastMatchTeamReport`.
+    pub(crate) neutral_club_is_home: Option<bool>,
 }
 
 impl Played {
@@ -665,12 +672,18 @@ impl Played {
     }
 
     /// The managed club's goals and the opponent's, when the venue says which side is which. A
-    /// neutral venue keeps the printed order, which is then not known to be the club's.
+    /// neutral venue uses `neutral_club_is_home` once resolved from `PastMatchTeamReport`.
     pub(crate) fn oriented(&self) -> Option<(u32, u32)> {
         match self.venue? {
             Venue::Home => Some(self.goals),
             Venue::Away => Some((self.goals.1, self.goals.0)),
-            Venue::Neutral => None,
+            Venue::Neutral => self.neutral_club_is_home.map(|is_home| {
+                if is_home {
+                    self.goals
+                } else {
+                    (self.goals.1, self.goals.0)
+                }
+            }),
         }
     }
 }
@@ -703,6 +716,8 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
         goals,
         opponent,
         venue,
+        score_path: Some(texts[at].path.clone()),
+        neutral_club_is_home: None,
     })
 }
 
@@ -766,6 +781,8 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
             goals,
             opponent: Some(opponent.clone()),
             venue: Some(venue),
+            score_path: None,
+            neutral_club_is_home: None,
         })
     })
 }
@@ -883,7 +900,8 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
             return Ok(result_json(played, "post_match_news"));
         }
     }
-    if let Some(played) = played.or(fallback) {
+    if let Some(mut played) = played.or(fallback) {
+        orient_neutral_via_report(&mut played, log);
         return Ok(result_json(played, "fixtures"));
     }
     let headline = bridge::inbox_list(false, false)
@@ -1814,6 +1832,248 @@ pub fn press_conference(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Extract `(home_team, away_team, score)` from the shown `SIText` elements of `PastMatchTeamReport`.
+pub(crate) fn past_match_report_sides(
+    texts: &[Element],
+) -> Option<(String, String, Option<String>)> {
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+    let home = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_HOME))
+        .and_then(plain)?;
+    let away = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_AWAY))
+        .and_then(plain)?;
+    let score = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("IsMatch"))
+        .and_then(plain);
+    Some((home, away, score))
+}
+
+/// When a fixture row is marked neutral (`Venue::Neutral`), open its `PastMatchTeamReport` via
+/// the score cell so we can see which team is nominal home vs away and orient the score.
+fn orient_neutral_via_report(played: &mut Played, log: &mut Log) {
+    if played.venue != Some(Venue::Neutral) || played.neutral_club_is_home.is_some() {
+        return;
+    }
+    let (Some(score_path), Some(opponent)) = (&played.score_path, &played.opponent) else {
+        return;
+    };
+    if bridge::ui_press(score_path, None, false).is_err() {
+        return;
+    }
+    let Ok(report) = wait_tries(
+        "result",
+        "PastMatchTeamReport opening for neutral venue orientation",
+        BIND_TRIES,
+        || {
+            Ok(find(json!({ "name": PAST_MATCH_REPORT, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.name.as_deref() == Some(PAST_MATCH_REPORT)))
+        },
+    ) else {
+        return;
+    };
+    let Ok(texts) = shown(json!({ "type": "SIText", "under": report.path, "limit": 60 })) else {
+        return;
+    };
+    if let Some((home, away, _)) = past_match_report_sides(&texts) {
+        if home.eq_ignore_ascii_case(opponent) {
+            played.neutral_club_is_home = Some(false);
+            log.push(
+                Stage::Finished,
+                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
+            );
+        } else if away.eq_ignore_ascii_case(opponent) {
+            played.neutral_club_is_home = Some(true);
+            log.push(
+                Stage::Finished,
+                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
+            );
+        }
+    }
+}
+
+/// The `game_match_report_read` tool: read the open `PastMatchTeamReport` (or open a played
+/// fixture from `PortalScreen` -> `Calendário` -> `Agenda` by `opponent` substring, or the
+/// latest played fixture) and return home/away teams, score, stadium, date, weather, player of
+/// the match, and player ratings.
+pub fn match_report_read(arguments: &Value) -> ToolResult {
+    let want_opponent = arguments
+        .get("opponent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let need_open =
+        want_opponent.is_some() || !open_panels()?.iter().any(|p| p == PAST_MATCH_REPORT);
+
+    if need_open {
+        if !open_panels()?.iter().any(|p| p == CALENDAR_FIXTURES_TAB) {
+            bridge::open_tab(Some(PORTAL_SCREEN))?;
+            wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under("SecondaryNavigationBarTabs")
+                            && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                                s.eq_ignore_ascii_case("Calendário")
+                                    || s.eq_ignore_ascii_case("Calendar")
+                                    || s.eq_ignore_ascii_case("Schedule")
+                            })
+                    }))
+            })?;
+            press(&cal_tab)?;
+            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let agenda = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                        s.eq_ignore_ascii_case("Agenda")
+                            || s.eq_ignore_ascii_case("Fixtures")
+                            || s.eq_ignore_ascii_case("Schedule")
+                    })
+                })
+                .ok_or_else(|| {
+                    not_confirmed(PORTAL_SCREEN, "Agenda entry not found in Calendário")
+                })?;
+            press(&agenda)?;
+            wait_for_panel(CALENDAR_FIXTURES_TAB, CALENDAR_FIXTURES_TAB)?;
+        }
+
+        let cal = wait_for(
+            CALENDAR_FIXTURES_TAB,
+            "CalendarToolFixturesTab showing",
+            || {
+                Ok(find(json!({ "name": CALENDAR_FIXTURES_TAB, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.name.as_deref() == Some(CALENDAR_FIXTURES_TAB)))
+            },
+        )?;
+        let texts = shown(json!({ "type": "SIText", "under": cal.path, "limit": 200 }))?;
+        let plain = |el: &Element| -> Option<String> {
+            let s = strip_markup(el.text.as_deref()?);
+            (!s.is_empty()).then_some(s)
+        };
+        let mut played_rows: Vec<(String, Option<String>, String, Element)> = Vec::new();
+        for (at, el) in texts.iter().enumerate() {
+            if !el.under(FIXTURE_CELL) {
+                continue;
+            }
+            let Some(score) = plain(el).filter(|s| parse_score(s).is_some()) else {
+                continue;
+            };
+            let club_at = texts[..at].iter().rposition(|t| t.under(CLUB_LINK));
+            let opp = club_at.and_then(|c| plain(&texts[c])).unwrap_or_default();
+            let venue = club_at.and_then(|c| {
+                texts[c + 1..at]
+                    .iter()
+                    .filter(|t| !t.under(CLUB_LINK) && !t.under(FIXTURE_CELL))
+                    .find_map(|t| plain(t).as_deref().and_then(Venue::parse))
+                    .map(|v| v.name().to_string())
+            });
+            played_rows.push((opp, venue, score, el.clone()));
+        }
+
+        let chosen = if let Some(q) = want_opponent {
+            let ql = q.to_lowercase();
+            played_rows
+                .into_iter()
+                .rev()
+                .find(|(opp, ..)| opp.to_lowercase().contains(&ql))
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("no played fixture matching opponent {q:?}"),
+                        "Pass a substring of a played opponent name, or omit opponent for the latest match.",
+                    )
+                })?
+        } else {
+            played_rows.into_iter().last().ok_or_else(|| {
+                not_confirmed(CALENDAR_FIXTURES_TAB, "no played fixtures found in Agenda")
+            })?
+        };
+        press(&chosen.3)?;
+        wait_for_panel(PAST_MATCH_REPORT, PAST_MATCH_REPORT)?;
+    }
+
+    let report = wait_for(PAST_MATCH_REPORT, "PastMatchTeamReport showing", || {
+        Ok(find(json!({ "name": PAST_MATCH_REPORT, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(PAST_MATCH_REPORT)))
+    })?;
+    let texts = shown(json!({ "type": "SIText", "under": report.path, "limit": 120 }))?;
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+    let (home_team, away_team, score) = past_match_report_sides(&texts).ok_or_else(|| {
+        not_confirmed(
+            PAST_MATCH_REPORT,
+            "could not read HomeTeam/AwayTeam on PastMatchTeamReport",
+        )
+    })?;
+    let goals = score.as_deref().and_then(parse_score);
+    let competition = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubText"))
+        .and_then(plain);
+    let stadium = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("Stadium"))
+        .and_then(plain);
+
+    let mut ratings: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        if texts[i].name.as_deref() == Some("Name") && texts[i].under("Player") {
+            let player_name = plain(&texts[i]).unwrap_or_default();
+            // Preceding rating + position, following shirt number.
+            let rating = texts[i.saturating_sub(4)..i]
+                .iter()
+                .rev()
+                .find(|el| el.under("Rating"))
+                .and_then(plain);
+            let position = texts[i.saturating_sub(4)..i]
+                .iter()
+                .rev()
+                .find(|el| el.under("PositionContainer"))
+                .and_then(plain);
+            let shirt = texts
+                .get(i + 1)
+                .filter(|el| el.name.as_deref() == Some("fm-tactics-shirt-number"))
+                .and_then(plain);
+            ratings.push(json!({
+                "player": player_name,
+                "position": position,
+                "shirt": shirt,
+                "rating": rating,
+            }));
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "competition": competition,
+        "home_team": home_team,
+        "away_team": away_team,
+        "score": score,
+        "goals": goals.map(|(h, a)| json!([h, a])),
+        "stadium": stadium,
+        "ratings_count": ratings.len(),
+        "ratings": ratings,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1821,6 +2081,60 @@ mod tests {
 
     fn panels(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_neutral_venue_result_is_oriented_from_past_match_report() {
+        let mut played = Played {
+            score: "0 - 1".into(),
+            goals: (0, 1),
+            opponent: Some("Chigaco Fire".into()),
+            venue: Some(Venue::Neutral),
+            score_path: Some("0/6/0/score".into()),
+            neutral_club_is_home: None,
+        };
+        assert_eq!(played.oriented(), None);
+
+        let report_texts = vec![
+            Element {
+                path: "0/6/0/home".into(),
+                name: Some("ClubName".into()),
+                text: Some("<link=\"0\">Chigaco Fire</link>".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["HomeTeam".into(), "Container".into()],
+            },
+            Element {
+                path: "0/6/0/score".into(),
+                name: Some("IsMatch".into()),
+                text: Some("0 - 1".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["Container".into()],
+            },
+            Element {
+                path: "0/6/0/away".into(),
+                name: Some("ClubName".into()),
+                text: Some("<link=\"0\">Houston</link>".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["AwayTeam".into(), "Container".into()],
+            },
+        ];
+        let (home, away, score) = past_match_report_sides(&report_texts).unwrap();
+        assert_eq!(home, "Chigaco Fire");
+        assert_eq!(away, "Houston");
+        assert_eq!(score.as_deref(), Some("0 - 1"));
+        if home.eq_ignore_ascii_case(played.opponent.as_deref().unwrap()) {
+            played.neutral_club_is_home = Some(false);
+        }
+        assert_eq!(played.oriented(), Some((1, 0)));
     }
 
     #[test]

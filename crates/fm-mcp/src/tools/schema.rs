@@ -1687,6 +1687,42 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool(
+            "game_match_report_read",
+            "Read the open PastMatchTeamReport, or open a played fixture from PortalScreen -> \
+             Calendário -> Agenda (by `opponent` substring, or the latest played fixture) and \
+             return home/away teams, score, stadium and player ratings. Read-only.",
+            json!({
+                "opponent": {"type": "string", "description": "Optional opponent name substring to open from Agenda; omit to read the open report or latest played match."}
+            }),
+        ),
+        tool(
+            "game_captains_manage",
+            "Open SquadCaptainsCard (SquadScreen -> Equipa Principal -> Capitães), read the \
+             current club captain, vice-captain and top leadership candidates, and optionally \
+             change `captain`, `vice_captain`, or quick-pick stand-ins.",
+            json!({
+                "captain": {"type": "string", "description": "Optional player name to appoint as club captain."},
+                "vice_captain": {"type": "string", "description": "Optional player name to appoint as vice-captain."},
+                "quick_pick_standins": {"type": "boolean", "description": "When true, click Quick Pick to populate stand-in captains."}
+            }),
+        ),
+        tool(
+            "game_medical_read",
+            "Open MedicalCentreCurrentInjuriesReport (SquadScreen -> Equipa Principal -> \
+             Departamento Médico) and read current injuries, injury risk list, monitored players, \
+             and season injury summary. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_standings_read",
+            "Open CompetitionSite (PortalScreen -> Competições) for the requested competition \
+             (or the club's primary league) and read all league tables (position, team, played, \
+             goal difference, points). Read-only.",
+            json!({
+                "competition": {"type": "string", "description": "Optional competition name substring (e.g. MLS); omit for the first competition listed."}
+            }),
+        ),
+        tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
              automatic training intensity configured for each physical condition band. Read-only.",
@@ -2189,6 +2225,31 @@ pub fn output(name: &str) -> Value {
         "game_squad_move_player" => json!({
             "executed": {"type": "boolean"},
             "player": {"type": "string"}
+        }),
+        "game_match_report_read" => json!({
+            "home_team": {"type": "string"},
+            "away_team": {"type": "string"},
+            "score": {"type": ["string", "null"]},
+            "ratings_count": {"type": "integer"},
+            "ratings": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_captains_manage" => json!({
+            "captain": {"type": ["string", "null"]},
+            "vice_captain": {"type": ["string", "null"]},
+            "changed": {"type": "boolean"},
+            "candidates": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_medical_read" => json!({
+            "injuries_count": {"type": "integer"},
+            "injuries": {"type": "array", "items": {"type": "object"}},
+            "risk": {"type": "object"},
+            "monitoring": {"type": "object"},
+            "season_summary": {"type": "object"}
+        }),
+        "game_standings_read" => json!({
+            "competition": {"type": "string"},
+            "tables_count": {"type": "integer"},
+            "tables": {"type": "array", "items": {"type": "object"}}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
