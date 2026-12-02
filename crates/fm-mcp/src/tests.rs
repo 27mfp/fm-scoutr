@@ -160,6 +160,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_training_intensity_read",
             "game_training_intensity_set",
             "game_mentoring_manage",
+            "game_individual_training_read",
+            "game_individual_training_set",
             "game_event_log",
             "game_ui_tree",
             "game_ui_find",

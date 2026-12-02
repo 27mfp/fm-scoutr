@@ -28,8 +28,8 @@ live on the isolated test game the same day.
 | Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 4.5 | 75% |
 | Staff | 5% | 5 | 2 | 40% |
-| Training | 10% | 4 | 3 | 75% |
-| **Total (weighted)** | 100% | 59 | 42 | **71%** |
+| Training | 10% | 4 | 3.5 | 88% |
+| **Total (weighted)** | 100% | 59 | 42.5 | **72%** |
 
 ## Career and navigation
 
@@ -127,7 +127,7 @@ live on the isolated test game the same day.
 |---|---|---|
 | Read training and mentoring | done | `save_training_read` reads weekly training calendars and mentoring groups from the save; live screen edits still go through `game_open_panel` + `game_ui_*` |
 | Schedule, intensity and focus | partial | `game_training_intensity_read` and `game_training_intensity_set` read and set automatic training intensity per condition band on `TrainingIntensityCard` (proven live 2026-12-02); weekly calendar schedule editing is missing |
-| Individual training | partial | Only a coach's advice, through `game_advice_apply` (live 2026-12-01: a player's focus set and confirmed) |
+| Individual training | done | `game_individual_training_read` and `game_individual_training_set` on `TeamIndividualTrainingTool` (Resumo tab) read and set in-possession role, out-of-possession role, additional focus and intensity per player (proven live 2026-12-02 on Héctor Herrera) |
 | Mentoring groups | done | `game_mentoring_manage` opens `MentoringCard` (`TrainingScreen` → Orientar), reads mentoring groups and assigns them via `ask_assistant: true` (proven live 2026-12-02) |
 
 ## Outside the score: the save files

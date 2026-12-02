@@ -5,20 +5,27 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::recruitment::same_player;
+use crate::game::registration::row_of;
 use crate::game::ui::{
-    Element, find, labels, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, find, labels, not_confirmed, open_panels, pause, press, scroll_of, shown,
+    strip_markup, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const TRAINING_SCREEN: &str = "TrainingScreen";
 const INTENSITY_CARD: &str = "TrainingIntensityCard";
 const MENTORING_CARD: &str = "MentoringCard";
+const INDIVIDUAL_TOOL: &str = "TeamIndividualTrainingTool";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
 const INTENSITY_TABS: [&str; 2] = ["intensidade de treino", "training intensity"];
 const MENTORING_TABS: [&str; 2] = ["orientar", "mentoring"];
+const INDIVIDUAL_TABS: [&str; 2] = ["treino individual", "individual training"];
+const SUMMARY_SUBTABS: [&str; 2] = ["resumo", "overview"];
 const ASK_ASSISTANT_PREFIXES: [&str; 2] = ["pedir a ", "ask "];
 const ASK_ASSISTANT_KEYWORDS: [&str; 2] = ["mentoria", "mentoring"];
+const SCROLL_STEP: f64 = 250.0;
+const MAX_SCROLLS: u32 = 20;
 
 fn panel_open(panel: &str) -> Result<bool, ToolError> {
     Ok(open_panels()?.iter().any(|open| open == panel))
@@ -316,6 +323,273 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Open `TeamIndividualTrainingTool` on its "Resumo" / "Overview" tab and return `(card, scroll)`.
+fn open_individual_summary() -> Result<(String, String), ToolError> {
+    let card = open_training_card(INDIVIDUAL_TOOL, &INDIVIDUAL_TABS)?;
+    if let Some(tab) =
+        shown(json!({"name": "navigation-tab-title-text", "under": card, "limit": 10}))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|l| matches_any(l, &SUMMARY_SUBTABS))
+            })
+    {
+        press(&tab)?;
+        pause();
+    }
+    let scroll = wait_for(
+        INDIVIDUAL_TOOL,
+        "the individual training table binding its rows",
+        || {
+            for dd in shown(json!({"type": "SIDropdown", "under": card, "limit": 20}))? {
+                if let Some(scroll) = scroll_of(&dd)? {
+                    return Ok(Some(scroll));
+                }
+            }
+            Ok(None)
+        },
+    )?;
+    Ok((card, scroll))
+}
+
+/// Read the 4 individual-training dropdown values on one row of `TeamIndividualTrainingTool`.
+fn read_individual_row(row: &str) -> Result<Option<(String, Vec<(Element, String)>)>, ToolError> {
+    let name = shown(json!({"name": "primary-text", "under": row, "limit": 4}))?
+        .into_iter()
+        .find_map(|el| plain(&el));
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
+    if dropdowns.len() < 4 {
+        return Ok(None);
+    }
+    let dd_labels = labels(&dropdowns)?;
+    let pairs: Vec<(Element, String)> = dropdowns
+        .into_iter()
+        .zip(dd_labels)
+        .map(|(el, l)| (el, l.map(|t| strip_markup(&t)).unwrap_or_default()))
+        .collect();
+    Ok(Some((name, pairs)))
+}
+
+/// The `game_individual_training_read` tool: open `TeamIndividualTrainingTool` (Resumo tab) and
+/// read every player's in-possession role, out-of-possession role, additional focus and intensity.
+pub fn individual_training_read(_arguments: &Value) -> ToolResult {
+    let (_card, scroll) = open_individual_summary()?;
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut seen: Vec<String> = Vec::new();
+    let mut players: Vec<Value> = Vec::new();
+    let mut offset = 0.0;
+    for _ in 0..MAX_SCROLLS {
+        pause();
+        let name_els = shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))?;
+        for el in name_els {
+            let Some(row) = row_of(&scroll, &el.path) else {
+                continue;
+            };
+            let Some((name, pairs)) = read_individual_row(&row)? else {
+                continue;
+            };
+            if seen.iter().any(|s| s == &name) {
+                continue;
+            }
+            seen.push(name.clone());
+            players.push(json!({
+                "player": name,
+                "in_possession_role": pairs[0].1,
+                "out_of_possession_role": pairs[1].1,
+                "additional_focus": pairs[2].1,
+                "intensity": pairs[3].1,
+            }));
+        }
+        if offset >= max {
+            break;
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+    Ok(json!({
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
+fn individual_field_index(field: &str) -> Result<usize, ToolError> {
+    match field {
+        "in_possession_role" => Ok(0),
+        "out_of_possession_role" => Ok(1),
+        "additional_focus" => Ok(2),
+        "intensity" => Ok(3),
+        other => Err(ToolError::invalid(
+            format!("unknown individual training field {other:?}"),
+            "Pass field as in_possession_role, out_of_possession_role, additional_focus or intensity.",
+        )),
+    }
+}
+
+/// The `game_individual_training_set` tool: find `player` in `TeamIndividualTrainingTool` (Resumo
+/// tab), change one of his four dropdowns (`in_possession_role`, `out_of_possession_role`,
+/// `additional_focus`, `intensity`) to `value`, and confirm by reading the row back.
+pub fn individual_training_set(arguments: &Value) -> ToolResult {
+    let player_arg = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player must be a non-empty player name",
+                "Pass player as the name returned by game_individual_training_read.",
+            )
+        })?;
+    let field = arguments
+        .get("field")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("additional_focus");
+    let field_idx = individual_field_index(field)?;
+    let value_arg = arguments
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "value must be a non-empty option label",
+                "Pass value as the dropdown option label (for example \"Resistência\", \"Finalização\", \"Intensidade Normal\", \"Dupla Intensidade\").",
+            )
+        })?;
+
+    let (_card, scroll) = open_individual_summary()?;
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut found_row: Option<(String, String, Vec<(Element, String)>)> = None;
+    let mut offset = 0.0;
+    for _ in 0..MAX_SCROLLS {
+        pause();
+        for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
+            let Some(name) = plain(&el) else {
+                continue;
+            };
+            if !same_player(&name, player_arg) {
+                continue;
+            }
+            if let Some(row) = row_of(&scroll, &el.path)
+                && let Some((shown_name, pairs)) = read_individual_row(&row)?
+            {
+                found_row = Some((row, shown_name, pairs));
+                break;
+            }
+        }
+        if found_row.is_some() || offset >= max {
+            break;
+        }
+        offset = (offset + SCROLL_STEP).min(max);
+        bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+
+    let Some((row, shown_name, pairs)) = found_row else {
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("no row in TeamIndividualTrainingTool binds {player_arg:?}"),
+            "Call game_individual_training_read to see every player's name.",
+        ));
+    };
+
+    let (dropdown, before) = pairs[field_idx].clone();
+    if before.eq_ignore_ascii_case(value_arg) {
+        return Ok(json!({
+            "confirmed": true,
+            "changed": false,
+            "player": shown_name,
+            "field": field,
+            "before": before,
+            "after": before,
+        }));
+    }
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {field} dropdown for {shown_name} is disabled"),
+            "Check if the assistant manager controls individual training.",
+        ));
+    }
+
+    press(&dropdown)?;
+    let options = wait_for(INDIVIDUAL_TOOL, "the dropdown options opening", || {
+        let rows = shown(json!({"type": "DropdownRow", "limit": 40}))?;
+        Ok((!rows.is_empty()).then_some(rows))
+    })?;
+    let option_labels = labels(&options)?;
+    let needle = value_arg.to_lowercase();
+    let matched = options
+        .iter()
+        .zip(&option_labels)
+        .find(|(_, label)| {
+            label.as_deref().is_some_and(|t| {
+                let clean = strip_markup(t).to_lowercase();
+                clean == needle || clean.contains(&needle)
+            })
+        })
+        .map(|(el, _)| el);
+
+    let Some(option_el) = matched else {
+        let keep = options
+            .iter()
+            .zip(&option_labels)
+            .find(|(_, label)| {
+                label
+                    .as_deref()
+                    .is_some_and(|t| strip_markup(t).eq_ignore_ascii_case(&before))
+            })
+            .map(|(el, _)| el)
+            .or_else(|| options.iter().find(|o| o.enabled));
+        if let Some(fallback) = keep {
+            let _ = press(fallback);
+        }
+        let offered: Vec<String> = option_labels
+            .into_iter()
+            .flatten()
+            .map(|t| strip_markup(&t))
+            .collect();
+        return Err(ToolError::invalid(
+            format!("{value_arg:?} is not an option for {field} on {shown_name}"),
+            "Pass one of the listed options.",
+        )
+        .with_details(json!({ "options": offered })));
+    };
+
+    press(option_el)?;
+    pause();
+    let after = read_individual_row(&row)?
+        .map(|(_, p)| p[field_idx].1.clone())
+        .unwrap_or_default();
+    if !after.to_lowercase().contains(&needle) && after == before {
+        return Err(not_confirmed(
+            INDIVIDUAL_TOOL,
+            format!(
+                "pressed {value_arg:?} for {shown_name}.{field} but the row still reads {after:?}"
+            ),
+        ));
+    }
+
+    Ok(json!({
+        "confirmed": true,
+        "changed": after != before,
+        "player": shown_name,
+        "field": field,
+        "before": before,
+        "after": after,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +601,20 @@ mod tests {
 
         let missing_band = training_intensity_set(&json!({"intensity": "Normal"})).unwrap_err();
         assert_eq!(missing_band.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn individual_training_set_validates_field_and_arguments() {
+        assert_eq!(individual_field_index("in_possession_role").unwrap(), 0);
+        assert_eq!(individual_field_index("out_of_possession_role").unwrap(), 1);
+        assert_eq!(individual_field_index("additional_focus").unwrap(), 2);
+        assert_eq!(individual_field_index("intensity").unwrap(), 3);
+        assert_eq!(
+            individual_field_index("unknown").unwrap_err().code,
+            Code::InvalidArgument
+        );
+
+        let missing_val = individual_training_set(&json!({"player": "Artur"})).unwrap_err();
+        assert_eq!(missing_val.code, Code::InvalidArgument);
     }
 }

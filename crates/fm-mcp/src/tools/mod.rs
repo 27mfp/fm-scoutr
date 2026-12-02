@@ -467,6 +467,22 @@ pub const TOOLS: &[Tool] = &[
         run: training::mentoring_manage,
     },
     Tool {
+        name: "game_individual_training_read",
+        title: "Read individual training",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: training::individual_training_read,
+    },
+    Tool {
+        name: "game_individual_training_set",
+        title: "Set individual training",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::individual_training_set,
+    },
+    Tool {
         name: "game_event_log",
         title: "Game event log",
         backend: Backend::GameBridge,
