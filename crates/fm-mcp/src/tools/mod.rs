@@ -764,6 +764,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::transfer_history_read,
     },
     Tool {
+        name: "game_friendly_arrange",
+        title: "Arrange friendly match",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::friendly_arrange,
+    },
+    Tool {
         name: "game_training_intensity_read",
         title: "Read training intensity",
         backend: Backend::GameBridge,

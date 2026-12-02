@@ -197,6 +197,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_transfer_activity_read",
             "game_transfer_clauses_read",
             "game_transfer_history_read",
+            "game_friendly_arrange",
             "game_training_intensity_read",
             "game_training_intensity_set",
             "game_training_schedule_set",

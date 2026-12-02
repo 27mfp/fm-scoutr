@@ -21,7 +21,7 @@ live on the isolated test game the same day.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 10 | 10 | 100% |
+| Career and navigation | 10% | 11 | 11 | 100% |
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 10 | 10 | 100% |
 | Squad | 15% | 16 | 16 | 100% |
@@ -29,7 +29,7 @@ live on the isolated test game the same day.
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 71 | 71 | **100%** |
+| **Total (weighted)** | 100% | 72 | 72 | **100%** |
 
 ## Career and navigation
 
@@ -45,6 +45,7 @@ live on the isolated test game the same day.
 | Play a season with no hand at the keyboard | done | `game_advance` routes all blockers (`game_squad_register`, `game_squad_numbers_set`, `game_team_talk`, `game_press_conference`, `game_meeting`, `game_advice_apply`, `game_inbox_open_action`, `game_match_play`); every blocker tool and hands-free advance through deadline day proven live 2026-12-02 |
 | Go on holiday | done | `game_holiday_go` opens `GoOnHolidayCard` (`PortalScreen` → `Calendário` → `Ir de Férias`), configures days, tactics/selection checkboxes and transfer offer handling, supports dry-run (`confirm: false`) and runs the holiday (`confirm: true`, proven live 2026-12-02) |
 | Manager career, job security and contract | done | `game_job_market_read` reads `JobMarketReport` (available/insecure manager jobs) and `game_career_manage` reads `MyCareerMyContractCard` (contract details, board grade) and supports `apply_all`, `resign`, and `retire` with safe `confirm: false` dry-run (proven live 2026-12-02) |
+| Arrange friendlies | done | `game_friendly_arrange` opens `ArrangeFriendlyCard` (`PortalScreen` → `Calendário` → `Agenda` → `Marcar Amigável`), sets optional `venue`, expands opponent categories via `ChildDropdown`, selects `opponent`, and confirms the friendly (proven live 2026-12-02: Houston 2 on 30/3/2026) |
 
 ## Tactics
 
