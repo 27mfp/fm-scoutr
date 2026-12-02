@@ -243,6 +243,22 @@ pub const TOOLS: &[Tool] = &[
         run: tactics::team_instructions_set,
     },
     Tool {
+        name: "game_opposition_instructions_read",
+        title: "Read opposition instructions",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactics::opposition_instructions_read,
+    },
+    Tool {
+        name: "game_opposition_instructions_set",
+        title: "Set opposition instruction",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::opposition_instructions_set,
+    },
+    Tool {
         name: "game_set_pieces_setup",
         title: "Set up set pieces",
         backend: Backend::GameBridge,
