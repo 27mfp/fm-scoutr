@@ -780,6 +780,247 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
     }))
 }
 
+const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
+const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
+
+fn open_set_pieces_tool() -> Result<String, ToolError> {
+    if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(SET_PIECES_TOOL, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(SET_PIECES_TOOL, "Bolas Paradas tab showing", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under("SecondaryTabsList")
+                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            let l = s.to_lowercase();
+                            SET_PIECES_TABS.iter().any(|k| l == *k)
+                        })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(SET_PIECES_TOOL, SET_PIECES_TOOL)?;
+        pause();
+    }
+    find(json!({ "name": SET_PIECES_TOOL, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "OnThePitchSetPiecesTool not found"))
+}
+
+fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?;
+    let mut set_piece_type: Option<String> = None;
+    let mut scenario: Option<String> = None;
+    let mut delivery: Option<String> = None;
+    let mut taker: Option<String> = None;
+    let mut aim_for: Option<String> = None;
+
+    for t in texts {
+        let Some(val) = t
+            .text
+            .as_deref()
+            .map(strip_markup)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if t.under("SelectBar") && t.under("SelectionField") && set_piece_type.is_none() {
+            set_piece_type = Some(val);
+        } else if t.under("SelectBar") && t.under("buttons-segmented-button-row-active-regular") {
+            scenario = Some(val);
+        } else if t.under("deliveryvisible")
+            && t.under("buttons-segmented-button-row-active-regular")
+        {
+            delivery = Some(val);
+        } else if t.under("taker-button") && t.name.as_deref() == Some("label") {
+            taker = Some(val);
+        } else if t.under("aimfor") && t.under("SelectionField") {
+            aim_for = Some(val);
+        }
+    }
+    Ok(json!({
+        "set_piece_type": set_piece_type,
+        "scenario": scenario,
+        "delivery": delivery,
+        "taker": taker,
+        "aim_for": aim_for,
+    }))
+}
+
+/// The `game_set_pieces_manage` tool: open `OnThePitchSetPiecesTool` (Bolas Paradas), read the
+/// active set-piece type, scenario, delivery, taker and aim target, and optionally change
+/// `set_piece_type` (Cantos/Livres/Lançamentos), `scenario` (attacking/defending), `delivery`
+/// (inswinging/outswinging) and/or `aim_for` (Misto, Curto, 1º Poste, 2º Poste, Centro, etc.).
+pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
+    let want_type = arguments
+        .get("set_piece_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_scenario = arguments
+        .get("scenario")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty());
+    let want_delivery = arguments
+        .get("delivery")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty());
+    let want_aim = arguments
+        .get("aim_for")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root = open_set_pieces_tool()?;
+    let before = read_set_pieces_state(&root)?;
+
+    if want_type.is_none()
+        && want_scenario.is_none()
+        && want_delivery.is_none()
+        && want_aim.is_none()
+    {
+        return Ok(json!({
+            "changed": false,
+            "state": before,
+        }));
+    }
+
+    if let Some(sp_type) = want_type {
+        let dd = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
+            .into_iter()
+            .find(|t| t.under("SelectBar") && t.under("SelectionField"))
+            .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "set piece type dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(SET_PIECES_TOOL, "set piece type dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let target_menu = format!("{}/{}", menu.path, menu.children - 1);
+        let q = sp_type.to_lowercase();
+        let opt = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?
+            .into_iter()
+            .find(|t| {
+                t.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l == q
+                        || l.contains(&q)
+                        || (q == "corners" && l == "cantos")
+                        || (q == "free kicks" && l == "livres")
+                        || (q == "throw-ins" && l.contains("lançamentos"))
+                })
+            })
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("unknown set_piece_type {sp_type:?}"),
+                    "Pass Cantos/Corners, Livres/Free Kicks or Lançamentos/Throw-ins.",
+                )
+            })?;
+        press(&opt)?;
+        pause();
+    }
+
+    if let Some(ref scen) = want_scenario {
+        let anchor = match scen.as_str() {
+            "attacking" | "ofensivo" => "attackingbuttonstylesetter",
+            "defending" | "defensivo" => "defendingbuttonstylesetter",
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown scenario {other:?}"),
+                    "Pass scenario as \"attacking\" or \"defending\".",
+                ));
+            }
+        };
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
+            .into_iter()
+            .find(|t| t.under(anchor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    if let Some(ref del) = want_delivery {
+        let anchor = match del.as_str() {
+            "inswinging" | "in" | "dentro" => "leftbuttonstylesetter",
+            "outswinging" | "out" | "fora" => "rightbuttonstylesetter",
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown delivery {other:?}"),
+                    "Pass delivery as \"inswinging\" or \"outswinging\".",
+                ));
+            }
+        };
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 100 }))?
+            .into_iter()
+            .find(|t| t.under("deliveryvisible") && t.under(anchor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    if let Some(aim) = want_aim {
+        let dd = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
+            .into_iter()
+            .find(|t| t.under("aimfor") && t.under("SelectionField"))
+            .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "aim_for dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(SET_PIECES_TOOL, "aim_for dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let target_menu = format!("{}/{}", menu.path, menu.children - 1);
+        let q = aim.to_lowercase();
+        let opts = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?;
+        let opt = opts
+            .iter()
+            .find(|t| {
+                t.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l == q
+                        || l.contains(&q)
+                        || (q == "mixed" && l == "misto")
+                        || (q == "short" && l == "curto")
+                        || (q == "near post" && l.contains("1º poste"))
+                        || (q == "far post" && l.contains("2º poste"))
+                        || (q == "centre" && l == "centro")
+                })
+            })
+            .cloned()
+            .ok_or_else(|| {
+                let names = opts
+                    .iter()
+                    .filter_map(|t| t.text.as_deref().map(strip_markup))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ToolError::invalid(
+                    format!("unknown aim_for {aim:?}"),
+                    format!("Available options: {names}"),
+                )
+            })?;
+        press(&opt)?;
+        pause();
+    }
+
+    let after = read_set_pieces_state(&root)?;
+    Ok(json!({
+        "changed": after != before,
+        "before": before,
+        "after": after,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
