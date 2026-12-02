@@ -190,6 +190,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_internationals_read",
             "game_discipline_read",
             "game_holiday_go",
+            "game_job_market_read",
+            "game_career_manage",
             "game_training_intensity_read",
             "game_training_intensity_set",
             "game_training_schedule_set",
@@ -302,6 +304,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_save",
             "game_load_save",
             "game_staff_dismiss",
+            "game_career_manage",
         ]
         .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");

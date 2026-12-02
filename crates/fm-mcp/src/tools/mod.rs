@@ -708,6 +708,22 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::holiday_go,
     },
     Tool {
+        name: "game_job_market_read",
+        title: "Read manager job market",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::job_market_read,
+    },
+    Tool {
+        name: "game_career_manage",
+        title: "Read contract or manage career",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::career_manage,
+    },
+    Tool {
         name: "game_training_intensity_read",
         title: "Read training intensity",
         backend: Backend::GameBridge,

@@ -1765,6 +1765,24 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_job_market_read",
+            "Open JobMarketReport (PortalScreen -> Carreira -> Vagas para Treinador) and read \
+             manager job security and available club vacancies. Read-only.",
+            json!({
+                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
+            }),
+        ),
+        tool(
+            "game_career_manage",
+            "Open MyCareerMyContractCard (PortalScreen -> Carreira -> Contrato) to read the \
+             manager's contract and board/supporter status, or perform `apply_all` (on \
+             JobMarketReport), `resign`, or `retire` with `confirm: false` dry-run by default.",
+            json!({
+                "action": {"type": "string", "description": "Optional action: apply_all, resign, or retire; omit to read contract details."},
+                "confirm": {"type": "boolean", "default": false, "description": "When true, confirms the modal dialog; when false, cancels/dry-runs safely."}
+            }),
+        ),
+        tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
              automatic training intensity configured for each physical condition band. Read-only.",
@@ -2316,6 +2334,15 @@ pub fn output(name: &str) -> Value {
         "game_holiday_go" => json!({
             "started": {"type": "boolean"},
             "days": {"type": "integer"}
+        }),
+        "game_job_market_read" => json!({
+            "summary": {"type": ["string", "null"]},
+            "count": {"type": "integer"},
+            "jobs": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_career_manage" => json!({
+            "action": {"type": ["string", "null"]},
+            "confirmed": {"type": "boolean"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
