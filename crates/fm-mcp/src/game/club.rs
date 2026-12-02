@@ -3341,6 +3341,266 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
     }))
 }
 
+const JOB_MARKET_REPORT: &str = "JobMarketReport";
+const MY_CONTRACT_CARD: &str = "MyCareerMyContractCard";
+const CAREER_TAB_LABELS: [&str; 2] = ["Carreira", "Career"];
+const JOB_MARKET_LABELS: [&str; 3] = ["Vagas para Treinador", "Job Security", "Jobs"];
+const MY_CONTRACT_LABELS: [&str; 2] = ["Contrato", "Contract"];
+
+fn open_portal_career_entry(
+    entry_labels: &[&str],
+    target_panel: &str,
+) -> Result<String, ToolError> {
+    if !panel_open(target_panel)? {
+        bridge::open_tab(Some(PORTAL_SCREEN))?;
+        wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+        let tab = wait_for(PORTAL_SCREEN, "Carreira tab on PortalScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &CAREER_TAB_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        let menu = wait_for(PORTAL_SCREEN, "Carreira dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, entry_labels))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    PORTAL_SCREEN,
+                    format!("entry {entry_labels:?} not found in Carreira dropdown"),
+                )
+            })?;
+        press(&item)?;
+        wait_for_panel(target_panel, target_panel)?;
+        pause();
+    }
+    let root = wait_for(target_panel, &format!("{target_panel} showing"), || {
+        Ok(find(json!({ "name": target_panel, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(target_panel)))
+    })?;
+    Ok(root.path)
+}
+
+/// The `game_job_market_read` tool: open `JobMarketReport` (`PortalScreen` -> `Carreira` ->
+/// `Vagas para Treinador`) and read the job security / available manager positions table.
+pub fn job_market_read(arguments: &Value) -> ToolResult {
+    let available_only = arguments
+        .get("available_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let root_path = open_portal_career_entry(&JOB_MARKET_LABELS, JOB_MARKET_REPORT)?;
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+
+    let summary = texts
+        .iter()
+        .find(|el| el.under("header") && el.name.as_deref() == Some("text"))
+        .and_then(plain);
+
+    let mut jobs: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        // Each row's club name is a `primary-text` under `content-container` followed by the
+        // competition name (also `primary-text` under `content-container`).
+        if el.name.as_deref() == Some("primary-text")
+            && el.under("content-container")
+            && texts.get(i + 1).is_some_and(|n| {
+                n.name.as_deref() == Some("primary-text") && n.under("content-container")
+            })
+        {
+            let club = plain(el).unwrap_or_default();
+            let competition = plain(&texts[i + 1]);
+            // Preceding text in the row is the current manager (or "-" when vacant).
+            let manager = i
+                .checked_sub(1)
+                .and_then(|prev| texts.get(prev))
+                .filter(|p| p.under("container"))
+                .and_then(plain);
+            let mut reputation = None;
+            let mut nation = None;
+            let mut position = None;
+            let mut security = None;
+            let mut finances = None;
+            let mut j = i + 2;
+            while j < texts.len() && j <= i + 8 {
+                let cur = &texts[j];
+                if cur.name.as_deref() == Some("primary-text") && cur.under("content-container") {
+                    break;
+                }
+                if let Some(txt) = plain(cur) {
+                    if cur.under("NationLink") {
+                        nation = Some(txt);
+                    } else if cur.name.as_deref() == Some("Position") {
+                        position = Some(txt);
+                    } else if cur.under("container") && reputation.is_none() {
+                        reputation = Some(txt);
+                    } else if cur.under("container") {
+                        // Next row's manager ("-" or manager name) starts here.
+                        break;
+                    } else if security.is_none() {
+                        security = Some(txt);
+                    } else if finances.is_none() {
+                        finances = Some(txt);
+                    }
+                }
+                j += 1;
+            }
+            let is_available = manager.as_deref() == Some("-")
+                || security.as_deref().is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l.contains("disponível") || l.contains("available")
+                });
+            if !available_only || is_available {
+                jobs.push(json!({
+                    "club": club,
+                    "competition": competition,
+                    "manager": manager,
+                    "available": is_available,
+                    "reputation": reputation,
+                    "nation": nation,
+                    "position": position,
+                    "security": security,
+                    "finances": finances,
+                }));
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "summary": summary,
+        "available_only": available_only,
+        "count": jobs.len(),
+        "jobs": jobs,
+    }))
+}
+
+/// The `game_career_manage` tool: read the manager's current contract and job status on
+/// `MyCareerMyContractCard` (`PortalScreen` -> `Carreira` -> `Contrato`), and optionally perform
+/// `apply_all` (on `JobMarketReport`), `resign`, or `retire` (with `confirm: false` dry-run by
+/// default).
+pub fn career_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if let Some("apply_all") = action {
+        let root_path = open_portal_career_entry(&JOB_MARKET_LABELS, JOB_MARKET_REPORT)?;
+        let btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
+            .into_iter()
+            .find(|el| {
+                el.under("GenericActionButtonDataWidget")
+                    && plain(el).as_deref().is_some_and(|s| {
+                        let l = s.to_lowercase();
+                        l.contains("candidatar-se") || l.contains("apply")
+                    })
+            })
+            .ok_or_else(|| {
+                not_confirmed(JOB_MARKET_REPORT, "Apply for all jobs button not found")
+            })?;
+        press(&btn)?;
+        let (title, message, handled) = wait_for_modal_and_handle(confirm)?;
+        return Ok(json!({
+            "action": "apply_all",
+            "confirmed": confirm && handled,
+            "dialog_handled": handled,
+            "dialog_title": title,
+            "dialog_message": message,
+        }));
+    }
+
+    let root_path = open_portal_career_entry(&MY_CONTRACT_LABELS, MY_CONTRACT_CARD)?;
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 80 }))?;
+
+    let find_named = |name: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some(name))
+            .and_then(plain)
+    };
+    let find_value_under = |ancestor: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some("value") && el.under(ancestor))
+            .and_then(plain)
+    };
+
+    let contract = json!({
+        "wage": find_named("wage"),
+        "after_tax": find_named("ValueAfterTax"),
+        "start_date": find_value_under("StartDate"),
+        "expiry_date": find_value_under("ExpiryDate"),
+        "time_left": find_value_under("TimeLeftOnContract"),
+        "type": find_value_under("Type"),
+        "available_jobs": find_named("available-jobs"),
+        "board_grade": find_named("grade-value"),
+    });
+
+    let Some(act) = action else {
+        return Ok(json!({
+            "action": null,
+            "confirmed": false,
+            "contract": contract,
+        }));
+    };
+
+    let btn_labels: &[&str] = match act.to_lowercase().as_str() {
+        "resign" | "demitir-se" => &["Demitir-se", "Resign"],
+        "retire" | "reformar-se" => &["Reformar-se", "Retire"],
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown career action {other:?}"),
+                "Pass one of: apply_all, resign, retire (or omit action to read contract).",
+            ));
+        }
+    };
+
+    let btn = texts
+        .into_iter()
+        .find(|el| {
+            el.under("GenericActionButtonDataWidget")
+                && plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, btn_labels))
+        })
+        .ok_or_else(|| not_confirmed(MY_CONTRACT_CARD, format!("button for {act} not found")))?;
+
+    press(&btn)?;
+    let (title, message, handled) = wait_for_modal_and_handle(confirm)?;
+
+    Ok(json!({
+        "action": act,
+        "confirmed": confirm && handled,
+        "dialog_handled": handled,
+        "dialog_title": title,
+        "dialog_message": message,
+        "contract": contract,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
