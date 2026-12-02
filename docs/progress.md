@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
-| Tactics | 20% | 9 | 7 | 78% |
+| Tactics | 20% | 9 | 7.5 | 83% |
 | Recruitment | 15% | 9 | 7 | 78% |
-| Squad | 15% | 11 | 6.5 | 59% |
+| Squad | 15% | 11 | 7 | 64% |
 | Match day | 15% | 7 | 2.5 | 36% |
-| Club | 10% | 6 | 3.5 | 58% |
+| Club | 10% | 6 | 4.5 | 75% |
 | Staff | 5% | 5 | 2 | 40% |
 | Training | 10% | 4 | 1.5 | 38% |
-| **Total (weighted)** | 100% | 59 | 37.5 | **62%** |
+| **Total (weighted)** | 100% | 59 | 39.5 | **66%** |
 
 ## Career and navigation
 
@@ -55,7 +55,7 @@ live on the isolated test game the same day.
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
 | Team instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01). `game_tactics_set` accepts pressing, passing and tempo but the plugin does not write them: their value vocabularies are unobserved (#20) |
 | Set pieces | partial | `game_set_pieces_setup` takes the staff suggestion; no custom routines or takers |
-| Player instructions | partial | `game_player_instructions_read` and `game_player_instructions_set` implemented on `PlayerInstructionRoleEditCard` ("Instruções de Jogador"), pending live proof |
+| Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01); no free choice of player or instruction |
 
 ## Recruitment
@@ -82,7 +82,7 @@ live on the isolated test game the same day.
 | Team meeting | done | `game_meeting` |
 | Squad registration | partial | `game_squad_register` works (proven live); `ask_assistant: true` and inbox blocker routing (`envia lista`) are implemented, pending live proof |
 | Squad numbers | partial | `game_squad_numbers_set` works (proven live); `ask_assistant: true` and inbox blocker routing are implemented, pending live proof |
-| Renew one of your players' contracts | partial | `game_contract_negotiate` runs the renewal once open (proven live 2026-12-01); opening directly via `player` from the report's "Contrato" menu is implemented, pending live proof |
+| Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
 | Talk to a player | missing | |
 | Read squad dynamics and happiness | missing | |
 | Youth and reserve teams, players out on loan | partial | `save_youth_and_loans_list` lists youth/reserve teams (`team_slot > 0` and affiliate teams), players loaned out, and players loaned in from the save; live promote/recall actions are missing |
@@ -108,7 +108,7 @@ live on the isolated test game the same day.
 | Live income, expenditure, wages and budgets | done | `game_club_values` |
 | Read board requests | done | `game_board_requests` |
 | Ask the board for something, adjust the budget | missing | #17; the BudgetAdjustment payloads are unobserved |
-| Club vision and objectives | missing | |
+| Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
 | Facilities and affiliates | partial | `save_facilities_read` reads corporate facilities rating and affiliate groups from the save; training/youth/stadium facility lines and live actions are missing |
 
 ## Staff

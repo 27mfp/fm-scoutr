@@ -4,6 +4,7 @@
 pub(crate) mod advice;
 pub mod bridge;
 pub(crate) mod career;
+pub(crate) mod club;
 pub(crate) mod lineup;
 pub(crate) mod match_day;
 pub(crate) mod profile;

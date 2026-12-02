@@ -155,6 +155,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_people",
             "game_club_values",
             "game_board_requests",
+            "game_club_vision_read",
             "game_event_log",
             "game_ui_tree",
             "game_ui_find",

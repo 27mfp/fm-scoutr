@@ -1227,29 +1227,30 @@ fn on_card(request: &Request, target: &Slot, before: &[Slot], cell: &Element) ->
     }))
 }
 
-/// The "Instruções de Jogador" / "Player Instructions" tab inside `PlayerInstructionRoleEditCard`.
+/// The player instructions card opened by pressing "Instruções de Jogador" on the role card.
+const INSTRUCTIONS_CARD: &str = "PlayerInstructionsCard";
+/// The "Instruções de Jogador" / "Player Instructions" button inside `PlayerInstructionRoleEditCard`.
 const PLAYER_INSTRUCTIONS_TAB: [&str; 2] = ["instrucoes de jogador", "player instructions"];
+/// Element name prefix for every instruction group tile on `PlayerInstructionsCard`.
+const INSTRUCTION_GROUP_PREFIX: &str = "PlayerInstructionGroup";
+/// Maximum stepper clicks in one direction while searching for a value on an instruction group.
+const MAX_STEP_CLICKS: usize = 8;
 
-/// The UI control types that represent toggleable player instructions on the card.
-const INSTRUCTION_CONTROLS: [&str; 2] = ["SICheckBox", "SIRadioButton"];
-
-/// One player instruction control read from the instructions tab of the role card.
+/// One player instruction group read from `PlayerInstructionsCard`.
 #[derive(Clone, Debug)]
-struct InstructionControl {
-    element: Element,
-    kind: &'static str,
-    label: String,
-    selected: bool,
-    enabled: bool,
+struct InstructionGroup {
+    group: String,
+    path: String,
+    value: String,
+    editable: bool,
 }
 
-impl InstructionControl {
+impl InstructionGroup {
     fn as_json(&self) -> Value {
         json!({
-            "label": self.label,
-            "kind": self.kind,
-            "selected": self.selected,
-            "enabled": self.enabled,
+            "group": self.group,
+            "value": self.value,
+            "editable": self.editable,
         })
     }
 }
@@ -1369,10 +1370,39 @@ fn open_card_for_slot(
     Ok((card, target, card_header, scope_before))
 }
 
-/// Switch the open `PlayerInstructionRoleEditCard` to its "Instruções de Jogador" view.
-fn open_instructions_tab(card: &str) -> Result<String, ToolError> {
+fn instructions_card_root() -> Result<Option<String>, ToolError> {
+    Ok(ui::find(json!({"name": INSTRUCTIONS_CARD, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|card| card.path))
+}
+
+/// Close `PlayerInstructionsCard` if it is open (returning to `PlayerInstructionRoleEditCard`),
+/// then close `PlayerInstructionRoleEditCard`.
+fn close_instructions_cards() -> Result<(), ToolError> {
+    if ui::open_panels()?
+        .iter()
+        .any(|panel| panel == INSTRUCTIONS_CARD)
+        && let Some(card) = instructions_card_root()?
+        && let Some(back) = ui::find(json!({"name": "BackButton", "under": card, "limit": 3}))?
+            .into_iter()
+            .next()
+    {
+        ui::press(&back)?;
+        let _ = ui::wait_for_panel_closed("close player instructions", INSTRUCTIONS_CARD);
+    }
+    close_card()
+}
+
+/// The phase tabs at the top of `PlayerInstructionsCard` (`navigation-tab-title-text`).
+const OOP_INSTRUCTIONS_TAB: [&str; 2] = ["sem posse de bola", "out of possession"];
+
+/// Press "Instruções de Jogador" on `PlayerInstructionRoleEditCard`, wait for
+/// `PlayerInstructionsCard` to open, switch to the out-of-possession tab when needed, and return
+/// `(tab_label, instructions_card_path)`.
+fn open_instructions_card(role_card: &str, phase: Phase) -> Result<(String, String), ToolError> {
     let step = "open player instructions";
-    let tab = ui::shown(json!({"type": "SIText", "under": card}))?
+    let tab = ui::shown(json!({"type": "SIText", "under": role_card}))?
         .into_iter()
         .find(|text| {
             text.text
@@ -1387,83 +1417,220 @@ fn open_instructions_tab(card: &str) -> Result<String, ToolError> {
         })?;
     let label = ui::strip_markup(tab.text.as_deref().unwrap_or_default());
     ui::press(&tab)?;
-    ui::pause();
-    Ok(label)
+    ui::wait_for_panel(step, INSTRUCTIONS_CARD)?;
+    let card = instructions_card_root()?.ok_or_else(|| {
+        ui::not_confirmed(
+            step,
+            "PlayerInstructionsCard opened but no element carries its name",
+        )
+    })?;
+    if phase == Phase::OutOfPossession {
+        let oop_tab =
+            ui::find(json!({"name": "navigation-tab-title-text", "under": card, "limit": 6}))?
+                .into_iter()
+                .find(|el| {
+                    el.text
+                        .as_deref()
+                        .is_some_and(|text| OOP_INSTRUCTIONS_TAB.contains(&fold(text).as_str()))
+                })
+                .ok_or_else(|| {
+                    ui::not_confirmed(
+                        step,
+                        "PlayerInstructionsCard shows no out-of-possession tab",
+                    )
+                })?;
+        ui::press(&oop_tab)?;
+        ui::pause();
+    }
+    Ok((label, card))
 }
 
-/// Read every shown instruction control inside the open card's instructions view.
-fn read_instruction_controls(card: &str) -> Result<Vec<InstructionControl>, ToolError> {
-    let mut controls = Vec::new();
-    for kind in INSTRUCTION_CONTROLS {
-        let elements = ui::shown(json!({"type": kind, "under": card}))?;
-        if elements.is_empty() {
+/// Read the current value text of one `PlayerInstructionGroup*` tile.
+fn read_group_value(group_path: &str) -> Result<String, ToolError> {
+    let text =
+        ui::shown(json!({"name": "name", "type": "SIText", "under": group_path, "limit": 3}))?
+            .into_iter()
+            .find_map(|el| el.text.map(|t| ui::strip_markup(&t)))
+            .unwrap_or_default();
+    Ok(text)
+}
+
+/// Read every `PlayerInstructionGroup*` tile inside `PlayerInstructionsCard`.
+fn read_instruction_groups(card: &str) -> Result<Vec<InstructionGroup>, ToolError> {
+    let tiles = ui::find(json!({
+        "type": "BindableVariableSizedGridElement",
+        "under": card,
+        "limit": 40
+    }))?;
+    let mut groups = Vec::new();
+    for tile in tiles {
+        let Some(name) = tile.name.as_deref() else {
+            continue;
+        };
+        let Some(short) = name.strip_prefix(INSTRUCTION_GROUP_PREFIX) else {
+            continue;
+        };
+        if short.is_empty() {
             continue;
         }
-        let labels = ui::labels(&elements)?;
-        for (element, label) in elements.into_iter().zip(labels) {
-            let Some(label) = label.map(|text| ui::strip_markup(&text)) else {
-                continue;
-            };
-            if label.is_empty() {
-                continue;
-            }
-            // Skip the tactical role radios if the role list is still mounted beside the tab.
-            if element.under("TacticalRole") {
-                continue;
-            }
-            let selected = element.value.as_deref() == Some("true");
-            let enabled = element.enabled;
-            controls.push(InstructionControl {
-                element,
-                kind,
-                label,
-                selected,
-                enabled,
-            });
+        let value = read_group_value(&tile.path)?;
+        if value.is_empty() {
+            continue;
         }
+        // Arrow buttons live inside `HoverControls` (`SIVisible`), so find without the shown filter.
+        let has_left =
+            !ui::find(json!({"name": "leftarrowbutton", "under": tile.path, "limit": 2}))?
+                .is_empty();
+        let has_right =
+            !ui::find(json!({"name": "rightarrowbutton", "under": tile.path, "limit": 2}))?
+                .is_empty();
+        groups.push(InstructionGroup {
+            group: short.to_string(),
+            path: tile.path,
+            value,
+            editable: has_left || has_right,
+        });
     }
-    Ok(controls)
+    Ok(groups)
 }
 
-/// Match a requested instruction label against `controls` (exact folded match first, then unique
-/// folded substring match).
-fn match_instruction(controls: &[InstructionControl], want: &str) -> Result<usize, ToolError> {
-    let needle = fold(want);
-    if let Some(idx) = controls.iter().position(|c| fold(&c.label) == needle) {
+/// Match a requested group name (with or without `PlayerInstructionGroup` prefix, case-insensitive).
+fn match_instruction_group(groups: &[InstructionGroup], want: &str) -> Result<usize, ToolError> {
+    let trimmed = want.trim();
+    let stripped = trimmed
+        .strip_prefix(INSTRUCTION_GROUP_PREFIX)
+        .unwrap_or(trimmed);
+    let needle = fold(stripped);
+    if let Some(idx) = groups.iter().position(|g| fold(&g.group) == needle) {
         return Ok(idx);
     }
-    let partial: Vec<usize> = controls
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| fold(&c.label).contains(&needle))
-        .map(|(i, _)| i)
-        .collect();
-    if partial.len() == 1 {
-        return Ok(partial[0]);
-    }
-    let options: Vec<Value> = controls.iter().map(InstructionControl::as_json).collect();
-    let msg = if partial.is_empty() {
-        format!("{want:?} is not an instruction offered on this card")
-    } else {
-        format!("{want:?} matches more than one instruction on this card")
-    };
+    let options: Vec<Value> = groups.iter().map(InstructionGroup::as_json).collect();
     Err(ToolError::invalid(
-        msg,
-        "Pass the exact instruction label as game_player_instructions_read returns it.",
+        format!("{want:?} is not an instruction group on this card"),
+        "Pass group as one of the group names returned by game_player_instructions_read (for example AttackingWidth, Shooting, PassingRisk).",
     )
     .with_details(json!({ "instructions": options })))
 }
 
-/// The `game_player_instructions_read` tool: open one pitch slot's role card, switch to
-/// "Instruções de Jogador", read every offered instruction and its state, and close the card.
+fn value_matches(current: &str, want: &str) -> bool {
+    fold(current) == fold(want)
+}
+
+/// Step a `PlayerInstructionGroup*` tile left or right by pressing its arrow button.
+/// Returns `Ok(Some(new_value))` if the value changed, or `Ok(None)` if it stayed at the boundary.
+fn step_group(
+    group_path: &str,
+    button_name: &str,
+    before: &str,
+) -> Result<Option<String>, ToolError> {
+    let Some(btn) = ui::find(json!({"name": button_name, "under": group_path, "limit": 2}))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    if !btn.enabled {
+        return Ok(None);
+    }
+    ui::press(&btn)?;
+    ui::pause();
+    let after = read_group_value(group_path)?;
+    if after == before {
+        Ok(None)
+    } else {
+        Ok(Some(after))
+    }
+}
+
+/// Step an instruction group to `want_value`, searching right then left. If not found, restores
+/// the original value and returns `InvalidArgument` with all observed options.
+fn set_group_value(
+    group: &InstructionGroup,
+    want_value: &str,
+) -> Result<(String, bool), ToolError> {
+    let original = group.value.clone();
+    if value_matches(&original, want_value) {
+        return Ok((original, false));
+    }
+    if !group.editable {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "instruction group {:?} is locked for this slot's role (current value {:?})",
+                group.group, original
+            ),
+            "Choose a different role or an editable group (game_player_instructions_read).",
+        ));
+    }
+
+    let mut seen = vec![original.clone()];
+    let mut current = original.clone();
+
+    // Search to the right first.
+    for _ in 0..MAX_STEP_CLICKS {
+        let Some(next) = step_group(&group.path, "rightarrowbutton", &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if value_matches(&current, want_value) {
+            return Ok((current, true));
+        }
+    }
+
+    // Then sweep to the left across the full range.
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        let Some(next) = step_group(&group.path, "leftarrowbutton", &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if value_matches(&current, want_value) {
+            return Ok((current, true));
+        }
+    }
+
+    // Not found: step back right to restore the original value.
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        if current == original {
+            break;
+        }
+        let Some(next) = step_group(&group.path, "rightarrowbutton", &current)? else {
+            break;
+        };
+        current = next;
+    }
+
+    Err(ToolError::invalid(
+        format!(
+            "{want_value:?} is not an option for instruction group {:?}",
+            group.group
+        ),
+        "Pass one of the listed options for this group.",
+    )
+    .with_details(json!({
+        "group": group.group,
+        "options": seen,
+        "restored": current == original,
+    })))
+}
+
+/// The `game_player_instructions_read` tool: open one pitch slot's role card, open
+/// `PlayerInstructionsCard`, read every instruction group and its current value, and close both
+/// cards.
 pub fn player_instructions_read(arguments: &Value) -> ToolResult {
     let (slot, phase, scope) = parse_slot_phase_scope(arguments)?;
+    let _ = close_instructions_cards();
     let result = open_card_for_slot(slot, phase, scope).and_then(
-        |(card, target, card_header, scope_before)| {
-            let tab_label = open_instructions_tab(&card)?;
-            let controls = read_instruction_controls(&card)?;
-            let instructions: Vec<Value> =
-                controls.iter().map(InstructionControl::as_json).collect();
+        |(role_card, target, card_header, scope_before)| {
+            let (tab_label, card) = open_instructions_card(&role_card, phase)?;
+            let groups = read_instruction_groups(&card)?;
+            let instructions: Vec<Value> = groups.iter().map(InstructionGroup::as_json).collect();
             Ok(json!({
                 "slot": slot,
                 "person": target.person,
@@ -1477,19 +1644,19 @@ pub fn player_instructions_read(arguments: &Value) -> ToolResult {
             }))
         },
     );
-    let closed = close_card();
+    let closed = close_instructions_cards();
     match (result, closed) {
         (Err(error), _) => Err(error),
         (Ok(reply), Err(error)) => {
-            Err(error.with_details(json!({"step": "close the role card", "reply": reply})))
+            Err(error.with_details(json!({"step": "close player instructions", "reply": reply})))
         }
         (Ok(reply), Ok(())) => Ok(reply),
     }
 }
 
-/// The `game_player_instructions_set` tool: open one pitch slot's role card, switch to
-/// "Instruções de Jogador", toggle each requested instruction, confirm by reading back, and close
-/// the card.
+/// The `game_player_instructions_set` tool: open one pitch slot's role card, open
+/// `PlayerInstructionsCard`, set each requested `{group, value}` instruction by stepping its
+/// control and confirming the read-back, then close both cards.
 pub fn player_instructions_set(arguments: &Value) -> ToolResult {
     let (slot, phase, scope) = parse_slot_phase_scope(arguments)?;
     let entries = arguments
@@ -1497,93 +1664,54 @@ pub fn player_instructions_set(arguments: &Value) -> ToolResult {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut wanted: Vec<(String, bool)> = Vec::new();
+    let mut wanted: Vec<(String, String)> = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
-        let label = entry
-            .get("label")
+        let group = entry
+            .get("group")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|label| !label.is_empty());
-        let enabled = entry
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let Some(label) = label else {
+            .filter(|group| !group.is_empty());
+        let value = entry
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let (Some(group), Some(value)) = (group, value) else {
             return Err(ToolError::invalid(
-                format!("instructions[{at}] must carry a non-empty label: {entry}"),
-                "Pass instructions as [{\"label\": \"Rematar Mais Vezes\", \"enabled\": true}].",
+                format!("instructions[{at}] must carry non-empty group and value: {entry}"),
+                "Pass instructions as [{\"group\": \"AttackingWidth\", \"value\": \"Normal\"}].",
             ));
         };
-        wanted.push((label.to_string(), enabled));
+        wanted.push((group.to_string(), value.to_string()));
     }
     if wanted.is_empty() {
         return Err(ToolError::invalid(
-            "instructions must hold at least one {label, enabled?} entry",
-            "Pass instructions as [{\"label\": \"Rematar Mais Vezes\", \"enabled\": true}].",
+            "instructions must hold at least one {group, value} entry",
+            "Pass instructions as [{\"group\": \"AttackingWidth\", \"value\": \"Normal\"}].",
         ));
     }
 
+    let _ = close_instructions_cards();
     let result = open_card_for_slot(slot, phase, scope).and_then(
-        |(card, target, card_header, scope_before)| {
-            let tab_label = open_instructions_tab(&card)?;
+        |(role_card, target, card_header, scope_before)| {
+            let (tab_label, card) = open_instructions_card(&role_card, phase)?;
             let mut applied = Vec::new();
-            for (want_label, want_enabled) in &wanted {
-                let controls = read_instruction_controls(&card)?;
-                let idx = match_instruction(&controls, want_label)?;
-                let control = &controls[idx];
-                if control.selected == *want_enabled {
-                    applied.push(json!({
-                        "label": control.label,
-                        "selected": control.selected,
-                        "changed": false,
-                    }));
-                    continue;
-                }
-                if !control.enabled {
-                    return Err(ToolError::new(
-                        Code::PreconditionFailed,
-                        Backend::GameBridge,
-                        format!(
-                            "instruction {:?} is disabled for this slot's role and cannot be changed",
-                            control.label
-                        ),
-                        "Choose a different role or an enabled instruction (game_player_instructions_read).",
-                    )
-                    .with_details(json!({
-                        "label": control.label,
-                        "selected": control.selected,
-                        "applied_so_far": applied,
-                    })));
-                }
-                ui::press(&control.element)?;
-                ui::pause();
-                let after = read_instruction_controls(&card)?;
-                let confirmed = after
-                    .iter()
-                    .find(|c| fold(&c.label) == fold(&control.label))
-                    .is_some_and(|c| c.selected == *want_enabled);
-                if !confirmed {
-                    return Err(ui::not_confirmed(
-                        "set player instruction",
-                        format!(
-                            "pressed {:?} to set enabled={want_enabled}, but the control did not confirm that state",
-                            control.label
-                        ),
-                    )
-                    .with_details(json!({
-                        "label": control.label,
-                        "applied_so_far": applied,
-                    })));
-                }
+            for (want_group, want_value) in &wanted {
+                let groups = read_instruction_groups(&card)?;
+                let idx = match_instruction_group(&groups, want_group)?;
+                let group = &groups[idx];
+                let before = group.value.clone();
+                let (after, changed) = set_group_value(group, want_value)?;
                 applied.push(json!({
-                    "label": control.label,
-                    "selected": *want_enabled,
-                    "changed": true,
+                    "group": group.group,
+                    "before": before,
+                    "after": after,
+                    "changed": changed,
                 }));
             }
-            let final_controls: Vec<Value> = read_instruction_controls(&card)?
+            let final_groups: Vec<Value> = read_instruction_groups(&card)?
                 .iter()
-                .map(InstructionControl::as_json)
+                .map(InstructionGroup::as_json)
                 .collect();
             let changed = applied.iter().any(|row| row["changed"] == json!(true));
             Ok(json!({
@@ -1597,15 +1725,15 @@ pub fn player_instructions_set(arguments: &Value) -> ToolResult {
                 "header": card_header,
                 "tab": tab_label,
                 "applied": applied,
-                "instructions": final_controls,
+                "instructions": final_groups,
             }))
         },
     );
-    let closed = close_card();
+    let closed = close_instructions_cards();
     match (result, closed) {
         (Err(error), _) => Err(error),
         (Ok(reply), Err(error)) => {
-            Err(error.with_details(json!({"step": "close the role card", "reply": reply})))
+            Err(error.with_details(json!({"step": "close player instructions", "reply": reply})))
         }
         (Ok(reply), Ok(())) => Ok(reply),
     }
@@ -2284,30 +2412,27 @@ mod tests {
     }
 
     #[test]
-    fn match_instruction_folds_accents_and_handles_unique_substrings() {
-        let ctrl = |label: &str| InstructionControl {
-            element: Element::parse(&json!({"path": "0/1", "enabled": true})),
-            kind: "SICheckBox",
-            label: label.to_string(),
-            selected: false,
-            enabled: true,
+    fn match_instruction_group_handles_prefix_and_case() {
+        let grp = |group: &str, value: &str| InstructionGroup {
+            group: group.to_string(),
+            path: "0/1".to_string(),
+            value: value.to_string(),
+            editable: true,
         };
-        let controls = vec![
-            ctrl("Rematar Mais Vezes"),
-            ctrl("Arriscar Mais Nos Passes"),
-            ctrl("Arriscar Menos Nos Passes"),
+        let groups = vec![
+            grp("AttackingWidth", "Normal"),
+            grp("Shooting", "Padrão"),
+            grp("PassingRisk", "Padrão"),
         ];
         assert_eq!(
-            match_instruction(&controls, "rematar mais vezes").unwrap(),
+            match_instruction_group(&groups, "attackingwidth").unwrap(),
             0
         );
-        assert_eq!(match_instruction(&controls, "Rematar").unwrap(), 0);
-        // Ambiguous substring is refused with options.
-        let ambiguous = match_instruction(&controls, "Arriscar").unwrap_err();
-        assert_eq!(ambiguous.code, Code::InvalidArgument);
-        assert!(ambiguous.message.contains("more than one"));
-        // Unknown label is refused with options.
-        let missing = match_instruction(&controls, "Cruzar Mais").unwrap_err();
+        assert_eq!(
+            match_instruction_group(&groups, "PlayerInstructionGroupShooting").unwrap(),
+            1
+        );
+        let missing = match_instruction_group(&groups, "NoSuchGroup").unwrap_err();
         assert_eq!(missing.code, Code::InvalidArgument);
     }
 
@@ -2324,7 +2449,7 @@ mod tests {
         let bad_entry = player_instructions_set(&json!({
             "slot": 1,
             "phase": "in_possession",
-            "instructions": [{"label": "   "}]
+            "instructions": [{"group": "AttackingWidth", "value": "   "}]
         }))
         .unwrap_err();
         assert_eq!(bad_entry.code, Code::InvalidArgument);

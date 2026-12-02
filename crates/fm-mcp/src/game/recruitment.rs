@@ -1083,7 +1083,10 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
         };
         let entries: Vec<Element> = texts_under(&menu.path)?
             .into_iter()
-            .filter(|text| text.under(MENU_ACTION) && plain(text).is_some())
+            .filter(|text| {
+                (text.under(MENU_ACTION) || text.name.as_deref() == Some("NavEntry"))
+                    && plain(text).is_some()
+            })
             .collect();
         Ok((!entries.is_empty()).then_some(entries))
     })?;
@@ -1279,7 +1282,10 @@ fn open_contract_renewal(
         };
         let entries: Vec<Element> = texts_under(&menu.path)?
             .into_iter()
-            .filter(|text| text.under(MENU_ACTION) && plain(text).is_some())
+            .filter(|text| {
+                (text.under(MENU_ACTION) || text.name.as_deref() == Some("NavEntry"))
+                    && plain(text).is_some()
+            })
             .collect();
         Ok((!entries.is_empty()).then_some(entries))
     })?;
