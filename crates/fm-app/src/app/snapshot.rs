@@ -93,9 +93,23 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let event = match fm_store::Catalog::open_read_only(&path)
-                .and_then(|catalog| view.read(&catalog, save_id))
-            {
+            let event = match fm_store::Catalog::open_read_only(&path).and_then(|catalog| {
+                let mut table = view.read(&catalog, save_id)?;
+                if view == CatalogView::Clubs {
+                    let names = crate::nations::for_snapshot(&catalog, save_id)?;
+                    for row in &mut table.rows {
+                        if let Some(cell) = row.cells.get_mut(2)
+                            && let Some(name) = cell
+                                .as_ref()
+                                .and_then(|id| id.parse::<i64>().ok())
+                                .and_then(|id| names.get(&id))
+                        {
+                            *cell = Some(name.clone());
+                        }
+                    }
+                }
+                Ok(table)
+            }) {
                 Ok(table) => Worker::CatalogRows {
                     view,
                     save_id,

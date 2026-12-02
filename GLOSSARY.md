@@ -186,11 +186,10 @@ profile drawer), never as identity.
 _(`(save_id, ordinal)`, `Error::WrongCatalog`)_
 
 **Profile drawer**:
-The panel a row click opens over the Players or Staff table, showing that one person's archived
-row from the selected **snapshot** while the table stays mounted underneath. The staff drawer only
-reads; the player drawer also stages edits.
+The panel a row click opens over the Players, Clubs or Staff table, showing the person or club's
+archived records from the selected **snapshot** while the table stays mounted underneath.
+Club and staff drawers only read; the player drawer also stages edits.
 _Avoid_: popup, modal, detail page
-_(`render_player_profile`, `render_staff_profile`, `Catalog::staff_profile`)_
 
 **Catalog table**:
 A SQLite table inside the **catalog** (`snapshots`, `imported_tables`, `players`); distinct from a

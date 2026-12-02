@@ -492,9 +492,10 @@ fn with_catalog(
 }
 
 #[gpui::test]
-fn clicking_a_club_shows_its_squad_and_the_way_back(cx: &mut TestAppContext) {
+fn clicking_a_club_opens_its_profile_and_offers_its_squad(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("club-squad");
     let (view, cx) = open(cx, catalog.clone());
+    settle(&view, cx);
     let club = |uid: i64, name: &str| fm_store::CatalogRow {
         uid,
         cells: vec![
@@ -521,6 +522,16 @@ fn clicking_a_club_shows_its_squad_and_the_way_back(cx: &mut TestAppContext) {
             (this.view, this.squad.chosen_uid())
         })
     };
+    assert_eq!(state(cx), (View::Catalog(fm_store::View::Clubs), None));
+    assert_eq!(
+        cx.update(|_, app| view.read(app).club_profile.as_ref().map(|p| p.uid)),
+        Some(9)
+    );
+    let squad = cx
+        .debug_bounds("club-profile-squad")
+        .expect("the club profile offers its squad");
+    cx.simulate_click(squad.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     assert_eq!(state(cx), (View::Squad, Some(9)));
     // The fabricated save does not open, and that read's failure is the chosen club's.
     assert!(wait_for(cx, |cx| cx

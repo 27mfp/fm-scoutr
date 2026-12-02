@@ -19,6 +19,7 @@ corresponding `FM_SCOUTR_` name.
 | `FM_SCOUTR_CATALOG` | the app's catalog | `$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3` |
 | `FM_SCOUTR_SAVES` | replace the save search with a `PATH`-separated list of directories | the probed roots below |
 | `FM_SCOUTR_GRAPHICS` | graphics folders, separated by `:` | the game's and the user's graphics folders |
+| `FM_SCOUTR_NATIONS` | a `database_id,name` CSV for nation names, joined through each snapshot's `nations` table | `nations.csv` in the app's data folder |
 | `FM_SCOUTR_NAMES` | a `database_id,name` CSV for competition names | `names.csv` in the app's data folder |
 | `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
 | `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
