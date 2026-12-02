@@ -503,18 +503,46 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) {
         if self.view == View::Catalog(fm_store::View::Clubs) {
-            let name = row
-                .cells
-                .first()
-                .cloned()
-                .flatten()
-                .unwrap_or_else(|| format!("club {}", row.uid));
-            if let Ok(uid) = u32::try_from(row.uid) {
-                self.show_club_squad(uid, name, cx);
-            }
+            self.open_club_profile(row, cx);
         } else if self.view == View::Catalog(fm_store::View::Staff) {
             self.open_staff_profile(row, cx);
         }
+    }
+
+    pub(super) fn open_club_profile(&mut self, row: fm_store::CatalogRow, cx: &mut Context<Self>) {
+        let Some(save_id) = self.selected_snapshot_id() else {
+            return;
+        };
+        let uid = row.uid;
+        let name = row
+            .cells
+            .first()
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| format!("Club {uid}"));
+        self.club_profile = Some(ClubProfile::opening(save_id, uid, name));
+        cx.notify();
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| {
+                    let json = catalog.club_profile(save_id, uid)?;
+                    let names = crate::nations::for_snapshot(&catalog, save_id)?;
+                    Ok(json.map(|json| crate::nations::profile_json(json, &names)))
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::ClubProfile {
+                save_id,
+                uid,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn close_club_profile(&mut self, cx: &mut Context<Self>) {
+        self.club_profile = None;
+        cx.notify();
     }
 
     /// Open the read-only staff drawer on a row and read that staff member's archived row on a
@@ -536,7 +564,11 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = fm_store::Catalog::open_read_only(&path)
-                .and_then(|catalog| catalog.staff_profile(save_id, uid))
+                .and_then(|catalog| {
+                    let json = catalog.staff_profile(save_id, uid)?;
+                    let names = crate::nations::for_snapshot(&catalog, save_id)?;
+                    Ok(json.map(|json| crate::nations::profile_json(json, &names)))
+                })
                 .map_err(|error| error.to_string());
             let _ = sender.send(Worker::StaffProfile {
                 save_id,

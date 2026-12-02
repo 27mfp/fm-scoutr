@@ -25,16 +25,30 @@ the tabs above them or by `Alt+1` to `Alt+7`:
   subtle highlighting for the human manager's club and a CSV export of the filtered rows to
   `~/.local/share/fm-scoutr/exports/`. The rows are
   decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
-- **Clubs** — 34,246 rows of name, short name, nation id and reputation, in name order. The save
-  stores no nation names and the window has no name list for them, so the nation stays a number;
-  its header's tooltip says it is the nation's position in the save's own nations table.
-  Clicking a club opens its squad in the Squad tab.
+- **Clubs** — 34,246 rows of name, short name, nation and reputation, in name order.
+  Clicking a club opens a read-only **profile drawer** over the still-mounted table: club details,
+  monthly finances, facilities, owned stadiums, sponsorships, affiliate groups and staff from the
+  selected snapshot. Related records are joined on their projected club UID; affiliate groups
+  are matched by membership. A table absent from the snapshot says *Not imported in this snapshot*;
+  an imported table with no matching records says *None recorded*. Stadiums are matched by ownership,
+  so a rented ground may not appear. **Back** or the backdrop closes the drawer; **View squad**
+  opens that club in the Squad tab. Late profile reads for another club or snapshot are dropped.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
   last so the first screen is not a run of empty names. Clicking a row opens a read-only
   **profile drawer** with that staff member's archived row from the selected snapshot, grouped
   as Person, Club and job, Contract, then each object the reader wrote (ability, personality,
   attributes, preferences). Only that one row is decoded, on a worker, and a read that finishes
   after another row was clicked is dropped. **Back** or a click on the dimmed table closes it.
+
+**Nation names.** Saves hold save-local nation positions, not names. An optional UTF-8
+`database_id,name` CSV at `$FM_SCOUTR_NATIONS` (legacy `$FM_SCOUT_NATIONS`) or
+`$XDG_DATA_HOME/fm-scoutr/nations.csv` supplies names for Clubs and the staff/club drawers.
+The snapshot's imported `nations` table joins each local position to its database ID before the
+name lookup, so positions from different saves are never treated as the same country. Unknown
+IDs, absent maps and snapshots without a nation table keep the numeric ID with an explanatory
+note. The map is loaded once per app process; restart after editing it. Blank lines, a header and
+`#` comments are ignored. Names must match the installed database's IDs; no country names are guessed.
+The Players profile continues to display its nation IDs.
 
 The club and staff views share one virtualized table whose cells are strings from the store, so
 a new browsable table is a query and a header list rather than another widget. Each tab keeps its
@@ -239,7 +253,7 @@ instead of all 77,205 — with each player's age, position, ability and value in
 whole row one click below it. On the machine's save the club is SL Benfica and the read is 107
 players in 1.9 s, of which 1.2 s is the players decode the Players tab pays anyway; the list
 carries its team slot because the club field holds every team it runs, youth and loans included.
-A club clicked in the Clubs tab takes the manager's club's place: the same read runs for that
+**View squad** in a club profile takes the manager's club's place: the same read runs for that
 club's UID, its name heads the list, and **Back to my club** returns to the manager's own. Squad
 actions are not offered for a club picked this way, since a preset is meant for the squad being
 managed. A read that finishes after another club was chosen is dropped.
@@ -249,6 +263,15 @@ and the open player's fields share the pane's height, and the open player is mar
 same filled row and accent rule as the selected save. His fields are drawn as the profile
 drawer's **All fields** table — keys in words, values right-aligned, an empty field as a dim
 "—" — from the same code, so the two never disagree about how a record reads.
+
+The squad summary counts first-team and other team slots, groups each player's first natural
+position by line, and shows average age and numeric CA/PA. Position counts and averages use the
+first team when present, otherwise all loaded players. The same scope counts contracts ending
+between the in-game date and six calendar months later, incoming loans (`on_loan`), and players
+with suspension records. Unknown positions and missing averages stay explicit; negative PA range
+codes are excluded from the average. Suspension records do not promise an active ban in the next
+competition. The player reader does not expose injuries or players loaned out to another club,
+so those counts are not shown.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with

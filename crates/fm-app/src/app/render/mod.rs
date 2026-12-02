@@ -13,3 +13,5 @@ pub(crate) mod shell;
 pub(crate) mod squad;
 pub(crate) mod staff_profile;
 pub(crate) mod tables;
+
+pub(crate) mod club_profile;

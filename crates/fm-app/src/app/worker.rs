@@ -61,6 +61,11 @@ pub(super) enum Worker {
         save_id: i64,
         error: String,
     },
+    ClubProfile {
+        save_id: i64,
+        uid: i64,
+        result: Result<Option<String>, String>,
+    },
     StaffProfile {
         save_id: i64,
         uid: i64,
@@ -574,6 +579,17 @@ impl FmScoutr {
                         && self.catalog_loaded == Some((save_id, view))
                     {
                         self.catalog_state = LoadState::Failed(error);
+                    }
+                }
+                Worker::ClubProfile {
+                    save_id,
+                    uid,
+                    result,
+                } => {
+                    if let Some(profile) = self.club_profile.as_mut()
+                        && profile.finish(save_id, uid, result)
+                    {
+                        cx.notify();
                     }
                 }
                 Worker::StaffProfile {
