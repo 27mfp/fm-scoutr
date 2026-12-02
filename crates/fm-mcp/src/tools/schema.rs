@@ -1783,6 +1783,30 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_transfer_activity_read",
+            "Open RecruitmentTransferActivityTool (RecruitmentScreen -> Transferências -> \
+             Actividade de Transferências) and read active transfer offers, DoF offers, \
+             transfer/wage budgets and potential budget impact. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_transfer_clauses_read",
+            "Open RecruitmentClausesCard (RecruitmentScreen -> Transferências -> Cláusulas), \
+             optionally filter by `tab` (all, in, out, international_slots) and select `player` \
+             to read detailed sell-on/loan/appearance clause terms. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Optional tab: all (default), in, out, or international_slots."},
+                "player": {"type": "string", "description": "Optional player name substring to click and inspect full clause details."}
+            }),
+        ),
+        tool(
+            "game_transfer_history_read",
+            "Open RecruitmentTransferHistoryReport (RecruitmentScreen -> Transferências -> \
+             Histórico de transferências) and read completed incoming and outgoing transfers for \
+             the current season. Read-only.",
+            json!({}),
+        ),
+        tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
              automatic training intensity configured for each physical condition band. Read-only.",
@@ -2343,6 +2367,24 @@ pub fn output(name: &str) -> Value {
         "game_career_manage" => json!({
             "action": {"type": ["string", "null"]},
             "confirmed": {"type": "boolean"}
+        }),
+        "game_transfer_activity_read" => json!({
+            "transfer_budget": {"type": ["string", "null"]},
+            "wage_budget": {"type": ["string", "null"]},
+            "empty": {"type": "boolean"}
+        }),
+        "game_transfer_clauses_read" => json!({
+            "tab": {"type": "string"},
+            "count": {"type": "integer"},
+            "clauses": {"type": "array", "items": {"type": "object"}},
+            "selected": {"type": "object"}
+        }),
+        "game_transfer_history_read" => json!({
+            "season": {"type": ["string", "null"]},
+            "in_count": {"type": "integer"},
+            "in": {"type": "array", "items": {"type": "object"}},
+            "out_count": {"type": "integer"},
+            "out": {"type": "array", "items": {"type": "object"}}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

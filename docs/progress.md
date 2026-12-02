@@ -23,13 +23,13 @@ live on the isolated test game the same day.
 |---|---|---|---|---|
 | Career and navigation | 10% | 10 | 10 | 100% |
 | Tactics | 20% | 9 | 9 | 100% |
-| Recruitment | 15% | 9 | 9 | 100% |
+| Recruitment | 15% | 10 | 10 | 100% |
 | Squad | 15% | 16 | 16 | 100% |
 | Match day | 15% | 7 | 7 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 68 | 68 | **100%** |
+| **Total (weighted)** | 100% | 69 | 69 | **100%** |
 
 ## Career and navigation
 
@@ -73,6 +73,7 @@ live on the isolated test game the same day.
 | Bring a player in on loan | done | `game_transfer_offer` with `kind: loan` opens a loan offer, reads loan terms/wage share/duration and submits it in an open transfer window (proven live 2026-12-02 on Oliver Larraz) |
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
+| Transfer activity, clauses and history | done | `game_transfer_activity_read` reads `RecruitmentTransferActivityTool` (active offers, DoF offers, budget impact), `game_transfer_clauses_read` reads `RecruitmentClausesCard` (all/in/out/international slots and selected clause details), and `game_transfer_history_read` reads `RecruitmentTransferHistoryReport` (season ins and outs; all three proven live 2026-12-02) |
 
 ## Squad
 

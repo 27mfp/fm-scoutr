@@ -3601,6 +3601,298 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+const TRANSFER_ACTIVITY_TOOL: &str = "RecruitmentTransferActivityTool";
+const TRANSFER_CLAUSES_CARD: &str = "RecruitmentClausesCard";
+const TRANSFER_HISTORY_REPORT: &str = "RecruitmentTransferHistoryReport";
+const TRANSFERS_TAB_LABELS: [&str; 2] = ["Transferências", "Transfers"];
+const TRANSFER_ACTIVITY_LABELS: [&str; 2] = ["Actividade de Transferências", "Transfer Activity"];
+const TRANSFER_CLAUSES_LABELS: [&str; 2] = ["Cláusulas", "Clauses"];
+const TRANSFER_HISTORY_LABELS: [&str; 2] = ["Histórico de transferências", "Transfer History"];
+
+fn open_recruitment_transfers_entry(
+    entry_labels: &[&str],
+    target_panel: &str,
+) -> Result<String, ToolError> {
+    if !panel_open(target_panel)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(RECRUITMENT_SCREEN, RECRUITMENT_SCREEN)?;
+        let tab = wait_for(
+            RECRUITMENT_SCREEN,
+            "Transferências tab on RecruitmentScreen",
+            || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under(SECONDARY_TABS)
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any_label(s, &TRANSFERS_TAB_LABELS))
+                    }))
+            },
+        )?;
+        press(&tab)?;
+        let menu = wait_for(
+            RECRUITMENT_SCREEN,
+            "Transferências dropdown opening",
+            || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            },
+        )?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, entry_labels))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    RECRUITMENT_SCREEN,
+                    format!("entry {entry_labels:?} not found in Transferências dropdown"),
+                )
+            })?;
+        press(&item)?;
+        wait_for_panel(target_panel, target_panel)?;
+        pause();
+    }
+    let root = wait_for(target_panel, &format!("{target_panel} showing"), || {
+        Ok(find(json!({ "name": target_panel, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(target_panel)))
+    })?;
+    Ok(root.path)
+}
+
+/// The `game_transfer_activity_read` tool: open `RecruitmentTransferActivityTool`
+/// (`RecruitmentScreen` -> `Transferências` -> `Actividade de Transferências`) and read active
+/// transfer counts, budget/wage impact and active transfer rows.
+pub fn transfer_activity_read(_arguments: &Value) -> ToolResult {
+    let root_path =
+        open_recruitment_transfers_entry(&TRANSFER_ACTIVITY_LABELS, TRANSFER_ACTIVITY_TOOL)?;
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 120 }))?;
+
+    let find_named = |name: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some(name))
+            .and_then(plain)
+    };
+    let no_transfers = texts
+        .iter()
+        .any(|el| el.name.as_deref() == Some("no-transfers-text"));
+
+    let players: Vec<String> = texts
+        .iter()
+        .filter(|el| el.name.as_deref() == Some("primary-text"))
+        .filter_map(plain)
+        .collect();
+
+    Ok(json!({
+        "activity_tab": find_named("activity-button-text"),
+        "dof_offers_tab": find_named("dof-button-text"),
+        "transfer_budget": find_named("transfer-budget-value-text"),
+        "wage_budget": find_named("wage-budget-value-text"),
+        "potential_transfer_impact": find_named("transfer-value-text"),
+        "potential_wage_impact": find_named("wage-value-text"),
+        "current_spending": find_named("currrent-spending-text"),
+        "empty": no_transfers && players.is_empty(),
+        "entries": players,
+    }))
+}
+
+/// The `game_transfer_clauses_read` tool: open `RecruitmentClausesCard` (`RecruitmentScreen` ->
+/// `Transferências` -> `Cláusulas`), optionally switch `tab` (`all`, `in`, `out`,
+/// `international_slots`) and/or select `player` to inspect the detailed clause terms.
+pub fn transfer_clauses_read(arguments: &Value) -> ToolResult {
+    let tab_want = arguments
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("all");
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root_path =
+        open_recruitment_transfers_entry(&TRANSFER_CLAUSES_LABELS, TRANSFER_CLAUSES_CARD)?;
+
+    let tab_ancestor = match tab_want.to_lowercase().as_str() {
+        "all" | "todos" => "AllTabButton",
+        "in" | "entrada" => "InTabButton",
+        "out" | "saída" | "saida" => "OutTabButton",
+        "international_slots" | "vagas internacionais" => "InternationalSlotsTabButton",
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown clauses tab {other:?}"),
+                "Pass one of: all, in, out, international_slots.",
+            ));
+        }
+    };
+    if tab_ancestor != "AllTabButton" {
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
+            .into_iter()
+            .find(|el| el.under(tab_ancestor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    if let Some(q) = want_player {
+        let ql = q.to_lowercase();
+        if let Some(el) = shown(json!({ "type": "SIText", "under": root_path, "limit": 120 }))?
+            .into_iter()
+            .find(|el| {
+                el.name.as_deref() == Some("primary-text")
+                    && el.under("FrameLeft")
+                    && plain(el).is_some_and(|s| s.to_lowercase().contains(&ql))
+            })
+        {
+            press(&el)?;
+            pause();
+        }
+    }
+
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?;
+    let find_named = |name: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some(name))
+            .and_then(plain)
+    };
+
+    let mut clauses: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        if texts[i].name.as_deref() == Some("primary-text") && texts[i].under("FrameLeft") {
+            let player = plain(&texts[i]).unwrap_or_default();
+            let clause_type = texts
+                .get(i + 1)
+                .filter(|el| el.under("FrameLeft"))
+                .and_then(plain);
+            clauses.push(json!({
+                "player": player,
+                "clause": clause_type,
+            }));
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    let selected = json!({
+        "club": texts.iter().find(|el| el.under("ClubLink")).and_then(plain),
+        "title": find_named("clause-title-text"),
+        "amount": find_named("amount-text"),
+        "description": find_named("cluase-description-text"),
+    });
+
+    Ok(json!({
+        "tab": tab_want,
+        "balance": find_named("OveralValue"),
+        "available_budget": find_named("AvailableValueText"),
+        "spent_this_season": find_named("SpendingValueText"),
+        "count": clauses.len(),
+        "clauses": clauses,
+        "selected": selected,
+    }))
+}
+
+/// The `game_transfer_history_read` tool: open `RecruitmentTransferHistoryReport`
+/// (`RecruitmentScreen` -> `Transferências` -> `Histórico de transferências`) and read completed
+/// incoming and outgoing transfers for the season.
+pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
+    let root_path =
+        open_recruitment_transfers_entry(&TRANSFER_HISTORY_LABELS, TRANSFER_HISTORY_REPORT)?;
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+
+    let season = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("label") && el.under("dropdown-with-arrows"))
+        .and_then(plain);
+
+    let mut transfers_in: Vec<Value> = Vec::new();
+    let mut transfers_out: Vec<Value> = Vec::new();
+    let mut direction = "in";
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        let Some(txt) = plain(el) else {
+            i += 1;
+            continue;
+        };
+        let lower = txt.to_lowercase();
+        if lower.starts_with("saídas (") || lower.starts_with("out (") {
+            direction = "out";
+            i += 1;
+            continue;
+        }
+        if el.name.as_deref() == Some("primary-text") && el.under("IsPlayer") {
+            let date = i.checked_sub(1).and_then(|p| texts.get(p)).and_then(plain);
+            let club = texts
+                .get(i + 1)
+                .filter(|n| n.under("ClubLink"))
+                .and_then(plain);
+            // Fee is the last non-numeric or currency/loan text before the next row/section.
+            let mut fee = None;
+            let mut j = i + 2;
+            while j < texts.len() && j <= i + 10 {
+                let cur = &texts[j];
+                if cur.name.as_deref() == Some("primary-text") && cur.under("IsPlayer") {
+                    break;
+                }
+                if let Some(ft) = plain(cur) {
+                    let fl = ft.to_lowercase();
+                    if fl.starts_with("saídas (") || fl.starts_with("out (") {
+                        break;
+                    }
+                    if cur.under("Loaned")
+                        || ft.contains('€')
+                        || ft.contains('£')
+                        || ft.contains('$')
+                        || fl.contains("emprest")
+                        || fl.contains("livre")
+                        || fl.contains("free")
+                        || fl.contains("loan")
+                    {
+                        fee = Some(ft);
+                        j += 1;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            let row = json!({
+                "date": date,
+                "player": txt,
+                "club": club,
+                "fee": fee,
+            });
+            if direction == "in" {
+                transfers_in.push(row);
+            } else {
+                transfers_out.push(row);
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "season": season,
+        "in_count": transfers_in.len(),
+        "in": transfers_in,
+        "out_count": transfers_out.len(),
+        "out": transfers_out,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
