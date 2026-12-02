@@ -29,7 +29,7 @@ live on the isolated test game the same day.
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 77 | 75.5 | **98%** |
+| **Total (weighted)** | 100% | 77 | 75.5 | **99%** |
 
 ## Career and navigation
 
