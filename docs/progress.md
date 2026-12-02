@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 8 | 7.5 | 94% |
 | Tactics | 20% | 9 | 8.5 | 94% |
 | Recruitment | 15% | 9 | 8.5 | 94% |
-| Squad | 15% | 11 | 8 | 73% |
+| Squad | 15% | 11 | 9 | 82% |
 | Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 5.5 | 92% |
 | Staff | 5% | 5 | 4.5 | 90% |
 | Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 48.5 | **81%** |
+| **Total (weighted)** | 100% | 59 | 49.5 | **82%** |
 
 ## Career and navigation
 
@@ -83,7 +83,7 @@ live on the isolated test game the same day.
 | Squad registration | partial | `game_squad_register` works (proven live); `ask_assistant: true` and inbox blocker routing (`envia lista`) are implemented, pending live proof |
 | Squad numbers | partial | `game_squad_numbers_set` works (proven live); `ask_assistant: true` and inbox blocker routing are implemented, pending live proof |
 | Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
-| Talk to a player | missing | |
+| Talk to a player | done | `game_player_talk` opens a squad player's `PlayerReport` → `Dados Pessoais` → `Interacção`, lists available categories/topics via `ChildDropdown`, opens `QuickChatDynamicCard`, reads `SpeakToMeetingAnswerActionButton` choices via shadow-DOM `hierarchy` (`h<index>`) paths, speaks choices and ends the conversation (proven live 2026-12-02 on Artur) |
 | Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (`SquadScreen` → Dinâmica → Visão Geral) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) |
 | Youth and reserve teams, players out on loan | partial | `save_youth_and_loans_list` lists youth/reserve teams (`team_slot > 0` and affiliate teams), players loaned out, and players loaned in from the save; live promote/recall actions are missing |
 | Squad planner | partial | `save_squad_planner_read` reads the 3-season planner from the save with player names resolved (for builds with a registered layout); no live read or edit tool |

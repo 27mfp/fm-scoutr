@@ -1397,6 +1397,417 @@ pub fn staff_dismiss(arguments: &Value) -> ToolResult {
     }))
 }
 
+const PLAYER_REPORT: &str = "PlayerReport";
+const QUICK_CHAT_CARD: &str = "QuickChatDynamicCard";
+const PERSONAL_DETAILS_LABELS: [&str; 2] = ["dados pessoais", "discuss"];
+const INTERACTION_LABELS: [&str; 2] = ["interacção", "interaction"];
+const QUICK_CHAT_EXIT_LABELS: [&str; 4] =
+    ["terminar conversa", "end conversation", "sair", "leave"];
+
+fn open_squad_player_report(player: &str) -> Result<String, ToolError> {
+    // Always open from SquadScreen so we pick our own player rather than a namesake from the
+    // global player database.
+    bridge::open_tab(Some(SQUAD_SCREEN))?;
+    wait_for_panel(PLAYER_REPORT, SQUAD_SCREEN)?;
+    pause();
+    let (matched_name, link_el) =
+        wait_for(PLAYER_REPORT, "squad player link on SquadScreen", || {
+            let texts = shown(json!({ "name": "primary-text", "limit": 200 }))?;
+            let mut best: Option<(u8, String, Element)> = None;
+            for el in texts {
+                if !el.under("player-name-button-template") {
+                    continue;
+                }
+                if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
+                    continue;
+                }
+                let Some(name) = plain(&el) else {
+                    continue;
+                };
+                if let Some(score) = match_label_score(&name, player) {
+                    if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best = Some((score, name, el));
+                    }
+                }
+            }
+            Ok(best.map(|(_, name, el)| (name, el)))
+        })?;
+    bridge::ui_follow_link(&link_el.path, None, 0)?;
+    wait_for_panel(PLAYER_REPORT, PLAYER_REPORT)?;
+    pause();
+    Ok(matched_name)
+}
+
+fn read_quick_chat_state(
+    card_path: &str,
+) -> Result<
+    (
+        Option<String>,
+        Vec<String>,
+        Vec<(String, Element)>,
+        Option<Element>,
+    ),
+    ToolError,
+> {
+    let texts = shown(json!({ "type": "SIText", "under": card_path, "limit": 150 }))?;
+    let mut body_language: Option<String> = None;
+    let mut bubbles: Vec<String> = Vec::new();
+    let mut choices: Vec<(String, Element)> = Vec::new();
+    let mut exit_btn: Option<Element> = None;
+
+    for el in texts {
+        let Some(text) = plain(&el) else {
+            continue;
+        };
+        if el.under("BodyLanguage") && el.name.as_deref() == Some("text") {
+            body_language = Some(text);
+        } else if el.under("SpeakToMeetingAnswerActionButton") && el.name.as_deref() == Some("text")
+        {
+            choices.push((text, el));
+        } else if el.under("StandardButton")
+            && el.name.as_deref() == Some("text")
+            && QUICK_CHAT_EXIT_LABELS
+                .iter()
+                .any(|k| text.eq_ignore_ascii_case(k))
+        {
+            exit_btn = Some(el);
+        } else if (el.under("NPCBubbleFrame")
+            || (el.under("unity-content-container")
+                && !el.under("SubActions")
+                && el.name.as_deref() == Some("text")
+                && el.path.contains("/1/1/0/0/0/0/")))
+            && !bubbles.contains(&text)
+        {
+            bubbles.push(text);
+        }
+    }
+    Ok((body_language, bubbles, choices, exit_btn))
+}
+
+/// The `game_player_talk` tool: open a squad player's `PlayerReport` -> Dados Pessoais ->
+/// Interacção, list available interaction categories/topics (when `topic` is omitted), or start a
+/// `QuickChatDynamicCard` conversation for `topic` and optionally step through `choices` (1-based
+/// indices or substrings) / `auto: true` until "Terminar conversa".
+pub fn player_talk(arguments: &Value) -> ToolResult {
+    let player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass the squad player's name (for example from save_squad_list).",
+            )
+        })?;
+    let want_category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_topic = arguments
+        .get("topic")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auto = arguments
+        .get("auto")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let choices_arg: Vec<Value> = arguments
+        .get("choices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut matched_player = player.to_string();
+    let mut matched_cat_name: Option<String> = None;
+    let mut matched_topic_name: Option<String> = None;
+
+    if !panel_open(QUICK_CHAT_CARD)? {
+        matched_player = open_squad_player_report(player)?;
+        let dp_tab = wait_for(PLAYER_REPORT, "Dados Pessoais tab on PlayerReport", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &PERSONAL_DETAILS_LABELS))
+                }))
+        })?;
+        press(&dp_tab)?;
+        let menu = wait_for(PLAYER_REPORT, "Dados Pessoais dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+        let Some((_, _, Some(inter_dd))) = top_rows
+            .into_iter()
+            .find(|(label, _, _)| matches_any_label(label, &INTERACTION_LABELS))
+        else {
+            return Err(not_confirmed(
+                PLAYER_REPORT,
+                format!("Dados Pessoais menu for {matched_player} has no Interacção submenu"),
+            ));
+        };
+        press(&inter_dd)?;
+        let inter_menu = wait_for(PLAYER_REPORT, "Interacção submenu opening", || {
+            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            else {
+                return Ok(None);
+            };
+            if m.children >= 2 {
+                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        let cat_rows = dropdown_rows_under(&inter_menu)?;
+        let mut categories_out: Vec<Value> = Vec::new();
+        let mut flat_topics: Vec<Value> = Vec::new();
+        let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+
+        for (cat_label, cat_el, cat_dd) in cat_rows {
+            if let Some(cf) = want_category {
+                if match_label_score(&cat_label, cf).is_none() {
+                    continue;
+                }
+            }
+            if let Some(dd) = cat_dd {
+                press(&dd)?;
+                let topic_menu = wait_for(
+                    PLAYER_REPORT,
+                    "Interacção category submenu opening",
+                    || {
+                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                            .into_iter()
+                            .find(|el| el.shown)
+                        else {
+                            return Ok(None);
+                        };
+                        if m.children >= 3 {
+                            Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                        } else {
+                            Ok(None)
+                        }
+                    },
+                )?;
+                let topic_rows = dropdown_rows_under(&topic_menu)?;
+                let mut topic_names = Vec::new();
+                for (topic_label, topic_el, _) in topic_rows {
+                    topic_names.push(topic_label.clone());
+                    flat_topics.push(json!({
+                        "category": cat_label,
+                        "topic": topic_label,
+                    }));
+                    if let Some(q) = want_topic {
+                        if let Some(score) = match_label_score(&topic_label, q) {
+                            if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                                best_match = Some((
+                                    score,
+                                    Some(cat_label.clone()),
+                                    topic_label,
+                                    Some(dd.clone()),
+                                    topic_el,
+                                ));
+                            }
+                        }
+                    }
+                }
+                categories_out.push(json!({
+                    "category": cat_label,
+                    "topics": topic_names,
+                }));
+            } else {
+                flat_topics.push(json!({
+                    "category": null,
+                    "topic": cat_label,
+                }));
+                if let Some(q) = want_topic {
+                    if let Some(score) = match_label_score(&cat_label, q) {
+                        if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                            best_match = Some((score, None, cat_label, None, cat_el));
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(want) = want_topic else {
+            return Ok(json!({
+                "started": false,
+                "player": matched_player,
+                "count": flat_topics.len(),
+                "categories": categories_out,
+                "topics": flat_topics,
+                "note": "Pass `topic` (and optionally `choices` or `auto: true`) to start a conversation.",
+            }));
+        };
+
+        let Some((_, m_cat, m_topic, reopen_dd, m_el)) = best_match else {
+            return Err(ToolError::invalid(
+                format!("no interaction topic matching \"{want}\""),
+                format!(
+                    "Available topics: {}",
+                    flat_topics
+                        .iter()
+                        .filter_map(|v| v["topic"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        };
+        matched_cat_name = m_cat;
+        matched_topic_name = Some(m_topic.clone());
+
+        let target_el = if let Some(dd) = reopen_dd {
+            press(&dd)?;
+            let topic_menu = wait_for(
+                PLAYER_REPORT,
+                "Interacção topic submenu reopening",
+                || {
+                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                        .into_iter()
+                        .find(|el| el.shown)
+                    else {
+                        return Ok(None);
+                    };
+                    if m.children >= 3 {
+                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )?;
+            dropdown_rows_under(&topic_menu)?
+                .into_iter()
+                .find(|(label, _, _)| label == &m_topic)
+                .map(|(_, el, _)| el)
+                .unwrap_or(m_el)
+        } else {
+            m_el
+        };
+
+        press(&target_el)?;
+        wait_for_panel(QUICK_CHAT_CARD, QUICK_CHAT_CARD)?;
+        pause();
+    }
+
+    let card_path = find(json!({ "name": QUICK_CHAT_CARD, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(QUICK_CHAT_CARD, "QuickChatDynamicCard not found"))?;
+
+    let mut transcript: Vec<Value> = Vec::new();
+    let mut choice_iter = choices_arg.into_iter();
+
+    loop {
+        let (body_language, bubbles, choices, exit_btn) = read_quick_chat_state(&card_path)?;
+        if choices.is_empty() {
+            let mut closed = false;
+            if let Some(exit_el) = exit_btn {
+                press(&exit_el)?;
+                for _ in 0..10 {
+                    pause();
+                    if !panel_open(QUICK_CHAT_CARD)? {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            return Ok(json!({
+                "started": true,
+                "finished": closed,
+                "player": matched_player,
+                "category": matched_cat_name,
+                "topic": matched_topic_name,
+                "body_language": body_language,
+                "bubbles": bubbles,
+                "transcript": transcript,
+            }));
+        }
+
+        let next_pick = choice_iter.next();
+        let pick_idx = match next_pick {
+            Some(ref v) => {
+                if let Some(n) = v.as_u64() {
+                    let idx = (n as usize).saturating_sub(1);
+                    if idx >= choices.len() {
+                        return Err(ToolError::invalid(
+                            format!("choice {n} out of range (1..={})", choices.len()),
+                            "Pass a 1-based index or substring of one of the available choices.",
+                        ));
+                    }
+                    Some(idx)
+                } else if let Some(s) = v.as_str() {
+                    let q = s.trim().to_lowercase();
+                    choices
+                        .iter()
+                        .position(|(label, _)| label.to_lowercase().contains(&q))
+                        .ok_or_else(|| {
+                            ToolError::invalid(
+                                format!("no choice matching {s:?}"),
+                                "Call game_player_talk without choices to read the exact options.",
+                            )
+                        })
+                        .map(Some)?
+                } else {
+                    return Err(ToolError::invalid(
+                        "each choice must be a 1-based integer or string",
+                        "Pass choices as [1] or [\"conduta\"].",
+                    ));
+                }
+            }
+            None if auto => Some(0),
+            None => None,
+        };
+
+        let Some(idx) = pick_idx else {
+            let option_list: Vec<Value> = choices
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| json!({ "index": i + 1, "text": label }))
+                .collect();
+            return Ok(json!({
+                "started": true,
+                "finished": false,
+                "player": matched_player,
+                "category": matched_cat_name,
+                "topic": matched_topic_name,
+                "body_language": body_language,
+                "bubbles": bubbles,
+                "choices": option_list,
+                "transcript": transcript,
+                "note": "QuickChatDynamicCard is open; call game_player_talk again with `choices` (1-based index or substring) or `auto: true`.",
+            }));
+        };
+
+        let (chosen_text, chosen_el) = choices[idx].clone();
+        press(&chosen_el)?;
+        pause();
+        pause();
+        transcript.push(json!({
+            "index": idx + 1,
+            "said": chosen_text,
+        }));
+        if !panel_open(QUICK_CHAT_CARD)? {
+            return Ok(json!({
+                "started": true,
+                "finished": true,
+                "player": matched_player,
+                "category": matched_cat_name,
+                "topic": matched_topic_name,
+                "transcript": transcript,
+            }));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

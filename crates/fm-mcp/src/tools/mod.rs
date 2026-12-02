@@ -556,6 +556,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::squad_dynamics_read,
     },
     Tool {
+        name: "game_player_talk",
+        title: "Talk to a squad player",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::player_talk,
+    },
+    Tool {
         name: "game_training_intensity_read",
         title: "Read training intensity",
         backend: Backend::GameBridge,
