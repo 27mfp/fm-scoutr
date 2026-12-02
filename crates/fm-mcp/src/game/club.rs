@@ -2901,6 +2901,446 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
     }))
 }
 
+const SUPPORTERS_CARD: &str = "ClubSupportersCard";
+const PROMISES_CARD: &str = "SquadPromisesCard";
+const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
+const DISCIPLINE_TOOL: &str = "DisciplineTool";
+const HOLIDAY_CARD: &str = "GoOnHolidayCard";
+
+const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
+const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
+const PROMISES_LABELS: [&str; 2] = ["Promessas", "Promises"];
+const INTERNATIONALS_LABELS: [&str; 2] = ["Internacionais", "Internationals"];
+const DISCIPLINE_LABELS: [&str; 2] = ["Disciplina", "Discipline"];
+const CALENDAR_TAB_LABELS: [&str; 3] = ["Calendário", "Calendar", "Schedule"];
+const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
+
+/// The `game_supporters_read` tool: open `ClubSupportersCard` (`ClubScreen` -> `Adeptos`) and
+/// read supporter profile breakdown, influence, season tickets, social media followers, average
+/// attendance, performance feedback and supporter expectations.
+pub fn supporters_read(_arguments: &Value) -> ToolResult {
+    if !panel_open(SUPPORTERS_CARD)? {
+        bridge::open_tab(Some(CLUB_SCREEN))?;
+        wait_for_panel(CLUB_SCREEN, CLUB_SCREEN)?;
+        let tab = wait_for(CLUB_SCREEN, "Adeptos tab on ClubScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &SUPPORTERS_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(SUPPORTERS_CARD, SUPPORTERS_CARD)?;
+        pause();
+    }
+    let root = wait_for(SUPPORTERS_CARD, "ClubSupportersCard showing", || {
+        Ok(find(json!({ "name": SUPPORTERS_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(SUPPORTERS_CARD)))
+    })?;
+    let texts = shown(json!({ "type": "SIText", "under": root.path, "limit": 120 }))?;
+
+    let mut profile: Vec<Value> = Vec::new();
+    let mut metrics: Vec<Value> = Vec::new();
+    let mut summary: Option<String> = None;
+    let mut expectations: Vec<Value> = Vec::new();
+
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        let Some(txt) = plain(el) else {
+            i += 1;
+            continue;
+        };
+        match el.name.as_deref() {
+            Some(n) if n.starts_with("FanPercentage") => {
+                let label = texts.get(i + 1).and_then(plain);
+                profile.push(json!({ "group": label, "percentage": txt }));
+                i += 2;
+                continue;
+            }
+            Some("Influence" | "TicketHolders" | "Followers" | "AvgAttendance" | "WaitingList") => {
+                let val = texts.get(i + 1).and_then(plain);
+                metrics.push(json!({ "field": txt, "value": val }));
+                i += 2;
+                continue;
+            }
+            Some("ColoredText") => summary = Some(txt),
+            Some("name") if el.under("root") => {
+                let mut importance = None;
+                let mut kind = None;
+                let mut reaction = None;
+                let mut j = i + 1;
+                while j < texts.len() && j <= i + 4 {
+                    if texts[j].name.as_deref() == Some("name") && texts[j].under("root") {
+                        break;
+                    }
+                    match texts[j].name.as_deref() {
+                        Some("ImportanceText") => importance = plain(&texts[j]),
+                        Some("date") => kind = plain(&texts[j]),
+                        Some("text") => reaction = plain(&texts[j]),
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                expectations.push(json!({
+                    "expectation": txt,
+                    "importance": importance,
+                    "type": kind,
+                    "reaction": reaction,
+                }));
+                i = j;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "summary": summary,
+        "profile": profile,
+        "metrics": metrics,
+        "expectations_count": expectations.len(),
+        "expectations": expectations,
+    }))
+}
+
+/// The `game_promises_read` tool: open `SquadPromisesCard` (`SquadScreen` -> `Dinâmica` ->
+/// `Promessas`) and read all active manager promises.
+pub fn promises_read(_arguments: &Value) -> ToolResult {
+    if !panel_open(PROMISES_CARD)? {
+        bridge::open_tab(Some(SQUAD_SCREEN))?;
+        wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
+        let tab = wait_for(SQUAD_SCREEN, "Dinâmica tab on SquadScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &DYNAMICS_TAB_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        let menu = wait_for(SQUAD_SCREEN, "Dinâmica dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, &PROMISES_LABELS))
+            })
+            .ok_or_else(|| not_confirmed(SQUAD_SCREEN, "Promessas entry not found in Dinâmica"))?;
+        press(&item)?;
+        wait_for_panel(PROMISES_CARD, PROMISES_CARD)?;
+        pause();
+    }
+    let root = wait_for(PROMISES_CARD, "SquadPromisesCard showing", || {
+        Ok(find(json!({ "name": PROMISES_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(PROMISES_CARD)))
+    })?;
+    let texts: Vec<String> = shown(json!({ "type": "SIText", "under": root.path, "limit": 120 }))?
+        .into_iter()
+        .filter_map(|el| plain(&el))
+        .collect();
+    let empty = texts.iter().any(|t| {
+        let l = t.to_lowercase();
+        l.contains("não tem promessas")
+            || l.contains("no active promises")
+            || l.contains("no promises")
+    });
+    Ok(json!({
+        "empty": empty,
+        "lines_count": texts.len(),
+        "lines": texts,
+    }))
+}
+
+/// The `game_internationals_read` tool: open `SquadInternationalsTool` (`SquadScreen` ->
+/// `Equipa Principal` -> `Internacionais`) and read called-up international players with nation,
+/// squad level, caps, goals, expectations and happiness.
+pub fn internationals_read(_arguments: &Value) -> ToolResult {
+    let root_path = open_squad_first_team_entry(&INTERNATIONALS_LABELS, INTERNATIONALS_TOOL)?;
+    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+
+    let mut players: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        if el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template") {
+            let player = plain(el).unwrap_or_default();
+            let mut nation = None;
+            let mut rest: Vec<String> = Vec::new();
+            let mut j = i + 1;
+            while j < texts.len() && j <= i + 10 {
+                let next = &texts[j];
+                if next.name.as_deref() == Some("primary-text")
+                    && next.under("player-name-button-template")
+                {
+                    break;
+                }
+                if let Some(nt) = plain(next) {
+                    if next.under("NationLink") && nation.is_none() {
+                        nation = Some(nt);
+                    } else {
+                        rest.push(nt);
+                    }
+                }
+                j += 1;
+            }
+            players.push(json!({
+                "player": player,
+                "nation": nation,
+                "squad": rest.first(),
+                "caps": rest.get(1),
+                "goals": rest.get(2),
+                "youth_caps": rest.get(3),
+                "youth_goals": rest.get(4),
+                "avg_rating": rest.get(5),
+                "expectations": rest.get(6),
+                "happiness": rest.get(7),
+            }));
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
+/// The `game_discipline_read` tool: open `DisciplineTool` (`SquadScreen` -> `Equipa Principal`
+/// -> `Disciplina`), optionally switch to `tab` (`bans`, `code_of_conduct`, or `history`), and
+/// read active/potential bans or code of conduct lines.
+pub fn discipline_read(arguments: &Value) -> ToolResult {
+    let tab_want = arguments
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bans");
+
+    let root_path = open_squad_first_team_entry(&DISCIPLINE_LABELS, DISCIPLINE_TOOL)?;
+
+    let tab_ancestor = match tab_want.to_lowercase().as_str() {
+        "bans" | "suspensões" | "suspensoes" => "BansTab",
+        "code_of_conduct" | "code" | "código de conduta" | "codigo de conduta" => {
+            "CodeOfConductTab"
+        }
+        "history" | "historial" => "HistoryTab",
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown discipline tab {other:?}"),
+                "Pass one of: bans, code_of_conduct, history.",
+            ));
+        }
+    };
+
+    if tab_ancestor != "BansTab" {
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root_path, "limit": 20 }))?
+            .into_iter()
+            .find(|el| el.under(tab_ancestor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    let texts: Vec<String> = shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?
+        .into_iter()
+        .filter(|el| {
+            !el.under("BansTab") && !el.under("CodeOfConductTab") && !el.under("HistoryTab")
+        })
+        .filter_map(|el| plain(&el))
+        .collect();
+
+    Ok(json!({
+        "tab": tab_want,
+        "lines_count": texts.len(),
+        "lines": texts,
+    }))
+}
+
+/// The `game_holiday_go` tool: open `GoOnHolidayCard` (`PortalScreen` -> `Calendário` ->
+/// `Ir de Férias`), configure `days` (1..=365), optional `use_current_tactics`,
+/// `use_current_selection`, and `transfers` (`reject`/`accept_asking`/`accept_all`), and confirm
+/// `Confirmar férias` (or return the dialog options without starting when `confirm: false`).
+pub fn holiday_go(arguments: &Value) -> ToolResult {
+    let days = arguments.get("days").and_then(Value::as_u64).unwrap_or(1);
+    let use_tactics = arguments
+        .get("use_current_tactics")
+        .and_then(Value::as_bool);
+    let use_selection = arguments
+        .get("use_current_selection")
+        .and_then(Value::as_bool);
+    let transfers = arguments
+        .get("transfers")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if !panel_open(HOLIDAY_CARD)? {
+        bridge::open_tab(Some(PORTAL_SCREEN))?;
+        wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+        let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
+                }))
+        })?;
+        press(&cal_tab)?;
+        let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, &HOLIDAY_LABELS))
+            })
+            .ok_or_else(|| not_confirmed(PORTAL_SCREEN, "Ir de Férias not found in Calendário"))?;
+        press(&item)?;
+        wait_for_panel(HOLIDAY_CARD, HOLIDAY_CARD)?;
+        pause();
+    }
+
+    let root = wait_for(HOLIDAY_CARD, "GoOnHolidayCard showing", || {
+        Ok(find(json!({ "name": HOLIDAY_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(HOLIDAY_CARD)))
+    })?;
+
+    // Select "Voltar de férias depois de: N dia(s)" (radio index 1 under ReturnRadioGroup).
+    let return_radios: Vec<Element> =
+        shown(json!({ "type": "SIRadioButton", "under": root.path, "limit": 10 }))?
+            .into_iter()
+            .filter(|el| el.under("ReturnRadioGroup"))
+            .collect();
+    if let Some(after_days_radio) = return_radios.get(1) {
+        if after_days_radio.value.as_deref() != Some("true") {
+            press(after_days_radio)?;
+            pause();
+        }
+    }
+    if let Some(int_field) =
+        shown(json!({ "type": "IntegerField", "under": root.path, "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.under("AfterDaysEnabled"))
+    {
+        bridge::ui_set_value(&int_field.path, json!(days))?;
+        pause();
+    }
+
+    if let Some(mode) = transfers {
+        let idx = match mode.to_lowercase().as_str() {
+            "accept_all" => 0,
+            "accept_asking" => 1,
+            "reject" => 2,
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown transfers mode {other:?}"),
+                    "Pass one of: reject, accept_asking, accept_all.",
+                ));
+            }
+        };
+        let t_radios: Vec<Element> =
+            shown(json!({ "type": "SIRadioButton", "under": root.path, "limit": 10 }))?
+                .into_iter()
+                .filter(|el| el.under("TransfersScope"))
+                .collect();
+        if let Some(r) = t_radios.get(idx) {
+            if r.value.as_deref() != Some("true") {
+                press(r)?;
+                pause();
+            }
+        }
+    }
+
+    let tactic_boxes: Vec<Element> =
+        shown(json!({ "type": "SICheckBox", "under": root.path, "limit": 10 }))?
+            .into_iter()
+            .filter(|el| el.under("Tactics"))
+            .collect();
+    if let (Some(want), Some(cb)) = (use_tactics, tactic_boxes.first()) {
+        let cur = cb.value.as_deref() == Some("true");
+        if cur != want {
+            press(cb)?;
+            pause();
+        }
+    }
+    if let (Some(want), Some(cb)) = (use_selection, tactic_boxes.get(1)) {
+        let cur = cb.value.as_deref() == Some("true");
+        if cur != want {
+            press(cb)?;
+            pause();
+        }
+    }
+
+    if !confirm {
+        return Ok(json!({
+            "started": false,
+            "days": days,
+            "use_current_tactics": use_tactics,
+            "use_current_selection": use_selection,
+            "transfers": transfers,
+            "note": "Dry-run: GoOnHolidayCard is configured. Pass confirm: true to start the holiday.",
+        }));
+    }
+
+    let confirm_btn = shown(json!({ "type": "SIText", "under": root.path, "limit": 40 }))?
+        .into_iter()
+        .find(|el| el.under("GoOnHolidayButton"))
+        .ok_or_else(|| not_confirmed(HOLIDAY_CARD, "GoOnHolidayButton not found"))?;
+    press(&confirm_btn)?;
+
+    // Wait for the holiday card to close and the game to finish processing (up to ~20s).
+    let mut finished = false;
+    for _ in 0..50 {
+        pause();
+        let state = bridge::game_state()?;
+        let card_open = state["open_panels"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|p| p.as_str() == Some(HOLIDAY_CARD)));
+        let processing = state["is_processing"].as_bool().unwrap_or(false);
+        if !card_open && !processing {
+            finished = true;
+            break;
+        }
+    }
+
+    Ok(json!({
+        "started": true,
+        "finished": finished,
+        "days": days,
+        "use_current_tactics": use_tactics,
+        "use_current_selection": use_selection,
+        "transfers": transfers,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
