@@ -26,10 +26,10 @@ live on the isolated test game the same day.
 | Recruitment | 15% | 9 | 7 | 78% |
 | Squad | 15% | 11 | 8 | 73% |
 | Match day | 15% | 7 | 2.5 | 36% |
-| Club | 10% | 6 | 4.5 | 75% |
-| Staff | 5% | 5 | 2 | 40% |
+| Club | 10% | 6 | 5 | 83% |
+| Staff | 5% | 5 | 3 | 60% |
 | Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 43.5 | **74%** |
+| **Total (weighted)** | 100% | 59 | 45 | **76%** |
 
 ## Career and navigation
 
@@ -107,7 +107,7 @@ live on the isolated test game the same day.
 | Monthly finances | done | `save_finances_read` |
 | Live income, expenditure, wages and budgets | done | `game_club_values` |
 | Read board requests | done | `game_board_requests` |
-| Ask the board for something, adjust the budget | missing | #17; the BudgetAdjustment payloads are unobserved |
+| Ask the board for something, adjust the budget | partial | `game_budget_adjust` adjusts the transfer/wage budget split via `ClubBudgetAdjustmentDialog`'s `SISlider` (proven live 2026-12-02); board request hover submenus under `Fazer Pedido à Direcção` need plugin `ui_hover` support (#17) |
 | Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
 | Facilities and affiliates | partial | `save_facilities_read` reads corporate facilities rating and affiliate groups from the save; training/youth/stadium facility lines and live actions are missing |
 
@@ -119,7 +119,7 @@ live on the isolated test game the same day.
 | Read the staff by department | done | `save_staff_list` lists club staff grouped by department (`coaching`, `recruitment`, `medical`, `board`, `other`); during a live negotiation `game_contract_negotiate` also reports count and maximum per department |
 | Advertise a vacancy and search staff | partial | `save_staff_search` searches all staff in the save by department, job, ability, wage, free-agent status and attributes; advertising a vacancy in the live game is missing |
 | Dismiss staff | missing | |
-| Staff responsibilities | missing | |
+| Staff responsibilities | done | `game_staff_responsibilities_read` and `game_staff_responsibilities_set` read all responsibilities on `ClubScreen` → `Responsabilidades` and toggle `Delegar` / `Assumir controlo` with read-back confirmation (proven live 2026-12-02) |
 
 ## Training
 
