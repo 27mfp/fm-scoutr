@@ -644,6 +644,22 @@ pub const TOOLS: &[Tool] = &[
         run: match_day::match_report_read,
     },
     Tool {
+        name: "game_match_stats_read",
+        title: "Read live match stats",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: match_day::match_stats_read,
+    },
+    Tool {
+        name: "game_match_shout",
+        title: "Deliver touchline shout",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: match_day::match_shout,
+    },
+    Tool {
         name: "game_captains_manage",
         title: "Read or set club captains",
         backend: Backend::GameBridge,

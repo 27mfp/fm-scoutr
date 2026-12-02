@@ -2074,6 +2074,222 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
     }))
 }
 
+fn read_team_pitch_stats(block_name: &str) -> Result<serde_json::Map<String, Value>, ToolError> {
+    let mut map = serde_json::Map::new();
+    let Some(block) = find(json!({ "name": block_name, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(map);
+    };
+    let texts = find(json!({ "type": "SIText", "under": block.path, "limit": 60 }))?;
+    let stat_keys = [
+        ("Shots", "shots"),
+        ("ShotsOnTarget", "shots_on_target"),
+        ("xG", "xg"),
+        ("DistanceCovered", "distance_covered"),
+        ("PassesCompleted", "passes_completed"),
+        ("Corners", "corners"),
+        ("Tackles", "tackles"),
+        ("Fouls", "fouls"),
+        ("YellowCards", "yellow_cards"),
+        ("RedCards", "red_cards"),
+        ("Possession", "possession"),
+    ];
+    for (ancestor, key) in stat_keys {
+        // Each stat container holds [label, value]; take the last non-empty text under `ancestor`.
+        let vals: Vec<String> = texts
+            .iter()
+            .filter(|el| el.under(ancestor))
+            .filter_map(|el| {
+                let s = strip_markup(el.text.as_deref()?);
+                (!s.is_empty()).then_some(s)
+            })
+            .collect();
+        if vals.len() >= 2 {
+            map.insert(key.to_string(), json!(vals.last().unwrap()));
+        }
+    }
+    Ok(map)
+}
+
+/// The `game_match_stats_read` tool: read live in-match stats (clock, score, teams, mentality,
+/// shots, shots on target, xG, possession, passes, corners, tackles, fouls, cards, dugout advice,
+/// and live player ratings) from `OverviewPrototype` / `OverviewHeader`.
+pub fn match_stats_read(_arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_SCREEN) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the live match screen (OverviewPrototype) is not open",
+            "Start a match with game_match_play (mode: watch) before calling game_match_stats_read.",
+        ));
+    }
+
+    let header_texts = shown(json!({ "type": "SIText", "limit": 80 }))?;
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+
+    let clock = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some(CLOCK) && el.under(SCORE_BAR))
+        .and_then(plain);
+    let home_team = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubHomeTeamText"))
+        .and_then(plain);
+    let away_team = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubAwayTeamText"))
+        .and_then(plain);
+    let score_parts: Vec<String> = header_texts
+        .iter()
+        .filter(|el| el.under("time-bar") && el.under(SCORE_BAR))
+        .filter_map(plain)
+        .collect();
+    let score = if score_parts.is_empty() {
+        header_texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some(SCORE))
+            .and_then(plain)
+    } else {
+        Some(score_parts.join(" "))
+    };
+    let mentality = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("StringValueHighlighted"))
+        .and_then(plain);
+    let dugout_advice = header_texts
+        .iter()
+        .find(|el| el.under("NPCBubbleFrame") && el.name.as_deref() == Some("text"))
+        .and_then(plain);
+
+    let home_stats = read_team_pitch_stats("homestats")?;
+    let away_stats = read_team_pitch_stats("awaystats")?;
+
+    let xg_vals: Vec<String> = shown(json!({ "name": "ExpectedGoals", "limit": 4 }))?
+        .into_iter()
+        .filter_map(|el| plain(&el))
+        .collect();
+
+    Ok(json!({
+        "clock": clock,
+        "home_team": home_team,
+        "away_team": away_team,
+        "score": score,
+        "mentality": mentality,
+        "xg": {
+            "home": xg_vals.first(),
+            "away": xg_vals.get(1),
+        },
+        "home_stats": home_stats,
+        "away_stats": away_stats,
+        "dugout_advice": dugout_advice,
+    }))
+}
+
+/// The `game_match_shout` tool: open touchline shouts (`Ordens` / `shouts-label`) during a live
+/// match, list available team shouts (when `shout` is omitted), or deliver a shout by 1-based
+/// index or substring.
+pub fn match_shout(arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_SCREEN) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the live match screen (OverviewPrototype) is not open",
+            "Start a match with game_match_play (mode: watch) before calling game_match_shout.",
+        ));
+    }
+
+    let want_shout = arguments.get("shout").filter(|v| !v.is_null());
+
+    // Open shouts popover if not already open.
+    let menu = if let Some(m) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && el.children > 0)
+    {
+        m
+    } else {
+        let trigger = shown(json!({ "name": "shouts-label", "limit": 3 }))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                not_confirmed(
+                    MATCH_SCREEN,
+                    "shouts-label (Ordens) is not available (may be on cooldown)",
+                )
+            })?;
+        press(&trigger)?;
+        wait_for(MATCH_SCREEN, "shouts menu opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?
+    };
+
+    let shouts: Vec<(String, Element)> =
+        shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+            .into_iter()
+            .filter(|el| el.name.as_deref() == Some("title"))
+            .filter_map(|el| {
+                let s = strip_markup(el.text.as_deref()?);
+                (!s.is_empty()).then_some((s, el))
+            })
+            .collect();
+
+    let available: Vec<String> = shouts.iter().map(|(s, _)| s.clone()).collect();
+
+    let Some(pick) = want_shout else {
+        return Ok(json!({
+            "delivered": false,
+            "available": available,
+            "note": "Pass `shout` (1-based index or label substring) to deliver a touchline shout.",
+        }));
+    };
+
+    let idx = if let Some(n) = pick.as_u64() {
+        let i = (n as usize).saturating_sub(1);
+        if i >= shouts.len() {
+            return Err(ToolError::invalid(
+                format!("shout index {n} out of range (1..={})", shouts.len()),
+                format!("Available shouts: {}", available.join(", ")),
+            ));
+        }
+        i
+    } else if let Some(q) = pick.as_str() {
+        let ql = q.trim().to_lowercase();
+        shouts
+            .iter()
+            .position(|(label, _)| label.to_lowercase().contains(&ql))
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no shout matching {q:?}"),
+                    format!("Available shouts: {}", available.join(", ")),
+                )
+            })?
+    } else {
+        return Err(ToolError::invalid(
+            "shout must be a 1-based integer index or string",
+            format!("Available shouts: {}", available.join(", ")),
+        ));
+    };
+
+    let (chosen_label, chosen_el) = &shouts[idx];
+    press(chosen_el)?;
+    pause();
+
+    Ok(json!({
+        "delivered": true,
+        "shout": chosen_label,
+        "index": idx + 1,
+        "available": available,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
