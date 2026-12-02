@@ -507,6 +507,73 @@ fn lineup_read_refuses_without_the_team_selection_screen() {
     );
 }
 
+/// Script `game_state`, `lineup_read` and `squad_read` for the team selection screen.
+fn lineup_server(pitch: Value, people: Value) -> ScriptedServer {
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": ["FullScreenTeamSelection"]}),
+            "lineup_read" => {
+                json!({"total": null, "filled": null, "verified": false, "pitch": pitch})
+            }
+            "squad_read" => json!({"people": people}),
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    })
+}
+
+fn person(slot: i64) -> Value {
+    json!({"person": format!("p{slot}"), "player_index": 100 + slot, "selection_index": slot})
+}
+
+/// The first open after a tactic change publishes no pitch record: the pitch then comes from the
+/// selection `squad_read` lists.
+#[test]
+fn lineup_read_falls_back_to_the_selection_when_the_pitch_records_are_absent() {
+    let pitch = json!({"source": "tactic-positions2", "total": null, "filled": null,
+        "verified": false, "slots": [], "note": "no pitch position records were found"});
+    let people: Vec<Value> = (-1..14).map(person).collect();
+    let server = lineup_server(pitch, json!(people));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    let pitch = &reply["pitch"];
+    assert_eq!(pitch["source"], json!("squad_read"));
+    assert_eq!(pitch["total"], json!(11));
+    assert_eq!(pitch["filled"], json!(11));
+    assert_eq!(pitch["verified"], json!(true));
+    assert_eq!(pitch["slots"].as_array().unwrap().len(), 11);
+    assert_eq!(pitch["slots"][3]["player"], json!("p3"));
+    assert_eq!(
+        pitch["bridge_note"],
+        json!("no pitch position records were found")
+    );
+}
+
+/// A missing holder leaves the count unknown rather than claiming a full lineup.
+#[test]
+fn lineup_read_fallback_does_not_claim_a_full_pitch() {
+    let pitch = json!({"source": "tactic-positions2", "total": null, "slots": []});
+    let people: Vec<Value> = (0..14).filter(|slot| *slot != 4).map(person).collect();
+    let server = lineup_server(pitch, json!(people));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    assert_eq!(reply["pitch"]["verified"], json!(false));
+    assert_eq!(reply["pitch"]["filled"], json!(null));
+    assert_eq!(reply["pitch"]["slots"][4]["empty"], json!(null));
+}
+
+/// A pitch the plugin did read is returned as it is, with no `squad_read` round trip.
+#[test]
+fn lineup_read_keeps_the_pitch_the_plugin_read() {
+    let pitch = json!({"source": "tactic-positions2", "total": 11, "filled": 11,
+        "verified": true, "slots": [{"slot": "16"}], "note": null});
+    let server = lineup_server(pitch.clone(), json!([]));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    assert_eq!(reply["pitch"], pitch);
+}
+
 /// A game tool with no bridge answering fails as `backend_unavailable`, retryable, naming the
 /// address it tried and `game_launch` as the next step.
 #[test]
