@@ -1227,6 +1227,390 @@ fn on_card(request: &Request, target: &Slot, before: &[Slot], cell: &Element) ->
     }))
 }
 
+/// The "Instruções de Jogador" / "Player Instructions" tab inside `PlayerInstructionRoleEditCard`.
+const PLAYER_INSTRUCTIONS_TAB: [&str; 2] = ["instrucoes de jogador", "player instructions"];
+
+/// The UI control types that represent toggleable player instructions on the card.
+const INSTRUCTION_CONTROLS: [&str; 2] = ["SICheckBox", "SIRadioButton"];
+
+/// One player instruction control read from the instructions tab of the role card.
+#[derive(Clone, Debug)]
+struct InstructionControl {
+    element: Element,
+    kind: &'static str,
+    label: String,
+    selected: bool,
+    enabled: bool,
+}
+
+impl InstructionControl {
+    fn as_json(&self) -> Value {
+        json!({
+            "label": self.label,
+            "kind": self.kind,
+            "selected": self.selected,
+            "enabled": self.enabled,
+        })
+    }
+}
+
+/// Parse common `(slot, phase, scope)` arguments shared by the player instruction tools.
+fn parse_slot_phase_scope(arguments: &Value) -> Result<(i64, Phase, Scope), ToolError> {
+    let slot = arguments["slot"]
+        .as_i64()
+        .filter(|slot| (0..PITCH_SLOTS).contains(slot))
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "slot must be a pitch selection index from 0 to 10",
+                "Pass the slot as game_roles_read numbers it.",
+            )
+        })?;
+    let phase = arguments["phase"]
+        .as_str()
+        .and_then(Phase::parse)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "phase must be in_possession or out_of_possession",
+                "Pass phase in_possession for instructions with the ball, out_of_possession without it.",
+            )
+        })?;
+    let scope = match arguments.get("scope").and_then(Value::as_str) {
+        None | Some("position") => Scope::Position,
+        Some("player") => Scope::Player,
+        Some(other) => {
+            return Err(ToolError::invalid(
+                format!("scope {other:?} is neither position nor player"),
+                "Pass scope position (every player in the slot's position, the default) or player (only the slot's player).",
+            ));
+        }
+    };
+    Ok((slot, phase, scope))
+}
+
+/// Open `PlayerInstructionRoleEditCard` for `(slot, phase)` and align its `scope`.
+/// Returns `(card_path, target_slot, header, scope_before)`.
+fn open_card_for_slot(
+    slot: i64,
+    phase: Phase,
+    scope: Scope,
+) -> Result<(String, Slot, Option<String>, Option<Scope>), ToolError> {
+    if !ui::open_panels()?
+        .iter()
+        .any(|panel| panel == TEAM_SELECTION)
+    {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the team selection screen is not open",
+            OPEN_SELECTION,
+        ));
+    }
+    close_card()?;
+    let before = pitch()?;
+    if before.is_empty() {
+        return Err(no_selection());
+    }
+    let Some(target) = before.iter().find(|entry| entry.index == slot).cloned() else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("pitch slot {slot} holds nobody, so it has no role card"),
+            "Fill the slot with game_lineup_set or game_quick_pick, then retry.",
+        ));
+    };
+    let cell = role_cell(&before, slot, phase)?;
+    ui::press(&cell)?;
+    ui::wait_for_panel("open the role card", CARD)?;
+    let mut card = card_root()?.ok_or_else(|| {
+        ui::not_confirmed(
+            "open the role card",
+            "the role card has no element carrying its name",
+        )
+    })?;
+    let card_header = header(&card)?;
+    if card_header.as_deref() == Some(phase.other().header()) {
+        return Err(ui::not_confirmed(
+            "open the role card",
+            format!(
+                "the cell for slot {slot} opened the card for the other phase ({:?})",
+                phase.other().key()
+            ),
+        ));
+    }
+    let scope_before = scope_shown(&card)?;
+    if scope_before != Some(scope) {
+        let step = "choose the scope";
+        let button = ui::shown(json!({"name": scope.button(), "under": card, "limit": 3}))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                ui::not_confirmed(step, format!("the role card shows no {}", scope.button()))
+            })?;
+        ui::press(&button)?;
+        ui::wait_for(step, &format!("the {} scope showing", scope.key()), || {
+            Ok((scope_shown(&card)? == Some(scope)).then_some(()))
+        })?;
+        close_card()?;
+        ui::press(&cell)?;
+        ui::wait_for_panel("reopen the role card", CARD)?;
+        card = card_root()?.ok_or_else(|| {
+            ui::not_confirmed(
+                "reopen the role card",
+                "the role card has no element carrying its name",
+            )
+        })?;
+        if scope_shown(&card)? != Some(scope) {
+            return Err(ui::not_confirmed(
+                step,
+                format!("the reopened card does not show the {} scope", scope.key()),
+            ));
+        }
+    }
+    Ok((card, target, card_header, scope_before))
+}
+
+/// Switch the open `PlayerInstructionRoleEditCard` to its "Instruções de Jogador" view.
+fn open_instructions_tab(card: &str) -> Result<String, ToolError> {
+    let step = "open player instructions";
+    let tab = ui::shown(json!({"type": "SIText", "under": card}))?
+        .into_iter()
+        .find(|text| {
+            text.text
+                .as_deref()
+                .is_some_and(|label| PLAYER_INSTRUCTIONS_TAB.contains(&fold(label).as_str()))
+        })
+        .ok_or_else(|| {
+            ui::not_confirmed(
+                step,
+                "the role card shows no \"Instruções de Jogador\" / \"Player Instructions\" button",
+            )
+        })?;
+    let label = ui::strip_markup(tab.text.as_deref().unwrap_or_default());
+    ui::press(&tab)?;
+    ui::pause();
+    Ok(label)
+}
+
+/// Read every shown instruction control inside the open card's instructions view.
+fn read_instruction_controls(card: &str) -> Result<Vec<InstructionControl>, ToolError> {
+    let mut controls = Vec::new();
+    for kind in INSTRUCTION_CONTROLS {
+        let elements = ui::shown(json!({"type": kind, "under": card}))?;
+        if elements.is_empty() {
+            continue;
+        }
+        let labels = ui::labels(&elements)?;
+        for (element, label) in elements.into_iter().zip(labels) {
+            let Some(label) = label.map(|text| ui::strip_markup(&text)) else {
+                continue;
+            };
+            if label.is_empty() {
+                continue;
+            }
+            // Skip the tactical role radios if the role list is still mounted beside the tab.
+            if element.under("TacticalRole") {
+                continue;
+            }
+            let selected = element.value.as_deref() == Some("true");
+            let enabled = element.enabled;
+            controls.push(InstructionControl {
+                element,
+                kind,
+                label,
+                selected,
+                enabled,
+            });
+        }
+    }
+    Ok(controls)
+}
+
+/// Match a requested instruction label against `controls` (exact folded match first, then unique
+/// folded substring match).
+fn match_instruction(controls: &[InstructionControl], want: &str) -> Result<usize, ToolError> {
+    let needle = fold(want);
+    if let Some(idx) = controls.iter().position(|c| fold(&c.label) == needle) {
+        return Ok(idx);
+    }
+    let partial: Vec<usize> = controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| fold(&c.label).contains(&needle))
+        .map(|(i, _)| i)
+        .collect();
+    if partial.len() == 1 {
+        return Ok(partial[0]);
+    }
+    let options: Vec<Value> = controls.iter().map(InstructionControl::as_json).collect();
+    let msg = if partial.is_empty() {
+        format!("{want:?} is not an instruction offered on this card")
+    } else {
+        format!("{want:?} matches more than one instruction on this card")
+    };
+    Err(ToolError::invalid(
+        msg,
+        "Pass the exact instruction label as game_player_instructions_read returns it.",
+    )
+    .with_details(json!({ "instructions": options })))
+}
+
+/// The `game_player_instructions_read` tool: open one pitch slot's role card, switch to
+/// "Instruções de Jogador", read every offered instruction and its state, and close the card.
+pub fn player_instructions_read(arguments: &Value) -> ToolResult {
+    let (slot, phase, scope) = parse_slot_phase_scope(arguments)?;
+    let result = open_card_for_slot(slot, phase, scope).and_then(
+        |(card, target, card_header, scope_before)| {
+            let tab_label = open_instructions_tab(&card)?;
+            let controls = read_instruction_controls(&card)?;
+            let instructions: Vec<Value> =
+                controls.iter().map(InstructionControl::as_json).collect();
+            Ok(json!({
+                "slot": slot,
+                "person": target.person,
+                "phase": phase.key(),
+                "scope": scope.key(),
+                "scope_before": scope_before.map(Scope::key),
+                "header": card_header,
+                "tab": tab_label,
+                "count": instructions.len(),
+                "instructions": instructions,
+            }))
+        },
+    );
+    let closed = close_card();
+    match (result, closed) {
+        (Err(error), _) => Err(error),
+        (Ok(reply), Err(error)) => {
+            Err(error.with_details(json!({"step": "close the role card", "reply": reply})))
+        }
+        (Ok(reply), Ok(())) => Ok(reply),
+    }
+}
+
+/// The `game_player_instructions_set` tool: open one pitch slot's role card, switch to
+/// "Instruções de Jogador", toggle each requested instruction, confirm by reading back, and close
+/// the card.
+pub fn player_instructions_set(arguments: &Value) -> ToolResult {
+    let (slot, phase, scope) = parse_slot_phase_scope(arguments)?;
+    let entries = arguments
+        .get("instructions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut wanted: Vec<(String, bool)> = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let label = entry
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty());
+        let enabled = entry
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let Some(label) = label else {
+            return Err(ToolError::invalid(
+                format!("instructions[{at}] must carry a non-empty label: {entry}"),
+                "Pass instructions as [{\"label\": \"Rematar Mais Vezes\", \"enabled\": true}].",
+            ));
+        };
+        wanted.push((label.to_string(), enabled));
+    }
+    if wanted.is_empty() {
+        return Err(ToolError::invalid(
+            "instructions must hold at least one {label, enabled?} entry",
+            "Pass instructions as [{\"label\": \"Rematar Mais Vezes\", \"enabled\": true}].",
+        ));
+    }
+
+    let result = open_card_for_slot(slot, phase, scope).and_then(
+        |(card, target, card_header, scope_before)| {
+            let tab_label = open_instructions_tab(&card)?;
+            let mut applied = Vec::new();
+            for (want_label, want_enabled) in &wanted {
+                let controls = read_instruction_controls(&card)?;
+                let idx = match_instruction(&controls, want_label)?;
+                let control = &controls[idx];
+                if control.selected == *want_enabled {
+                    applied.push(json!({
+                        "label": control.label,
+                        "selected": control.selected,
+                        "changed": false,
+                    }));
+                    continue;
+                }
+                if !control.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "instruction {:?} is disabled for this slot's role and cannot be changed",
+                            control.label
+                        ),
+                        "Choose a different role or an enabled instruction (game_player_instructions_read).",
+                    )
+                    .with_details(json!({
+                        "label": control.label,
+                        "selected": control.selected,
+                        "applied_so_far": applied,
+                    })));
+                }
+                ui::press(&control.element)?;
+                ui::pause();
+                let after = read_instruction_controls(&card)?;
+                let confirmed = after
+                    .iter()
+                    .find(|c| fold(&c.label) == fold(&control.label))
+                    .is_some_and(|c| c.selected == *want_enabled);
+                if !confirmed {
+                    return Err(ui::not_confirmed(
+                        "set player instruction",
+                        format!(
+                            "pressed {:?} to set enabled={want_enabled}, but the control did not confirm that state",
+                            control.label
+                        ),
+                    )
+                    .with_details(json!({
+                        "label": control.label,
+                        "applied_so_far": applied,
+                    })));
+                }
+                applied.push(json!({
+                    "label": control.label,
+                    "selected": *want_enabled,
+                    "changed": true,
+                }));
+            }
+            let final_controls: Vec<Value> = read_instruction_controls(&card)?
+                .iter()
+                .map(InstructionControl::as_json)
+                .collect();
+            let changed = applied.iter().any(|row| row["changed"] == json!(true));
+            Ok(json!({
+                "confirmed": true,
+                "changed": changed,
+                "slot": slot,
+                "person": target.person,
+                "phase": phase.key(),
+                "scope": scope.key(),
+                "scope_before": scope_before.map(Scope::key),
+                "header": card_header,
+                "tab": tab_label,
+                "applied": applied,
+                "instructions": final_controls,
+            }))
+        },
+    );
+    let closed = close_card();
+    match (result, closed) {
+        (Err(error), _) => Err(error),
+        (Ok(reply), Err(error)) => {
+            Err(error.with_details(json!({"step": "close the role card", "reply": reply})))
+        }
+        (Ok(reply), Ok(())) => Ok(reply),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -1897,5 +2281,53 @@ mod tests {
             role_set(&json!({"slot": 1, "phase": "in_possession", "role": "Ala"})).unwrap_err();
         assert_eq!(error.code, Code::PreconditionFailed);
         assert!(error.next_step.contains("FullScreenTeamSelection"));
+    }
+
+    #[test]
+    fn match_instruction_folds_accents_and_handles_unique_substrings() {
+        let ctrl = |label: &str| InstructionControl {
+            element: Element::parse(&json!({"path": "0/1", "enabled": true})),
+            kind: "SICheckBox",
+            label: label.to_string(),
+            selected: false,
+            enabled: true,
+        };
+        let controls = vec![
+            ctrl("Rematar Mais Vezes"),
+            ctrl("Arriscar Mais Nos Passes"),
+            ctrl("Arriscar Menos Nos Passes"),
+        ];
+        assert_eq!(
+            match_instruction(&controls, "rematar mais vezes").unwrap(),
+            0
+        );
+        assert_eq!(match_instruction(&controls, "Rematar").unwrap(), 0);
+        // Ambiguous substring is refused with options.
+        let ambiguous = match_instruction(&controls, "Arriscar").unwrap_err();
+        assert_eq!(ambiguous.code, Code::InvalidArgument);
+        assert!(ambiguous.message.contains("more than one"));
+        // Unknown label is refused with options.
+        let missing = match_instruction(&controls, "Cruzar Mais").unwrap_err();
+        assert_eq!(missing.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn player_instructions_set_refuses_empty_or_malformed_list_before_the_game() {
+        let empty = player_instructions_set(&json!({
+            "slot": 1,
+            "phase": "in_possession",
+            "instructions": []
+        }))
+        .unwrap_err();
+        assert_eq!(empty.code, Code::InvalidArgument);
+
+        let bad_entry = player_instructions_set(&json!({
+            "slot": 1,
+            "phase": "in_possession",
+            "instructions": [{"label": "   "}]
+        }))
+        .unwrap_err();
+        assert_eq!(bad_entry.code, Code::InvalidArgument);
+        assert!(bad_entry.message.contains("instructions[0]"));
     }
 }

@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
-| Tactics | 20% | 9 | 6.5 | 72% |
+| Tactics | 20% | 9 | 7 | 78% |
 | Recruitment | 15% | 9 | 7 | 78% |
-| Squad | 15% | 11 | 5.5 | 50% |
+| Squad | 15% | 11 | 6 | 55% |
 | Match day | 15% | 7 | 2.5 | 36% |
-| Club | 10% | 6 | 3 | 50% |
-| Staff | 5% | 5 | 1 | 20% |
-| Training | 10% | 4 | 1 | 25% |
-| **Total (weighted)** | 100% | 59 | 34 | **57%** |
+| Club | 10% | 6 | 3.5 | 58% |
+| Staff | 5% | 5 | 1.5 | 30% |
+| Training | 10% | 4 | 1.5 | 38% |
+| **Total (weighted)** | 100% | 59 | 36.5 | **61%** |
 
 ## Career and navigation
 
@@ -55,7 +55,7 @@ live on the isolated test game the same day.
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
 | Team instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01). `game_tactics_set` accepts pressing, passing and tempo but the plugin does not write them: their value vocabularies are unobserved (#20) |
 | Set pieces | partial | `game_set_pieces_setup` takes the staff suggestion; no custom routines or takers |
-| Player instructions | missing | Same card as the roles ("Instruções de Jogador"); plan 008 reuses its handling |
+| Player instructions | partial | `game_player_instructions_read` and `game_player_instructions_set` implemented on `PlayerInstructionRoleEditCard` ("Instruções de Jogador"), pending live proof |
 | Opposition instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01); no free choice of player or instruction |
 
 ## Recruitment
@@ -80,13 +80,13 @@ live on the isolated test game the same day.
 | Pick the eleven and the bench | done | `game_quick_pick`, `game_lineup_set`, `game_lineup_clear`, `game_lineup_read` (#38), `game_team_sheet` (#37), `game_people` |
 | Transfer and loan listing, asking price | done | `game_transfer_status` |
 | Team meeting | done | `game_meeting` |
-| Squad registration | partial | `game_squad_register` works; the inbox blocker that asks for it is still cleared by hand |
-| Squad numbers | partial | `game_squad_numbers_set` works; same blocker |
-| Renew one of your players' contracts | partial | `game_contract_negotiate` runs the renewal once it is open (live 2026-12-01, `docs/game/README.md`); opening it from the report's "Contrato" menu takes `game_ui_press`, no tool of its own |
+| Squad registration | partial | `game_squad_register` works (proven live); `ask_assistant: true` and inbox blocker routing (`envia lista`) are implemented, pending live proof |
+| Squad numbers | partial | `game_squad_numbers_set` works (proven live); `ask_assistant: true` and inbox blocker routing are implemented, pending live proof |
+| Renew one of your players' contracts | partial | `game_contract_negotiate` runs the renewal once open (proven live 2026-12-01); opening directly via `player` from the report's "Contrato" menu is implemented, pending live proof |
 | Talk to a player | missing | |
 | Read squad dynamics and happiness | missing | |
 | Youth and reserve teams, players out on loan | missing | |
-| Squad planner | missing | Decoded from the save (`tables.md`), no tool |
+| Squad planner | partial | `save_squad_planner_read` reads the 3-season planner from the save with player names resolved (for builds with a registered layout); no live read or edit tool |
 
 ## Match day
 
@@ -109,14 +109,14 @@ live on the isolated test game the same day.
 | Read board requests | done | `game_board_requests` |
 | Ask the board for something, adjust the budget | missing | #17; the BudgetAdjustment payloads are unobserved |
 | Club vision and objectives | missing | |
-| Facilities and affiliates | missing | Decoded from the save, no live tool |
+| Facilities and affiliates | partial | `save_facilities_read` reads corporate facilities rating and affiliate groups from the save; training/youth/stadium facility lines and live actions are missing |
 
 ## Staff
 
 | Capability | Status | Tools / gap |
 |---|---|---|
 | Hire staff | partial | Only through staff advice (`game_advice_apply`) |
-| Read the staff by department | partial | Only during a staff negotiation: `game_contract_negotiate` reports count and maximum per department |
+| Read the staff by department | done | `save_staff_list` lists club staff grouped by department (`coaching`, `recruitment`, `medical`, `board`, `other`); during a live negotiation `game_contract_negotiate` also reports count and maximum per department |
 | Advertise a vacancy and search staff | missing | |
 | Dismiss staff | missing | |
 | Staff responsibilities | missing | |
@@ -125,7 +125,7 @@ live on the isolated test game the same day.
 
 | Capability | Status | Tools / gap |
 |---|---|---|
-| Read training and mentoring | partial | Decoded from the save (`tables.md`); live only by hand (`game_open_panel` TrainingScreen, then the `game_ui_*` tools) |
+| Read training and mentoring | done | `save_training_read` reads weekly training calendars and mentoring groups from the save; live screen edits still go through `game_open_panel` + `game_ui_*` |
 | Schedule, intensity and focus | missing | |
 | Individual training | partial | Only a coach's advice, through `game_advice_apply` (live 2026-12-01: a player's focus set and confirmed) |
 | Mentoring groups | missing | |

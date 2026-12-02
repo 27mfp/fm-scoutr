@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::reply::{Backend, Code, ToolError};
 use crate::save::saves::save_failed;
 
-fn open(path: &Path) -> Result<SaveFile, ToolError> {
+pub(crate) fn open(path: &Path) -> Result<SaveFile, ToolError> {
     SaveFile::open(path).map_err(save_failed)
 }
 
@@ -31,7 +31,10 @@ fn rows(save: &SaveFile, name: &str) -> Result<Vec<Value>, ToolError> {
 }
 
 /// The club to answer about: the one asked for, or the managed club in the save summary.
-fn club(save: &SaveFile, requested: Option<&str>) -> Result<(String, Option<u32>), ToolError> {
+pub(crate) fn club(
+    save: &SaveFile,
+    requested: Option<&str>,
+) -> Result<(String, Option<u32>), ToolError> {
     if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
         if let Ok(uid) = name.parse::<u32>() {
             return Ok((format!("club {uid}"), Some(uid)));
@@ -114,7 +117,13 @@ pub fn tactics_json(path: &Path, requested: Option<&str>) -> Result<Value, ToolE
     }))
 }
 
-fn belongs_to(row: &Value, name_key: &str, uid_key: &str, name: &str, uid: Option<u32>) -> bool {
+pub(crate) fn belongs_to(
+    row: &Value,
+    name_key: &str,
+    uid_key: &str,
+    name: &str,
+    uid: Option<u32>,
+) -> bool {
     if let Some(uid) = uid
         && row.get(uid_key).and_then(Value::as_u64) == Some(u64::from(uid))
     {

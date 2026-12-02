@@ -73,6 +73,14 @@ const MENU: &str = "FloatingElement";
 const MENU_ACTION: &str = "ActionEntry";
 /// The player report's transfer tab, as the game labels it.
 const TRANSFER_TAB: &str = "Transferência";
+/// The player report's contract tab, as the game labels it (Portuguese and English).
+const CONTRACT_TABS: [&str; 2] = ["Contrato", "Contract"];
+/// The contract menu's renewal entries, in order of preference.
+const RENEWAL_ENTRIES: [&str; 3] = [
+    "Iniciar negociações contratuais",
+    "Offer New Contract",
+    "Start contract negotiations",
+];
 /// The transfer menu's offer entries, as the game labels them, in order of preference: a cash or
 /// loan offer, a plain offer (shown for some players instead), then a deal with players in it.
 const OFFER_ENTRIES: [&str; 3] = [
@@ -1246,7 +1254,81 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
     Ok(reply)
 }
 
-/// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation.
+/// Open a player's contract renewal from his report's "Contrato" menu, answering its
+/// confirmation dialog if the game shows one, and wait for `ContractNegotiationTool`.
+fn open_contract_renewal(
+    name: &str,
+    entry: Option<&str>,
+) -> Result<(String, Option<Value>), ToolError> {
+    open_player(name)?;
+    let tab = shown(json!({ "type": "SIText" }))?
+        .into_iter()
+        .find(|text| {
+            text.under(SECONDARY_TABS)
+                && plain(text).as_deref().is_some_and(|label| {
+                    CONTRACT_TABS
+                        .iter()
+                        .any(|tab| label.eq_ignore_ascii_case(tab))
+                })
+        })
+        .ok_or_else(|| not_confirmed(CONTRACT_TOOL, "the player report shows no contract tab"))?;
+    press(&tab)?;
+    let entries = wait_for(CONTRACT_TOOL, "the contract menu opening", || {
+        let Some(menu) = element_named(MENU)? else {
+            return Ok(None);
+        };
+        let entries: Vec<Element> = texts_under(&menu.path)?
+            .into_iter()
+            .filter(|text| text.under(MENU_ACTION) && plain(text).is_some())
+            .collect();
+        Ok((!entries.is_empty()).then_some(entries))
+    })?;
+    let labels: Vec<String> = entries.iter().filter_map(plain).collect();
+    let chosen = match entry {
+        Some(want) => position(&labels, want),
+        None => RENEWAL_ENTRIES
+            .iter()
+            .find_map(|wanted| position(&labels, wanted)),
+    };
+    let Some(chosen) = chosen else {
+        close_menu(CONTRACT_TOOL)?;
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!(
+                "the contract menu holds no {:?}",
+                entry.unwrap_or("contract renewal entry")
+            ),
+            "Pass entry with one of the menu's entries.",
+        )
+        .with_details(json!({ "entries": labels })));
+    };
+    press(&entries[chosen])?;
+    let opened_dialog = wait_for(
+        CONTRACT_TOOL,
+        "the contract negotiation or confirmation dialog opening",
+        || {
+            if panel_open(CONFIRM_DIALOG)? {
+                return Ok(Some(true));
+            }
+            if panel_open(CONTRACT_TOOL)? {
+                return Ok(Some(false));
+            }
+            Ok(None)
+        },
+    )?;
+    let dialog = if opened_dialog {
+        let answer = answer_dialog(true)?;
+        wait_for_panel(CONTRACT_TOOL, CONTRACT_TOOL)?;
+        Some(answer)
+    } else {
+        None
+    };
+    Ok((labels[chosen].clone(), dialog))
+}
+
+/// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation,
+/// optionally opening a renewal from a player's report first.
 pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     let action = arguments
         .get("action")
@@ -1259,13 +1341,32 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         ));
     }
     let wage = arguments.get("wage").and_then(Value::as_i64);
+    let player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let entry = arguments
+        .get("entry")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty());
+
+    let mut opened_entry = None;
+    let mut open_dialog = None;
     if !panel_open(CONTRACT_TOOL)? {
-        return Err(ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            "no contract negotiation is open",
-            "Open one first: game_advice_apply on staff advice that approaches someone, the reply to an accepted transfer offer, or for a renewal the player report's Contrato menu entry \"Iniciar negociações contratuais\" (answer its dialog Sim).",
-        ));
+        if let Some(name) = player {
+            let (chosen, dialog) = open_contract_renewal(name, entry)?;
+            opened_entry = Some(chosen);
+            open_dialog = dialog;
+        } else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "no contract negotiation is open",
+                "Pass player to open a contract renewal from his report, or open a negotiation first via game_advice_apply or an accepted transfer offer.",
+            ));
+        }
     }
     let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
     let wage_set = match wage {
@@ -1286,6 +1387,8 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         "terms": before["terms"],
         "staff": before["staff"],
         "wage": wage_set,
+        "opened_entry": opened_entry,
+        "open_dialog": open_dialog,
     });
     match action {
         "sign" => {
