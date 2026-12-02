@@ -184,6 +184,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_squad_dynamics_read",
             "game_player_talk",
             "game_player_action",
+            "game_youth_candidates_read",
             "game_squad_move_player",
             "game_match_report_read",
             "game_match_stats_read",

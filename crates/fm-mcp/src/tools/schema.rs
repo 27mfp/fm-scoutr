@@ -1734,6 +1734,15 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["player"]),
         ),
+        tool(
+            "game_youth_candidates_read",
+            "Open the squad screen's Camadas Jovens -> Candidatos da formação page and read the \
+             youth intake. Before the intake day: the preview (verdict, and per position a \
+             comment, the number of prospects and a grade). From the intake day: the candidates' \
+             names, which game_player_action can act on. Also the club's facilities, its youth \
+             teams' development levels and the staff's recommendations. Read-only.",
+            json!({}),
+        ),
         tool_requiring(
             "game_squad_move_player",
             "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
@@ -2569,6 +2578,17 @@ pub fn output(name: &str) -> Value {
             "dialog_message": {"type": ["string", "null"]},
             "dialog_confirmed": {"type": "boolean"},
             "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_youth_candidates_read" => json!({
+            "stage": {"type": "string", "description": "preview before the intake day, candidates from it, unknown otherwise."},
+            "verdict": {"type": ["string", "null"]},
+            "verdict_text": {"type": ["string", "null"]},
+            "preview_title": {"type": ["string", "null"]},
+            "preview": {"type": "array", "items": {"type": "object"}, "description": "{position, comment, prospects, grade} per position."},
+            "candidates": {"type": "array", "items": {"type": "string"}},
+            "facilities": {"type": "array", "items": {"type": "object"}},
+            "youth_teams": {"type": "array", "items": {"type": "object"}},
+            "staff_recommendations": {"type": ["string", "null"]}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},

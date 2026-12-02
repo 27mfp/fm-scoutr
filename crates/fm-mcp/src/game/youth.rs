@@ -1,0 +1,263 @@
+//! The youth intake: the squad screen's "Camadas Jovens" -> "Candidatos da formação" page.
+//!
+//! Before the intake day the page previews the coming intake: a verdict, and per position a
+//! comment, how many prospects are coming and a grade. From the intake day it lists the
+//! candidates themselves, each a player link that `game_player_action` can act on (offer a youth
+//! contract, release). Beside both, the page shows the club's facilities and its youth teams'
+//! development levels.
+
+use serde_json::{Value, json};
+
+use crate::game::bridge;
+use crate::game::ui::{
+    Element, MENU_TRIES, find, matches_any, nav_entry, not_confirmed, panel_open, plain, poll_for,
+    press, shown, wait_for, wait_for_panel,
+};
+use crate::reply::{ToolError, ToolResult};
+
+const SQUAD_SCREEN: &str = "SquadScreen";
+const CANDIDATES_TOOL: &str = "YouthReportSiteYouthCandidatesTool";
+const MENU: &str = "FloatingElement";
+const YOUTH_TAB_LABELS: [&str; 2] = ["camadas jovens", "youth"];
+const CANDIDATES_LABELS: [&str; 2] = ["candidatos da formação", "youth candidates"];
+const STEP: &str = "youth candidates";
+
+/// Open the youth candidates page and return its root path.
+fn open_candidates() -> Result<String, ToolError> {
+    if !panel_open(CANDIDATES_TOOL)? {
+        bridge::open_tab(Some(SQUAD_SCREEN))?;
+        wait_for_panel(STEP, SQUAD_SCREEN)?;
+        let tab = wait_for(STEP, "the Camadas Jovens tab on the squad screen", || {
+            nav_entry(&YOUTH_TAB_LABELS)
+        })?;
+        press(&tab)?;
+        let entry = poll_for(MENU_TRIES, || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            Ok(
+                shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                    .into_iter()
+                    .find(|el| plain(el).is_some_and(|t| matches_any(&t, &CANDIDATES_LABELS))),
+            )
+        })?
+        .ok_or_else(|| {
+            not_confirmed(
+                STEP,
+                "the Camadas Jovens menu shows no youth candidates entry",
+            )
+        })?;
+        press(&entry)?;
+        wait_for_panel(STEP, CANDIDATES_TOOL)?;
+    }
+    find(json!({ "name": CANDIDATES_TOOL, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(STEP, "the youth candidates page is open but not found"))
+}
+
+/// Parse the page's shown texts, in tree order, into the reply.
+pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
+    let mut verdict = None;
+    let mut verdict_text = None;
+    let mut preview_title = None;
+    let mut preview: Vec<Value> = Vec::new();
+    let mut candidates: Vec<String> = Vec::new();
+    let mut facilities: Vec<Value> = Vec::new();
+    let mut youth_teams: Vec<Value> = Vec::new();
+    let mut recommended = None;
+    let mut pending_facility: Option<String> = None;
+    let mut pending_level: Option<String> = None;
+    let mut after_recommendations = false;
+
+    for el in texts {
+        let Some(text) = plain(el) else { continue };
+        let first = el.ancestors.first().map(String::as_str);
+        let name = el.name.as_deref();
+        if el.under("youth candidates") && first == Some("Title") {
+            verdict = Some(text);
+        } else if el.under("youth candidates") && first == Some("Preview") {
+            verdict_text = Some(text);
+        } else if el.under("PreviewState") && first == Some("Title") {
+            preview_title = Some(text);
+        } else if first == Some("position") {
+            preview.push(json!({ "position": text }));
+        } else if first == Some("competition") {
+            if let Some(row) = preview.last_mut() {
+                row["comment"] = json!(text);
+            }
+        } else if name == Some("grade-text") {
+            if let Some(row) = preview.last_mut() {
+                row["grade"] = json!(text.parse::<u32>().ok());
+            }
+        } else if name.is_none() && first == Some("View") && !preview.is_empty() {
+            if let Some(row) = preview.last_mut()
+                && row.get("prospects").is_none()
+            {
+                row["prospects"] = json!(text.parse::<u32>().ok());
+            }
+        } else if first == Some("name-container") {
+            pending_facility = Some(text);
+        } else if first == Some("border-setter") && name == Some("description") {
+            if let Some(facility) = pending_facility.take() {
+                facilities.push(json!({ "facility": facility, "rating": text }));
+            }
+        } else if el.under("YouthSquad") {
+            match pending_level.take() {
+                None => pending_level = Some(text),
+                Some(level) => youth_teams.push(json!({ "team": text, "level": level })),
+            }
+        } else if text.eq_ignore_ascii_case("Recomendações da equipa técnica")
+            || text.eq_ignore_ascii_case("Staff recommendations")
+        {
+            after_recommendations = true;
+        } else if after_recommendations {
+            recommended = Some(text);
+            after_recommendations = false;
+        } else if el.text.as_deref().is_some_and(|raw| raw.contains("<link=")) {
+            if !candidates.contains(&text) {
+                candidates.push(text);
+            }
+        }
+    }
+
+    let stage = if !candidates.is_empty() {
+        "candidates"
+    } else if preview_title.is_some() {
+        "preview"
+    } else {
+        "unknown"
+    };
+    json!({
+        "stage": stage,
+        "verdict": verdict,
+        "verdict_text": verdict_text,
+        "preview_title": preview_title,
+        "preview": preview,
+        "candidates": candidates,
+        "facilities": facilities,
+        "youth_teams": youth_teams,
+        "staff_recommendations": recommended,
+    })
+}
+
+/// The `game_youth_candidates_read` tool: open the youth candidates page and read the intake
+/// preview or, from the intake day, the candidates.
+pub fn youth_candidates_read(_arguments: &Value) -> ToolResult {
+    let root = open_candidates()?;
+    let texts = wait_for(STEP, "the youth candidates page binding", || {
+        let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+        Ok((texts.len() > 3).then_some(texts))
+    })?;
+    let mut reply = parse_candidates(&texts);
+    reply["note"] = json!(match reply["stage"].as_str() {
+        Some("candidates") => {
+            "Act on a candidate with game_player_action (player: his name), e.g. to offer him a youth contract or release him."
+        }
+        _ =>
+            "The intake has not arrived yet: this is the preview. The candidates appear here on the intake day.",
+    });
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(name: Option<&str>, content: &str, ancestors: &[&str]) -> Element {
+        Element::parse(&json!({
+            "path": "0/6/0/1",
+            "name": name,
+            "text": content,
+            "shown": true,
+            "ancestors": ancestors,
+        }))
+    }
+
+    #[test]
+    fn the_preview_reads_verdict_rows_facilities_and_teams() {
+        let texts = vec![
+            text(None, "Estádio", &["name-container", "container", "stadium"]),
+            text(
+                Some("description"),
+                "Imaculado",
+                &["border-setter", "bg-style-setter"],
+            ),
+            text(
+                Some("text"),
+                "Abaixo da Média",
+                &["YouthSquad", "YouthTeam"],
+            ),
+            text(Some("text"), "Houston 2", &["YouthSquad", "YouthTeam"]),
+            text(
+                Some("text"),
+                "Recomendações da equipa técnica",
+                &["Frame", "Frame"],
+            ),
+            text(Some("text"), "17 jogadores", &["Frame", "Frame"]),
+            text(
+                Some("text"),
+                "Fornada excelente",
+                &["Title", "youth candidates"],
+            ),
+            text(
+                None,
+                "Um excelente grupo.",
+                &["Preview", "youth candidates"],
+            ),
+            text(
+                Some("text"),
+                "Antevisão das Camadas Jovens de 2027",
+                &["Title", "Frame", "PreviewState"],
+            ),
+            text(
+                Some("text"),
+                "Guarda-redes",
+                &["position", "content", "View"],
+            ),
+            text(
+                Some("text"),
+                "Temos alguns guarda-redes.",
+                &["competition", "content", "View"],
+            ),
+            text(None, "4", &["View", "unity-content-container"]),
+            text(
+                Some("grade-text"),
+                "19",
+                &["View", "unity-content-container"],
+            ),
+        ];
+        let reply = parse_candidates(&texts);
+        assert_eq!(reply["stage"], json!("preview"));
+        assert_eq!(reply["verdict"], json!("Fornada excelente"));
+        assert_eq!(
+            reply["preview"],
+            json!([{ "position": "Guarda-redes", "comment": "Temos alguns guarda-redes.", "prospects": 4, "grade": 19 }])
+        );
+        assert_eq!(
+            reply["facilities"],
+            json!([{ "facility": "Estádio", "rating": "Imaculado" }])
+        );
+        assert_eq!(
+            reply["youth_teams"],
+            json!([{ "team": "Houston 2", "level": "Abaixo da Média" }])
+        );
+        assert_eq!(reply["staff_recommendations"], json!("17 jogadores"));
+    }
+
+    #[test]
+    fn player_links_make_it_the_candidates_stage() {
+        let texts = vec![
+            text(None, "<link=\"0\">João Silva</link>", &["View"]),
+            text(None, "<link=\"0\">João Silva</link>", &["View"]),
+            text(None, "<link=\"0\">Rui Costa</link>", &["View"]),
+        ];
+        let reply = parse_candidates(&texts);
+        assert_eq!(reply["stage"], json!("candidates"));
+        assert_eq!(reply["candidates"], json!(["João Silva", "Rui Costa"]));
+    }
+}
