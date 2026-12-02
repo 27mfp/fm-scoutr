@@ -13,6 +13,7 @@ use crate::game::career;
 use crate::game::club as game_club;
 use crate::game::lineup;
 use crate::game::match_day;
+use crate::game::opposition;
 use crate::game::player_actions;
 use crate::game::profile;
 use crate::game::recruitment;
@@ -668,6 +669,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: youth::youth_candidates_read,
+    },
+    Tool {
+        name: "game_opposition_report_read",
+        title: "Read the opposition report",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: opposition::opposition_report_read,
     },
     Tool {
         name: "game_squad_move_player",

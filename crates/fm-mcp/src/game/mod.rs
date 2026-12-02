@@ -7,6 +7,7 @@ pub(crate) mod career;
 pub(crate) mod club;
 pub(crate) mod lineup;
 pub(crate) mod match_day;
+pub(crate) mod opposition;
 pub(crate) mod player_actions;
 pub(crate) mod profile;
 pub(crate) mod recruitment;

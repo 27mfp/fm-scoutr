@@ -25,11 +25,11 @@ live on the isolated test game the same day.
 | Tactics | 20% | 10 | 10 | 100% |
 | Recruitment | 15% | 12 | 11.5 | 96% |
 | Squad | 15% | 19 | 18 | 95% |
-| Match day | 15% | 9 | 9 | 100% |
+| Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 78 | 76.5 | **99%** |
+| **Total (weighted)** | 100% | 79 | 77.5 | **99%** |
 
 ## Career and navigation
 
@@ -108,6 +108,7 @@ live on the isolated test game the same day.
 | Capability | Status | Tools / gap |
 |---|---|---|
 | See the next fixture | done | `save_next_match` |
+| Opposition report on the next opponent | done | `game_opposition_report_read` opens Tácticas -> Adversário -> Relatório sobre os Oponentes and parses the overview (next match, the opposing manager's formation, mentality, pressing and marking, notable players, news, summary, performance radars); the formation, goals, set-piece, team and squad-depth tabs come back as their texts (proven live 2026-12-02 on San Jose) |
 | Play the match | done | `game_match_play`, by the instant result |
 | Read the result | done | `game_match_play` reads the score from `PostMatchNewsPanel` or `FixtureSchedule`, orienting neutral-venue fixtures by opening `PastMatchTeamReport`; `game_match_report_read` reads any played fixture's `PastMatchTeamReport` (home/away teams, score, stadium and player ratings; proven live 2026-12-02 on neutral-venue Chigaco Fire 0 - 1 Houston) |
 | Team talks | done | `game_team_talk` reads groups, statements (`SpeakToMeetingAnswerActionButton` via shadow-DOM `h<idx>`) and player reactions on `TeamTalkPanel` and delivers a chosen statement or hands over to the assistant (proven live 2026-12-02 vs St. Louis CITY) |
