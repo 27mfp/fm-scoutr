@@ -1,6 +1,6 @@
 # 008: Read and set tactical roles
 
-Status: implemented, 2026-12-02 (verified live on tactics 1, 2 and 3; not committed). Branch `mcp/tactic-roles`. Vocabulary: **tactical role**, **phase**
+Status: done, 2026-12-02 (#35; verified live on tactics 1, 2 and 3). Branch `mcp/tactic-roles`. Vocabulary: **tactical role**, **phase**
 and **selection slot** (`GLOSSARY.md`).
 
 ## Goal
@@ -255,14 +255,18 @@ per option, so the cheaper path is this:
 
 ## Found along the way (separate issues)
 
-1. `game_tactic_choose` fails with the team selection screen open ("the tactics screen is closed
-   and the menu bar shows no tactics button"). It works from the Portal.
-2. `game_lineup_read` returns no pitch slots while tactic 2 or 3 is active. `game_people` reads
-   them.
-3. ~~`game_team_sheet` joined each table row to a selection index by its row number.~~ Fixed: it
-   joins on `roles::table_order`, the position order the table sorts the eleven by.
+All four are fixed.
+
+1. `game_tactic_choose` failed with the team selection screen open: it always opened the tactics
+   screen from the menu bar's `ClubTacticsButton`, which that screen does not show. It now
+   presses the screen's own `tactics-picker` in place (#36).
+2. `game_lineup_read` returned no pitch slots on the first open of the team selection screen after
+   a tactic change, for any tactic: the plugin's `tactic-positions2` bindings branch appears only
+   from the second open. The pitch now falls back to `squad_read` (#38).
+3. `game_team_sheet` joined each table row to a selection index by its row number. It now joins
+   on `roles::table_order`, the position order the table sorts the eleven by (#37).
 4. `tools/rea/query.py` and its README assumed REA's old output. `--format json` now writes one
-   evidence object, not a `records` list. Fixed on this branch.
+   evidence object, not a `records` list (#35).
 
 ## Decision
 

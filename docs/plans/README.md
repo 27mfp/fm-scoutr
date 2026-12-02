@@ -12,7 +12,7 @@ Historical record: these plans were delivered between 2026-11-22 and 2026-11-30.
 | 005 | [Wave 2: editing, bulk edits and presets](archive/005-wave-2.md) | P1 | L | DONE (branch `wave-2`) |
 | 006 | [MCP tool names](archive/006-mcp-tool-names.md) | P1 | M | DONE (branch `reorg/rust-mcp`) |
 | 007 | [One response shape for every MCP tool](archive/007-mcp-response-shape.md) | P1 | M | DONE; read-back in the lineup tools only (branch `reorg/rust-mcp`) |
-| 008 | [Read and set tactical roles](008-tactical-roles.md) | P1 | M | IMPLEMENTED, uncommitted (branch `mcp/tactic-roles`) |
+| 008 | [Read and set tactical roles](008-tactical-roles.md) | P1 | M | DONE (#35) |
 
 Plan 003 was independent. Plans 001 and 002 shared the `tempfile` dependency and the lockfile, so
 001 landed first; the backup behavior has no runtime dependency on the patch behavior.
