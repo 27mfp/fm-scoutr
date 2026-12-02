@@ -518,6 +518,14 @@ stages, the promises before the contract.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
+**Youth intake**:
+The yearly arrival of the club's new youth players. Before the intake day the squad screen's
+"Camadas Jovens" -> "Candidatos da formação" page shows its preview (a verdict and, per position,
+how many prospects come and how good they look); from the intake day it lists the candidates, each
+a player the **player actions menu** can sign or release. `game_youth_candidates_read` reads it.
+_Avoid_: youth candidates (that is the page), newgens
+_(`crates/fm-mcp/src/game/youth.rs`)_
+
 **Player actions menu**:
 The player report's "Acções" button: a cascading context menu of every action the game offers on
 that player at that moment, in folders (Plantel, Tempo de Jogo Acordado, Transferência, Contrato,

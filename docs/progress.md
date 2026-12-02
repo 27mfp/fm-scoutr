@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 11 | 11 | 100% |
 | Tactics | 20% | 10 | 10 | 100% |
 | Recruitment | 15% | 11 | 10.5 | 95% |
-| Squad | 15% | 18 | 17.5 | 97% |
+| Squad | 15% | 19 | 18 | 95% |
 | Match day | 15% | 9 | 9 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 76 | 75 | **99%** |
+| **Total (weighted)** | 100% | 77 | 75.5 | **98%** |
 
 ## Career and navigation
 
@@ -100,6 +100,7 @@ live on the isolated test game the same day.
 | Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (`SquadScreen` → `Equipa Principal` → `Disciplina`), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) |
 | Every action on a player's report | done | `game_player_action` reads the report's Acções menu (folders and actions, by hover) and runs one by its menu path with `confirm: true`, accepting its dialog; proven live 2026-12-02 by changing a player's agreed playing time and setting it back |
 | Release a player | partial | `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02); immediate termination is not offered for an MLS player outside the transfer window, so it is unverified |
+| Youth intake | partial | `game_youth_candidates_read` reads the Candidatos da formação page: the intake preview (verdict, prospects and grade per position) proven live 2026-12-02; the candidates list after the intake day is parsed (unit test) but not yet seen live, and signing a candidate goes through `game_player_action`, unproven |
 
 ## Match day
 

@@ -23,6 +23,7 @@ use crate::game::scouting;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::game::training;
+use crate::game::youth;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
 
@@ -659,6 +660,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
         run: player_actions::player_action,
+    },
+    Tool {
+        name: "game_youth_candidates_read",
+        title: "Read the youth intake",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: youth::youth_candidates_read,
     },
     Tool {
         name: "game_squad_move_player",
