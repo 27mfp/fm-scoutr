@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 8 | 7.5 | 94% |
 | Tactics | 20% | 9 | 7 | 78% |
 | Recruitment | 15% | 9 | 7 | 78% |
-| Squad | 15% | 11 | 6 | 55% |
+| Squad | 15% | 11 | 6.5 | 59% |
 | Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 3.5 | 58% |
-| Staff | 5% | 5 | 1.5 | 30% |
+| Staff | 5% | 5 | 2 | 40% |
 | Training | 10% | 4 | 1.5 | 38% |
-| **Total (weighted)** | 100% | 59 | 36.5 | **61%** |
+| **Total (weighted)** | 100% | 59 | 37.5 | **62%** |
 
 ## Career and navigation
 
@@ -85,7 +85,7 @@ live on the isolated test game the same day.
 | Renew one of your players' contracts | partial | `game_contract_negotiate` runs the renewal once open (proven live 2026-12-01); opening directly via `player` from the report's "Contrato" menu is implemented, pending live proof |
 | Talk to a player | missing | |
 | Read squad dynamics and happiness | missing | |
-| Youth and reserve teams, players out on loan | missing | |
+| Youth and reserve teams, players out on loan | partial | `save_youth_and_loans_list` lists youth/reserve teams (`team_slot > 0` and affiliate teams), players loaned out, and players loaned in from the save; live promote/recall actions are missing |
 | Squad planner | partial | `save_squad_planner_read` reads the 3-season planner from the save with player names resolved (for builds with a registered layout); no live read or edit tool |
 
 ## Match day
@@ -117,7 +117,7 @@ live on the isolated test game the same day.
 |---|---|---|
 | Hire staff | partial | Only through staff advice (`game_advice_apply`) |
 | Read the staff by department | done | `save_staff_list` lists club staff grouped by department (`coaching`, `recruitment`, `medical`, `board`, `other`); during a live negotiation `game_contract_negotiate` also reports count and maximum per department |
-| Advertise a vacancy and search staff | missing | |
+| Advertise a vacancy and search staff | partial | `save_staff_search` searches all staff in the save by department, job, ability, wage, free-agent status and attributes; advertising a vacancy in the live game is missing |
 | Dismiss staff | missing | |
 | Staff responsibilities | missing | |
 

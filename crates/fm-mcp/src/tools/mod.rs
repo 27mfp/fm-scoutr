@@ -569,6 +569,22 @@ pub const TOOLS: &[Tool] = &[
         run: game::staff_list,
     },
     Tool {
+        name: "save_youth_and_loans_list",
+        title: "List youth, reserves and loans",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::youth_and_loans,
+    },
+    Tool {
+        name: "save_staff_search",
+        title: "Search staff",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::staff_search,
+    },
+    Tool {
         name: "desktop_window_list",
         title: "List windows",
         backend: Backend::DesktopFallback,

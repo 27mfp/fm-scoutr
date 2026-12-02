@@ -802,6 +802,74 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "save_youth_and_loans_list",
+            "List a club's youth and reserve players (non-first-team slots and affiliate B-teams), \
+             players out on loan at other clubs, and players loaned in, from the save. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                    "description": "Maximum number of players returned per section, highest ability first."
+                }
+            }),
+        ),
+        tool(
+            "save_staff_search",
+            "Search staff across the entire save by department, job, minimum current ability, \
+             maximum wage, free-agent status and specific coaching/scouting/medical attributes, \
+             sorted strongest first. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "department": {
+                    "type": "string",
+                    "enum": ["coaching", "recruitment", "medical", "board", "other"],
+                    "description": "Filter to one staff department."
+                },
+                "job": {
+                    "type": "string",
+                    "description": "Filter by exact staff job label (for example scout, coach, physio, assistant_manager, director_of_football)."
+                },
+                "min_ability": {
+                    "type": "integer", "minimum": 1, "maximum": 200,
+                    "description": "Minimum current ability."
+                },
+                "max_wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Maximum weekly wage in euros."
+                },
+                "free_agent": {
+                    "type": "boolean",
+                    "description": "true for staff with no contract, false for staff under contract; omit for both."
+                },
+                "attribute": {
+                    "type": "string",
+                    "description": "Require a specific staff attribute (for example judging_player_ability, physiotherapy, tactical_knowledge, working_with_youngsters)."
+                },
+                "min_attribute": {
+                    "type": "integer", "minimum": 1, "maximum": 100,
+                    "description": "Minimum value (1-100 internal scale, where 5 per displayed point) for the attribute filter (default 1)."
+                },
+                "include_own_club": {
+                    "type": "boolean", "default": false,
+                    "description": "Include staff already at the managed club (default false)."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 25,
+                    "description": "Maximum number of staff members to return."
+                }
+            }),
+        ),
         // tactics
         tool(
             "save_tactics_read",
@@ -1594,6 +1662,21 @@ pub fn output(name: &str) -> Value {
             "returned": {"type": "integer"},
             "staff": {"type": "array", "items": {"type": "object"}}
         })),
+        "save_youth_and_loans_list" => with(json!({
+            "youth_and_reserves_total": {"type": "integer"},
+            "youth_and_reserves": {"type": "array", "items": {"type": "object"}},
+            "loaned_out_total": {"type": "integer"},
+            "loaned_out": {"type": "array", "items": {"type": "object"}},
+            "loaned_in_total": {"type": "integer"},
+            "loaned_in": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_staff_search" => json!({
+            "save": {"type": "string"},
+            "scanned": {"type": "integer"},
+            "total_matches": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "staff": {"type": "array", "items": {"type": "object"}}
+        }),
         _ => json!({}),
     }
 }

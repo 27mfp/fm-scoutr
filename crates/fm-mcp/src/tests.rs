@@ -173,6 +173,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "save_training_read",
             "save_facilities_read",
             "save_staff_list",
+            "save_youth_and_loans_list",
+            "save_staff_search",
             "desktop_window_list",
             "desktop_capture",
             "desktop_click",
