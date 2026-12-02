@@ -17,6 +17,11 @@ use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
+const TEAM_SELECTION: &str = "FullScreenTeamSelection";
+const TEAM_INSTRUCTIONS_BLOCK: &str = "TeamInstructionsBlock";
+const TEAM_INSTRUCTIONS_PITCH: &str = "TeamInstructionsPitch";
+const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
+const MAX_STEP_CLICKS: usize = 8;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
 const PICKER: &str = "tactics-picker";
@@ -209,6 +214,299 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
         "slots": slots(&read_picker()?),
         "next_step": "The team selection now fields this tactic: call game_quick_pick if the eleven no longer fits it, then game_match_play.",
     }))
+}
+
+fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
+    let step = "open team instructions";
+    if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+        crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+        wait_for_panel(step, TEAM_SELECTION)?;
+        pause();
+    }
+    if find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
+        let btn = wait_for(step, "the Team Instructions button showing", || {
+            Ok(shown(json!({"type": "SIText", "limit": 100}))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().is_some_and(|t| {
+                        let lower = strip_markup(t).to_lowercase();
+                        TEAM_INSTRUCTIONS_LABELS.iter().any(|want| lower == *want)
+                    })
+                }))
+        })?;
+        press(&btn)?;
+        wait_for(step, "TeamInstructionsBlock appearing", || {
+            Ok(find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+                .into_iter()
+                .next())
+        })?;
+        pause();
+    }
+    let block = find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "TeamInstructionsBlock is missing"))?;
+    let pitch = find(json!({"name": TEAM_INSTRUCTIONS_PITCH, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "TeamInstructionsPitch is missing"))?;
+    Ok((block, pitch))
+}
+
+fn select_team_phase(pitch: &str, phase: &str) -> Result<(), ToolError> {
+    let btn_name = match phase {
+        "in_possession" => "IP",
+        "out_of_possession" => "OOP",
+        other => {
+            return Err(ToolError::invalid(
+                format!("phase {other:?} must be in_possession or out_of_possession"),
+                "Pass phase as in_possession or out_of_possession.",
+            ));
+        }
+    };
+    let btn = find(json!({"name": btn_name, "type": "SIButton", "under": pitch, "limit": 2}))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            not_confirmed(
+                "select phase",
+                format!("TeamInstructionsPitch shows no {btn_name} button"),
+            )
+        })?;
+    press(&btn)?;
+    pause();
+    Ok(())
+}
+
+fn read_team_tiles(
+    block: &str,
+) -> Result<Vec<(String, Option<Element>, Option<Element>)>, ToolError> {
+    let names = shown(json!({"name": "name", "type": "SIText", "under": block, "limit": 40}))?;
+    let lefts = find(json!({"name": "leftarrowbutton", "under": block, "limit": 40}))?;
+    let rights = find(json!({"name": "rightarrowbutton", "under": block, "limit": 40}))?;
+    let mut out = Vec::new();
+    for (idx, name_el) in names.into_iter().enumerate() {
+        let val = strip_markup(name_el.text.as_deref().unwrap_or_default());
+        out.push((val, lefts.get(idx).cloned(), rights.get(idx).cloned()));
+    }
+    Ok(out)
+}
+
+fn read_tile_value(block: &str, index: usize) -> Result<String, ToolError> {
+    let names = shown(json!({"name": "name", "type": "SIText", "under": block, "limit": 40}))?;
+    Ok(names
+        .get(index)
+        .and_then(|el| el.text.as_deref())
+        .map(strip_markup)
+        .unwrap_or_default())
+}
+
+fn step_team_tile(
+    block: &str,
+    index: usize,
+    btn: Option<&Element>,
+    before: &str,
+) -> Result<Option<String>, ToolError> {
+    let Some(btn) = btn else {
+        return Ok(None);
+    };
+    if !btn.enabled {
+        return Ok(None);
+    }
+    press(btn)?;
+    pause();
+    let after = read_tile_value(block, index)?;
+    if after == before {
+        Ok(None)
+    } else {
+        Ok(Some(after))
+    }
+}
+
+/// The `game_team_instructions_read` tool: open `TeamInstructionsBlock` on
+/// `FullScreenTeamSelection` and read all team instruction tiles for one or both phases.
+pub fn team_instructions_read(arguments: &Value) -> ToolResult {
+    let phase_arg = arguments
+        .get("phase")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = phase_arg
+        && !["in_possession", "out_of_possession"].contains(&p)
+    {
+        return Err(ToolError::invalid(
+            format!("phase {p:?} must be in_possession or out_of_possession"),
+            "Pass phase as in_possession or out_of_possession, or omit it to read both.",
+        ));
+    }
+
+    let (block, pitch) = ensure_team_instructions_open()?;
+    let read_one = |phase: &str| -> Result<Vec<Value>, ToolError> {
+        select_team_phase(&pitch, phase)?;
+        let tiles = read_team_tiles(&block)?;
+        Ok(tiles
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, left, right))| {
+                json!({
+                    "index": index,
+                    "value": value,
+                    "editable": left.is_some() || right.is_some(),
+                })
+            })
+            .collect())
+    };
+
+    let mut out = serde_json::Map::new();
+    match phase_arg {
+        Some("in_possession") => {
+            let tiles = read_one("in_possession")?;
+            out.insert("in_possession".into(), json!(tiles));
+        }
+        Some("out_of_possession") => {
+            let tiles = read_one("out_of_possession")?;
+            out.insert("out_of_possession".into(), json!(tiles));
+        }
+        None => {
+            let ip = read_one("in_possession")?;
+            let oop = read_one("out_of_possession")?;
+            // Leave on in_possession by default.
+            let _ = select_team_phase(&pitch, "in_possession");
+            out.insert("in_possession".into(), json!(ip));
+            out.insert("out_of_possession".into(), json!(oop));
+        }
+        Some(_) => unreachable!(),
+    }
+    Ok(Value::Object(out))
+}
+
+/// The `game_team_instructions_set` tool: step one team instruction tile (by `phase` and 0-based
+/// `index` from `game_team_instructions_read`) to `value`, confirming by read-back.
+pub fn team_instructions_set(arguments: &Value) -> ToolResult {
+    let phase = arguments
+        .get("phase")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| ["in_possession", "out_of_possession"].contains(p))
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "phase must be in_possession or out_of_possession",
+                "Pass phase as in_possession or out_of_possession.",
+            )
+        })?;
+    let index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "index must be a non-negative integer",
+                "Call game_team_instructions_read to see each instruction tile's index.",
+            )
+        })?;
+    let want_value = arguments
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "value must be a non-empty instruction label",
+                "Pass value as the target label (for example \"Normal\", \"Mais lento\", \"Mais rápido\").",
+            )
+        })?;
+
+    let (block, pitch) = ensure_team_instructions_open()?;
+    select_team_phase(&pitch, phase)?;
+    let tiles = read_team_tiles(&block)?;
+    let Some((original, left, right)) = tiles.get(index).cloned() else {
+        return Err(ToolError::invalid(
+            format!(
+                "tile index {index} is out of range for {phase} (0..{})",
+                tiles.len()
+            ),
+            "Call game_team_instructions_read to see the valid tile indexes.",
+        ));
+    };
+
+    let want_lower = want_value.to_lowercase();
+    if original.to_lowercase() == want_lower {
+        return Ok(json!({
+            "confirmed": true,
+            "changed": false,
+            "phase": phase,
+            "index": index,
+            "before": original,
+            "after": original,
+        }));
+    }
+
+    let mut seen = vec![original.clone()];
+    let mut current = original.clone();
+
+    for _ in 0..MAX_STEP_CLICKS {
+        let Some(next) = step_team_tile(&block, index, right.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if current.to_lowercase() == want_lower {
+            return Ok(json!({
+                "confirmed": true,
+                "changed": true,
+                "phase": phase,
+                "index": index,
+                "before": original,
+                "after": current,
+            }));
+        }
+    }
+
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        let Some(next) = step_team_tile(&block, index, left.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if current.to_lowercase() == want_lower {
+            return Ok(json!({
+                "confirmed": true,
+                "changed": true,
+                "phase": phase,
+                "index": index,
+                "before": original,
+                "after": current,
+            }));
+        }
+    }
+
+    // Restore original value on miss.
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        if current == original {
+            break;
+        }
+        let Some(next) = step_team_tile(&block, index, right.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+    }
+
+    Err(ToolError::invalid(
+        format!("{want_value:?} is not an option for {phase} tile {index}"),
+        "Pass one of the listed options.",
+    )
+    .with_details(json!({
+        "phase": phase,
+        "index": index,
+        "options": seen,
+        "restored": current == original,
+    })))
 }
 
 #[cfg(test)]

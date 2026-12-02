@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
-| Tactics | 20% | 9 | 7.5 | 83% |
+| Tactics | 20% | 9 | 8 | 89% |
 | Recruitment | 15% | 9 | 7 | 78% |
 | Squad | 15% | 11 | 8 | 73% |
 | Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 4.5 | 75% |
 | Staff | 5% | 5 | 2 | 40% |
 | Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 42.5 | **72%** |
+| **Total (weighted)** | 100% | 59 | 43 | **73%** |
 
 ## Career and navigation
 
@@ -53,7 +53,7 @@ live on the isolated test game the same day.
 | Choose the active tactic | done | `game_tactic_choose`, from the Portal or the team selection screen (#36) |
 | Formation and mentality | done | `game_tactics_set` |
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
-| Team instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01). `game_tactics_set` accepts pressing, passing and tempo but the plugin does not write them: their value vocabularies are unobserved (#20) |
+| Team instructions | done | `game_team_instructions_read` and `game_team_instructions_set` read and set all 18 in-possession and 9 out-of-possession team instruction tiles on `TeamInstructionsBlock` (proven live 2026-12-02) |
 | Set pieces | partial | `game_set_pieces_setup` takes the staff suggestion; no custom routines or takers |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01); no free choice of player or instruction |
