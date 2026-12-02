@@ -8,9 +8,9 @@ use crate::game::bridge;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, labels, matches_any, not_confirmed,
-    panel_open, pause, plain, press, read_until, scan_list, scroll_of, shown, strip_markup,
-    wait_for, wait_for_panel,
+    Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, labels,
+    matches_any, not_confirmed, panel_closes, panel_open, pause, plain, poll_for, press,
+    read_until, scan_list, scroll_of, settled, shown, strip_markup, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -568,6 +568,7 @@ const SESSION_SELECT_CARD: &str = "TrainingSessionSelectCard";
 const TRAINING_CALENDAR: &str = "TrainingOverviewCalendar";
 const SESSION_ITEM_ANCHOR: &str = "Training_TrainingSessionDynamicItem";
 const CATEGORY_DROPDOWN: &str = "TrainingCategoryDropdown";
+const RADIO_GROUP: &str = "unity-radio-button-group__container";
 const MENU: &str = "FloatingElement";
 
 fn read_card_session_names(card_path: &str) -> Result<Vec<(String, Element)>, ToolError> {
@@ -587,28 +588,9 @@ fn read_card_session_names(card_path: &str) -> Result<Vec<(String, Element)>, To
     Ok(out)
 }
 
-/// The `game_training_schedule_set` tool: open an editable future week in
-/// `TrainingSessionSelectCard` (from `TrainingScreen` -> `TrainingOverviewCalendar`), read its
-/// editable session slots and categories (when `session` is omitted), or assign `session` (and
-/// optional `category`) to a slot (`slot_index`, 0-based among editable slots in the week, default
-/// 0) and confirm by reading the slot back.
-pub fn training_schedule_set(arguments: &Value) -> ToolResult {
-    let want_session = arguments
-        .get("session")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let want_category = arguments
-        .get("category")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let slot_index = arguments
-        .get("slot_index")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
-
-    // Ensure TrainingSessionSelectCard is open via TrainingScreen -> TrainingOverviewCalendar.
+/// Open `TrainingSessionSelectCard` from `TrainingScreen` -> `TrainingOverviewCalendar` unless it
+/// is open already, and return its path.
+fn open_session_card() -> Result<String, ToolError> {
     if !panel_open(SESSION_SELECT_CARD)? {
         if !panel_open(TRAINING_SCREEN)? {
             bridge::open_tab(Some(TRAINING_SCREEN))?;
@@ -644,7 +626,34 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
         .map(|el| el.path)
         .ok_or_else(|| not_confirmed(SESSION_SELECT_CARD, "TrainingSessionSelectCard not found"))?;
 
-    let slots = read_card_session_names(&card)?;
+    Ok(card)
+}
+
+/// The `game_training_schedule_set` tool: open an editable future week in
+/// `TrainingSessionSelectCard` (from `TrainingScreen` -> `TrainingOverviewCalendar`), read its
+/// editable session slots and categories (when `session` is omitted), or assign `session` (and
+/// optional `category`) to a slot (`slot_index`, 0-based among editable slots in the week, default
+/// 0) and confirm by reading the slot back.
+pub fn training_schedule_set(arguments: &Value) -> ToolResult {
+    let want_session = arguments
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let slot_index = arguments
+        .get("slot_index")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let card = open_session_card()?;
+
+    // The card binds in stages; a slot path read before it settles no longer resolves.
+    let slots = settled(READ_BACK_TRIES, || read_card_session_names(&card))?;
     if slots.is_empty() {
         return Err(not_confirmed(
             SESSION_SELECT_CARD,
@@ -682,24 +691,45 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     }
     let (before_name, target_btn) = slots[slot_index].clone();
     press(&target_btn)?;
-    pause();
 
-    // Open TrainingCategoryDropdown to list categories and find the target session.
-    let cat_dd = find(json!({ "name": CATEGORY_DROPDOWN, "under": card, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown)
-        .ok_or_else(|| not_confirmed(SESSION_SELECT_CARD, "TrainingCategoryDropdown not found"))?;
-    let dd_inner = find(json!({ "type": "SIDropdown", "under": cat_dd.path, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown)
-        .unwrap_or(cat_dd);
+    // The card lists its categories either in TrainingCategoryDropdown or, in a wider window,
+    // as a row of tabs (live 2026-12-02 at 1896x1030). The session picker binds over a few frames
+    // after the slot's press.
+    let dd_inner = match poll_for(MENU_TRIES, || {
+        Ok(
+            find(json!({ "name": CATEGORY_DROPDOWN, "under": card, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown),
+        )
+    })? {
+        Some(cat_dd) => Some(
+            find(json!({ "type": "SIDropdown", "under": cat_dd.path, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+                .unwrap_or(cat_dd),
+        ),
+        None => None,
+    };
 
     let session_lower = session_q.to_lowercase();
+    // Both the session radios and the category tabs sit in a radio group; the sessions' group
+    // is inside a scroll view, the tabs' is not.
+    let radio_texts = |in_list: bool| -> Result<Vec<Element>, ToolError> {
+        Ok(
+            shown(json!({ "type": "SIText", "under": card, "limit": 150 }))?
+                .into_iter()
+                .filter(|t| {
+                    t.ancestors.first().map(String::as_str) == Some(RADIO_GROUP)
+                        && (t.ancestors.get(1).map(String::as_str)
+                            == Some("unity-content-container"))
+                            == in_list
+                })
+                .collect(),
+        )
+    };
     let find_radio = || -> Result<Option<(String, Element)>, ToolError> {
-        let texts = shown(json!({ "type": "SIText", "under": card, "limit": 150 }))?;
-        Ok(texts
+        Ok(radio_texts(true)?
             .into_iter()
-            .filter(|t| t.under("unity-radio-button-group__container"))
             .filter_map(|t| plain(&t).map(|s| (s, t)))
             .find(|(s, _)| {
                 let l = s.to_lowercase();
@@ -715,56 +745,73 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     };
 
     if matched_radio.is_none() {
-        press(&dd_inner)?;
-        let menu = wait_for(
-            SESSION_SELECT_CARD,
-            "TrainingCategoryDropdown opening",
-            || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+        if let Some(dd_inner) = &dd_inner {
+            press(dd_inner)?;
+            let menu = wait_for(
+                SESSION_SELECT_CARD,
+                "TrainingCategoryDropdown opening",
+                || {
+                    Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                        .into_iter()
+                        .find(|el| el.shown && el.children > 0))
+                },
+            )?;
+            let cat_labels: Vec<String> =
+                shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                     .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            },
-        )?;
-        let cat_labels: Vec<String> =
-            shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
-                .into_iter()
-                .filter_map(|t| plain(&t))
-                .collect();
-        // Close or immediately pick matching category.
-        for cat in &cat_labels {
-            if let Some(cf) = want_category {
-                if !cat.to_lowercase().contains(&cf.to_lowercase()) {
-                    continue;
+                    .filter_map(|t| plain(&t))
+                    .collect();
+            // Close or immediately pick matching category.
+            for cat in &cat_labels {
+                if let Some(cf) = want_category {
+                    if !cat.to_lowercase().contains(&cf.to_lowercase()) {
+                        continue;
+                    }
+                }
+                // Reopen dropdown if closed.
+                let menu_now = match find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0)
+                {
+                    Some(m) => m,
+                    None => {
+                        press(dd_inner)?;
+                        wait_for(
+                            SESSION_SELECT_CARD,
+                            "TrainingCategoryDropdown reopening",
+                            || {
+                                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                                    .into_iter()
+                                    .find(|el| el.shown && el.children > 0))
+                            },
+                        )?
+                    }
+                };
+                if let Some(cat_el) =
+                    shown(json!({ "type": "SIText", "under": menu_now.path, "limit": 20 }))?
+                        .into_iter()
+                        .find(|t| plain(t).as_deref() == Some(cat.as_str()))
+                {
+                    press(&cat_el)?;
+                    pause();
+                    if let Some(hit) = find_radio()? {
+                        matched_category = Some(cat.clone());
+                        matched_radio = Some(hit);
+                        break;
+                    }
                 }
             }
-            // Reopen dropdown if closed.
-            let menu_now = match find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children > 0)
-            {
-                Some(m) => m,
-                None => {
-                    press(&dd_inner)?;
-                    wait_for(
-                        SESSION_SELECT_CARD,
-                        "TrainingCategoryDropdown reopening",
-                        || {
-                            Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                                .into_iter()
-                                .find(|el| el.shown && el.children > 0))
-                        },
-                    )?
+        } else {
+            for tab in radio_texts(false)? {
+                let Some(cat) = plain(&tab) else { continue };
+                if let Some(cf) = want_category
+                    && !cat.to_lowercase().contains(&cf.to_lowercase())
+                {
+                    continue;
                 }
-            };
-            if let Some(cat_el) =
-                shown(json!({ "type": "SIText", "under": menu_now.path, "limit": 20 }))?
-                    .into_iter()
-                    .find(|t| plain(t).as_deref() == Some(cat.as_str()))
-            {
-                press(&cat_el)?;
-                pause();
-                if let Some(hit) = find_radio()? {
-                    matched_category = Some(cat.clone());
+                press(&tab)?;
+                if let Some(hit) = poll_for(MENU_TRIES, &find_radio)? {
+                    matched_category = Some(cat);
                     matched_radio = Some(hit);
                     break;
                 }
@@ -779,13 +826,36 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
         ));
     };
     press(&radio_el)?;
-    pause();
+    // The tabbed layout stages the pick behind Confirmar.
+    let mut staged = false;
+    if let Some(confirm) = shown(json!({ "type": "SIText", "under": card, "limit": 150 }))?
+        .into_iter()
+        .find(|t| t.ancestors.first().map(String::as_str) == Some("confirm") && t.enabled)
+    {
+        press(&confirm)?;
+        staged = true;
+    }
+    // Confirmar closes the card; read the slot back from the card opened afresh.
+    let card = if staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)? {
+        open_session_card()?
+    } else {
+        card
+    };
 
-    let after_slots = read_card_session_names(&card)?;
-    let after_name = after_slots
-        .get(slot_index)
-        .map(|(n, _)| n.clone())
-        .unwrap_or_default();
+    let wanted = matched_session.to_lowercase();
+    let (confirmed, after_name) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(read_card_session_names(&card)?
+                .get(slot_index)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default())
+        },
+        |after: &String| {
+            let after = after.to_lowercase();
+            !after.is_empty() && (after.contains(&wanted) || wanted.contains(&after))
+        },
+    )?;
 
     // Close TrainingSessionSelectCard cleanly.
     if let Some(close_btn) = find(json!({ "type": "SIButton", "under": card, "limit": 10 }))?
@@ -797,7 +867,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     }
 
     Ok(json!({
-        "confirmed": true,
+        "confirmed": confirmed,
         "slot_index": slot_index,
         "category": matched_category,
         "session": matched_session,

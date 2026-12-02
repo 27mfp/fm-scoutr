@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::ui::{
-    Element, MODAL_TRIES, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens,
-    pause, plain, press, shown, wait_for, wait_for_panel,
+    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, not_confirmed,
+    panel_closes, panel_open, panel_opens, pause, plain, poll_for, press, read_until, shown,
+    wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -642,20 +643,37 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
     };
     let pressed_action = plain(&btn).unwrap_or_default();
     press(&btn)?;
-    pause();
 
-    // Read back the updated row.
-    let after_raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
-    let after_texts: Vec<(Option<String>, String)> = after_raw
-        .into_iter()
-        .filter_map(|el| {
-            let text = plain(&el)?;
-            Some((el.name, text))
-        })
-        .collect();
-    let after_item = parse_responsibilities(&after_texts)
-        .into_iter()
-        .find(|row| row["responsibility"] == json!(matched_name));
+    // Read the row back until its action flips: Delegar becomes Assumir controlo and back.
+    let (confirmed, after_item) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let after_texts: Vec<(Option<String>, String)> =
+                shown(json!({"type": "SIText", "under": menu, "limit": 120}))?
+                    .into_iter()
+                    .filter_map(|el| {
+                        let text = plain(&el)?;
+                        Some((el.name, text))
+                    })
+                    .collect();
+            Ok(parse_responsibilities(&after_texts)
+                .into_iter()
+                .find(|row| row["responsibility"] == json!(matched_name)))
+        },
+        |row: &Option<Value>| {
+            row.as_ref()
+                .and_then(|row| row["action"].as_str())
+                .is_some_and(|action| action != pressed_action)
+        },
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            "set responsibility",
+            format!(
+                "pressed {pressed_action:?} for {matched_name:?} but the row still reads {after_item:?}"
+            ),
+        ));
+    }
 
     Ok(json!({
         "confirmed": true,
@@ -2242,11 +2260,11 @@ pub fn squad_move_player(arguments: &Value) -> ToolResult {
                     not_confirmed(PLAYER_REPORT, format!("submenu {cat_label} disappeared"))
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
@@ -4014,11 +4032,11 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
                     )
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
