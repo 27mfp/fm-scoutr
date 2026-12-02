@@ -12,9 +12,13 @@ use crate::reply::{ToolError, ToolResult};
 
 const CLUB_SCREEN: &str = "ClubScreen";
 const CLUB_VISION_CARD: &str = "ClubVisionCard";
+const SQUAD_SCREEN: &str = "SquadScreen";
+const SQUAD_ATMOSPHERE_CARD: &str = "SquadAtmosphereCard";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
 const MENU: &str = "FloatingElement";
 const VISION_LABELS: [&str; 2] = ["visão do clube", "club vision"];
+const DYNAMICS_LABELS: [&str; 2] = ["dinâmica", "dynamics"];
+const OVERVIEW_LABELS: [&str; 2] = ["visão geral", "overview"];
 
 fn panel_open(panel: &str) -> Result<bool, ToolError> {
     Ok(open_panels()?.iter().any(|open| open == panel))
@@ -162,6 +166,161 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
         })
         .collect();
     Ok(parse_club_vision(&texts))
+}
+
+fn matches_any(label: &str, candidates: &[&str]) -> bool {
+    let lower = label.trim().to_lowercase();
+    candidates.iter().any(|want| lower == *want)
+}
+
+/// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
+fn open_squad_dynamics() -> Result<String, ToolError> {
+    if !panel_open(SQUAD_ATMOSPHERE_CARD)? {
+        if !panel_open(SQUAD_SCREEN)? {
+            bridge::open_tab(Some(SQUAD_SCREEN))?;
+            wait_for_panel(SQUAD_ATMOSPHERE_CARD, SQUAD_SCREEN)?;
+            pause();
+        }
+        let tab = wait_for(SQUAD_ATMOSPHERE_CARD, "the Dynamics tab showing", || {
+            Ok(shown(json!({"type": "SIText", "limit": 80}))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|l| matches_any(l, &DYNAMICS_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        let entry = wait_for(SQUAD_ATMOSPHERE_CARD, "the Dynamics menu opening", || {
+            let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next() else {
+                return Ok(None);
+            };
+            Ok(
+                shown(json!({"type": "SIText", "under": menu.path, "limit": 30}))?
+                    .into_iter()
+                    .find(|el| {
+                        el.name.as_deref() == Some("NavEntry")
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|l| matches_any(l, &OVERVIEW_LABELS))
+                    }),
+            )
+        })?;
+        press(&entry)?;
+        wait_for_panel(SQUAD_ATMOSPHERE_CARD, SQUAD_ATMOSPHERE_CARD)?;
+        pause();
+    }
+    find(json!({"name": SQUAD_ATMOSPHERE_CARD, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| {
+            not_confirmed(
+                SQUAD_ATMOSPHERE_CARD,
+                "SquadAtmosphereCard is open but no element carries its name",
+            )
+        })
+}
+
+/// Parse the text elements of `SquadAtmosphereCard` into squad issues, unhappy summary, social
+/// groups and player happiness entries.
+pub(crate) fn parse_squad_dynamics(texts: &[(Option<String>, String)]) -> Value {
+    let mut issues: Vec<Value> = Vec::new();
+    let mut social_groups: Vec<Value> = Vec::new();
+    let mut players: Vec<Value> = Vec::new();
+    let mut unhappy_summary: Option<String> = None;
+    let mut squad_size: Option<String> = None;
+
+    let mut i = 0;
+    while i < texts.len() {
+        let (name, text) = &texts[i];
+        let lower = text.to_lowercase();
+
+        // Issue row pattern: (None, severity), (Some("primary-text"), player), (None, reason),
+        // (None, support), (None, oppose), (None, promise).
+        if name.is_none()
+            && texts
+                .get(i + 1)
+                .is_some_and(|(n, _)| n.as_deref() == Some("primary-text"))
+            && texts.get(i + 2).is_some_and(|(n, _)| n.is_none())
+            && texts.get(i + 5).is_some()
+        {
+            issues.push(json!({
+                "severity": text,
+                "player": texts[i + 1].1,
+                "reason": texts[i + 2].1,
+                "support": texts[i + 3].1,
+                "oppose": texts[i + 4].1,
+                "promise": texts[i + 5].1,
+            }));
+            i += 6;
+            continue;
+        }
+
+        if lower.contains("descontentes") || lower.contains("unhappy") {
+            unhappy_summary = Some(text.clone());
+            i += 1;
+            continue;
+        }
+        if lower.starts_with("jogadores da equipa") || lower.starts_with("squad players") {
+            squad_size = Some(text.clone());
+            i += 1;
+            continue;
+        }
+        // Social group pair: ("text", group_name) followed by ("text", numeric count).
+        if name.as_deref() == Some("text")
+            && text.parse::<u32>().is_err()
+            && let Some((Some(next_name), next_text)) = texts.get(i + 1)
+            && next_name == "text"
+            && let Ok(count) = next_text.parse::<u32>()
+        {
+            social_groups.push(json!({
+                "group": text,
+                "count": count,
+            }));
+            i += 2;
+            continue;
+        }
+        // Player happiness pair: ("primary-text", player_name) followed by ("text", mood).
+        if name.as_deref() == Some("primary-text") {
+            let mood = texts
+                .get(i + 1)
+                .filter(|(n, _)| n.as_deref() == Some("text"))
+                .map(|(_, t)| t.clone());
+            players.push(json!({
+                "player": text,
+                "happiness": mood,
+            }));
+            i += 1 + usize::from(mood.is_some());
+            continue;
+        }
+        i += 1;
+    }
+
+    json!({
+        "unhappy_summary": unhappy_summary,
+        "squad_size": squad_size,
+        "issues_count": issues.len(),
+        "issues": issues,
+        "social_groups": social_groups,
+        "players": players,
+    })
+}
+
+/// The `game_squad_dynamics_read` tool: open `SquadAtmosphereCard` (`SquadScreen` -> Dinâmica ->
+/// Visão Geral) and read player issues, unhappy summary, social groups and squad happiness.
+pub fn squad_dynamics_read(_arguments: &Value) -> ToolResult {
+    let card = open_squad_dynamics()?;
+    let raw = shown(json!({"type": "SIText", "under": card, "limit": 120}))?;
+    let texts: Vec<(Option<String>, String)> = raw
+        .into_iter()
+        .filter_map(|el| {
+            let text = plain(&el)?;
+            Some((el.name, text))
+        })
+        .collect();
+    Ok(parse_squad_dynamics(&texts))
 }
 
 #[cfg(test)]

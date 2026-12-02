@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 8 | 7.5 | 94% |
 | Tactics | 20% | 9 | 7.5 | 83% |
 | Recruitment | 15% | 9 | 7 | 78% |
-| Squad | 15% | 11 | 7 | 64% |
+| Squad | 15% | 11 | 8 | 73% |
 | Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 4.5 | 75% |
 | Staff | 5% | 5 | 2 | 40% |
-| Training | 10% | 4 | 1.5 | 38% |
-| **Total (weighted)** | 100% | 59 | 39.5 | **66%** |
+| Training | 10% | 4 | 3 | 75% |
+| **Total (weighted)** | 100% | 59 | 42 | **71%** |
 
 ## Career and navigation
 
@@ -84,7 +84,7 @@ live on the isolated test game the same day.
 | Squad numbers | partial | `game_squad_numbers_set` works (proven live); `ask_assistant: true` and inbox blocker routing are implemented, pending live proof |
 | Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
 | Talk to a player | missing | |
-| Read squad dynamics and happiness | missing | |
+| Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (`SquadScreen` → Dinâmica → Visão Geral) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) |
 | Youth and reserve teams, players out on loan | partial | `save_youth_and_loans_list` lists youth/reserve teams (`team_slot > 0` and affiliate teams), players loaned out, and players loaned in from the save; live promote/recall actions are missing |
 | Squad planner | partial | `save_squad_planner_read` reads the 3-season planner from the save with player names resolved (for builds with a registered layout); no live read or edit tool |
 
@@ -126,9 +126,9 @@ live on the isolated test game the same day.
 | Capability | Status | Tools / gap |
 |---|---|---|
 | Read training and mentoring | done | `save_training_read` reads weekly training calendars and mentoring groups from the save; live screen edits still go through `game_open_panel` + `game_ui_*` |
-| Schedule, intensity and focus | missing | |
+| Schedule, intensity and focus | partial | `game_training_intensity_read` and `game_training_intensity_set` read and set automatic training intensity per condition band on `TrainingIntensityCard` (proven live 2026-12-02); weekly calendar schedule editing is missing |
 | Individual training | partial | Only a coach's advice, through `game_advice_apply` (live 2026-12-01: a player's focus set and confirmed) |
-| Mentoring groups | missing | |
+| Mentoring groups | done | `game_mentoring_manage` opens `MentoringCard` (`TrainingScreen` → Orientar), reads mentoring groups and assigns them via `ask_assistant: true` (proven live 2026-12-02) |
 
 ## Outside the score: the save files
 

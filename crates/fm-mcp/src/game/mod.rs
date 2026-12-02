@@ -14,4 +14,5 @@ pub(crate) mod roles;
 pub(crate) mod save_load;
 pub(crate) mod tactics;
 pub(crate) mod team_sheet;
+pub(crate) mod training;
 pub(crate) mod ui;
