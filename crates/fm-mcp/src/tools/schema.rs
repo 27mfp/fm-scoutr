@@ -1498,6 +1498,38 @@ pub fn list() -> Vec<Value> {
              groups and squad happiness. Read-only.",
             json!({}),
         ),
+        tool_requiring(
+            "game_player_talk",
+            "Talk to one of your squad players via PlayerReport -> Dados Pessoais -> Interacção -> \
+             QuickChatDynamicCard. Omit `topic` to list all available interaction categories and \
+             topics; pass `topic` without `choices` to start the chat and read the available \
+             statements; pass `choices` (1-based indices or substrings) or `auto: true` to speak \
+             and close the conversation (Terminar conversa).",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Squad player name as shown on SquadScreen."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category filter (e.g. Elogiar, Conselho, Avisar)."
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução)."
+                },
+                "choices": {
+                    "type": "array",
+                    "description": "Optional ordered list of choices (1-based integer index or substring) to speak once QuickChatDynamicCard is open."
+                },
+                "auto": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, automatically pick option 1 at each turn until Terminar conversa."
+                }
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
@@ -2024,6 +2056,10 @@ pub fn output(name: &str) -> Value {
             "issues": {"type": "array", "items": {"type": "object"}},
             "social_groups": {"type": "array", "items": {"type": "object"}},
             "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_player_talk" => json!({
+            "started": {"type": "boolean"},
+            "player": {"type": "string"}
         }),
         "game_training_intensity_read" => json!({
             "count": {"type": "integer"},

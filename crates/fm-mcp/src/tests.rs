@@ -171,6 +171,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_staff_advert_place",
             "game_staff_dismiss",
             "game_squad_dynamics_read",
+            "game_player_talk",
             "game_training_intensity_read",
             "game_training_intensity_set",
             "game_mentoring_manage",
