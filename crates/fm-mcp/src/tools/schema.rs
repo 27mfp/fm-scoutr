@@ -278,6 +278,42 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_team_instructions_read",
+            "Open TeamInstructionsBlock on FullScreenTeamSelection and read every team \
+             instruction tile (passing directness, tempo, width, pressing, defensive line, \
+             counter-press, etc.) for in_possession, out_of_possession, or both phases. Read-only.",
+            json!({
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "Filter to one phase; omit to read both in_possession and out_of_possession."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_team_instructions_set",
+            "Change one team instruction tile on TeamInstructionsBlock (identified by phase and \
+             0-based index from game_team_instructions_read) to value by stepping its arrow \
+             buttons and confirming by read-back. Unknown values restore the original value and \
+             return all observed options for that tile.",
+            json!({
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession or out_of_possession."
+                },
+                "index": {
+                    "type": "integer", "minimum": 0, "maximum": 30,
+                    "description": "0-based tile index from game_team_instructions_read."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target instruction label (for example \"Normal\", \"Mais lento\", \"Mais rápido\", \"Pressão alta\")."
+                }
+            }),
+            json!(["phase", "index", "value"]),
+        ),
+        tool(
             "game_set_pieces_setup",
             "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
              staff's suggestion on each (the first option when none is marked), then press \
@@ -1527,6 +1563,18 @@ pub fn output(name: &str) -> Value {
             "previous": {"type": "object", "description": "{slot, tactic} active before."},
             "slots": {"type": "array", "items": {"type": "integer"}, "description": "The slots the club has a tactic in."},
             "next_step": {"type": "string"}
+        }),
+        "game_team_instructions_read" => json!({
+            "in_possession": {"type": "array", "items": {"type": "object"}},
+            "out_of_possession": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_team_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "phase": {"type": "string"},
+            "index": {"type": "integer"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
         }),
         "game_tactic_create" => json!({
             "created": {"type": "boolean", "description": "Always true: a wizard still open afterwards is an error."},

@@ -130,6 +130,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_meeting",
             "game_tactic_create",
             "game_tactic_choose",
+            "game_team_instructions_read",
+            "game_team_instructions_set",
             "game_set_pieces_setup",
             "game_match_play",
             "game_save",
