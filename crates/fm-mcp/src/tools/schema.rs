@@ -347,6 +347,25 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool(
+            "game_squad_planner_read",
+            "Open RecruitmentSquadPlannerReport (RecruitmentScreen -> Planeador -> Planificador do \
+             Plantel), optionally switch season (current/next/following), read every pitch position \
+             and its ability rating, and when `position` is given (e.g. GR, PL (C), M (C)), click \
+             it to read the ranked players list. Read-only.",
+            json!({
+                "season": {
+                    "type": "string",
+                    "enum": ["current", "next", "following"],
+                    "default": "current",
+                    "description": "Which planner season tab to read (default current)."
+                },
+                "position": {
+                    "type": "string",
+                    "description": "Optional position label (e.g. GR, D (C), M (C), PL (C)) to inspect ranked players."
+                }
+            }),
+        ),
+        tool(
             "game_player_read",
             "Open a player's report by name (an open report, a name link on screen, a scout \
              report row, the player database or the club's first-team squad) and read it: positions, roles, attributes by section, feet, height, \
@@ -1503,6 +1522,13 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_club_facilities_read",
+            "Open ClubFacilitiesCard (Infra-estruturas) and ClubAffiliatesCard (Clubes Parceiros) \
+             under ClubScreen -> Perfil do clube and read stadium, training, youth facilities and \
+             affiliated clubs live. Read-only.",
+            json!({}),
+        ),
+        tool(
             "game_board_request_make",
             "Open ClubVisionCard -> Fazer Pedido à Direcção to list all available board request \
              categories and requests (expanding each ChildDropdown submenu), or submit a specific \
@@ -1644,6 +1670,19 @@ pub fn list() -> Vec<Value> {
                     "default": false,
                     "description": "When true, automatically pick option 1 at each turn until Terminar conversa."
                 }
+            }),
+            json!(["player"]),
+        ),
+        tool_requiring(
+            "game_squad_move_player",
+            "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
+             expand squad/affiliate ChildDropdown submenus (Enviar Para Satélite, Disponível Para \
+             ...), and list available move/availability actions (when `action` is omitted) or \
+             execute `action`.",
+            json!({
+                "player": {"type": "string", "description": "Player name."},
+                "team": {"type": "string", "description": "Optional youth/reserve squad tab name (e.g. Houston 2, Dynamo Academy); omit for first team."},
+                "action": {"type": "string", "description": "Optional move/availability action label to execute; omit to list available actions."}
             }),
             json!(["player"]),
         ),
@@ -2138,6 +2177,18 @@ pub fn output(name: &str) -> Value {
         }),
         "game_training_schedule_set" => json!({
             "confirmed": {"type": "boolean"}
+        }),
+        "game_club_facilities_read" => json!({
+            "facilities_count": {"type": "integer"},
+            "affiliates_count": {"type": "integer"}
+        }),
+        "game_squad_planner_read" => json!({
+            "season": {"type": "string"},
+            "positions_count": {"type": "integer"}
+        }),
+        "game_squad_move_player" => json!({
+            "executed": {"type": "boolean"},
+            "player": {"type": "string"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

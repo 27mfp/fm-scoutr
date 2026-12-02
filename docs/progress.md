@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 8 | 7.5 | 94% |
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 9 | 9 | 100% |
-| Squad | 15% | 11 | 9 | 82% |
+| Squad | 15% | 11 | 10 | 91% |
 | Match day | 15% | 7 | 6.5 | 93% |
-| Club | 10% | 6 | 5.5 | 92% |
+| Club | 10% | 6 | 6 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 59 | 55.5 | **95%** |
+| **Total (weighted)** | 100% | 59 | 57 | **97%** |
 
 ## Career and navigation
 
@@ -42,7 +42,7 @@ live on the isolated test game the same day.
 | Advance time to match day or an inbox blocker | done | `game_advance`, `game_continue` |
 | Open a game screen | done | `game_open_panel` |
 | Read and answer the inbox, take staff advice | done | `game_inbox_list`, `game_inbox_read`, `game_inbox_view`, `game_inbox_options`, `game_inbox_respond`, `game_inbox_open_action`, `game_advice_apply` |
-| Play a season with no hand at the keyboard | partial | Squad numbering and squad registration blockers, and team talks, still need a hand |
+| Play a season with no hand at the keyboard | partial | Squad numbering and squad registration blockers still need live proof |
 
 ## Tactics
 
@@ -85,8 +85,8 @@ live on the isolated test game the same day.
 | Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
 | Talk to a player | done | `game_player_talk` opens a squad player's `PlayerReport` → `Dados Pessoais` → `Interacção`, lists available categories/topics via `ChildDropdown`, opens `QuickChatDynamicCard`, reads `SpeakToMeetingAnswerActionButton` choices via shadow-DOM `hierarchy` (`h<index>`) paths, speaks choices and ends the conversation (proven live 2026-12-02 on Artur) |
 | Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (`SquadScreen` → Dinâmica → Visão Geral) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) |
-| Youth and reserve teams, players out on loan | partial | `save_youth_and_loans_list` lists youth/reserve teams (`team_slot > 0` and affiliate teams), players loaned out, and players loaned in from the save; live promote/recall actions are missing |
-| Squad planner | partial | `save_squad_planner_read` reads the 3-season planner from the save with player names resolved (for builds with a registered layout); no live read or edit tool |
+| Youth and reserve teams, players out on loan | done | `save_youth_and_loans_list` lists youth/reserve teams and loans from the save; `game_squad_move_player` opens any first-team, reserve or youth player's `PlayerReport` → `Desenvolvimento`, lists all affiliate/reserve availability and squad move actions via `ChildDropdown`, and executes them with modal confirmation (proven live 2026-12-02 on Jimmy Maurer in Houston 2) |
+| Squad planner | done | `save_squad_planner_read` reads the 3-season planner from the save; `game_squad_planner_read` opens `RecruitmentSquadPlannerReport` live, switches season tabs (`current`/`next`/`following`), reads all 11 pitch positions with ability ratings, and clicks a position to list ranked players (proven live 2026-12-02) |
 
 ## Match day
 
@@ -109,7 +109,7 @@ live on the isolated test game the same day.
 | Read board requests | done | `game_board_requests` |
 | Ask the board for something, adjust the budget | done | `game_budget_adjust` adjusts the transfer/wage budget split via `ClubBudgetAdjustmentDialog` and `game_board_request_make` lists all categories/requests under `ClubVisionCard` → `Fazer Pedido à Direcção` (expanding `ChildDropdown` submenus) and submits requests with modal confirmation (proven live 2026-12-02) |
 | Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
-| Facilities and affiliates | partial | `save_facilities_read` reads corporate facilities rating and affiliate groups from the save; training/youth/stadium facility lines and live actions are missing |
+| Facilities and affiliates | done | `save_facilities_read` reads facilities and affiliate groups from the save; `game_club_facilities_read` opens `ClubFacilitiesCard` and `ClubAffiliatesCard` live to read stadium, training and youth facility details, condition ratings, and affiliate clubs (proven live 2026-12-02) |
 
 ## Staff
 

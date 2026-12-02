@@ -196,6 +196,14 @@ pub const TOOLS: &[Tool] = &[
         run: scouting::shortlist_manage,
     },
     Tool {
+        name: "game_squad_planner_read",
+        title: "Read live squad planner",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::squad_planner_read,
+    },
+    Tool {
         name: "game_player_read",
         title: "Read a player's report",
         backend: Backend::GameBridge,
@@ -540,6 +548,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::club_vision_read,
     },
     Tool {
+        name: "game_club_facilities_read",
+        title: "Read club facilities and affiliates",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::club_facilities_read,
+    },
+    Tool {
         name: "game_board_request_make",
         title: "List or submit a board request",
         backend: Backend::GameBridge,
@@ -610,6 +626,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: game_club::player_talk,
+    },
+    Tool {
+        name: "game_squad_move_player",
+        title: "Move player between squads or affiliates",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::squad_move_player,
     },
     Tool {
         name: "game_training_intensity_read",

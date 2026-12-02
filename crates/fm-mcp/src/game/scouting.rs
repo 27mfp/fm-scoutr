@@ -954,6 +954,148 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+const PLANNER_REPORT: &str = "RecruitmentSquadPlannerReport";
+const PLANNER_TAB_LABELS: [&str; 2] = ["planeador", "squad planner"];
+const PLANNER_ENTRIES: [&str; 2] = ["planificador do plantel", "squad planner"];
+
+/// The `game_squad_planner_read` tool: open `RecruitmentSquadPlannerReport` (`RecruitmentScreen`
+/// -> Planeador -> Planificador do Plantel), optionally switch season (`current`, `next`,
+/// `following`), read every pitch position and its ability rating, and if `position` (e.g. `"GR"`,
+/// `"PL (C)"`, `"M (C)"`) is provided, click it and read its ranked players list.
+pub fn squad_planner_read(arguments: &Value) -> ToolResult {
+    let season = arguments
+        .get("season")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "current".to_string());
+    let season_labels: &[&str] = match season.as_str() {
+        "current" => &["época actual", "current season"],
+        "next" => &["próxima época", "next season"],
+        "following" => &["época seguinte", "following season"],
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown season {other:?}"),
+                "Pass season as \"current\", \"next\" or \"following\".",
+            ));
+        }
+    };
+    let want_position = arguments
+        .get("position")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if !panel_open(PLANNER_REPORT)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(PLANNER_REPORT, RECRUITMENT_SCREEN)?;
+        pause();
+        let tab = wait_for(PLANNER_REPORT, "Planeador tab on RecruitmentScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any(s, &PLANNER_TAB_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        let entry = wait_for(PLANNER_REPORT, "Planificador do Plantel menu entry", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            Ok(shown(
+                json!({ "type": "SIText", "under": format!("{}/0", menu.path), "limit": 20 }),
+            )?
+            .into_iter()
+            .find(|el| {
+                el.name.as_deref() == Some("NavEntry")
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any(s, &PLANNER_ENTRIES))
+            }))
+        })?;
+        press(&entry)?;
+        wait_for_panel(PLANNER_REPORT, PLANNER_REPORT)?;
+        pause();
+    }
+
+    let root = find(json!({ "name": PLANNER_REPORT, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(PLANNER_REPORT, "RecruitmentSquadPlannerReport not found"))?;
+
+    // Switch season tab if requested.
+    if let Some(tab_el) = shown(json!({ "type": "SIText", "under": root, "limit": 40 }))?
+        .into_iter()
+        .find(|el| {
+            el.under("TabButtons")
+                && plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any(s, season_labels))
+        })
+    {
+        press(&tab_el)?;
+        pause();
+    }
+
+    let all_texts = shown(json!({ "type": "SIText", "under": root, "limit": 160 }))?;
+    let mut positions: Vec<Value> = Vec::new();
+    let mut pos_els: Vec<(String, Element)> = Vec::new();
+    let mut last_pos: Option<String> = None;
+
+    for el in &all_texts {
+        let Some(text) = plain(el) else {
+            continue;
+        };
+        if el.name.as_deref() == Some("position-text") {
+            last_pos = Some(text.clone());
+            pos_els.push((text, el.clone()));
+        } else if el.name.as_deref() == Some("ability-text") {
+            if let Some(p) = last_pos.take() {
+                positions.push(json!({ "position": p, "ability": text }));
+            }
+        }
+    }
+
+    let mut ranked_players: Option<Vec<String>> = None;
+    let mut selected_position: Option<String> = None;
+    if let Some(pos_q) = want_position {
+        let q = pos_q.to_lowercase();
+        if let Some((pos_name, pos_el)) = pos_els
+            .into_iter()
+            .find(|(p, _)| p.to_lowercase() == q || p.to_lowercase().contains(&q))
+        {
+            press(&pos_el)?;
+            pause();
+            let p_texts = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+            let names: Vec<String> = p_texts
+                .into_iter()
+                .filter(|el| {
+                    el.under("DragObject")
+                        && el.text.as_deref().is_some_and(|t| t.contains("link=\"0\""))
+                })
+                .filter_map(|el| plain(&el))
+                .collect();
+            selected_position = Some(pos_name);
+            ranked_players = Some(names);
+        }
+    }
+
+    Ok(json!({
+        "season": season,
+        "positions_count": positions.len(),
+        "positions": positions,
+        "selected_position": selected_position,
+        "ranked_players": ranked_players,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
