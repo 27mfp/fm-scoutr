@@ -42,4 +42,5 @@ have to change.
 
 Creating, fetching, closing, blocking or wayfinding → `docs/agents/issue-tracker.md`. Choosing a
 label → `docs/agents/triage-labels.md`. Work in flight lives in issues and `docs/roadmap.md`;
-there is no versioned handoff file.
+there is no versioned handoff file. A pull request that adds or extends a game tool, or finds a
+gap, updates its row in `docs/progress.md` and the summary there.
