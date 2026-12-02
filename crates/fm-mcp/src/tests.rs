@@ -123,6 +123,9 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_advice_apply",
             "game_recruitment_read",
             "game_scouting_read",
+            "game_scouting_focus_manage",
+            "game_shortlist_read",
+            "game_shortlist_manage",
             "game_player_read",
             "game_transfer_offer",
             "game_contract_negotiate",
@@ -161,9 +164,12 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_club_values",
             "game_board_requests",
             "game_club_vision_read",
+            "game_board_request_make",
             "game_budget_adjust",
             "game_staff_responsibilities_read",
             "game_staff_responsibilities_set",
+            "game_staff_advert_place",
+            "game_staff_dismiss",
             "game_squad_dynamics_read",
             "game_training_intensity_read",
             "game_training_intensity_set",
@@ -275,6 +281,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_advance",
             "game_save",
             "game_load_save",
+            "game_staff_dismiss",
         ]
         .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");

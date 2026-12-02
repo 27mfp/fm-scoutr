@@ -10,6 +10,7 @@ fn element(path: &str, text: Option<&str>, ancestors: &[&str]) -> Element {
         value: None,
         enabled: true,
         shown: true,
+        children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
     }
 }
