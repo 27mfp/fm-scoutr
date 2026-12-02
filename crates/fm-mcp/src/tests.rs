@@ -143,6 +143,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_team_talk",
             "game_match_sub",
             "game_match_tactics",
+            "game_press_conference",
             "game_save",
             "game_save_as",
             "game_load_save",

@@ -155,6 +155,30 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_press_conference",
+            "Attend and answer a live press conference on PressConferenceCard (opened via \
+             game_inbox_open_action with \"Ir à Conferência de Imprensa\"). Omit `choices` and \
+             `auto` to read the current journalist question and all answer options; pass \
+             `choices` (1-based indices or substrings), `auto: true` to answer every question \
+             until the end and leave, or `leave: true` to walk out immediately.",
+            json!({
+                "choices": {
+                    "type": "array",
+                    "description": "Optional ordered list of answers (1-based integer index or substring)."
+                },
+                "auto": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, automatically answer every question with option 1 until the conference finishes."
+                },
+                "leave": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, press Sair da Conferência immediately."
+                }
+            }),
+        ),
+        tool(
             "game_advance",
             "Play the career forward without a click: press Continue, clear the inbox on the way \
              (answer each message that can be answered silently with its first silent option, \
@@ -2063,6 +2087,10 @@ pub fn output(name: &str) -> Value {
         }),
         "game_match_tactics" => json!({
             "changed": {"type": "boolean"}
+        }),
+        "game_press_conference" => json!({
+            "finished": {"type": "boolean"},
+            "transcript": {"type": "array", "items": {"type": "object"}}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
