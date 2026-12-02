@@ -388,8 +388,8 @@ _(`plugin/Ops/Continue.cs`, `game_continue`, `game_advance`)_
 A message `game_advance` stops on and leaves to the caller: one that holds the **continue flow
 state** and needs a screen (an **induction** wizard, a team meeting), or a decision, a new message
 whose responses choose something for the club (an injury treatment, an **incoming offer**, a
-player asking to talk). The only message it answers itself is the press conference that holds the
-game. A message with no responses that clears once read is not a blocker.
+player asking to talk). The only messages it answers itself are press conferences. A message with
+no responses that clears once read is not a blocker.
 _Avoid_: blocking message, popup
 _(`crates/fm-mcp/src/game/career.rs`)_
 

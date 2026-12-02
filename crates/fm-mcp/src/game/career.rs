@@ -405,10 +405,25 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// What to do with a message's options. Only the press conference that holds the game (flow state
-/// `PressConference`, its priority message) is answered here, with its one silent option ("Enviar
-/// Adjunto"); any other message with options is a decision left to the caller.
-fn plan_answer(options: &[Value], press_conference: bool) -> Plan {
+/// The option that opens a press conference ("Ir à Conferência de Imprensa"). It marks the message
+/// as one, whatever the flow state: live (2026-12-01) the post-match conference held the game in
+/// `PressConference`, but the pre-match one ("Conferência de imprensa de antevisão do jogo") came
+/// in `Messages`. Both listed "Enviar Adjunto" as their only silent option.
+const GO_TO_CONFERENCE: &str = "ir à conferência";
+
+/// Whether a message's options are a press conference's.
+fn is_press_conference(options: &[Value]) -> bool {
+    options.iter().any(|option| {
+        option["label"]
+            .as_str()
+            .is_some_and(|label| label.to_lowercase().starts_with(GO_TO_CONFERENCE))
+    })
+}
+
+/// What to do with a message's options. Only a press conference is answered here, and only when
+/// `conferences` is on, with its one silent option ("Enviar Adjunto"); any other message with
+/// options is a decision left to the caller.
+fn plan_answer(options: &[Value], conferences: bool) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
     }
@@ -426,7 +441,7 @@ fn plan_answer(options: &[Value], press_conference: bool) -> Plan {
         .collect();
     match silent.as_slice() {
         [] => Plan::Blocked(NEEDS_NAVIGATION),
-        [option] if press_conference => Plan::Answer {
+        [option] if conferences && is_press_conference(options) => Plan::Answer {
             option_index: option["index"].as_i64().unwrap_or_default(),
             label: option["label"].as_str().unwrap_or_default().to_string(),
         },
@@ -450,7 +465,7 @@ fn decision_list(blockers: &[Value]) -> Vec<Value> {
     blockers
         .iter()
         .filter(|found| is_decision(found["reason"].as_str().unwrap_or_default()))
-        .map(|found| json!({ "index": found["index"], "title": found["title"], "options": found["options"] }))
+        .map(|found| json!({ "id": found["id"], "index": found["index"], "title": found["title"], "options": found["options"] }))
         .collect()
 }
 
@@ -583,7 +598,7 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
 fn next_step_for(reason: &str, tool: Option<&str>, panels: &[String], index: i64) -> String {
     if reason == A_DECISION {
         format!(
-            "Decide it: read message {index} (game_inbox_view) and what it is about (game_player_read for the player, game_club_values, game_people), then answer with game_inbox_respond and one of its dispatchable options, or game_inbox_open_action for one that opens a screen (a talk, a contract), or ask the user first. Calling game_advance again without an answer leaves it to the game, which may let it expire to its default."
+            "Decide it: read message {index} (game_inbox_view) and what it is about (game_player_read for the player, game_club_values, game_people), then answer with game_inbox_respond and one of its dispatchable options, or game_inbox_open_action for one that opens a screen (a talk, a contract), or ask the user first. Unanswered, it stops game_advance again only while the game waits on it; otherwise the game settles it, perhaps by its default."
         )
     } else {
         blocker_next_step(tool, panels, Some(index))
@@ -595,6 +610,20 @@ fn next_step_for(reason: &str, tool: Option<&str>, panels: &[String], index: i64
 /// (2026-12-01) "Negócio de Lawrence Ennali cancelado" arrived at the top and the injury named as
 /// message 0 was message 1. The message's id finds it again; the id is not part of the reply.
 fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
+    if let Some(decisions) = found["decisions"].as_array_mut() {
+        for decision in decisions {
+            let id = decision
+                .as_object_mut()
+                .and_then(|decision| decision.remove("id"));
+            if let Some(message) = id
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(id)))
+            {
+                decision["index"] = json!(message.index);
+            }
+        }
+    }
     let id = found
         .as_object_mut()
         .and_then(|found| found.remove("id"))
@@ -612,6 +641,20 @@ fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
             tool.as_deref(),
             panels,
             message.index
+        ));
+    }
+    let others: Vec<String> = found["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["index"] != found["index"])
+        .map(|decision| decision["index"].to_string())
+        .collect();
+    if !others.is_empty() {
+        found["next_step"] = json!(format!(
+            "{} Settle the other decisions too (messages {}, in decisions) before calling game_advance again: once read they no longer stop it.",
+            found["next_step"].as_str().unwrap_or_default(),
+            others.join(", ")
         ));
     }
     found
@@ -754,8 +797,9 @@ enum Outcome {
     Blocked(Value),
 }
 
-/// Clear the inbox's hold on the calendar: answer what can be answered silently, then mark the
-/// rest read. Stops with a blocker when a message needs a screen.
+/// Clear the inbox's hold on the calendar: send the assistant to a press conference, mark the rest
+/// read. Stops with a blocker on a new decision, or when a message holding the game needs a screen
+/// or an answer.
 fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
     let state = flow.state.clone().unwrap_or_default();
     // Detail, because the plugin binds the priority flag (`holding`) only in the detailed rows.
@@ -763,9 +807,6 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     let pending = respondable(&messages, &state);
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
-    let conference = (state == PRESS_CONFERENCE && answer == Answer::PressConference)
-        .then(|| holding(&pending).filter(|message| message.priority))
-        .flatten();
     for listed in &pending {
         // An answer can add or remove rows, so the index from the first read may now name
         // another message: find this one again by its id before reading or answering it.
@@ -779,8 +820,7 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         };
         let reply = bridge::inbox_options(message.index, true)?;
         let options = reply["options"].as_array().cloned().unwrap_or_default();
-        let is_conference = conference.is_some_and(|held| same_message(held, listed));
-        match plan_answer(&options, is_conference) {
+        match plan_answer(&options, answer == Answer::PressConference) {
             Plan::Answer {
                 option_index,
                 label,

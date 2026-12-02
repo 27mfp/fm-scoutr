@@ -1229,6 +1229,52 @@ fn advance_sends_the_assistant_to_the_press_conference() {
 }
 
 #[test]
+fn advance_answers_the_pre_match_conference_in_the_messages_state() {
+    // "Conferência de imprensa de antevisão do jogo prestes a ter início", live 2026-12-01: it
+    // came in `Messages`, not `PressConference`, with the same two options.
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 0, "id": "a:2", "title": "Conferência de imprensa de antevisão do jogo prestes a ter início",
+            "read": false, "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Enviar Adjunto", "dispatchable": true, "disabled": false},
+            {"index": 1, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true},
+        ]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(reply["stopped"], json!("max_continues"));
+    assert_eq!(reply["blocker"], Value::Null);
+    assert_eq!(reply["log"][1]["action"], json!("answer"));
+    assert_eq!(reply["log"][1]["option"], json!("Enviar Adjunto"));
+}
+
+#[test]
+fn advance_with_answer_none_leaves_the_conference_too() {
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 0, "id": "a:2", "title": "Conferência de imprensa de antevisão do jogo prestes a ter início",
+            "read": false, "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Enviar Adjunto", "dispatchable": true},
+            {"index": 1, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true},
+        ]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2, "answer": "none"})).unwrap();
+    assert_eq!(reply["stopped"], json!("blocked"));
+    assert!(!ops(&server.requests()).contains(&"inbox_respond"));
+}
+
+#[test]
 fn answer_first_silent_is_refused() {
     let error = advance(&json!({"answer": "first_silent"})).unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
@@ -1533,4 +1579,45 @@ fn a_blocker_follows_its_message_when_a_new_one_shifts_the_inbox() {
     assert_eq!(found["index"], json!(1));
     assert!(found.get("id").is_none());
     assert!(found["next_step"].as_str().unwrap().contains("index 1"));
+}
+
+#[test]
+fn every_decision_follows_its_message_and_the_next_step_names_the_others() {
+    let injury = Message {
+        id: Some("injury".into()),
+        ..message(0, true, true, false)
+    };
+    let talk = Message {
+        id: Some("talk".into()),
+        ..message(1, true, true, false)
+    };
+    let options = [json!({"index": 0, "label": "Rejeitar", "dispatchable": true})];
+    let blockers = vec![
+        blocker(&injury, A_DECISION, &options, &[]),
+        blocker(&talk, A_DECISION, &options, &[]),
+    ];
+    let found = decision_blocker(&blockers, 0);
+    let arrived = Message {
+        id: Some("new".into()),
+        ..message(0, false, false, false)
+    };
+    let now = [
+        arrived,
+        Message {
+            index: 1,
+            ..injury.clone()
+        },
+        Message {
+            index: 2,
+            ..talk.clone()
+        },
+    ];
+    let found = reindexed(found, &now, &[]);
+    assert_eq!(found["index"], json!(1));
+    assert_eq!(found["decisions"][0]["index"], json!(1));
+    assert_eq!(found["decisions"][1]["index"], json!(2));
+    assert!(found["decisions"][0].get("id").is_none());
+    let next_step = found["next_step"].as_str().unwrap();
+    assert!(next_step.contains("message 1 "), "{next_step}");
+    assert!(next_step.contains("messages 2,"), "{next_step}");
 }

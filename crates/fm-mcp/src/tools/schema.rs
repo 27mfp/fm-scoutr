@@ -90,8 +90,7 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_advance",
             "Play the career forward without a click: press Continue, clear the inbox on the way \
-             (send the assistant to the press conference that holds the game, then mark the \
-             rest read) and stop where the game needs a decision this tool does not take: a new \
+             (send the assistant to each press conference, then mark the rest read) and stop where the game needs a decision this tool does not take: a new \
              message with options to choose (an injury treatment, an offer, a player asking to \
              talk), a message that needs a screen, a match day (Fixtures, Tactics, SubmitTeam), \
              an unknown state, or the press limit. It never chooses for the manager: a decision \
@@ -108,7 +107,7 @@ pub fn list() -> Vec<Value> {
                 },
                 "answer": {
                     "type": "string", "enum": ["press_conference", "none"], "default": "press_conference",
-                    "description": "press_conference sends the assistant to the press conference holding the game (its one silent option, \"Enviar Adjunto\") and answers nothing else; none answers nothing and only marks messages read."
+                    "description": "press_conference sends the assistant to each press conference, before or after a match (its one silent option, \"Enviar Adjunto\"), and answers nothing else; none answers nothing and only marks messages read."
                 }
             }),
         ),
