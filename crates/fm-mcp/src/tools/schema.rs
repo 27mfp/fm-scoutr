@@ -88,6 +88,73 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_team_talk",
+            "Read or deliver a team talk on TeamTalkPanel (pre-match, half-time or full-time). \
+             Omit `statement` to read groups, statements (with assistant_recommended flag) and \
+             current player reactions; pass `statement` (1-based index or substring) and optionally \
+             `group` (e.g. Plantel, Defesas, Médios, Avançados) to deliver the talk, or \
+             `hand_over: true` to hand over to the assistant.",
+            json!({
+                "group": {
+                    "type": "string",
+                    "description": "Optional target group (e.g. Plantel, Defesas, Médios, Avançados, Individual)."
+                },
+                "statement": {
+                    "description": "Optional 1-based statement index (integer) or substring (string) to deliver."
+                },
+                "hand_over": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, hand the team talk over to the assistant (Passar para)."
+                }
+            }),
+        ),
+        tool(
+            "game_match_sub",
+            "During a live match (OverviewPrototype / MatchTactics), read the live lineup and \
+             bench (when `out` and `in` are omitted), or substitute starting player/slot `out` \
+             for bench player `in` and optionally confirm changes (`confirm: true`, default).",
+            json!({
+                "out": {
+                    "type": "string",
+                    "description": "Starting XI player name or slot (e.g. Foster, PL (C)) to take off."
+                },
+                "in": {
+                    "type": "string",
+                    "description": "Bench player name (e.g. Duncan McGuire) to bring on."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "true (default) to press Confirmar Alterações immediately."
+                }
+            }),
+        ),
+        tool(
+            "game_match_tactics",
+            "During a live match (OverviewPrototype / MatchTactics), read the current mentality \
+             (when `mentality` and `tactic_slot` are omitted), or change mentality (e.g. \
+             Equilibrada, Positiva, Atacar, Balanced, Positive, Attacking) and/or switch active \
+             tactic slot (1..=3), and optionally confirm changes (`confirm: true`, default).",
+            json!({
+                "mentality": {
+                    "type": "string",
+                    "description": "Target mentality (Portuguese or English, e.g. Atacar, Positiva, Equilibrada, Cautelosa, Attacking, Positive, Balanced)."
+                },
+                "tactic_slot": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "description": "Optional tactic slot 1..=3 in tactics-picker."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "true (default) to press Confirmar Alterações immediately."
+                }
+            }),
+        ),
+        tool(
             "game_advance",
             "Play the career forward without a click: press Continue, clear the inbox on the way \
              (answer each message that can be answered silently with its first silent option, \
@@ -1985,7 +2052,17 @@ pub fn output(name: &str) -> Value {
             "source": {"type": "string", "description": "fixtures, inbox or none."},
             "headline": {"type": ["string", "null"]},
             "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen. The match runs on live; call again without watch for the instant result."},
-            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], players [{name, reaction}], talk_supported false."}
+            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], statements [{index, text, assistant_recommended}], players [{name, reaction}], talk_supported true."}
+        }),
+        "game_team_talk" => json!({
+            "delivered": {"type": "boolean"},
+            "team_talk": {"type": "object"}
+        }),
+        "game_match_sub" => json!({
+            "substituted": {"type": "boolean"}
+        }),
+        "game_match_tactics" => json!({
+            "changed": {"type": "boolean"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

@@ -29,11 +29,16 @@ const TEAM_TALK: &str = "TeamTalkPanel";
 /// On the team talk: the groups' buttons, the players' table, a player's name and his reaction.
 const TALK_GROUPS: &str = "GroupsVisible";
 const TALK_TABLE: &str = "PreMatchTable";
+const TALK_STATEMENT: &str = "SpeakToMeetingAnswerActionButton";
+const TALK_RECOMMENDED: &str = "TagVisible";
+const TALK_ADDITIONAL: &str = "AdditionalActions";
 const PLAYER_NAME: &str = "player-name-button-template";
 const TALK_REACTION: &str = "TextColourSetter";
 const TEAM_NEWS: &str = "TeamNewsPanel";
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const MATCH_SCREEN: &str = "OverviewPrototype";
+const MATCH_TACTICS: &str = "MatchTactics";
+const MATCH_HEADER: &str = "OverviewHeader";
 
 /// Element names that anchor the controls.
 const CONTINUE_BUTTON: &str = "continue-button";
@@ -552,12 +557,12 @@ fn read_match_screen() -> Result<Value, ToolError> {
 /// `GroupsVisible`, enabled or not) and each player's name with his reaction so far, from the
 /// `PreMatchTable` rows (`primary-text` under `player-name-button-template`, then the reaction
 /// `text` under `TextColourSetter`, in tree order).
-///
-/// Live (2026-12-01, a friendly): only "Plantel" was enabled, and pressing it changed nothing the
-/// bridge could see; the talk's statements and tones never showed. Giving a talk is not composed.
+/// Read `TeamTalkPanel`: the groups, the available statements (from the shadow-DOM `hierarchy`
+/// drawer exposed via `h<idx>` paths), and each player's current reaction.
 fn read_team_talk() -> Result<Value, ToolError> {
-    let groups: Vec<Value> = shown(json!({ "type": "SIText" }))?
-        .into_iter()
+    let all_texts = shown(json!({ "type": "SIText", "limit": 200 }))?;
+    let groups: Vec<Value> = all_texts
+        .iter()
         .filter(|text| text.under(TALK_GROUPS))
         .filter_map(|text| {
             let label = strip_markup(text.text.as_deref()?);
@@ -565,10 +570,7 @@ fn read_team_talk() -> Result<Value, ToolError> {
         })
         .collect();
     let mut players: Vec<Value> = Vec::new();
-    for text in shown(json!({ "type": "SIText" }))?
-        .into_iter()
-        .filter(|text| text.under(TALK_TABLE))
-    {
+    for text in all_texts.iter().filter(|text| text.under(TALK_TABLE)) {
         let Some(value) = text.text.as_deref().map(strip_markup) else {
             continue;
         };
@@ -580,7 +582,40 @@ fn read_team_talk() -> Result<Value, ToolError> {
             }
         }
     }
-    Ok(json!({ "groups": groups, "players": players, "talk_supported": false }))
+    let recommended_prefixes: Vec<String> = all_texts
+        .iter()
+        .filter(|t| t.under(TALK_RECOMMENDED))
+        .map(|t| {
+            // Strip the last 6 segments inside the statement item so we can match its sibling text.
+            let segs: Vec<&str> = t.path.split('/').collect();
+            segs[..segs.len().saturating_sub(6)].join("/")
+        })
+        .collect();
+    let statements: Vec<Value> = all_texts
+        .iter()
+        .filter(|t| t.under(TALK_STATEMENT) && t.name.as_deref() == Some("text"))
+        .filter_map(|t| {
+            let label = strip_markup(t.text.as_deref()?);
+            (!label.is_empty()).then_some((t, label))
+        })
+        .enumerate()
+        .map(|(i, (el, label))| {
+            let rec = recommended_prefixes
+                .iter()
+                .any(|p| !p.is_empty() && el.path.starts_with(p));
+            json!({
+                "index": i + 1,
+                "text": label,
+                "assistant_recommended": rec,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "groups": groups,
+        "statements": statements,
+        "players": players,
+        "talk_supported": true,
+    }))
 }
 
 /// Where the managed club played a fixture, from the list's one-letter venue column.
@@ -1045,6 +1080,513 @@ pub fn play(arguments: &Value) -> ToolResult {
             screen.stage.name()
         ),
     ))
+}
+
+/// The `game_team_talk` tool: read or deliver a team talk on `TeamTalkPanel` (reached via
+/// `game_match_play` with `until: "team_talk"` or at half-time/full-time).
+pub fn team_talk(arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == TEAM_TALK) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no team talk is open (TeamTalkPanel is not in open_panels)",
+            "Call game_match_play with until: \"team_talk\" first, then call game_team_talk.",
+        ));
+    }
+    let want_group = arguments
+        .get("group")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hand_over = arguments
+        .get("hand_over")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let statement_arg = arguments.get("statement").filter(|v| !v.is_null());
+
+    if let Some(group_q) = want_group {
+        let q = group_q.to_lowercase();
+        let group_el = shown(json!({ "type": "SIText", "limit": 200 }))?
+            .into_iter()
+            .find(|t| {
+                t.under(TALK_GROUPS)
+                    && t.enabled
+                    && t.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| s.to_lowercase() == q || s.to_lowercase().contains(&q))
+            })
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no enabled team talk group matching {group_q:?}"),
+                    "Call game_team_talk with no arguments to see enabled groups.",
+                )
+            })?;
+        press(&group_el)?;
+        pause();
+    }
+
+    if hand_over {
+        let btn = shown(json!({ "type": "SIText", "limit": 200 }))?
+            .into_iter()
+            .find(|t| t.under(TALK_ADDITIONAL) && t.enabled)
+            .ok_or_else(|| {
+                not_confirmed(
+                    TEAM_TALK,
+                    "no hand-over button found under AdditionalActions",
+                )
+            })?;
+        press(&btn)?;
+        pause();
+        return Ok(json!({
+            "delivered": true,
+            "handed_over": true,
+            "team_talk": read_team_talk()?,
+        }));
+    }
+
+    let Some(stmt) = statement_arg else {
+        return Ok(json!({
+            "delivered": false,
+            "team_talk": read_team_talk()?,
+        }));
+    };
+
+    let candidates: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 200 }))?
+        .into_iter()
+        .filter(|t| t.under(TALK_STATEMENT) && t.name.as_deref() == Some("text"))
+        .filter_map(|t| {
+            let label = strip_markup(t.text.as_deref()?);
+            (!label.is_empty()).then_some((label, t))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Err(not_confirmed(
+            TEAM_TALK,
+            "no statements are currently shown on TeamTalkPanel",
+        ));
+    }
+
+    let chosen_idx = if let Some(n) = stmt.as_u64() {
+        let idx = (n as usize).saturating_sub(1);
+        if idx >= candidates.len() {
+            return Err(ToolError::invalid(
+                format!("statement {n} out of range (1..={})", candidates.len()),
+                "Call game_team_talk with no arguments to see the available statements.",
+            ));
+        }
+        idx
+    } else if let Some(s) = stmt.as_str() {
+        let q = s.trim().to_lowercase();
+        candidates
+            .iter()
+            .position(|(label, _)| label.to_lowercase().contains(&q))
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no statement matching {s:?}"),
+                    "Call game_team_talk with no arguments to see the available statements.",
+                )
+            })?
+    } else {
+        return Err(ToolError::invalid(
+            "statement must be a 1-based integer or string",
+            "Pass statement as 1 or a substring of the statement text.",
+        ));
+    };
+
+    let (chosen_text, chosen_el) = candidates[chosen_idx].clone();
+    press(&chosen_el)?;
+    pause();
+    pause();
+
+    Ok(json!({
+        "delivered": true,
+        "index": chosen_idx + 1,
+        "statement": chosen_text,
+        "team_talk": read_team_talk()?,
+    }))
+}
+
+fn ensure_match_tactics_open() -> Result<String, ToolError> {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_TACTICS) {
+        if !panels
+            .iter()
+            .any(|p| p == MATCH_SCREEN || p == MATCH_HEADER)
+        {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "not in a live match (OverviewPrototype / MatchTactics is not open)",
+                "Enter a live match with game_match_play (mode: \"watch\") first.",
+            ));
+        }
+        // Try the normal `tactic` button first; if tactical changes are pending, use the edit
+        // button inside PendingChanges.
+        let open_btn = find(json!({ "name": "tactic", "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.shown && el.enabled)
+            .or_else(|| {
+                find(json!({ "type": "SIButton", "limit": 40 }))
+                    .ok()?
+                    .into_iter()
+                    .find(|el| el.shown && el.enabled && el.under("PendingChanges"))
+            })
+            .ok_or_else(|| {
+                not_confirmed(MATCH_TACTICS, "no Tactics button found on OverviewHeader")
+            })?;
+        press(&open_btn)?;
+        wait_for_panel(MATCH_TACTICS, MATCH_TACTICS)?;
+        pause();
+    }
+    find(json!({ "name": MATCH_TACTICS, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "MatchTactics panel not found in UI tree"))
+}
+
+fn confirm_match_tactics(root: &str) -> Result<bool, ToolError> {
+    if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?
+        .into_iter()
+        .find(|el| el.under("confirmbutton"))
+    {
+        press(&btn)?;
+        pause();
+        pause();
+        return Ok(!open_panels()?.iter().any(|p| p == MATCH_TACTICS));
+    }
+    Ok(false)
+}
+
+fn read_match_tactics_rows(
+    root: &str,
+) -> Result<Vec<(String, String, Option<String>, Option<String>, String)>, ToolError> {
+    let rows = find(json!({ "name": "row-remapper", "under": root, "limit": 30 }))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if !row.shown {
+            continue;
+        }
+        let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 25 }))?;
+        let mut slot = String::new();
+        let mut name = String::new();
+        let mut rating: Option<String> = None;
+        let mut body_lang: Option<String> = None;
+        for t in texts {
+            let Some(val) = t
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if t.name.as_deref() == Some("StartingXI") || t.name.as_deref() == Some("Sub") {
+                slot = val;
+            } else if t.under("PlayerValid") {
+                name = val;
+            } else if t.under("ValidRating") {
+                rating = Some(val);
+            } else if t.under("TextColourSetter") && t.under("DragObject") {
+                body_lang = Some(val);
+            }
+        }
+        if !name.is_empty() {
+            out.push((slot, name, rating, body_lang, row.path));
+        }
+    }
+    Ok(out)
+}
+
+/// The `game_match_sub` tool: inspect the live match lineup/bench in `MatchTactics` (when `out`
+/// and `in` are omitted) or make a live substitution (`out` starter -> `in` bench player) and
+/// optionally confirm changes (`confirm: true`, default).
+pub fn match_sub(arguments: &Value) -> ToolResult {
+    let want_out = arguments
+        .get("out")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_in = arguments
+        .get("in")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    if want_out.is_some() != want_in.is_some() {
+        return Err(ToolError::invalid(
+            "pass both `out` and `in` to make a substitution, or omit both to read the live lineup",
+            "Example: {\"out\": \"Foster\", \"in\": \"Duncan McGuire\"}.",
+        ));
+    }
+
+    let root = ensure_match_tactics_open()?;
+    let rows = read_match_tactics_rows(&root)?;
+
+    let (Some(out_q), Some(in_q)) = (want_out, want_in) else {
+        let players: Vec<Value> = rows
+            .into_iter()
+            .map(|(slot, name, rating, body_lang, _)| {
+                json!({
+                    "slot": slot,
+                    "name": name,
+                    "rating": rating,
+                    "body_language": body_lang,
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "substituted": false,
+            "count": players.len(),
+            "players": players,
+        }));
+    };
+
+    let out_lower = out_q.to_lowercase();
+    let Some((out_slot, out_name, _, _, row_path)) = rows.iter().find(|(slot, name, ..)| {
+        name.to_lowercase() == out_lower
+            || name.to_lowercase().contains(&out_lower)
+            || slot.to_lowercase() == out_lower
+    }) else {
+        return Err(ToolError::invalid(
+            format!("no player or slot matching {out_q:?} in MatchTactics"),
+            "Call game_match_sub with no arguments to see live players and slots.",
+        ));
+    };
+
+    // Each row has role dropdowns first and the player substitution dropdown last.
+    let dd = find(json!({
+        "name": "dropdown-base-no-background",
+        "under": row_path,
+        "limit": 10,
+    }))?
+    .into_iter()
+    .filter(|el| el.shown)
+    .last()
+    .ok_or_else(|| {
+        not_confirmed(
+            MATCH_TACTICS,
+            format!("no substitution dropdown found on row for {out_name}"),
+        )
+    })?;
+    press(&dd)?;
+
+    let menu = wait_for(MATCH_TACTICS, "substitution dropdown opening", || {
+        Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+    let in_lower = in_q.to_lowercase();
+    let mut sub_pick = shown(json!({ "name": "playertext", "under": menu.path, "limit": 50 }))?
+        .into_iter()
+        .find(|el| {
+            el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
+            })
+        });
+
+    // If not in the top recommended list, try expanding "Todos os Jogadores" / "All Players".
+    if sub_pick.is_none() {
+        if let Some(all_btn) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 60 }))?
+            .into_iter()
+            .find(|el| {
+                el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l.contains("todos os jogadores") || l.contains("all players")
+                })
+            })
+        {
+            press(&all_btn)?;
+            pause();
+            if let Some(m2) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            {
+                sub_pick = shown(json!({ "name": "playertext", "under": m2.path, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
+                        })
+                    });
+            }
+        }
+    }
+
+    let Some(in_el) = sub_pick else {
+        return Err(ToolError::invalid(
+            format!("no substitute matching {in_q:?} in dropdown for {out_name}"),
+            "Call game_match_sub with no arguments to see available bench players.",
+        ));
+    };
+    let in_name = in_el
+        .text
+        .as_deref()
+        .map(strip_markup)
+        .unwrap_or_else(|| in_q.to_string());
+    press(&in_el)?;
+    pause();
+
+    let confirmed = if confirm {
+        confirm_match_tactics(&root)?
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "substituted": true,
+        "out": out_name,
+        "out_slot": out_slot,
+        "in": in_name,
+        "confirmed": confirmed,
+    }))
+}
+
+fn mentality_matches(label: &str, want: &str) -> bool {
+    let l = label.trim().to_lowercase();
+    let w = want.trim().to_lowercase();
+    if l == w || l.contains(&w) {
+        return true;
+    }
+    match w.as_str() {
+        "very defensive" => l == "muito defensiva",
+        "defensive" => l == "defender" || l == "defensiva",
+        "cautious" => l == "cautelosa",
+        "balanced" => l == "equilibrada",
+        "positive" => l == "positiva",
+        "attacking" => l == "atacar" || l == "atacante",
+        "very attacking" => l == "muito atacante",
+        _ => false,
+    }
+}
+
+/// The `game_match_tactics` tool: read or change live match tactics (`mentality` and/or
+/// `tactic_slot` 1..=3) in `MatchTactics`, and optionally confirm changes (`confirm: true`).
+pub fn match_tactics(arguments: &Value) -> ToolResult {
+    let want_mentality = arguments
+        .get("mentality")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_slot = arguments
+        .get("tactic_slot")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    if let Some(s) = want_slot {
+        if !(1..=3).contains(&s) {
+            return Err(ToolError::invalid(
+                format!("tactic_slot {s} out of range (1..=3)"),
+                "Pass tactic_slot as 1, 2 or 3.",
+            ));
+        }
+    }
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let root = ensure_match_tactics_open()?;
+
+    // Read current mentality from mentality-tweaked-state dropdown.
+    let ment_wrap = find(json!({ "name": "mentality-tweaked-state", "under": root, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "mentality-tweaked-state not found"))?;
+    let current_mentality =
+        shown(json!({ "type": "SIText", "under": ment_wrap.path, "limit": 10 }))?
+            .into_iter()
+            .filter_map(|t| {
+                t.text
+                    .as_deref()
+                    .map(strip_markup)
+                    .filter(|s| !s.is_empty())
+            })
+            .next();
+
+    if want_mentality.is_none() && want_slot.is_none() {
+        return Ok(json!({
+            "changed": false,
+            "mentality": current_mentality,
+        }));
+    }
+
+    let mut applied_slot: Option<usize> = None;
+    if let Some(slot) = want_slot {
+        let picker_btns: Vec<Element> =
+            find(json!({ "type": "SIButton", "under": root, "limit": 20 }))?
+                .into_iter()
+                .filter(|el| el.shown && el.under("tactics-picker"))
+                .collect();
+        if let Some(btn) = picker_btns.get(slot - 1) {
+            press(btn)?;
+            pause();
+            applied_slot = Some(slot);
+        }
+    }
+
+    let mut applied_mentality: Option<String> = None;
+    if let Some(m_want) = want_mentality {
+        let dd = find(json!({
+            "name": "dropdown-base-no-background",
+            "under": ment_wrap.path,
+            "limit": 3,
+        }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "mentality dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(MATCH_TACTICS, "mentality dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let opts: Vec<(String, Element)> =
+            shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+                .into_iter()
+                .filter_map(|t| {
+                    let s = strip_markup(t.text.as_deref()?);
+                    (!s.is_empty()).then_some((s, t))
+                })
+                .collect();
+        let Some((matched_label, opt_el)) = opts
+            .iter()
+            .find(|(label, _)| mentality_matches(label, m_want))
+            .cloned()
+        else {
+            let names = opts
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(ToolError::invalid(
+                format!("unknown mentality {m_want:?}"),
+                format!("Available mentalities: {names}"),
+            ));
+        };
+        press(&opt_el)?;
+        pause();
+        applied_mentality = Some(matched_label);
+    }
+
+    let confirmed = if confirm {
+        confirm_match_tactics(&root)?
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "changed": true,
+        "before_mentality": current_mentality,
+        "mentality": applied_mentality,
+        "tactic_slot": applied_slot,
+        "confirmed": confirmed,
+    }))
 }
 
 #[cfg(test)]
