@@ -191,13 +191,16 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_contract_negotiate",
             "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
-             approached through advice or a player whose transfer was agreed: read the person, \
-             what they ask, the terms and the staff counts; optionally set the wage; then sign \
-             (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
-             decision may follow in the inbox. A player's agent negotiates in stages, promises \
-             (Finalizar Promessas) before the contract: signing a stage opens the next one and \
-             returns its terms, so call sign again to agree them.",
+             approached through advice, a player whose transfer was agreed, or a contract renewal \
+             opened directly from a player's report by passing player: read the person, what they \
+             ask, the terms and the staff counts; optionally set the wage; then sign (finalise) \
+             or cancel. Sign reports the person's answer and leaves the card; a final decision may \
+             follow in the inbox. A player's agent negotiates in stages, promises (Finalizar \
+             Promessas) before the contract: signing a stage opens the next one and returns its \
+             terms, so call sign again to agree them.",
             json!({
+                "player": {"type": "string", "description": "Optional own player name to open a contract renewal from his report's Contrato menu when no negotiation is already open."},
+                "entry": {"type": "string", "description": "Optional Contrato menu entry label when opening a renewal; defaults to \"Iniciar negociações contratuais\"."},
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
             }),
@@ -730,6 +733,75 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "save_squad_planner_read",
+            "Read the human manager's squad planner from the save: three seasons of 27 numbered \
+             depth slots, with player names, ages, positions and current ability resolved. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "season_offset": {
+                    "type": "integer", "minimum": 0, "maximum": 2,
+                    "description": "Filter to one season: 0 for current, 1 for next, 2 for the season after; omit for all three."
+                }
+            }),
+        ),
+        tool(
+            "save_training_read",
+            "Read the managed club's weekly training calendars and mentoring groups from the save. \
+             Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "team_slot": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Filter to one team slot of the managed club (0 for first team); omit for all teams."
+                }
+            }),
+        ),
+        tool(
+            "save_facilities_read",
+            "Read a club's corporate facilities rating and its affiliate club groups from the save. \
+             Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                }
+            }),
+        ),
+        tool(
+            "save_staff_list",
+            "List a club's staff from the save, grouped by department (coaching, recruitment, \
+             medical, board, other) with ability, job, wage, contract end and attributes. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                },
+                "department": {
+                    "type": "string",
+                    "enum": ["coaching", "recruitment", "medical", "board", "other"],
+                    "description": "Filter to one staff department; omit for all departments."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                    "description": "Maximum number of staff members to return, highest ability first."
+                }
+            }),
+        ),
         // tactics
         tool(
             "save_tactics_read",
@@ -853,6 +925,74 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["slot", "phase", "role"]),
         ),
+        tool_requiring(
+            "game_player_instructions_read",
+            "Read a pitch slot's player instructions in one phase, through the \"Instruções de \
+             Jogador\" / \"Player Instructions\" tab on the role card, then close the card. \
+             Reports every offered instruction with its label, control kind, selected state and \
+             whether it is enabled for the current role. Requires the team selection screen \
+             (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for instructions with the ball, out_of_possession without it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player."
+                }
+            }),
+            json!(["slot", "phase"]),
+        ),
+        tool_requiring(
+            "game_player_instructions_set",
+            "Set one or more player instructions for a pitch slot in one phase through the \
+             \"Instruções de Jogador\" / \"Player Instructions\" tab on the role card, confirming \
+             each toggle by reading its state back, then close the card. Disabled instructions \
+             (locked or conflicting with the role) are refused. Requires the team selection screen \
+             (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for instructions with the ball, out_of_possession without it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player."
+                },
+                "instructions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string"},
+                            "enabled": {"type": "boolean"}
+                        },
+                        "required": ["label"]
+                    },
+                    "description": "List of {label, enabled?} instructions to toggle (enabled defaults to true)."
+                }
+            }),
+            json!(["slot", "phase", "instructions"]),
+        ),
         tool(
             "game_lineup_read",
             "Read the lineup of the tactic bound to the tactics screen. The pitch result reads \
@@ -917,31 +1057,34 @@ pub fn list() -> Vec<Value> {
              (game_open_panel FullScreenTeamSelection).",
             json!({}),
         ),
-        tool_requiring(
+        tool(
             "game_squad_register",
             "Register players for the competition on the open squad registration card (a \
-             signing message's \"Inscrição do Plantel\" action), or take them off it, then send \
-             the list. Each row is found by name, set, and read back. A locked row (a loanee, a \
-             closed window) is refused. The reply gives each player's registration, the \
-             card's quota lines and whether the list was sent. A player left unregistered shows \
-             NIn in the team sheet and cannot be picked.",
+             signing message's \"Inscrição do Plantel\" action or a registration inbox blocker), \
+             or ask the assistant to pick the squad (ask_assistant: true), then send the list. \
+             Each row is found by name, set, and read back. A locked row (a loanee, a closed \
+             window) is refused. The reply gives each player's registration, the card's quota \
+             lines and whether the list was sent. A player left unregistered shows NIn in the \
+             team sheet and cannot be picked.",
             json!({
                 "players": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Player names as the card shows them (full, or initial and last name)."
+                    "description": "Player names as the card shows them (full, or initial and last name). Optional when ask_assistant is true."
                 },
+                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to pick the squad registration (CanAskAssistant) before any explicit players overrides and confirmation (default false)."},
                 "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."},
                 "confirm": {"type": "boolean", "description": "Send the list (default true), also when nothing changed: a new signing arrives ticked, and only sending the list answers his message."}
             }),
-            json!(["players"]),
         ),
-        tool_requiring(
+        tool(
             "game_squad_numbers_set",
             "Give players shirt numbers on the open squad numbers screen (a signing message's \
-             \"Atribuir Numeração\" action), then send the numbers. Each row is found by name, \
-             its number picked from its own list, and read back. A number another player wears \
-             is refused unsent, naming the holder and listing the free numbers.",
+             \"Atribuir Numeração\" action or a squad numbers inbox blocker), or ask the \
+             assistant to auto-assign them (ask_assistant: true), then send the numbers. Each \
+             explicit row is found by name, its number picked from its own list, and read back. \
+             A number another player wears is refused unsent, naming the holder and listing the \
+             free numbers.",
             json!({
                 "numbers": {
                     "type": "array",
@@ -953,11 +1096,11 @@ pub fn list() -> Vec<Value> {
                         },
                         "required": ["name", "number"]
                     },
-                    "description": "The players and the numbers they should wear."
+                    "description": "The players and the numbers they should wear. Optional when ask_assistant is true."
                 },
+                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to auto-assign squad numbers before any explicit overrides and confirmation (default false)."},
                 "confirm": {"type": "boolean", "description": "Send the numbers (default true), also when nothing changed."}
             }),
-            json!(["numbers"]),
         ),
         tool(
             "game_people",
@@ -1284,6 +1427,24 @@ pub fn output(name: &str) -> Value {
             "also_changed": {"type": "array", "items": {"type": "object"}, "description": "Other slots and phases whose role changed: {slot, phase, before, after}."},
             "header": {"type": ["string", "null"], "description": "The card's phase header."}
         }),
+        "game_player_instructions_read" => json!({
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "count": {"type": "integer"},
+            "instructions": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_player_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "applied": {"type": "array", "items": {"type": "object"}},
+            "instructions": {"type": "array", "items": {"type": "object"}}
+        }),
         "game_team_sheet" => json!({
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
             "bench": {"type": "array", "items": {"type": "object"}},
@@ -1291,6 +1452,7 @@ pub fn output(name: &str) -> Value {
             "complete": {"type": "boolean", "description": "Whether the table showed all eleven."}
         }),
         "game_squad_register" => json!({
+            "asked_assistant": {"description": "The assistant-pick button label pressed, or null."},
             "players": {"type": "array", "items": {"type": "object"}},
             "quotas": {"type": "array", "items": {"type": "string"}},
             "window_closed": {"type": "boolean"},
@@ -1298,6 +1460,7 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_squad_numbers_set" => json!({
+            "asked_assistant": {"description": "The assistant-assign button label pressed, or null."},
             "players": {"type": "array", "items": {"type": "object"}},
             "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
             "next_step": {"type": "string"}
@@ -1405,6 +1568,32 @@ pub fn output(name: &str) -> Value {
             "returned": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
         }),
+        "save_squad_planner_read" => json!({
+            "save": {"type": "string"},
+            "build": {"type": "string"},
+            "slot_count": {"type": "integer"},
+            "non_empty_slots": {"type": "integer"},
+            "slots": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_training_read" => json!({
+            "save": {"type": "string"},
+            "teams_count": {"type": "integer"},
+            "teams": {"type": "array", "items": {"type": "object"}},
+            "mentoring_count": {"type": "integer"},
+            "mentoring_groups": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_facilities_read" => with(json!({
+            "corporate_facilities": {},
+            "corporate_facilities_code": {},
+            "affiliate_groups_count": {"type": "integer"},
+            "affiliate_groups": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_staff_list" => with(json!({
+            "by_department": {"type": "object"},
+            "total": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "staff": {"type": "array", "items": {"type": "object"}}
+        })),
         _ => json!({}),
     }
 }

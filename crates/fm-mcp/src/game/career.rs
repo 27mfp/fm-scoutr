@@ -456,7 +456,7 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
         Some("game_set_pieces_setup")
     } else if has(&["táctic", "tactic"]) {
         Some("game_tactic_create")
-    } else if has(&["inscrição", "registration"]) {
+    } else if has(&["inscrição", "registration", "envia lista", "submit squad"]) {
         // Before "plantel": a signing's "Inscrição do Plantel" is the squad registration.
         Some("game_squad_register")
     } else if has(&["numeração", "squad number"]) {
@@ -489,6 +489,8 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
             if screen_open(MEETING)
                 || screen_open(TACTIC_TOOL)
                 || screen_open(SET_PIECES_TOOL)
+                || screen_open(REGISTRATION_CARD)
+                || screen_open(NUMBERS_TOOL)
                 || trade_open =>
         {
             format!("Call {tool}.")
