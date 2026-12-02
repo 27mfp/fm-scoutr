@@ -18,6 +18,7 @@ use crate::game::recruitment;
 use crate::game::registration;
 use crate::game::roles;
 use crate::game::save_load;
+use crate::game::scouting;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::game::training;
@@ -161,6 +162,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: recruitment::recruitment_read,
+    },
+    Tool {
+        name: "game_scouting_read",
+        title: "Read scouting and focuses",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::scouting_read,
     },
     Tool {
         name: "game_player_read",
