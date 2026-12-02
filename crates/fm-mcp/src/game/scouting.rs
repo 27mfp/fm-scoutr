@@ -49,11 +49,10 @@ fn matches_any(label: &str, candidates: &[&str]) -> bool {
 /// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
 fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
     if !panel_open(target_panel)? {
-        if !panel_open(RECRUITMENT_SCREEN)? {
-            bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-            wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
-            pause();
-        }
+        // Recruitment can stay mounted under a card that hides the secondary tabs.
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
+        pause();
         let tab = wait_for(target_panel, "the Scouting tab showing", || {
             Ok(shown(json!({"type": "SIText", "limit": 80}))?
                 .into_iter()
@@ -211,30 +210,90 @@ pub(crate) fn parse_range(texts: &[(Option<String>, String)]) -> Value {
     })
 }
 
-pub(crate) fn parse_priorities(texts: &[(Option<String>, String)]) -> Value {
-    let mut players: Vec<Value> = Vec::new();
-    for (i, (name, text)) in texts.iter().enumerate() {
-        if name.as_deref() == Some("primary-text") {
-            let rank = i
-                .checked_sub(1)
-                .and_then(|p| texts.get(p))
-                .map(|(_, t)| t.clone());
-            let grade = texts
-                .get(i + 1)
-                .filter(|(n, _)| n.as_deref() == Some("grade-text"))
-                .map(|(_, t)| t.clone());
-            players.push(json!({
-                "rank": rank,
-                "player": text,
-                "grade": grade,
-            }));
+fn priority_scout(root: &str) -> Result<Element, ToolError> {
+    shown(json!({"type": "SIText", "under": root, "limit": 20}))?
+        .into_iter()
+        .find(|element| element.under("ScoutViewDropdown") && plain(element).is_some())
+        .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the scout filter is unavailable"))
+}
+
+fn scout_priorities(root: &str, scout: Option<&str>) -> ToolResult {
+    let mut changed_filter = false;
+    let current = priority_scout(root)?;
+    if let Some(name) = scout {
+        if plain(&current).is_none_or(|value| !value.eq_ignore_ascii_case(name)) {
+            press(&current)?;
+            let menu = wait_for(PRIORITIES_CARD, "the scout menu opening", || {
+                Ok(shown(json!({"name": MENU, "limit": 8}))?
+                    .into_iter()
+                    .find(|el| el.children > 0))
+            })?;
+            let options = super::club::dropdown_rows_under(&format!("{}/0", menu.path))?;
+            let (label, row, _) = options
+                .iter()
+                .find(|(label, _, _)| label.eq_ignore_ascii_case(name))
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("unknown scout {name:?}"),
+                        "Pass an exact scout name as shown by the game.",
+                    )
+                    .with_details(json!({
+                        "scouts": options.iter().map(|(label, _, _)| label).collect::<Vec<_>>()
+                    }))
+                })?;
+            press(row)?;
+            changed_filter = true;
+            wait_for(
+                PRIORITIES_CARD,
+                "the scout filter showing the selected name",
+                || Ok((plain(&priority_scout(root)?).as_deref() == Some(label)).then_some(())),
+            )?;
         }
     }
-    json!({
-        "section": "priorities",
-        "count": players.len(),
-        "players": players,
-    })
+    let read = || shown(json!({"type": "SIText", "under": root, "limit": 200}));
+    let texts = if changed_filter {
+        // The dropdown label updates before the virtual table rebinds its rows. Give a genuinely
+        // empty filter a bounded settling period too, without turning an empty list into an error.
+        let mut texts = Vec::new();
+        for _ in 0..8 {
+            pause();
+            texts = read()?;
+            if texts
+                .iter()
+                .any(|el| el.under("player-name-button-template"))
+            {
+                break;
+            }
+        }
+        texts
+    } else {
+        read()?
+    };
+    let players: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| {
+            if element.name.as_deref() != Some("primary-text")
+                || !element.under("player-name-button-template")
+            {
+                return None;
+            }
+            let player = plain(element)?;
+            let rank = index
+                .checked_sub(1)
+                .and_then(|previous| plain(&texts[previous]))
+                .filter(|text| text.trim_end_matches(['º', 'ª']).parse::<u32>().is_ok());
+            let grade = texts
+                .get(index + 1)
+                .filter(|text| text.name.as_deref() == Some("grade-text"))
+                .and_then(plain);
+            Some(json!({"player": player, "rank": rank, "grade": grade}))
+        })
+        .collect();
+    Ok(
+        json!({"section": "priorities", "scout": plain(&priority_scout(root)?),
+        "count": players.len(), "players": players}),
+    )
 }
 
 /// The `game_scouting_read` tool: read live recruitment focuses, scout assignments, scouting range
@@ -245,6 +304,13 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("focuses");
+    let scout = arguments["scout"].as_str().map(str::trim);
+    if scout.is_some() && section != "priorities" {
+        return Err(ToolError::invalid(
+            "scout requires section priorities",
+            "Pass section: priorities.",
+        ));
+    }
     match section {
         "focuses" => {
             let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
@@ -260,7 +326,7 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
         }
         "priorities" => {
             let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRIES)?;
-            Ok(parse_priorities(&read_texts(&root)?))
+            scout_priorities(&root, scout)
         }
         other => Err(ToolError::invalid(
             format!("unknown scouting section {other:?}"),
@@ -703,6 +769,103 @@ fn confirm_modal_if_open() -> Result<bool, ToolError> {
     Ok(false)
 }
 
+fn edit_focus(arguments: &Value) -> ToolResult {
+    let name = arguments["new_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= 25)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "new_name must contain 1–25 characters",
+                "Pass a new recruitment focus name.",
+            )
+        })?;
+    let index = arguments["index"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "edit requires a focus index",
+                "Use the zero-based index from game_scouting_read.",
+            )
+        })?;
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let active = parse_focuses(&read_texts(&root)?);
+    let old_name = active["focuses"][index]["name"].as_str().ok_or_else(|| {
+        ToolError::invalid(
+            "focus index is not on the active list",
+            "Call game_scouting_read.",
+        )
+    })?;
+    if old_name == name {
+        return Ok(json!({"action": "edit", "name": name, "confirmed": true, "changed": false}));
+    }
+    if active["focuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["name"] == name)
+    {
+        return Err(ToolError::invalid(
+            "another active focus already has that name",
+            "Pass a unique new_name.",
+        ));
+    }
+    let buttons: Vec<_> = shown(json!({"type": "SIButton", "under": root, "limit": 150}))?
+        .into_iter()
+        .filter(|button| button.under("edit-focus-item"))
+        .collect();
+    let button = buttons
+        .get(index)
+        .filter(|button| button.enabled)
+        .ok_or_else(|| not_confirmed(FOCUS_TOOL, "the focus edit button is unavailable"))?;
+    press(button)?;
+    let dialog = wait_for(FOCUS_DIALOG, "the focus editor opening", || {
+        Ok(shown(json!({"name": FOCUS_DIALOG, "limit": 5}))?
+            .into_iter()
+            .next())
+    })?;
+    let next = wait_for(FOCUS_DIALOG, "the Next button", || {
+        Ok(
+            shown(json!({"type": "SIButton", "under": dialog.path, "limit": 80}))?
+                .into_iter()
+                .find(|button| button.enabled && button.under("NextButton")),
+        )
+    })?;
+    press(&next)?;
+    let field = wait_for(FOCUS_DIALOG, "the focus name field", || {
+        Ok(
+            shown(json!({"type": "TextField", "under": dialog.path, "limit": 10}))?
+                .into_iter()
+                .find(|field| field.enabled && field.value.as_deref() == Some(old_name)),
+        )
+    })?;
+    bridge::ui_set_value(&field.path, json!(name))?;
+    let confirm = wait_for(FOCUS_DIALOG, "the Confirm button", || {
+        Ok(
+            shown(json!({"type": "SIButton", "under": dialog.path, "limit": 80}))?
+                .into_iter()
+                .find(|button| button.enabled && button.under("ConfirmButtonVisible")),
+        )
+    })?;
+    press(&confirm)?;
+    pause();
+    confirm_modal_if_open()?;
+    wait_for(FOCUS_TOOL, "the renamed focus in the active list", || {
+        let after = parse_focuses(&read_texts(&root)?);
+        Ok((after["count"] == active["count"]
+            && after["focuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["name"] == name))
+        .then_some(()))
+    })?;
+    Ok(
+        json!({"action": "edit", "before": old_name, "name": name, "confirmed": true, "changed": true}),
+    )
+}
+
 /// The `game_scouting_focus_manage` tool: create a new recruitment focus via
 /// `RecruitmentFocusTool` -> `RecruitmentFocusDialogStepOne` (position, name, priority, confirm),
 /// or complete/archive an existing focus by `name` or `index`.
@@ -718,6 +881,9 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
                 "Pass action as \"create\" or \"complete\".",
             )
         })?;
+    if action == "edit" {
+        return edit_focus(arguments);
+    }
     if action != "create" && action != "complete" {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
@@ -1129,6 +1295,62 @@ fn read_planner_rows(root: &str) -> Result<Vec<(String, String)>, ToolError> {
     Ok(out)
 }
 
+fn planner_add(root: &str, player: &str, branch: &[Value]) -> Result<(), ToolError> {
+    use crate::game::club::dropdown_rows_under;
+    let add = shown(json!({"type": "SIText", "under": root, "limit": 160}))?
+        .into_iter()
+        .find(|element| {
+            element.enabled
+                && element.under("AddPlayerDropdown-dropdown-base-regular-trailing-icon-label")
+        })
+        .ok_or_else(|| not_confirmed(PLANNER_REPORT, "Add Player dropdown is not available"))?;
+    press(&add)?;
+    for (depth, index) in branch.iter().enumerate() {
+        let menu = planner_menu(depth + 1)?;
+        let rows = dropdown_rows_under(&menu)?;
+        let index = index.as_u64().unwrap() as usize;
+        let child = rows
+            .get(index)
+            .and_then(|(_, _, child)| child.as_ref())
+            .ok_or_else(|| planner_menu_choices(depth, &rows))?;
+        press(child)?;
+    }
+    let menu = planner_menu(branch.len() + 1)?;
+    let rows = dropdown_rows_under(&menu)?;
+    let mut matching = rows.iter().filter(|(label, _, child)| {
+        let name = label
+            .split_once(" - ")
+            .map_or(label.as_str(), |(_, name)| name);
+        child.is_none() && name.to_lowercase() == player.to_lowercase()
+    });
+    let row = matching
+        .next()
+        .filter(|_| matching.next().is_none())
+        .ok_or_else(|| planner_menu_choices(branch.len(), &rows))?;
+    press(&row.1)?;
+    Ok(())
+}
+
+fn planner_menu(children: usize) -> Result<String, ToolError> {
+    wait_for(PLANNER_REPORT, "the expected Add Player menu", || {
+        Ok(shown(json!({"name": MENU, "limit": 8}))?
+            .into_iter()
+            .find(|menu| menu.children as usize == children)
+            .map(|menu| format!("{}/{}", menu.path, children - 1)))
+    })
+}
+
+fn planner_menu_choices(depth: usize, rows: &[(String, Element, Option<Element>)]) -> ToolError {
+    ToolError::invalid(
+        "the requested player or submenu was not found uniquely",
+        "Use an exact player name and append the index of its submenu to add_branch.",
+    )
+    .with_details(json!({"depth": depth,
+            "options": rows.iter().enumerate().map(|(index, (label, _, child))|
+                json!({"index": index, "label": label, "submenu": child.is_some()}))
+                .collect::<Vec<_>>()}))
+}
+
 /// The `game_squad_planner_edit` tool: open `RecruitmentSquadPlannerReport`, select `season` and
 /// `position`, and reorder (`move_up`/`move_down`) or `remove` `player` in that position's depth
 /// chart, then read back the updated ranked list.
@@ -1174,10 +1396,26 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
         })?;
 
     // Reuse squad_planner_read to open the panel, switch season, and click the position.
-    let _ = squad_planner_read(&json!({
+    // A previous discovery call can leave a nested dropdown open. Reopen the planner from
+    // the Portal so each branch index is resolved against a fresh menu.
+    if action.eq_ignore_ascii_case("add")
+        && shown(json!({"name": MENU, "limit": 8}))?
+            .iter()
+            .any(|menu| menu.children > 0)
+    {
+        bridge::open_tab(Some("PortalScreen"))?;
+        wait_for_panel(PLANNER_REPORT, "PortalScreen")?;
+    }
+    let selection = squad_planner_read(&json!({
         "season": season,
         "position": position,
     }))?;
+    if selection["selected_position"].is_null() {
+        return Err(ToolError::invalid(
+            format!("planner position {position:?} was not found"),
+            "Read positions with game_squad_planner_read.",
+        ));
+    }
 
     let root = find(json!({ "name": PLANNER_REPORT, "limit": 3 }))?
         .into_iter()
@@ -1187,6 +1425,34 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
 
     let before_rows = read_planner_rows(&root)?;
     let before: Vec<String> = before_rows.iter().map(|(n, _)| n.clone()).collect();
+
+    if action.eq_ignore_ascii_case("add") {
+        let exact = |name: &str| name.to_lowercase() == player_q.to_lowercase();
+        let already_ranked = before.iter().any(|name| exact(name));
+        let after = if already_ranked {
+            before.clone()
+        } else {
+            let branch = arguments["add_branch"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            planner_add(&root, player_q, branch)?;
+            wait_for(
+                PLANNER_REPORT,
+                "the requested player added to the ranked list",
+                || {
+                    let after: Vec<_> = read_planner_rows(&root)?
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect();
+                    Ok(after.iter().any(|name| exact(name)).then_some(after))
+                },
+            )?
+        };
+        return Ok(json!({"changed": !already_ranked, "season": season,
+            "position": selection["selected_position"], "player": player_q, "action": "add",
+            "before": before, "ranked_players": after}));
+    }
 
     let ql = player_q.to_lowercase();
     let Some((matched_player, row_path)) = before_rows
