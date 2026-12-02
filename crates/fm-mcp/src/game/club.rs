@@ -1994,6 +1994,392 @@ pub fn staff_hire(arguments: &Value) -> ToolResult {
     Ok(reply)
 }
 
+const CLUB_FACILITIES_CARD: &str = "ClubFacilitiesCard";
+const CLUB_AFFILIATES_CARD: &str = "ClubAffiliatesCard";
+const CLUB_PROFILE_LABELS: [&str; 2] = ["perfil do clube", "club info"];
+const FACILITIES_LABELS: [&str; 2] = ["infra-estruturas", "facilities"];
+const AFFILIATES_LABELS: [&str; 2] = ["clubes parceiros", "affiliates"];
+
+fn open_club_profile_card(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
+    if !panel_open(target_panel)? {
+        bridge::open_tab(Some(CLUB_SCREEN))?;
+        wait_for_panel(target_panel, CLUB_SCREEN)?;
+        pause();
+        let profile_tab = wait_for(target_panel, "Perfil do clube tab on ClubScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &CLUB_PROFILE_LABELS))
+                }))
+        })?;
+        press(&profile_tab)?;
+        let entry = wait_for(target_panel, "Club profile menu entry showing", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            Ok(shown(
+                json!({ "type": "SIText", "under": format!("{}/0", menu.path), "limit": 30 }),
+            )?
+            .into_iter()
+            .find(|el| {
+                el.name.as_deref() == Some("NavEntry")
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, entry_labels))
+            }))
+        })?;
+        press(&entry)?;
+        wait_for_panel(target_panel, target_panel)?;
+        pause();
+    }
+    find(json!({ "name": target_panel, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(target_panel, format!("{target_panel} not found")))
+}
+
+/// The `game_club_facilities_read` tool: open `ClubFacilitiesCard` (`Infra-estruturas`) and
+/// `ClubAffiliatesCard` (`Clubes Parceiros`) from `ClubScreen` -> `Perfil do clube` and read
+/// stadium, training, youth facilities and affiliated clubs live.
+pub fn club_facilities_read(_arguments: &Value) -> ToolResult {
+    let fac_root = open_club_profile_card(CLUB_FACILITIES_CARD, &FACILITIES_LABELS)?;
+    let fac_texts = shown(json!({ "type": "SIText", "under": fac_root, "limit": 160 }))?;
+    let mut facilities: Vec<Value> = Vec::new();
+    let mut ratings: Vec<String> = Vec::new();
+    let mut pending_key: Option<String> = None;
+
+    for el in fac_texts {
+        let Some(text) = plain(&el) else {
+            continue;
+        };
+        if el.name.as_deref() == Some("description") {
+            ratings.push(text.clone());
+            if let Some(k) = pending_key.take() {
+                facilities.push(json!({ "field": k, "value": text }));
+            }
+        } else if el.under("left-side") || el.under("let-side") {
+            pending_key = Some(text);
+        } else if el.under("right-side") {
+            if let Some(k) = pending_key.take() {
+                facilities.push(json!({ "field": k, "value": text }));
+            }
+        }
+    }
+
+    let aff_root = open_club_profile_card(CLUB_AFFILIATES_CARD, &AFFILIATES_LABELS)?;
+    let aff_texts = shown(json!({ "type": "SIText", "under": aff_root, "limit": 120 }))?;
+    let mut affiliates: Vec<Value> = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_nation: Option<String> = None;
+    let mut cur_div: Option<String> = None;
+
+    for el in aff_texts {
+        if !el.under("button-affiliated-club") {
+            continue;
+        }
+        let Some(text) = plain(&el) else {
+            continue;
+        };
+        match el.name.as_deref() {
+            Some("primary-text") => {
+                if let Some(name) = cur_name.take() {
+                    affiliates.push(json!({
+                        "club": name,
+                        "nation": cur_nation.take(),
+                        "division": cur_div.take(),
+                        "link": null,
+                    }));
+                }
+                cur_name = Some(text);
+            }
+            Some("NationName") => cur_nation = Some(text),
+            Some("DivisionName") => cur_div = Some(text),
+            Some("text") => {
+                if let Some(name) = cur_name.take() {
+                    affiliates.push(json!({
+                        "club": name,
+                        "nation": cur_nation.take(),
+                        "division": cur_div.take(),
+                        "link": text,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(name) = cur_name.take() {
+        affiliates.push(json!({
+            "club": name,
+            "nation": cur_nation.take(),
+            "division": cur_div.take(),
+            "link": null,
+        }));
+    }
+
+    Ok(json!({
+        "ratings": ratings,
+        "facilities_count": facilities.len(),
+        "facilities": facilities,
+        "affiliates_count": affiliates.len(),
+        "affiliates": affiliates,
+    }))
+}
+
+const DEVELOPMENT_LABELS: [&str; 2] = ["desenvolvimento", "development"];
+
+/// The `game_squad_move_player` tool: open a player from the first team (`team` omitted) or a
+/// youth/reserve squad tab (`team`, e.g. `"Houston 2"`, `"Dynamo Academy"`), open their
+/// `Desenvolvimento` dropdown, expand squad/affiliate `ChildDropdown` submenus, and either list
+/// available move/availability actions (when `action` is omitted) or execute `action`.
+pub fn squad_move_player(arguments: &Value) -> ToolResult {
+    let player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass the player's name (for example from save_squad_list or save_youth_and_loans_list).",
+            )
+        })?;
+    let team = arguments
+        .get("team")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let matched_player = if let Some(team_q) = team {
+        bridge::open_tab(Some(SQUAD_SCREEN))?;
+        wait_for_panel("TeamSquadReport", SQUAD_SCREEN)?;
+        pause();
+        let tab = wait_for(
+            "TeamSquadReport",
+            "youth/reserve team tab on SquadScreen",
+            || {
+                let q = team_q.to_lowercase();
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under(SECONDARY_TABS)
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| s.to_lowercase().contains(&q))
+                    }))
+            },
+        )?;
+        press(&tab)?;
+        let entry = wait_for("TeamSquadReport", "reserve squad menu opening", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            Ok(shown(
+                json!({ "type": "SIText", "under": format!("{}/0", menu.path), "limit": 20 }),
+            )?
+            .into_iter()
+            .find(|el| el.name.as_deref() == Some("NavEntry")))
+        })?;
+        press(&entry)?;
+        wait_for_panel("TeamSquadReport", "TeamSquadReport")?;
+        pause();
+        let root = find(json!({ "name": "TeamSquadReport", "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path)
+            .ok_or_else(|| not_confirmed("TeamSquadReport", "TeamSquadReport not found"))?;
+        let (name, link_el) = wait_for("TeamSquadReport", "player link in reserve squad", || {
+            let texts = shown(json!({ "name": "primary-text", "under": root, "limit": 200 }))?;
+            let mut best: Option<(u8, String, Element)> = None;
+            for el in texts {
+                if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
+                    continue;
+                }
+                let Some(n) = plain(&el) else {
+                    continue;
+                };
+                if let Some(score) = match_label_score(&n, player) {
+                    if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best = Some((score, n, el));
+                    }
+                }
+            }
+            Ok(best.map(|(_, n, el)| (n, el)))
+        })?;
+        bridge::ui_follow_link(&link_el.path, None, 0)?;
+        wait_for_panel(PLAYER_REPORT, PLAYER_REPORT)?;
+        pause();
+        name
+    } else {
+        open_squad_player_report(player)?
+    };
+
+    let dev_tab = wait_for(PLAYER_REPORT, "Desenvolvimento tab on PlayerReport", || {
+        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &DEVELOPMENT_LABELS))
+            }))
+    })?;
+    let open_dev_menu = || -> Result<Element, ToolError> {
+        press(&dev_tab)?;
+        wait_for(PLAYER_REPORT, "Desenvolvimento dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })
+    };
+
+    let open_dev_submenu = |cat_label: &str| -> Result<String, ToolError> {
+        // Ensure the top-level menu is open, then press the category's ChildDropdown.
+        // If pressing it dismissed a previous submenu (closing FloatingElement to 0 children),
+        // reopen Desenvolvimento once and press the category's ChildDropdown again.
+        for _ in 0..2 {
+            let cur_menu = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0);
+            let active_menu = match cur_menu {
+                Some(m) => m,
+                None => open_dev_menu()?,
+            };
+            let fresh_dd = dropdown_rows_under(&format!("{}/0", active_menu.path))?
+                .into_iter()
+                .find(|(lbl, _, _)| lbl == cat_label)
+                .and_then(|(_, _, dd)| dd)
+                .ok_or_else(|| {
+                    not_confirmed(PLAYER_REPORT, format!("submenu {cat_label} disappeared"))
+                })?;
+            press(&fresh_dd)?;
+            pause();
+            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children >= 2)
+            {
+                return Ok(format!("{}/{}", m.path, m.children - 1));
+            }
+        }
+        Err(not_confirmed(
+            PLAYER_REPORT,
+            format!("Desenvolvimento submenu {cat_label} did not open"),
+        ))
+    };
+
+    let menu = open_dev_menu()?;
+    let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+
+    let mut actions_out: Vec<Value> = Vec::new();
+    let mut best_match: Option<(u8, Option<String>, String)> = None;
+
+    for (top_label, top_el, child_dd) in top_rows {
+        if child_dd.is_some() {
+            let sub_menu = open_dev_submenu(&top_label)?;
+            for (sub_label, _, _) in dropdown_rows_under(&sub_menu)? {
+                actions_out.push(json!({
+                    "category": top_label,
+                    "action": sub_label,
+                }));
+                if let Some(q) = want_action {
+                    if let Some(score) = match_label_score(&sub_label, q) {
+                        if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                            best_match = Some((score, Some(top_label.clone()), sub_label));
+                        }
+                    }
+                }
+            }
+        } else if top_el.name.as_deref() != Some("NavEntry") {
+            actions_out.push(json!({
+                "category": null,
+                "action": top_label,
+            }));
+            if let Some(q) = want_action {
+                if let Some(score) = match_label_score(&top_label, q) {
+                    if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best_match = Some((score, None, top_label));
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(want) = want_action else {
+        return Ok(json!({
+            "executed": false,
+            "player": matched_player,
+            "team": team,
+            "count": actions_out.len(),
+            "actions": actions_out,
+            "note": "Pass `action` to execute one of these squad/reserve/affiliate move actions.",
+        }));
+    };
+
+    let Some((_, m_cat, m_act)) = best_match else {
+        return Err(ToolError::invalid(
+            format!("no squad move action matching {want:?} for {matched_player}"),
+            format!(
+                "Available actions: {}",
+                actions_out
+                    .iter()
+                    .filter_map(|v| v["action"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+
+    let target_el = if let Some(ref cat) = m_cat {
+        let sub_menu = open_dev_submenu(cat)?;
+        dropdown_rows_under(&sub_menu)?
+            .into_iter()
+            .find(|(label, _, _)| label == &m_act)
+            .map(|(_, el, _)| el)
+            .ok_or_else(|| not_confirmed(PLAYER_REPORT, format!("action {m_act} disappeared")))?
+    } else {
+        let active_menu = match find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        {
+            Some(m) => m,
+            None => open_dev_menu()?,
+        };
+        dropdown_rows_under(&format!("{}/0", active_menu.path))?
+            .into_iter()
+            .find(|(label, _, _)| label == &m_act)
+            .map(|(_, el, _)| el)
+            .ok_or_else(|| not_confirmed(PLAYER_REPORT, format!("action {m_act} disappeared")))?
+    };
+
+    press(&target_el)?;
+    let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+
+    Ok(json!({
+        "executed": true,
+        "player": matched_player,
+        "team": team,
+        "category": m_cat,
+        "action": m_act,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
