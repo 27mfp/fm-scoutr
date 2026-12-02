@@ -1324,6 +1324,41 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_budget_adjust",
+            "Open ClubBudgetAdjustmentDialog (ClubScreen -> Orçamento para transferências/salários) \
+             to read the club's transfer and wage budgets, optionally adjust the split via ratio \
+             (0.0 to 1.0 on the slider), and confirm (confirm: true) or cancel (default false).",
+            json!({
+                "ratio": {
+                    "type": "number", "minimum": 0.0, "maximum": 1.0,
+                    "description": "Optional slider position from 0.0 to 1.0; omit to read current budgets only."
+                },
+                "confirm": {
+                    "type": "boolean", "default": false,
+                    "description": "true to confirm the budget adjustment (Entendi), false (default) to cancel."
+                }
+            }),
+        ),
+        tool(
+            "game_staff_responsibilities_read",
+            "Open the Staff Responsibilities menu on ClubScreen (Responsabilidades) and read \
+             every responsibility group, item, current assignee and whether it can be delegated \
+             or taken over. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_staff_responsibilities_set",
+            "Toggle a staff responsibility on ClubScreen -> Responsabilidades by pressing its \
+             \"Delegar\" or \"Assumir controlo\" button, confirming by reading the assignee back.",
+            json!({
+                "responsibility": {
+                    "type": "string",
+                    "description": "Responsibility name or unique substring from game_staff_responsibilities_read."
+                }
+            }),
+            json!(["responsibility"]),
+        ),
+        tool(
             "game_squad_dynamics_read",
             "Open SquadAtmosphereCard (SquadScreen -> Dinâmica -> Visão Geral) and read player \
              issues (severity, player, reason, support/oppose, promise), unhappy summary, social \
@@ -1798,6 +1833,23 @@ pub fn output(name: &str) -> Value {
             "culture": {"type": "array", "items": {"type": "string"}},
             "objectives": {"type": "array", "items": {"type": "object"}},
             "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_budget_adjust" => json!({
+            "confirmed": {"type": "boolean"},
+            "closed_with": {"type": "string"},
+            "before": {"type": "object"},
+            "after": {"type": "object"}
+        }),
+        "game_staff_responsibilities_read" => json!({
+            "count": {"type": "integer"},
+            "responsibilities": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_staff_responsibilities_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "responsibility": {"type": "string"},
+            "pressed": {"type": "string"},
+            "before_person": {},
+            "after": {}
         }),
         "game_squad_dynamics_read" => json!({
             "unhappy_summary": {},

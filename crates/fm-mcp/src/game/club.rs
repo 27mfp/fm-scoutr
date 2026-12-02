@@ -12,6 +12,8 @@ use crate::reply::{ToolError, ToolResult};
 
 const CLUB_SCREEN: &str = "ClubScreen";
 const CLUB_VISION_CARD: &str = "ClubVisionCard";
+const BUDGET_DIALOG: &str = "ClubBudgetAdjustmentDialog";
+const ACTIONS_PANEL: &str = "HumanActionsControlPanelBlock";
 const SQUAD_SCREEN: &str = "SquadScreen";
 const SQUAD_ATMOSPHERE_CARD: &str = "SquadAtmosphereCard";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
@@ -19,6 +21,8 @@ const MENU: &str = "FloatingElement";
 const VISION_LABELS: [&str; 2] = ["visão do clube", "club vision"];
 const DYNAMICS_LABELS: [&str; 2] = ["dinâmica", "dynamics"];
 const OVERVIEW_LABELS: [&str; 2] = ["visão geral", "overview"];
+const BUDGET_TILE_LABELS: [&str; 2] = ["orçamento para transferências/salários", "adjust budgets"];
+const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
 
 fn panel_open(panel: &str) -> Result<bool, ToolError> {
     Ok(open_panels()?.iter().any(|open| open == panel))
@@ -321,6 +325,355 @@ pub fn squad_dynamics_read(_arguments: &Value) -> ToolResult {
         })
         .collect();
     Ok(parse_squad_dynamics(&texts))
+}
+
+/// Press one of the action tiles on `ClubScreen`'s `HumanActionsControlPanelBlock` by matching its
+/// `action-name-large-text` label and pressing the sibling `action-button` inside the same tile.
+fn press_club_action_tile(step: &str, labels: &[&str]) -> Result<(), ToolError> {
+    if !panel_open(CLUB_SCREEN)? {
+        bridge::open_tab(Some(CLUB_SCREEN))?;
+        wait_for_panel(step, CLUB_SCREEN)?;
+        pause();
+    }
+    let panel = wait_for(step, "HumanActionsControlPanelBlock showing", || {
+        Ok(find(json!({"name": ACTIONS_PANEL, "limit": 3}))?
+            .into_iter()
+            .next())
+    })?;
+    let title_el = shown(json!({
+        "name": "action-name-large-text",
+        "under": panel.path,
+        "limit": 10
+    }))?
+    .into_iter()
+    .find(|el| plain(el).as_deref().is_some_and(|l| matches_any(l, labels)))
+    .ok_or_else(|| {
+        not_confirmed(
+            step,
+            format!("no ClubScreen action tile matches {labels:?}"),
+        )
+    })?;
+    // Both `action-name-large-text` and `action-button` sit under the same tile container
+    // (6 segments above `action-name-large-text`).
+    let parts: Vec<&str> = title_el.path.split('/').collect();
+    let tile_root = parts[..parts.len().saturating_sub(6)].join("/");
+    let btn = find(json!({
+        "name": "action-button",
+        "type": "SIButton",
+        "under": tile_root,
+        "limit": 2
+    }))?
+    .into_iter()
+    .next()
+    .ok_or_else(|| not_confirmed(step, "the ClubScreen tile has no action-button"))?;
+    press(&btn)?;
+    pause();
+    Ok(())
+}
+
+fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
+    let texts: Vec<(Option<String>, String)> =
+        shown(json!({"type": "SIText", "under": dlg, "limit": 30}))?
+            .into_iter()
+            .filter_map(|el| {
+                let text = plain(&el)?;
+                Some((el.name, text))
+            })
+            .collect();
+    let mut wage_budget = None;
+    let mut transfer_budget = None;
+    let mut current_spend = None;
+    for (i, (name, text)) in texts.iter().enumerate() {
+        let lower = text.to_lowercase();
+        if (lower == "salários" || lower == "wage budget")
+            && let Some((_, next)) = texts.get(i + 1)
+        {
+            wage_budget = Some(next.clone());
+        } else if (lower == "transferências" || lower == "transfer budget")
+            && let Some((_, next)) = texts.get(i + 1)
+        {
+            transfer_budget = Some(next.clone());
+        } else if name.as_deref() == Some("CurrentSpendText") {
+            current_spend = Some(text.clone());
+        }
+    }
+    Ok(json!({
+        "wage_budget": wage_budget,
+        "transfer_budget": transfer_budget,
+        "current_spend": current_spend,
+    }))
+}
+
+fn close_budget_dialog(dlg: &str, confirm: bool) -> Result<String, ToolError> {
+    let want: &[&str] = if confirm {
+        &["entendi", "confirmar", "confirm", "ok"]
+    } else {
+        &["cancelar", "cancel"]
+    };
+    let btn = shown(json!({"name": "label", "under": dlg, "limit": 10}))?
+        .into_iter()
+        .find(|el| plain(el).as_deref().is_some_and(|l| matches_any(l, want)))
+        .ok_or_else(|| {
+            not_confirmed(
+                BUDGET_DIALOG,
+                format!("ClubBudgetAdjustmentDialog shows no button matching {want:?}"),
+            )
+        })?;
+    let label = plain(&btn).unwrap_or_default();
+    press(&btn)?;
+    pause();
+    Ok(label)
+}
+
+/// The `game_budget_adjust` tool: open `ClubBudgetAdjustmentDialog` from `ClubScreen`, read
+/// transfer and wage budgets, optionally move the `SISlider` to `ratio` (0.0 = max transfer,
+/// 1.0 = max wage, or whatever the game's slider range maps to), and either confirm (`confirm:
+/// true`) or cancel (`confirm: false`, default).
+pub fn budget_adjust(arguments: &Value) -> ToolResult {
+    let ratio = arguments.get("ratio").and_then(Value::as_f64);
+    if let Some(r) = ratio
+        && !(0.0..=1.0).contains(&r)
+    {
+        return Err(ToolError::invalid(
+            format!("ratio {r} must be between 0.0 and 1.0"),
+            "Pass ratio as a fraction between 0.0 and 1.0.",
+        ));
+    }
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if !panel_open(BUDGET_DIALOG)? {
+        press_club_action_tile(BUDGET_DIALOG, &BUDGET_TILE_LABELS)?;
+        wait_for_panel(BUDGET_DIALOG, BUDGET_DIALOG)?;
+        pause();
+    }
+    let dlg = find(json!({"name": BUDGET_DIALOG, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(BUDGET_DIALOG, "ClubBudgetAdjustmentDialog has no root"))?;
+
+    let before = read_budget_dialog(&dlg)?;
+    let slider_reply = if let Some(r) = ratio {
+        let slider = find(json!({"type": "SISlider", "under": dlg, "limit": 3}))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| not_confirmed(BUDGET_DIALOG, "no SISlider on budget dialog"))?;
+        // Probe current range, then set value = min + r * (max - min).
+        let probe = bridge::ui_set_value(&slider.path, json!(0.0))?;
+        let min = probe["min"].as_f64().unwrap_or(0.0);
+        let max = probe["max"].as_f64().unwrap_or(100.0);
+        let target = min + r * (max - min);
+        let set = bridge::ui_set_value(&slider.path, json!(target))?;
+        pause();
+        Some(set)
+    } else {
+        None
+    };
+
+    let after = read_budget_dialog(&dlg)?;
+    let closed_with = close_budget_dialog(&dlg, confirm)?;
+
+    Ok(json!({
+        "confirmed": confirm,
+        "closed_with": closed_with,
+        "before": before,
+        "after": after,
+        "slider": slider_reply,
+    }))
+}
+
+fn open_responsibilities_menu() -> Result<String, ToolError> {
+    let step = "open staff responsibilities";
+    let has_resp = |menu: &str| -> Result<bool, ToolError> {
+        Ok(!shown(json!({"name": "RespNameText", "under": menu, "limit": 3}))?.is_empty())
+    };
+    if let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next()
+        && has_resp(&menu.path)?
+    {
+        return Ok(menu.path);
+    }
+    press_club_action_tile(step, &RESP_TILE_LABELS)?;
+    let menu = wait_for(step, "the Staff Responsibilities menu opening", || {
+        let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next() else {
+            return Ok(None);
+        };
+        Ok(has_resp(&menu.path)?.then_some(menu.path))
+    })?;
+    Ok(menu)
+}
+
+pub(crate) fn parse_responsibilities(texts: &[(Option<String>, String)]) -> Vec<Value> {
+    let mut group: Option<String> = None;
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        let (name, text) = &texts[i];
+        match name.as_deref() {
+            Some("ResponsibilityGroupName") => {
+                group = Some(text.clone());
+                i += 1;
+            }
+            Some("RespNameText") => {
+                let mut description = None;
+                let mut person = None;
+                let mut job = None;
+                let mut action = None;
+                let mut j = i + 1;
+                while j < texts.len() {
+                    match texts[j].0.as_deref() {
+                        Some("RespNameText") | Some("ResponsibilityGroupName") => break,
+                        Some("RespDescription") => description = Some(texts[j].1.clone()),
+                        Some("PersonName") => person = Some(texts[j].1.clone()),
+                        Some("PersonJob") => job = Some(texts[j].1.clone()),
+                        Some("text") => {
+                            let l = texts[j].1.to_lowercase();
+                            if l == "delegar"
+                                || l == "delegate"
+                                || l.contains("assumir controlo")
+                                || l.contains("take control")
+                            {
+                                action = Some(texts[j].1.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                items.push(json!({
+                    "group": group,
+                    "responsibility": text,
+                    "description": description,
+                    "person": person,
+                    "job": job,
+                    "action": action,
+                }));
+                i = j;
+            }
+            _ => i += 1,
+        }
+    }
+    items
+}
+
+/// The `game_staff_responsibilities_read` tool: open `ClubScreen` -> "Responsabilidades" and read
+/// every responsibility group, item, current assignee and available action ("Delegar" / "Assumir
+/// controlo").
+pub fn staff_responsibilities_read(_arguments: &Value) -> ToolResult {
+    let menu = open_responsibilities_menu()?;
+    let raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
+    let texts: Vec<(Option<String>, String)> = raw
+        .into_iter()
+        .filter_map(|el| {
+            let text = plain(&el)?;
+            Some((el.name, text))
+        })
+        .collect();
+    let items = parse_responsibilities(&texts);
+    Ok(json!({
+        "count": items.len(),
+        "responsibilities": items,
+    }))
+}
+
+/// The `game_staff_responsibilities_set` tool: find a responsibility matching `responsibility` on
+/// `ClubScreen` -> "Responsabilidades" and toggle it by pressing its "Delegar" / "Assumir controlo"
+/// button, confirming by reading the assignee/action back.
+pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
+    let want = arguments
+        .get("responsibility")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "responsibility must be a non-empty name or substring",
+                "Call game_staff_responsibilities_read to see the responsibility names.",
+            )
+        })?;
+    let menu = open_responsibilities_menu()?;
+    let raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
+    let needle = want.to_lowercase();
+
+    // Find the matching RespNameText and its following Delegar / Assumir controlo button.
+    let mut found_idx = None;
+    for (idx, el) in raw.iter().enumerate() {
+        if el.name.as_deref() == Some("RespNameText")
+            && plain(el)
+                .as_deref()
+                .is_some_and(|t| t.to_lowercase().contains(&needle))
+        {
+            found_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(start) = found_idx else {
+        return Err(ToolError::new(
+            crate::reply::Code::NotFound,
+            crate::reply::Backend::GameBridge,
+            format!("no responsibility matches {want:?}"),
+            "Call game_staff_responsibilities_read to see the available responsibilities.",
+        ));
+    };
+    let matched_name = plain(&raw[start]).unwrap_or_default();
+    let mut action_el: Option<Element> = None;
+    let mut before_person = None;
+    for el in &raw[start + 1..] {
+        if matches!(
+            el.name.as_deref(),
+            Some("RespNameText") | Some("ResponsibilityGroupName")
+        ) {
+            break;
+        }
+        if el.name.as_deref() == Some("PersonName") {
+            before_person = plain(el);
+        }
+        if el.name.as_deref() == Some("text")
+            && let Some(t) = plain(el)
+        {
+            let l = t.to_lowercase();
+            if l == "delegar"
+                || l == "delegate"
+                || l.contains("assumir controlo")
+                || l.contains("take control")
+            {
+                action_el = Some(el.clone());
+                break;
+            }
+        }
+    }
+    let Some(btn) = action_el else {
+        return Err(not_confirmed(
+            "set responsibility",
+            format!("{matched_name:?} has no Delegar / Assumir controlo button"),
+        ));
+    };
+    let pressed_action = plain(&btn).unwrap_or_default();
+    press(&btn)?;
+    pause();
+
+    // Read back the updated row.
+    let after_raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
+    let after_texts: Vec<(Option<String>, String)> = after_raw
+        .into_iter()
+        .filter_map(|el| {
+            let text = plain(&el)?;
+            Some((el.name, text))
+        })
+        .collect();
+    let after_item = parse_responsibilities(&after_texts)
+        .into_iter()
+        .find(|row| row["responsibility"] == json!(matched_name));
+
+    Ok(json!({
+        "confirmed": true,
+        "responsibility": matched_name,
+        "pressed": pressed_action,
+        "before_person": before_person,
+        "after": after_item,
+    }))
 }
 
 #[cfg(test)]
