@@ -1245,6 +1245,52 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_squad_dynamics_read",
+            "Open SquadAtmosphereCard (SquadScreen -> Dinâmica -> Visão Geral) and read player \
+             issues (severity, player, reason, support/oppose, promise), unhappy summary, social \
+             groups and squad happiness. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_training_intensity_read",
+            "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
+             automatic training intensity configured for each physical condition band. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_training_intensity_set",
+            "Change the automatic training intensity for one physical condition band on \
+             TrainingIntensityCard (identified by 0-based index or condition label), and confirm \
+             by reading the dropdown back.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "maximum": 4,
+                    "description": "0-based condition band index from game_training_intensity_read (0 = lowest condition, 4 = highest)."
+                },
+                "condition": {
+                    "type": "string",
+                    "description": "Condition band label (or substring) from game_training_intensity_read; alternative to index."
+                },
+                "intensity": {
+                    "type": "string",
+                    "description": "Target intensity option label (for example \"Sem trabalho de campo ou ginásio\", \"Meia Intensidade\", \"Intensidade Normal\", \"Intensidade Dupla\")."
+                }
+            }),
+            json!(["intensity"]),
+        ),
+        tool(
+            "game_mentoring_manage",
+            "Open MentoringCard (TrainingScreen -> Orientar) to read the club's mentoring groups \
+             and available actions, or pass ask_assistant true to have the assistant assign \
+             mentoring groups.",
+            json!({
+                "ask_assistant": {
+                    "type": "boolean", "default": false,
+                    "description": "Ask the assistant manager to assign mentoring groups automatically (default false)."
+                }
+            }),
+        ),
+        tool(
             "save_finances_read",
             "Read a club's finances as the save stores them: one row per month with balances, \
              budgets and totals, projected by section. The managed club in the newest save when \
@@ -1614,6 +1660,32 @@ pub fn output(name: &str) -> Value {
             "culture": {"type": "array", "items": {"type": "string"}},
             "objectives": {"type": "array", "items": {"type": "object"}},
             "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_squad_dynamics_read" => json!({
+            "unhappy_summary": {},
+            "squad_size": {},
+            "issues_count": {"type": "integer"},
+            "issues": {"type": "array", "items": {"type": "object"}},
+            "social_groups": {"type": "array", "items": {"type": "object"}},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_training_intensity_read" => json!({
+            "count": {"type": "integer"},
+            "bands": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_training_intensity_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "index": {"type": "integer"},
+            "condition": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
+        }),
+        "game_mentoring_manage" => json!({
+            "asked_assistant": {},
+            "has_groups": {"type": "boolean"},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "texts": {"type": "array", "items": {"type": "string"}}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},

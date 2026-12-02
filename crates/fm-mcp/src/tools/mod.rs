@@ -20,6 +20,7 @@ use crate::game::roles;
 use crate::game::save_load;
 use crate::game::tactics;
 use crate::game::team_sheet;
+use crate::game::training;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
 
@@ -432,6 +433,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: game_club::club_vision_read,
+    },
+    Tool {
+        name: "game_squad_dynamics_read",
+        title: "Read squad dynamics",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::squad_dynamics_read,
+    },
+    Tool {
+        name: "game_training_intensity_read",
+        title: "Read training intensity",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: training::training_intensity_read,
+    },
+    Tool {
+        name: "game_training_intensity_set",
+        title: "Set training intensity",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_intensity_set,
+    },
+    Tool {
+        name: "game_mentoring_manage",
+        title: "Manage mentoring groups",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::mentoring_manage,
     },
     Tool {
         name: "game_event_log",
