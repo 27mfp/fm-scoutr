@@ -8,8 +8,8 @@ use crate::game::bridge;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
 use crate::game::ui::{
-    Element, find, labels, not_confirmed, open_panels, pause, press, scroll_of, shown,
-    strip_markup, wait_for, wait_for_panel,
+    Element, LIST_STEP, LIST_VIEWS, find, labels, matches_any, not_confirmed, panel_open, pause,
+    plain, press, scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -24,22 +24,6 @@ const INDIVIDUAL_TABS: [&str; 2] = ["treino individual", "individual training"];
 const SUMMARY_SUBTABS: [&str; 2] = ["resumo", "overview"];
 const ASK_ASSISTANT_PREFIXES: [&str; 2] = ["pedir a ", "ask "];
 const ASK_ASSISTANT_KEYWORDS: [&str; 2] = ["mentoria", "mentoring"];
-const SCROLL_STEP: f64 = 250.0;
-const MAX_SCROLLS: u32 = 20;
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
-fn plain(el: &Element) -> Option<String> {
-    let text = strip_markup(el.text.as_deref()?);
-    (!text.is_empty()).then_some(text)
-}
-
-fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
-}
 
 /// Open a child card from `TrainingScreen`'s secondary tabs (`TrainingIntensityCard` or
 /// `MentoringCard`).
@@ -378,14 +362,9 @@ fn read_individual_row(row: &str) -> Result<Option<(String, Vec<(Element, String
 /// read every player's in-possession role, out-of-possession role, additional focus and intensity.
 pub fn individual_training_read(_arguments: &Value) -> ToolResult {
     let (_card, scroll) = open_individual_summary()?;
-    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
     let mut seen: Vec<String> = Vec::new();
     let mut players: Vec<Value> = Vec::new();
-    let mut offset = 0.0;
-    for _ in 0..MAX_SCROLLS {
-        pause();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         let name_els = shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))?;
         for el in name_els {
             let Some(row) = row_of(&scroll, &el.path) else {
@@ -406,12 +385,8 @@ pub fn individual_training_read(_arguments: &Value) -> ToolResult {
                 "intensity": pairs[3].1,
             }));
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None::<()>)
+    })?;
     Ok(json!({
         "count": players.len(),
         "players": players,
@@ -465,13 +440,7 @@ pub fn individual_training_set(arguments: &Value) -> ToolResult {
         })?;
 
     let (_card, scroll) = open_individual_summary()?;
-    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut found_row: Option<(String, String, Vec<(Element, String)>)> = None;
-    let mut offset = 0.0;
-    for _ in 0..MAX_SCROLLS {
-        pause();
+    let found_row = scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
             let Some(name) = plain(&el) else {
                 continue;
@@ -482,16 +451,11 @@ pub fn individual_training_set(arguments: &Value) -> ToolResult {
             if let Some(row) = row_of(&scroll, &el.path)
                 && let Some((shown_name, pairs)) = read_individual_row(&row)?
             {
-                found_row = Some((row, shown_name, pairs));
-                break;
+                return Ok(Some((row, shown_name, pairs)));
             }
         }
-        if found_row.is_some() || offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None)
+    })?;
 
     let Some((row, shown_name, pairs)) = found_row else {
         return Err(ToolError::new(

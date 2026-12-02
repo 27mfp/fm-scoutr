@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain,
+    press, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -27,15 +27,6 @@ const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 const MODAL_DIALOG: &str = "GenericModalDialog";
 const MODAL_CONFIRM_LABELS: [&str; 6] = ["ok", "confirmar", "confirm", "sim", "yes", "continuar"];
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
-fn plain(el: &Element) -> Option<String> {
-    let text = strip_markup(el.text.as_deref()?);
-    (!text.is_empty()).then_some(text)
-}
 
 fn is_vision_label(label: &str) -> bool {
     let lower = label.trim().to_lowercase();
@@ -174,11 +165,6 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
         })
         .collect();
     Ok(parse_club_vision(&texts))
-}
-
-fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
 }
 
 /// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
@@ -1021,14 +1007,7 @@ fn open_job_centre() -> Result<String, ToolError> {
 fn wait_for_modal_and_handle(
     confirm: bool,
 ) -> Result<(Option<String>, Option<String>, bool), ToolError> {
-    let mut modal_open = false;
-    for _ in 0..10 {
-        if panel_open(MODAL_DIALOG)? {
-            modal_open = true;
-            break;
-        }
-        pause();
-    }
+    let modal_open = panel_opens(MODAL_DIALOG, 10)?;
     if !modal_open {
         return Ok((None, None, false));
     }
@@ -1060,13 +1039,7 @@ fn wait_for_modal_and_handle(
             .is_some_and(|s| labels.iter().any(|k| s.eq_ignore_ascii_case(k)))
     }) {
         press(btn)?;
-        for _ in 0..10 {
-            pause();
-            if !panel_open(MODAL_DIALOG)? {
-                closed = true;
-                break;
-            }
-        }
+        closed = panel_closes(MODAL_DIALOG, 10)?;
     }
     Ok((title, message, closed))
 }
@@ -4141,14 +4114,7 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
     press(&confirm_btn)?;
     let (dialog_title, dialog_message, dialog_handled) = wait_for_modal_and_handle(true)?;
 
-    let mut closed = false;
-    for _ in 0..15 {
-        pause();
-        if !panel_open(ARRANGE_FRIENDLY_CARD)? {
-            closed = true;
-            break;
-        }
-    }
+    let closed = panel_closes(ARRANGE_FRIENDLY_CARD, 15)?;
 
     Ok(json!({
         "arranged": closed || dialog_handled,

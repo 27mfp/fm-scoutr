@@ -182,14 +182,6 @@ pub(crate) fn parse_money_range(text: &str) -> Option<(i64, i64)> {
     }
 }
 
-fn plain(element: &Element) -> Option<String> {
-    element
-        .text
-        .as_deref()
-        .map(strip_markup)
-        .filter(|text| !text.is_empty())
-}
-
 fn named(element: &Element, name: &str) -> bool {
     element.name.as_deref() == Some(name)
 }
@@ -338,10 +330,6 @@ fn element_named(name: &str) -> Result<Option<Element>, ToolError> {
     Ok(find(json!({ "name": name }))?
         .into_iter()
         .find(|element| named(element, name) && element.shown))
-}
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
 }
 
 fn open_recruitment() -> Result<Element, ToolError> {
