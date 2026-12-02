@@ -1044,7 +1044,16 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         pause();
     }
 
-    let all_texts = shown(json!({ "type": "SIText", "under": root, "limit": 160 }))?;
+    let all_texts = wait_for(PLANNER_REPORT, "squad planner positions binding", || {
+        let t = shown(json!({ "type": "SIText", "under": root, "limit": 160 }))?;
+        if t.iter()
+            .any(|el| matches!(el.name.as_deref(), Some("position-text" | "PositionText")))
+        {
+            Ok(Some(t))
+        } else {
+            Ok(None)
+        }
+    })?;
     let mut positions: Vec<Value> = Vec::new();
     let mut pos_els: Vec<(String, Element)> = Vec::new();
     let mut last_pos: Option<String> = None;
@@ -1053,7 +1062,10 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         let Some(text) = plain(el) else {
             continue;
         };
-        if el.name.as_deref() == Some("position-text") {
+        if matches!(el.name.as_deref(), Some("position-text" | "PositionText")) {
+            if let Some(prev) = last_pos.take() {
+                positions.push(json!({ "position": prev, "ability": null }));
+            }
             last_pos = Some(text.clone());
             pos_els.push((text, el.clone()));
         } else if el.name.as_deref() == Some("ability-text") {
@@ -1061,6 +1073,9 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
                 positions.push(json!({ "position": p, "ability": text }));
             }
         }
+    }
+    if let Some(prev) = last_pos.take() {
+        positions.push(json!({ "position": prev, "ability": null }));
     }
 
     let mut ranked_players: Option<Vec<String>> = None;
@@ -1093,6 +1108,143 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         "positions": positions,
         "selected_position": selected_position,
         "ranked_players": ranked_players,
+    }))
+}
+
+fn read_planner_rows(root: &str) -> Result<Vec<(String, String)>, ToolError> {
+    let drag_rows = find(json!({ "name": "DragObject", "under": root, "limit": 40 }))?;
+    let mut out = Vec::new();
+    for row in drag_rows {
+        if !row.shown {
+            continue;
+        }
+        let name = shown(json!({ "name": "primary-text", "under": row.path, "limit": 10 }))?
+            .into_iter()
+            .find(|el| el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")))
+            .and_then(|el| plain(&el));
+        if let Some(n) = name {
+            out.push((n, row.path));
+        }
+    }
+    Ok(out)
+}
+
+/// The `game_squad_planner_edit` tool: open `RecruitmentSquadPlannerReport`, select `season` and
+/// `position`, and reorder (`move_up`/`move_down`) or `remove` `player` in that position's depth
+/// chart, then read back the updated ranked list.
+pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
+    let season = arguments
+        .get("season")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("current");
+    let position = arguments
+        .get("position")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "position is required",
+                "Pass a position code from game_squad_planner_read (e.g. GR, D (C), PL (C)).",
+            )
+        })?;
+    let player_q = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass a player name from that position's ranked_players list.",
+            )
+        })?;
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "action is required",
+                "Pass one of: move_up, move_down, remove.",
+            )
+        })?;
+
+    // Reuse squad_planner_read to open the panel, switch season, and click the position.
+    let _ = squad_planner_read(&json!({
+        "season": season,
+        "position": position,
+    }))?;
+
+    let root = find(json!({ "name": PLANNER_REPORT, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(PLANNER_REPORT, "RecruitmentSquadPlannerReport not found"))?;
+
+    let before_rows = read_planner_rows(&root)?;
+    let before: Vec<String> = before_rows.iter().map(|(n, _)| n.clone()).collect();
+
+    let ql = player_q.to_lowercase();
+    let Some((matched_player, row_path)) = before_rows
+        .iter()
+        .find(|(n, _)| n.to_lowercase().contains(&ql))
+        .cloned()
+    else {
+        return Err(ToolError::invalid(
+            format!("no ranked player matching {player_q:?} at {position}"),
+            format!("Ranked players: {}", before.join(", ")),
+        ));
+    };
+
+    let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 15 }))?;
+    let btn = match action.to_lowercase().as_str() {
+        "move_up" | "up" => row_btns
+            .into_iter()
+            .find(|b| b.enabled && b.under("upenabled")),
+        "move_down" | "down" => row_btns
+            .into_iter()
+            .find(|b| b.enabled && b.under("downenabled")),
+        "remove" => row_btns.into_iter().find(|b| {
+            b.enabled
+                && !b.under("upenabled")
+                && !b.under("downenabled")
+                && !b.under("pc-button")
+                && !b.under("te-gauge")
+        }),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown squad planner action {other:?}"),
+                "Pass one of: move_up, move_down, remove.",
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            PLANNER_REPORT,
+            format!("button for {action} not enabled/found on {matched_player}'s row"),
+        )
+    })?;
+
+    press(&btn)?;
+    pause();
+
+    let after: Vec<String> = read_planner_rows(&root)?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+
+    Ok(json!({
+        "changed": after != before,
+        "season": season,
+        "position": position,
+        "player": matched_player,
+        "action": action,
+        "before": before,
+        "ranked_players": after,
     }))
 }
 

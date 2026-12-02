@@ -204,6 +204,14 @@ pub const TOOLS: &[Tool] = &[
         run: scouting::squad_planner_read,
     },
     Tool {
+        name: "game_squad_planner_edit",
+        title: "Edit live squad planner",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: scouting::squad_planner_edit,
+    },
+    Tool {
         name: "game_player_read",
         title: "Read a player's report",
         backend: Backend::GameBridge,

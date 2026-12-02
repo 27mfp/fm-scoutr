@@ -386,6 +386,18 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool_requiring(
+            "game_squad_planner_edit",
+            "Open RecruitmentSquadPlannerReport for `season` and `position`, and reorder \
+             (`move_up`, `move_down`) or `remove` `player` in that position's depth chart.",
+            json!({
+                "season": {"type": "string", "enum": ["current", "next", "following"], "description": "Optional season tab: current (default), next, or following."},
+                "position": {"type": "string", "description": "Position label (e.g. GR, D (C), PL (C))."},
+                "player": {"type": "string", "description": "Player name substring in that position's ranked list."},
+                "action": {"type": "string", "enum": ["move_up", "move_down", "remove"], "description": "Action to perform on the player's row: move_up, move_down, or remove."}
+            }),
+            json!(["position", "player", "action"]),
+        ),
         tool(
             "game_player_read",
             "Open a player's report by name (an open report, a name link on screen, a scout \
@@ -2362,6 +2374,10 @@ pub fn output(name: &str) -> Value {
         "game_squad_planner_read" => json!({
             "season": {"type": "string"},
             "positions_count": {"type": "integer"}
+        }),
+        "game_squad_planner_edit" => json!({
+            "changed": {"type": "boolean"},
+            "ranked_players": {"type": "array", "items": {"type": "string"}}
         }),
         "game_squad_move_player" => json!({
             "executed": {"type": "boolean"},
