@@ -44,6 +44,8 @@ const OFFER_TOOL: &str = "TransferOfferTool";
 const CONTRACT_TOOL: &str = "ContractNegotiationTool";
 const CONFIRM_DIALOG: &str = "GenericModalDialog";
 const PLAYER_DATABASE: &str = "PlayerSearchReport";
+const GLOBAL_SEARCH_CARD: &str = "GlobalSearchCard";
+const GLOBAL_SEARCH_BUTTON: &str = "dashboard-hud-search-button";
 const SEARCH_CARD: &str = "PlayerSearchConditionFiltersCard";
 
 const TILE_LABEL: &str = "action-name-large-text";
@@ -477,7 +479,9 @@ pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
         });
     let link = match on_screen {
         Some(link) => link,
-        None => match read_scout_reports(Some(name))?.1 {
+        None => match global_search(name)? {
+            Some(link) => link,
+            None => match read_scout_reports(Some(name))?.1 {
             Some(link) => link,
             None => match search_database(name)? {
                 Some(link) => link,
@@ -493,11 +497,61 @@ pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
                 })?,
             },
         },
+        },
     };
     let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
     bridge::ui_follow_link(&link.path, None, id)?;
     wait_for("player", &format!("{name}'s player report opening"), || {
         Ok(report_player()?.filter(|shown_name| same_player(shown_name, name)))
+    })
+}
+
+/// The title bar's global search ("Pesquisar"): any person in the game by name, with none of the
+/// player database's filters. The database keeps the game's default "Interesse de jogadores"
+/// filter (players persuadable to join), so a star elsewhere is not in it (live 2026-12-02).
+fn global_search(name: &str) -> Result<Option<Element>, ToolError> {
+    let Some(button) = shown(json!({ "name": GLOBAL_SEARCH_BUTTON, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    if !panel_open(GLOBAL_SEARCH_CARD)? {
+        press(&button)?;
+        wait_for_panel("search", GLOBAL_SEARCH_CARD)?;
+    }
+    // Look under the card only: the screen behind it can hold hundreds of `primary-text`
+    // elements (a squad table), past the bridge's match cap.
+    let card = wait_for("search", "the global search card binding", || {
+        Ok(find(json!({ "name": GLOBAL_SEARCH_CARD, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path))
+    })?;
+    let field = wait_for("search", "the global search field", || {
+        Ok(
+            shown(json!({ "type": "TextField", "under": card, "limit": 10 }))?
+                .into_iter()
+                .find(|field| field.under("SearchInputPanel")),
+        )
+    })?;
+    // The card keeps the last query; the same text again is no change and lists nothing, so the
+    // field is cleared first.
+    bridge::ui_set_value(&field.path, json!(""))?;
+    bridge::ui_set_value(&field.path, json!(search_text(name)))?;
+    poll_for(READ_BACK_TRIES, || {
+        Ok(
+            shown(json!({ "name": "primary-text", "under": card, "limit": 60 }))?
+                .into_iter()
+                .find(|text| {
+                    text.under("PlayerResult")
+                        && text
+                            .text
+                            .as_deref()
+                            .is_some_and(|raw| raw.contains("<link="))
+                        && plain(text).is_some_and(|label| same_player(&label, name))
+                }),
+        )
     })
 }
 
