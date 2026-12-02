@@ -127,6 +127,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_shortlist_read",
             "game_shortlist_manage",
             "game_squad_planner_read",
+            "game_squad_planner_edit",
             "game_player_read",
             "game_transfer_offer",
             "game_contract_negotiate",
