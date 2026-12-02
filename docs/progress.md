@@ -23,13 +23,13 @@ live on the isolated test game the same day.
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
 | Tactics | 20% | 9 | 8.5 | 94% |
-| Recruitment | 15% | 9 | 7 | 78% |
+| Recruitment | 15% | 9 | 8.5 | 94% |
 | Squad | 15% | 11 | 8 | 73% |
 | Match day | 15% | 7 | 2.5 | 36% |
-| Club | 10% | 6 | 5 | 83% |
-| Staff | 5% | 5 | 3 | 60% |
+| Club | 10% | 6 | 5.5 | 92% |
+| Staff | 5% | 5 | 4.5 | 90% |
 | Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 45 | **76%** |
+| **Total (weighted)** | 100% | 59 | 48.5 | **81%** |
 
 ## Career and navigation
 
@@ -69,8 +69,8 @@ live on the isolated test game the same day.
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer` |
 | Bring a player in on loan | partial | `game_transfer_offer` with `kind: loan` is implemented but not proven: outside the transfer window the game disables the loan button, and the tool refuses with the game's reason and leaves the card without sending (live 2026-12-02) |
-| Scouting assignments and recruitment focus | partial | `game_scouting_read` reads live recruitment focuses, active scout assignments, scouting range packages/budget and scout priorities (proven live 2026-12-02); creating/editing custom focuses through `RecruitmentFocusDialogStepOne` is still missing |
-| Shortlist | missing | |
+| Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
+| Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
 
 ## Squad
 
@@ -107,7 +107,7 @@ live on the isolated test game the same day.
 | Monthly finances | done | `save_finances_read` |
 | Live income, expenditure, wages and budgets | done | `game_club_values` |
 | Read board requests | done | `game_board_requests` |
-| Ask the board for something, adjust the budget | partial | `game_budget_adjust` adjusts the transfer/wage budget split via `ClubBudgetAdjustmentDialog`'s `SISlider` (proven live 2026-12-02); board request hover submenus under `Fazer Pedido à Direcção` need plugin `ui_hover` support (#17) |
+| Ask the board for something, adjust the budget | done | `game_budget_adjust` adjusts the transfer/wage budget split via `ClubBudgetAdjustmentDialog` and `game_board_request_make` lists all categories/requests under `ClubVisionCard` → `Fazer Pedido à Direcção` (expanding `ChildDropdown` submenus) and submits requests with modal confirmation (proven live 2026-12-02) |
 | Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
 | Facilities and affiliates | partial | `save_facilities_read` reads corporate facilities rating and affiliate groups from the save; training/youth/stadium facility lines and live actions are missing |
 
@@ -117,8 +117,8 @@ live on the isolated test game the same day.
 |---|---|---|
 | Hire staff | partial | Only through staff advice (`game_advice_apply`) |
 | Read the staff by department | done | `save_staff_list` lists club staff grouped by department (`coaching`, `recruitment`, `medical`, `board`, `other`); during a live negotiation `game_contract_negotiate` also reports count and maximum per department |
-| Advertise a vacancy and search staff | partial | `save_staff_search` searches all staff in the save by department, job, ability, wage, free-agent status and attributes; advertising a vacancy in the live game is missing |
-| Dismiss staff | missing | |
+| Advertise a vacancy and search staff | done | `save_staff_search` searches all staff in the save and `game_staff_advert_place` opens `JobCentreCard` (`Colocar Anúncio`), lists roles by department via `ChildDropdown`, and places job adverts with modal confirmation (proven live 2026-12-02 on Fisioterapeuta) |
+| Dismiss staff | done | `game_staff_dismiss` opens a club staff member's `NonPlayerReport` via `ClubAllStaffTool` → `Todos os Funcionários`, triggers `Terminar Contrato` or `Rescisão Amigável`, and confirms or cancels the `GenericModalDialog` (proven live 2026-12-02 on Kenny Bundy) |
 | Staff responsibilities | done | `game_staff_responsibilities_read` and `game_staff_responsibilities_set` read all responsibilities on `ClubScreen` → `Responsabilidades` and toggle `Delegar` / `Assumir controlo` with read-back confirmation (proven live 2026-12-02) |
 
 ## Training

@@ -472,7 +472,7 @@ fn report_player() -> Result<Option<String>, ToolError> {
 /// Open `name`'s player report: it is open already, a link with that name is on screen, the scout
 /// reports or the player database list the player, or the player is in the club's own squad (which
 /// the database leaves out). Returns the name as the report shows it.
-fn open_player(name: &str) -> Result<String, ToolError> {
+pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
     if let Some(shown_name) = report_player()?
         && same_player(&shown_name, name)
     {

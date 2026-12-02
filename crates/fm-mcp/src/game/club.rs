@@ -23,6 +23,10 @@ const DYNAMICS_LABELS: [&str; 2] = ["dinâmica", "dynamics"];
 const OVERVIEW_LABELS: [&str; 2] = ["visão geral", "overview"];
 const BUDGET_TILE_LABELS: [&str; 2] = ["orçamento para transferências/salários", "adjust budgets"];
 const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
+const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
+const CHILD_DROPDOWN: &str = "ChildDropdown";
+const MODAL_DIALOG: &str = "GenericModalDialog";
+const MODAL_CONFIRM_LABELS: [&str; 6] = ["ok", "confirmar", "confirm", "sim", "yes", "continuar"];
 
 fn panel_open(panel: &str) -> Result<bool, ToolError> {
     Ok(open_panels()?.iter().any(|open| open == panel))
@@ -673,6 +677,723 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
         "pressed": pressed_action,
         "before_person": before_person,
         "after": after_item,
+    }))
+}
+
+fn match_label_score(label: &str, query: &str) -> Option<u8> {
+    let l = label.trim().to_lowercase();
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if l == q {
+        Some(2)
+    } else if l.contains(&q) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn dropdown_rows_under(
+    menu_child_path: &str,
+) -> Result<Vec<(String, Element, Option<Element>)>, ToolError> {
+    let rows = find(json!({ "type": "DropdownRow", "under": menu_child_path, "limit": 50 }))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if !row.shown {
+            continue;
+        }
+        let label = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?
+            .into_iter()
+            .find(|t| t.name.as_deref() != Some("TooltipLabel") && plain(t).is_some());
+        let Some(label_el) = label else {
+            continue;
+        };
+        let Some(text) = plain(&label_el) else {
+            continue;
+        };
+        let child_dd = find(json!({
+            "name": CHILD_DROPDOWN,
+            "under": row.path,
+            "limit": 3,
+        }))?
+        .into_iter()
+        .find(|el| el.shown);
+        out.push((text, label_el, child_dd));
+    }
+    Ok(out)
+}
+
+fn open_board_request_menu(vision_root: &str) -> Result<Element, ToolError> {
+    let button = wait_for(CLUB_VISION_CARD, "MakeBoardRequestButton showing", || {
+        Ok(find(json!({
+            "name": MAKE_BOARD_REQUEST_BUTTON,
+            "under": vision_root,
+            "limit": 5,
+        }))?
+        .into_iter()
+        .find(|el| el.shown))
+    })?;
+    // Press the label inside MakeBoardRequestButton so SIDropdown.ShowDropdown triggers cleanly.
+    let target = shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
+        .into_iter()
+        .next()
+        .unwrap_or(button);
+    press(&target)?;
+    wait_for(CLUB_VISION_CARD, "board request menu opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })
+}
+
+/// The `game_board_request_make` tool: list available board requests under `ClubVisionCard` ->
+/// "Fazer Pedido à Direcção" (expanding each category's `ChildDropdown` submenu), or submit a
+/// matching request and confirm the resulting `GenericModalDialog`.
+pub fn board_request_make(arguments: &Value) -> ToolResult {
+    let want_request = arguments
+        .get("request")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let vision_root = open_club_vision()?;
+    let menu = open_board_request_menu(&vision_root)?;
+    let root_menu_path = format!("{}/0", menu.path);
+    let top_rows = dropdown_rows_under(&root_menu_path)?;
+
+    let mut categories_out: Vec<Value> = Vec::new();
+    let mut flat_requests: Vec<Value> = Vec::new();
+
+    // Candidate to submit: (score, category_name, label_text, optional_child_dd_to_reopen, item_element)
+    let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+
+    for (top_label, top_el, child_dd) in top_rows {
+        if let Some(cat_filter) = want_category {
+            if match_label_score(&top_label, cat_filter).is_none() {
+                continue;
+            }
+        }
+        if let Some(dd) = child_dd {
+            // Category with nested submenu.
+            press(&dd)?;
+            let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu opening", || {
+                let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown)
+                else {
+                    return Ok(None);
+                };
+                if m.children >= 2 {
+                    Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                } else {
+                    Ok(None)
+                }
+            })?;
+            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let mut sub_names = Vec::new();
+            for (sub_label, sub_el, _) in sub_rows {
+                sub_names.push(sub_label.clone());
+                flat_requests.push(json!({
+                    "category": top_label,
+                    "request": sub_label,
+                }));
+                if let Some(q) = want_request {
+                    if let Some(score) = match_label_score(&sub_label, q) {
+                        if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                            best_match = Some((
+                                score,
+                                Some(top_label.clone()),
+                                sub_label,
+                                Some(dd.clone()),
+                                sub_el,
+                            ));
+                        }
+                    }
+                }
+            }
+            categories_out.push(json!({
+                "category": top_label,
+                "requests": sub_names,
+            }));
+        } else {
+            // Direct top-level leaf request.
+            flat_requests.push(json!({
+                "category": null,
+                "request": top_label,
+            }));
+            categories_out.push(json!({
+                "category": null,
+                "requests": [top_label],
+            }));
+            if let Some(q) = want_request {
+                if let Some(score) = match_label_score(&top_label, q) {
+                    if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best_match = Some((score, None, top_label, None, top_el));
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(want) = want_request else {
+        return Ok(json!({
+            "submitted": false,
+            "count": flat_requests.len(),
+            "categories": categories_out,
+            "requests": flat_requests,
+            "note": "Pass `request` (and optionally `category`) to submit one of these board requests.",
+        }));
+    };
+
+    let Some((_, matched_cat, matched_req, reopen_dd, matched_el)) = best_match else {
+        return Err(ToolError::invalid(
+            format!("no board request matching \"{want}\""),
+            format!(
+                "Available requests: {}",
+                flat_requests
+                    .iter()
+                    .filter_map(|v| v["request"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+
+    // If the match was inside a submenu and we scanned other categories afterwards, re-open its
+    // submenu so the element path is live and shown before pressing.
+    let target_el = if let Some(dd) = reopen_dd {
+        press(&dd)?;
+        let sub_menu = wait_for(CLUB_VISION_CARD, "board request submenu reopening", || {
+            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            else {
+                return Ok(None);
+            };
+            if m.children >= 2 {
+                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        dropdown_rows_under(&sub_menu)?
+            .into_iter()
+            .find(|(label, _, _)| label == &matched_req)
+            .map(|(_, el, _)| el)
+            .unwrap_or(matched_el)
+    } else {
+        matched_el
+    };
+
+    press(&target_el)?;
+    pause();
+
+    // Handle confirmation/acknowledgement modal dialog if one opened.
+    let mut dialog_title: Option<String> = None;
+    let mut dialog_message: Option<String> = None;
+    let mut dialog_confirmed = false;
+    if panel_open(MODAL_DIALOG)? {
+        if let Some(modal) = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
+            .into_iter()
+            .next()
+        {
+            let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+            for t in &modal_texts {
+                match t.name.as_deref() {
+                    Some("dialog-title") => dialog_title = plain(t),
+                    Some("dialog-description") => dialog_message = plain(t),
+                    _ => {}
+                }
+            }
+            if let Some(ok_btn) = modal_texts.iter().find(|t| {
+                plain(t).as_deref().is_some_and(|s| {
+                    MODAL_CONFIRM_LABELS
+                        .iter()
+                        .any(|k| s.eq_ignore_ascii_case(k))
+                })
+            }) {
+                press(ok_btn)?;
+                pause();
+                dialog_confirmed = !panel_open(MODAL_DIALOG)?;
+            }
+        }
+    }
+
+    Ok(json!({
+        "submitted": true,
+        "category": matched_cat,
+        "request": matched_req,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
+const RECRUITMENT_SCREEN: &str = "RecruitmentScreen";
+const JOB_CENTRE_CARD: &str = "JobCentreCard";
+const CLUB_ALL_STAFF_TOOL: &str = "ClubAllStaffTool";
+const NON_PLAYER_REPORT: &str = "NonPlayerReport";
+const STAFF_RECRUITMENT_LABELS: [&str; 2] = ["recrutamento de equipa técnica", "staff recruitment"];
+const JOB_ADVERTS_LABELS: [&str; 2] = ["anúncios para elementos da equipa técnica", "job centre"];
+const STAFF_TAB_LABELS: [&str; 2] = ["equipa técnica", "staff"];
+const ALL_STAFF_TAB_LABELS: [&str; 2] = ["todos os funcionários", "all staff"];
+const CONTRACT_TAB_LABELS: [&str; 2] = ["contrato", "contract"];
+const TERMINATE_LABELS: [&str; 2] = ["terminar contrato", "terminate contract"];
+const MUTUAL_LABELS: [&str; 2] = ["rescisão amigável", "mutual termination"];
+const MODAL_CANCEL_LABELS: [&str; 4] = ["não", "no", "cancelar", "cancel"];
+
+fn matches_any_label(text: &str, labels: &[&str]) -> bool {
+    let lower = text.trim().to_lowercase();
+    labels.iter().any(|l| lower == *l || lower.contains(*l))
+}
+
+fn open_job_centre() -> Result<String, ToolError> {
+    if !panel_open(JOB_CENTRE_CARD)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
+        pause();
+        let more_tab = wait_for(JOB_CENTRE_CARD, "More tab on RecruitmentScreen", || {
+            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+                .into_iter()
+                .next())
+        })?;
+        press(&more_tab)?;
+        let menu = wait_for(JOB_CENTRE_CARD, "More menu opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+        let Some((_, _, Some(child_dd))) = top_rows
+            .into_iter()
+            .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
+        else {
+            return Err(not_confirmed(
+                JOB_CENTRE_CARD,
+                "Staff Recruitment submenu not found under RecruitmentScreen -> More",
+            ));
+        };
+        press(&child_dd)?;
+        let sub_menu = wait_for(JOB_CENTRE_CARD, "Staff Recruitment submenu opening", || {
+            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            else {
+                return Ok(None);
+            };
+            if m.children >= 2 {
+                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        let advert_entry = dropdown_rows_under(&sub_menu)?
+            .into_iter()
+            .find(|(label, _, _)| matches_any_label(label, &JOB_ADVERTS_LABELS))
+            .map(|(_, el, _)| el)
+            .ok_or_else(|| {
+                not_confirmed(
+                    JOB_CENTRE_CARD,
+                    "Job Adverts entry not found under Staff Recruitment submenu",
+                )
+            })?;
+        press(&advert_entry)?;
+        wait_for_panel(JOB_CENTRE_CARD, JOB_CENTRE_CARD)?;
+        pause();
+    }
+    find(json!({ "name": JOB_CENTRE_CARD, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(JOB_CENTRE_CARD, "JobCentreCard not found in UI tree"))
+}
+
+fn wait_for_modal_and_handle(
+    confirm: bool,
+) -> Result<(Option<String>, Option<String>, bool), ToolError> {
+    let mut modal_open = false;
+    for _ in 0..10 {
+        if panel_open(MODAL_DIALOG)? {
+            modal_open = true;
+            break;
+        }
+        pause();
+    }
+    if !modal_open {
+        return Ok((None, None, false));
+    }
+    let Some(modal) = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok((None, None, false));
+    };
+    let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+    let mut title = None;
+    let mut message = None;
+    for t in &modal_texts {
+        match t.name.as_deref() {
+            Some("dialog-title") => title = plain(t),
+            Some("dialog-description") => message = plain(t),
+            _ => {}
+        }
+    }
+    let labels: &[&str] = if confirm {
+        &MODAL_CONFIRM_LABELS
+    } else {
+        &MODAL_CANCEL_LABELS
+    };
+    let mut closed = false;
+    if let Some(btn) = modal_texts.iter().find(|t| {
+        plain(t)
+            .as_deref()
+            .is_some_and(|s| labels.iter().any(|k| s.eq_ignore_ascii_case(k)))
+    }) {
+        press(btn)?;
+        for _ in 0..10 {
+            pause();
+            if !panel_open(MODAL_DIALOG)? {
+                closed = true;
+                break;
+            }
+        }
+    }
+    Ok((title, message, closed))
+}
+
+/// The `game_staff_advert_place` tool: open `JobCentreCard` (`RecruitmentScreen` -> Mais ->
+/// Recrutamento de Equipa Técnica -> Anúncios), list available roles under `Colocar Anúncio`
+/// (`place-advert-action-button`), or place a job advert for a matching `role` (and optional
+/// `department`) and confirm the resulting `GenericModalDialog`.
+pub fn staff_advert_place(arguments: &Value) -> ToolResult {
+    let want_role = arguments
+        .get("role")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_dept = arguments
+        .get("department")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root = open_job_centre()?;
+    let advert_wrap = wait_for(
+        JOB_CENTRE_CARD,
+        "place-advert-action-button showing",
+        || {
+            Ok(find(json!({
+                "name": "place-advert-action-button",
+                "under": root,
+                "limit": 5,
+            }))?
+            .into_iter()
+            .find(|el| el.shown))
+        },
+    )?;
+    let advert_btn = shown(json!({ "type": "SIText", "under": advert_wrap.path, "limit": 5 }))?
+        .into_iter()
+        .next()
+        .unwrap_or(advert_wrap);
+    press(&advert_btn)?;
+
+    let menu = wait_for(JOB_CENTRE_CARD, "Colocar Anúncio dropdown opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+    let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+
+    let mut departments_out: Vec<Value> = Vec::new();
+    let mut flat_roles: Vec<Value> = Vec::new();
+    let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+
+    for (dept_label, dept_el, child_dd) in top_rows {
+        if let Some(df) = want_dept {
+            if match_label_score(&dept_label, df).is_none() {
+                continue;
+            }
+        }
+        if let Some(dd) = child_dd {
+            press(&dd)?;
+            let sub_menu = wait_for(
+                JOB_CENTRE_CARD,
+                "job advert department submenu opening",
+                || {
+                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                        .into_iter()
+                        .find(|el| el.shown)
+                    else {
+                        return Ok(None);
+                    };
+                    if m.children >= 2 {
+                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )?;
+            let sub_rows = dropdown_rows_under(&sub_menu)?;
+            let mut role_names = Vec::new();
+            for (role_label, role_el, _) in sub_rows {
+                role_names.push(role_label.clone());
+                flat_roles.push(json!({
+                    "department": dept_label,
+                    "role": role_label,
+                }));
+                if let Some(q) = want_role {
+                    if let Some(score) = match_label_score(&role_label, q) {
+                        if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                            best_match = Some((
+                                score,
+                                Some(dept_label.clone()),
+                                role_label,
+                                Some(dd.clone()),
+                                role_el,
+                            ));
+                        }
+                    }
+                }
+            }
+            departments_out.push(json!({
+                "department": dept_label,
+                "roles": role_names,
+            }));
+        } else {
+            flat_roles.push(json!({
+                "department": null,
+                "role": dept_label,
+            }));
+            if let Some(q) = want_role {
+                if let Some(score) = match_label_score(&dept_label, q) {
+                    if best_match.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best_match = Some((score, None, dept_label, None, dept_el));
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(want) = want_role else {
+        return Ok(json!({
+            "placed": false,
+            "count": flat_roles.len(),
+            "departments": departments_out,
+            "roles": flat_roles,
+            "note": "Pass `role` (and optionally `department`) to place a job advert.",
+        }));
+    };
+
+    let Some((_, matched_dept, matched_role, reopen_dd, matched_el)) = best_match else {
+        return Err(ToolError::invalid(
+            format!("no staff role matching \"{want}\""),
+            format!(
+                "Available roles: {}",
+                flat_roles
+                    .iter()
+                    .filter_map(|v| v["role"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+
+    let target_el = if let Some(dd) = reopen_dd {
+        press(&dd)?;
+        let sub_menu = wait_for(JOB_CENTRE_CARD, "job advert submenu reopening", || {
+            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            else {
+                return Ok(None);
+            };
+            if m.children >= 2 {
+                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        dropdown_rows_under(&sub_menu)?
+            .into_iter()
+            .find(|(label, _, _)| label == &matched_role)
+            .map(|(_, el, _)| el)
+            .unwrap_or(matched_el)
+    } else {
+        matched_el
+    };
+
+    press(&target_el)?;
+    let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+
+    Ok(json!({
+        "placed": true,
+        "department": matched_dept,
+        "role": matched_role,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
+/// The `game_staff_dismiss` tool: open a club staff member's `NonPlayerReport` via
+/// `ClubScreen` -> Equipa Técnica (`ClubAllStaffTool`) -> Todos os Funcionários, open their
+/// Contrato menu, trigger "Terminar Contrato" (`mode: terminate`) or "Rescisão Amigável"
+/// (`mode: mutual`), and confirm (`confirm: true`) or cancel (`confirm: false`, default) the
+/// confirmation `GenericModalDialog`.
+pub fn staff_dismiss(arguments: &Value) -> ToolResult {
+    let staff = arguments
+        .get("staff")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "staff is required",
+                "Pass the staff member's name (for example from save_staff_list).",
+            )
+        })?;
+    let mode = arguments
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "terminate".to_string());
+    if mode != "terminate" && mode != "mutual" {
+        return Err(ToolError::invalid(
+            format!("unknown mode {mode:?}"),
+            "Pass mode as \"terminate\" or \"mutual\".",
+        ));
+    }
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Always bring ClubScreen to front, then open Equipa Técnica -> Todos os Funcionários.
+    bridge::open_tab(Some(CLUB_SCREEN))?;
+    wait_for_panel(CLUB_ALL_STAFF_TOOL, CLUB_SCREEN)?;
+    pause();
+    let staff_tab = wait_for(
+        CLUB_ALL_STAFF_TOOL,
+        "Equipa Técnica tab on ClubScreen",
+        || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &STAFF_TAB_LABELS))
+                }))
+        },
+    )?;
+    press(&staff_tab)?;
+    wait_for_panel(CLUB_ALL_STAFF_TOOL, CLUB_ALL_STAFF_TOOL)?;
+    pause();
+
+    let all_staff_root = find(json!({ "name": CLUB_ALL_STAFF_TOOL, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(CLUB_ALL_STAFF_TOOL, "ClubAllStaffTool not found"))?;
+    let all_tab = wait_for(CLUB_ALL_STAFF_TOOL, "Todos os Funcionários tab", || {
+        Ok(shown(json!({
+            "name": "navigation-tab-title-text",
+            "under": all_staff_root,
+            "limit": 20,
+        }))?
+        .into_iter()
+        .find(|el| {
+            plain(el)
+                .as_deref()
+                .is_some_and(|s| matches_any_label(s, &ALL_STAFF_TAB_LABELS))
+        }))
+    })?;
+    press(&all_tab)?;
+    pause();
+
+    let staff_link = wait_for(
+        CLUB_ALL_STAFF_TOOL,
+        "staff link in StaffContractsTable",
+        || {
+            let texts = shown(json!({ "type": "SIText", "under": all_staff_root, "limit": 250 }))?;
+            let mut best: Option<(u8, String, Element)> = None;
+            for el in texts {
+                if !el.under("StaffContractsTable") {
+                    continue;
+                }
+                if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
+                    continue;
+                }
+                let Some(name) = plain(&el) else {
+                    continue;
+                };
+                if let Some(score) = match_label_score(&name, staff) {
+                    if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                        best = Some((score, name, el));
+                    }
+                }
+            }
+            Ok(best.map(|(_, name, el)| (name, el)))
+        },
+    )?;
+    let (matched_name, link_el) = staff_link;
+
+    bridge::ui_follow_link(&link_el.path, None, 0)?;
+    wait_for_panel(NON_PLAYER_REPORT, NON_PLAYER_REPORT)?;
+    pause();
+
+    // Open Contrato dropdown on NonPlayerReport.
+    let contract_tab = wait_for(NON_PLAYER_REPORT, "Contrato tab on NonPlayerReport", || {
+        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &CONTRACT_TAB_LABELS))
+            }))
+    })?;
+    press(&contract_tab)?;
+    let menu = wait_for(NON_PLAYER_REPORT, "Contrato dropdown opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+    let rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+    let target_labels: &[&str] = if mode == "mutual" {
+        &MUTUAL_LABELS
+    } else {
+        &TERMINATE_LABELS
+    };
+    let Some((matched_entry, entry_el, _)) = rows
+        .into_iter()
+        .find(|(label, _, _)| matches_any_label(label, target_labels))
+    else {
+        return Err(not_confirmed(
+            NON_PLAYER_REPORT,
+            format!("Contrato menu for {matched_name} has no {mode} entry"),
+        ));
+    };
+
+    press(&entry_el)?;
+    let (dialog_title, dialog_message, dialog_closed) = wait_for_modal_and_handle(confirm)?;
+
+    Ok(json!({
+        "staff": matched_name,
+        "mode": mode,
+        "entry": matched_entry,
+        "confirmed": confirm,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_closed": dialog_closed,
     }))
 }
 

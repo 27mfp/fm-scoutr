@@ -178,6 +178,70 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool_requiring(
+            "game_scouting_focus_manage",
+            "Create a new recruitment focus through RecruitmentFocusDialogStepOne (action: create, \
+             with optional name, positions like [\"ST\", \"AMC\"], and priority: top|standard|ongoing), \
+             or complete/archive an active focus (action: complete, by name or 0-based index).",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "complete"],
+                    "description": "Whether to create a new focus or complete an existing one."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Focus name (for create, max 25 chars; for complete, case-insensitive match)."
+                },
+                "positions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional position slot codes for create (e.g. GK, DC, DL, DR, DMC, MC, AMC, AML, AMR, ST)."
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": ["top", "standard", "ongoing"],
+                    "description": "Optional priority level for create."
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional 0-based active focus index for complete."
+                }
+            }),
+            json!(["action"]),
+        ),
+        tool(
+            "game_shortlist_read",
+            "Open RecruitmentScreen -> Mais -> Listas Preferenciais (RecruitmentShortlistTool) and \
+             read the active shortlist name, count and every player row (name, age, nation, club, \
+             position, role, interest, estimated value, scout recommendation). Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_shortlist_manage",
+            "Add or remove a player from the club's shortlist via PlayerReport -> Transferência -> \
+             Juntar à Lista Preferencial (expanding its ChildDropdown duration submenu) or Retirar \
+             da Lista Preferencial.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Player name as the game shows it (full or short)."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "remove"],
+                    "default": "add",
+                    "description": "Whether to add the player to or remove them from the shortlist."
+                },
+                "duration": {
+                    "type": "string",
+                    "default": "indefinitely",
+                    "description": "For action=add, shortlist duration (e.g. indefinitely, 1 month, 3 months, 6 months, 1 year, or exact localized label)."
+                }
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_player_read",
             "Open a player's report by name (an open report, a name link on screen, a scout \
@@ -1335,6 +1399,23 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_board_request_make",
+            "Open ClubVisionCard -> Fazer Pedido à Direcção to list all available board request \
+             categories and requests (expanding each ChildDropdown submenu), or submit a specific \
+             request (by passing `request`, and optionally `category`) and confirm the resulting \
+             GenericModalDialog.",
+            json!({
+                "request": {
+                    "type": "string",
+                    "description": "Optional request label (case-insensitive exact or substring match) to submit; omit to list all available board requests."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category name filter (e.g. Finanças, Equipa Técnica, Estádio, Rede)."
+                }
+            }),
+        ),
+        tool(
             "game_budget_adjust",
             "Open ClubBudgetAdjustmentDialog (ClubScreen -> Orçamento para transferências/salários) \
              to read the club's transfer and wage budgets, optionally adjust the split via ratio \
@@ -1356,6 +1437,47 @@ pub fn list() -> Vec<Value> {
              every responsibility group, item, current assignee and whether it can be delegated \
              or taken over. Read-only.",
             json!({}),
+        ),
+        tool(
+            "game_staff_advert_place",
+            "Open JobCentreCard (RecruitmentScreen -> Mais -> Recrutamento de Equipa Técnica -> \
+             Anúncios) and list all staff roles available under Colocar Anúncio (grouped by \
+             department), or place a job advert for a matching `role` (and optional `department`).",
+            json!({
+                "role": {
+                    "type": "string",
+                    "description": "Optional role label (case-insensitive exact or substring match) to advertise; omit to list all available roles."
+                },
+                "department": {
+                    "type": "string",
+                    "description": "Optional department filter (e.g. Treino, Observação, Médico)."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_staff_dismiss",
+            "Open a club staff member's NonPlayerReport via ClubScreen -> Equipa Técnica -> \
+             Todos os Funcionários, trigger Terminar Contrato (mode: terminate) or Rescisão \
+             Amigável (mode: mutual), and confirm (confirm: true) or cancel (confirm: false, \
+             default) the resulting GenericModalDialog.",
+            json!({
+                "staff": {
+                    "type": "string",
+                    "description": "Staff member name (case-insensitive exact or substring match)."
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["terminate", "mutual"],
+                    "default": "terminate",
+                    "description": "Dismissal mode: terminate (Terminar Contrato) or mutual (Rescisão Amigável)."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "true to confirm dismissal (Sim/Confirmar), false (default) to read the dialog and cancel."
+                }
+            }),
+            json!(["staff"]),
         ),
         tool_requiring(
             "game_staff_responsibilities_set",
@@ -1841,6 +1963,23 @@ pub fn output(name: &str) -> Value {
         "game_scouting_read" => json!({
             "section": {"type": "string"}
         }),
+        "game_scouting_focus_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean"}
+        }),
+        "game_shortlist_read" => json!({
+            "title": {},
+            "shortlist": {},
+            "count_label": {},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_shortlist_manage" => json!({
+            "changed": {"type": "boolean"},
+            "action": {"type": "string"},
+            "player": {"type": "string"}
+        }),
         "game_club_vision_read" => json!({
             "board_grade": {},
             "board_mood": {},
@@ -1848,6 +1987,9 @@ pub fn output(name: &str) -> Value {
             "culture": {"type": "array", "items": {"type": "string"}},
             "objectives": {"type": "array", "items": {"type": "object"}},
             "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_board_request_make" => json!({
+            "submitted": {"type": "boolean"}
         }),
         "game_budget_adjust" => json!({
             "confirmed": {"type": "boolean"},
@@ -1865,6 +2007,15 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "before_person": {},
             "after": {}
+        }),
+        "game_staff_advert_place" => json!({
+            "placed": {"type": "boolean"}
+        }),
+        "game_staff_dismiss" => json!({
+            "staff": {"type": "string"},
+            "mode": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "dialog_closed": {"type": "boolean"}
         }),
         "game_squad_dynamics_read" => json!({
             "unhappy_summary": {},

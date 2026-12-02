@@ -5,9 +5,12 @@
 //! - `ScoutingRangeCard` (`Observação` -> "Âmbito de Observação")
 //! - `RecruitmentScoutPrioritiesCard` (`Observação` -> "Prioridades do Olheiro")
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::recruitment::open_player;
 use crate::game::ui::{
     Element, find, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
     wait_for_panel,
@@ -264,6 +267,691 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
             "Pass section as focuses, assignments, range or priorities.",
         )),
     }
+}
+
+const SHORTLIST_TOOL: &str = "RecruitmentShortlistTool";
+const SHORTLIST_TABLE: &str = "playertableshortlist";
+const SHORTLIST_ENTRIES: [&str; 2] = ["listas preferenciais", "shortlists"];
+const TRANSFER_TAB_LABELS: [&str; 2] = ["transferência", "transfer"];
+const ADD_SHORTLIST_LABELS: [&str; 2] = ["juntar à lista preferencial", "add to shortlist"];
+const REMOVE_SHORTLIST_LABELS: [&str; 2] =
+    ["retirar da lista preferencial", "remove from shortlist"];
+const CHILD_DROPDOWN: &str = "ChildDropdown";
+
+fn open_shortlist_tool() -> Result<String, ToolError> {
+    if !panel_open(SHORTLIST_TOOL)? {
+        // Always bring RecruitmentScreen to the foreground (an overlay like PlayerReport keeps
+        // RecruitmentScreen in open_panels while replacing the secondary navigation bar).
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(SHORTLIST_TOOL, RECRUITMENT_SCREEN)?;
+        pause();
+        let more_tab = wait_for(SHORTLIST_TOOL, "the More tab on RecruitmentScreen", || {
+            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+                .into_iter()
+                .next())
+        })?;
+        press(&more_tab)?;
+        let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .next()
+            else {
+                return Ok(None);
+            };
+            Ok(
+                shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.name.as_deref() == Some("NavEntry")
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
+                    }),
+            )
+        })?;
+        press(&entry)?;
+        wait_for_panel(SHORTLIST_TOOL, SHORTLIST_TOOL)?;
+        pause();
+    }
+    find(json!({ "name": SHORTLIST_TOOL, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| {
+            not_confirmed(
+                SHORTLIST_TOOL,
+                "RecruitmentShortlistTool is open but no element carries its name",
+            )
+        })
+}
+
+/// Parse shown `SIText` elements under `playertableshortlist` (using relative paths) into rows.
+pub(crate) fn parse_shortlist_rows(table_path: &str, elements: &[Element]) -> Vec<Value> {
+    let prefix = format!("{table_path}/");
+    let mut rows: BTreeMap<usize, BTreeMap<usize, Vec<(Option<String>, String)>>> = BTreeMap::new();
+    for el in elements {
+        let Some(text) = plain(el) else {
+            continue;
+        };
+        let Some(rel) = el.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let parts: Vec<&str> = rel.split('/').collect();
+        // Table body rows live at 2/0/0/<row_idx>/<col_idx>/...
+        if parts.len() >= 5 && parts[0] == "2" {
+            if let (Ok(row_idx), Ok(col_idx)) =
+                (parts[3].parse::<usize>(), parts[4].parse::<usize>())
+            {
+                rows.entry(row_idx)
+                    .or_default()
+                    .entry(col_idx)
+                    .or_default()
+                    .push((el.name.clone(), text));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for cols in rows.into_values() {
+        let first_in = |c: usize| -> Option<String> {
+            cols.get(&c).and_then(|v| v.first()).map(|(_, t)| t.clone())
+        };
+        let Some(name) = first_in(2) else {
+            continue;
+        };
+        let age = first_in(3).and_then(|s| s.parse::<u32>().ok());
+        let nation = first_in(4);
+        let club = first_in(5);
+        let pos_cells = cols.get(&6).cloned().unwrap_or_default();
+        let position = pos_cells.first().map(|(_, t)| t.clone());
+        let role = pos_cells.get(1).map(|(_, t)| t.clone());
+        let interest = first_in(7);
+        let estimated_value = first_in(8);
+        let rec_cells = cols.get(&9).cloned().unwrap_or_default();
+        let recommendation_grade = rec_cells
+            .iter()
+            .find(|(n, _)| n.as_deref() == Some("grade-text"))
+            .map(|(_, t)| t.clone());
+        let recommendation = rec_cells
+            .iter()
+            .find(|(n, _)| n.as_deref() == Some("text"))
+            .map(|(_, t)| t.clone());
+        out.push(json!({
+            "name": name,
+            "age": age,
+            "nation": nation,
+            "club": club,
+            "position": position,
+            "role": role,
+            "interest": interest,
+            "estimated_value": estimated_value,
+            "recommendation_grade": recommendation_grade,
+            "recommendation": recommendation,
+        }));
+    }
+    out
+}
+
+/// The `game_shortlist_read` tool: open `RecruitmentScreen` -> "Mais" -> "Listas Preferenciais"
+/// (`RecruitmentShortlistTool`) and read the active shortlist metadata and players.
+pub fn shortlist_read(_arguments: &Value) -> ToolResult {
+    let root = open_shortlist_tool()?;
+    let header_texts = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?;
+    let mut title = None;
+    let mut shortlist_name = None;
+    let mut count_label = None;
+    for el in &header_texts {
+        match el.name.as_deref() {
+            Some("shortlist-title") => title = plain(el),
+            Some("shortlist-name") => shortlist_name = plain(el),
+            Some("shortlist-numbers") => count_label = plain(el),
+            _ => {}
+        }
+    }
+
+    let table = find(json!({ "name": SHORTLIST_TABLE, "under": root, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown);
+    let players = if let Some(tbl) = table {
+        let tbl_texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 400 }))?;
+        parse_shortlist_rows(&tbl.path, &tbl_texts)
+    } else {
+        Vec::new()
+    };
+
+    Ok(json!({
+        "title": title,
+        "shortlist": shortlist_name,
+        "count_label": count_label,
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
+fn duration_matches(label: &str, want: &str) -> bool {
+    let l = label.trim().to_lowercase();
+    let w = want.trim().to_lowercase();
+    if l == w || l.contains(&w) {
+        return true;
+    }
+    match w.as_str() {
+        "indefinitely" | "indefinite" | "indefinidamente" => l.contains("indefin"),
+        "1 month" | "1m" | "1 mês" | "1 mes" => l == "1 mês" || l == "1 month",
+        "3 months" | "3m" | "3 meses" => l == "3 meses" || l == "3 months",
+        "6 months" | "6m" | "6 meses" => l == "6 meses" || l == "6 months",
+        "1 year" | "1y" | "1 ano" => l == "1 ano" || l == "1 year",
+        _ => false,
+    }
+}
+
+/// The `game_shortlist_manage` tool: add or remove a player from the club's shortlist via
+/// `PlayerReport` -> "Transferência" -> "Juntar à Lista Preferencial" (with `ChildDropdown`
+/// duration submenu) or "Retirar da Lista Preferencial".
+pub fn shortlist_manage(arguments: &Value) -> ToolResult {
+    let player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player is required",
+                "Pass the player's name (for example from game_recruitment_read or game_shortlist_read).",
+            )
+        })?;
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "add".to_string());
+    if action != "add" && action != "remove" {
+        return Err(ToolError::invalid(
+            format!("unknown action {action:?}"),
+            "Pass action as \"add\" or \"remove\".",
+        ));
+    }
+    let duration = arguments
+        .get("duration")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("indefinitely");
+
+    let shown_name = open_player(player)?;
+
+    // Open the player's Transferência / Transfer secondary tab dropdown.
+    let transfer_tab = wait_for("shortlist", "the Transfer tab on PlayerReport", || {
+        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any(s, &TRANSFER_TAB_LABELS))
+            }))
+    })?;
+    press(&transfer_tab)?;
+    let menu = wait_for("shortlist", "the Transfer dropdown opening", || {
+        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        else {
+            return Ok(None);
+        };
+        let has_transfer_entry =
+            shown(json!({ "type": "SIText", "under": format!("{}/0", m.path), "limit": 30 }))?
+                .into_iter()
+                .filter_map(|el| plain(&el))
+                .any(|s| {
+                    let l = s.to_lowercase();
+                    ADD_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
+                        || REMOVE_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
+                        || l.contains("situação de transferência")
+                        || l.contains("transfer status")
+                });
+        Ok(has_transfer_entry.then_some(m))
+    })?;
+    let root_menu = format!("{}/0", menu.path);
+    let rows = find(json!({ "type": "DropdownRow", "under": root_menu, "limit": 30 }))?;
+
+    let mut add_row: Option<(String, Element, Option<Element>)> = None;
+    let mut remove_row: Option<(String, Element)> = None;
+    for row in rows {
+        if !row.shown {
+            continue;
+        }
+        let Some(label_el) = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?
+            .into_iter()
+            .find(|t| t.name.as_deref() != Some("TooltipLabel") && plain(t).is_some())
+        else {
+            continue;
+        };
+        let Some(text) = plain(&label_el) else {
+            continue;
+        };
+        let lower = text.to_lowercase();
+        if ADD_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+            let child_dd = find(json!({
+                "name": CHILD_DROPDOWN,
+                "under": row.path,
+                "limit": 3,
+            }))?
+            .into_iter()
+            .find(|el| el.shown);
+            add_row = Some((text, label_el, child_dd));
+        } else if REMOVE_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+            remove_row = Some((text, label_el));
+        }
+    }
+
+    if action == "add" {
+        if remove_row.is_some() && add_row.is_none() {
+            return Ok(json!({
+                "changed": false,
+                "already_shortlisted": true,
+                "action": "add",
+                "player": shown_name,
+            }));
+        }
+        let Some((_, add_el, child_dd)) = add_row else {
+            return Err(not_confirmed(
+                "shortlist",
+                format!("Transfer menu for {shown_name} has no Add to Shortlist entry"),
+            ));
+        };
+        if let Some(dd) = child_dd {
+            press(&dd)?;
+            let sub_menu = wait_for("shortlist", "shortlist duration submenu opening", || {
+                let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown)
+                else {
+                    return Ok(None);
+                };
+                if m.children >= 2 {
+                    Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                } else {
+                    Ok(None)
+                }
+            })?;
+            let sub_texts = shown(json!({ "type": "SIText", "under": sub_menu, "limit": 30 }))?;
+            let options: Vec<(String, Element)> = sub_texts
+                .into_iter()
+                .filter(|t| t.name.as_deref() != Some("TooltipLabel"))
+                .filter_map(|t| plain(&t).map(|s| (s, t)))
+                .collect();
+            let Some((matched_dur, dur_el)) = options
+                .iter()
+                .find(|(label, _)| duration_matches(label, duration))
+                .cloned()
+            else {
+                let names = options
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(ToolError::invalid(
+                    format!("unknown shortlist duration {duration:?}"),
+                    format!("Available durations: {names}"),
+                ));
+            };
+            press(&dur_el)?;
+            pause();
+            return Ok(json!({
+                "changed": true,
+                "action": "add",
+                "player": shown_name,
+                "duration": matched_dur,
+            }));
+        }
+        press(&add_el)?;
+        pause();
+        Ok(json!({
+            "changed": true,
+            "action": "add",
+            "player": shown_name,
+            "duration": null,
+        }))
+    } else {
+        if add_row.is_some() && remove_row.is_none() {
+            return Ok(json!({
+                "changed": false,
+                "already_shortlisted": false,
+                "action": "remove",
+                "player": shown_name,
+            }));
+        }
+        let Some((matched_label, rem_el)) = remove_row else {
+            return Err(not_confirmed(
+                "shortlist",
+                format!("Transfer menu for {shown_name} has no Remove from Shortlist entry"),
+            ));
+        };
+        press(&rem_el)?;
+        pause();
+        let mut dialog_confirmed = false;
+        if panel_open("GenericModalDialog")? {
+            if let Some(modal) = find(json!({ "name": "GenericModalDialog", "limit": 3 }))?
+                .into_iter()
+                .next()
+            {
+                let modal_texts =
+                    shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+                if let Some(confirm_btn) = modal_texts.iter().find(|t| {
+                    plain(t).as_deref().is_some_and(|s| {
+                        ["sim", "yes", "ok", "confirmar", "confirm"]
+                            .iter()
+                            .any(|k| s.eq_ignore_ascii_case(k))
+                    })
+                }) {
+                    press(confirm_btn)?;
+                    pause();
+                    dialog_confirmed = !panel_open("GenericModalDialog")?;
+                }
+            }
+        }
+        Ok(json!({
+            "changed": true,
+            "action": "remove",
+            "player": shown_name,
+            "entry": matched_label,
+            "dialog_confirmed": dialog_confirmed,
+        }))
+    }
+}
+
+const FOCUS_DIALOG: &str = "RecruitmentFocusDialogStepOne";
+const CREATE_FOCUS_BTN: &str = "create-focus-small-res-button";
+const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
+const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
+
+fn confirm_modal_if_open() -> Result<bool, ToolError> {
+    let mut modal_open = false;
+    for _ in 0..10 {
+        if panel_open("GenericModalDialog")? {
+            modal_open = true;
+            break;
+        }
+        pause();
+    }
+    if !modal_open {
+        return Ok(false);
+    }
+    if let Some(modal) = find(json!({ "name": "GenericModalDialog", "limit": 3 }))?
+        .into_iter()
+        .next()
+    {
+        let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+        if let Some(confirm_btn) = modal_texts.iter().find(|t| {
+            plain(t).as_deref().is_some_and(|s| {
+                ["confirmar", "confirm", "sim", "yes", "ok"]
+                    .iter()
+                    .any(|k| s.eq_ignore_ascii_case(k))
+            })
+        }) {
+            press(confirm_btn)?;
+            for _ in 0..10 {
+                pause();
+                if !panel_open("GenericModalDialog")? {
+                    return Ok(true);
+                }
+            }
+            return Ok(!panel_open("GenericModalDialog")?);
+        }
+    }
+    Ok(false)
+}
+
+/// The `game_scouting_focus_manage` tool: create a new recruitment focus via
+/// `RecruitmentFocusTool` -> `RecruitmentFocusDialogStepOne` (position, name, priority, confirm),
+/// or complete/archive an existing focus by `name` or `index`.
+pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "action is required",
+                "Pass action as \"create\" or \"complete\".",
+            )
+        })?;
+    if action != "create" && action != "complete" {
+        return Err(ToolError::invalid(
+            format!("unknown action {action:?}"),
+            "Pass action as \"create\" or \"complete\".",
+        ));
+    }
+
+    if action == "create" {
+        let name = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let priority = arguments
+            .get("priority")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_lowercase);
+        if let Some(ref p) = priority {
+            if !matches!(p.as_str(), "top" | "standard" | "ongoing") {
+                return Err(ToolError::invalid(
+                    format!("unknown priority {p:?}"),
+                    "Pass priority as \"top\", \"standard\" or \"ongoing\".",
+                ));
+            }
+        }
+        let positions: Vec<String> = arguments
+            .get("positions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+        let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
+            Ok(
+                find(json!({ "name": CREATE_FOCUS_BTN, "under": root, "limit": 5 }))?
+                    .into_iter()
+                    .find(|el| el.shown),
+            )
+        })?;
+        let create_btn =
+            shown(json!({ "type": "SIButton", "under": create_wrap.path, "limit": 5 }))?
+                .into_iter()
+                .next()
+                .unwrap_or(create_wrap);
+        press(&create_btn)?;
+        wait_for_panel(FOCUS_DIALOG, FOCUS_DIALOG)?;
+        pause();
+
+        let dialog = find(json!({ "name": FOCUS_DIALOG, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                not_confirmed(FOCUS_DIALOG, "RecruitmentFocusDialogStepOne not found")
+            })?;
+
+        // Step 1: select requested positions on ip-TacticsPanel (if any).
+        let mut selected_positions = Vec::new();
+        if !positions.is_empty() {
+            // Uncheck "Any position" (`CheckboxDefault` under `any-position-tactic-selector`) if checked.
+            if let Some(cb) = find(json!({
+                "name": "CheckboxDefault",
+                "under": dialog.path,
+                "limit": 5,
+            }))?
+            .into_iter()
+            .find(|el| el.shown && el.under("any-position-tactic-selector"))
+            {
+                if cb.value.as_deref() == Some("true") {
+                    press(&cb)?;
+                    pause();
+                }
+            }
+            let btns = shown(json!({ "type": "SIButton", "under": dialog.path, "limit": 80 }))?;
+            for pos in &positions {
+                if let Some(btn) = btns
+                    .iter()
+                    .find(|b| b.enabled && b.under(IP_TACTICS_PANEL) && b.under(pos))
+                {
+                    press(btn)?;
+                    selected_positions.push(pos.clone());
+                }
+            }
+        }
+
+        // Advance to Step 2 via NextButton.
+        let next_btn = wait_for(FOCUS_DIALOG, "NextButton showing on step 1", || {
+            Ok(
+                shown(json!({ "type": "SIButton", "under": dialog.path, "limit": 80 }))?
+                    .into_iter()
+                    .find(|b| b.under("NextButton")),
+            )
+        })?;
+        press(&next_btn)?;
+
+        // Wait for Step 2 Confirm button to appear.
+        let confirm_btn = wait_for(
+            FOCUS_DIALOG,
+            "ConfirmButtonVisible showing on step 2",
+            || {
+                Ok(
+                    shown(json!({ "type": "SIButton", "under": dialog.path, "limit": 80 }))?
+                        .into_iter()
+                        .find(|b| b.under("ConfirmButtonVisible")),
+                )
+            },
+        )?;
+
+        // Set focus name if requested.
+        if let Some(focus_name) = name {
+            if let Some(field) =
+                shown(json!({ "type": "TextField", "under": dialog.path, "limit": 10 }))?
+                    .into_iter()
+                    .next()
+            {
+                let truncated: String = focus_name.chars().take(25).collect();
+                bridge::ui_set_value(&field.path, json!(truncated))?;
+            }
+        }
+
+        // Set priority tab if requested.
+        if let Some(ref p) = priority {
+            let tab_name = match p.as_str() {
+                "top" => "Priority-Tab",
+                "standard" => "Standard-Tab",
+                "ongoing" => "Ongoing-Tab",
+                _ => "Standard-Tab",
+            };
+            if let Some(tab) = shown(json!({ "name": tab_name, "under": dialog.path, "limit": 5 }))?
+                .into_iter()
+                .next()
+            {
+                press(&tab)?;
+            }
+        }
+
+        press(&confirm_btn)?;
+        pause();
+        let dialog_confirmed = confirm_modal_if_open()?;
+        let after = parse_focuses(&read_texts(&root)?);
+        return Ok(json!({
+            "action": "create",
+            "confirmed": true,
+            "dialog_confirmed": dialog_confirmed,
+            "name": name,
+            "positions": selected_positions,
+            "priority": priority,
+            "focuses_after": after["focuses"],
+            "count_after": after["count"],
+        }));
+    }
+
+    // action == "complete"
+    let want_name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    if want_name.is_none() && want_index.is_none() {
+        return Err(ToolError::invalid(
+            "name or index is required for action=complete",
+            "Pass the focus name or 0-based index from game_scouting_read.",
+        ));
+    }
+
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let before = parse_focuses(&read_texts(&root)?);
+    let focuses = before["focuses"].as_array().cloned().unwrap_or_default();
+    let target_idx = if let Some(idx) = want_index {
+        if idx >= focuses.len() {
+            return Err(ToolError::invalid(
+                format!("focus index {idx} out of range (0..{})", focuses.len()),
+                "Call game_scouting_read to see active focuses.",
+            ));
+        }
+        idx
+    } else {
+        let q = want_name.unwrap().to_lowercase();
+        focuses
+            .iter()
+            .position(|f| {
+                f["name"]
+                    .as_str()
+                    .is_some_and(|n| n.to_lowercase() == q || n.to_lowercase().contains(&q))
+            })
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no active focus matching {:?}", want_name.unwrap()),
+                    "Call game_scouting_read to see active focuses.",
+                )
+            })?
+    };
+
+    let matched_name = focuses[target_idx]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let complete_wraps: Vec<Element> =
+        find(json!({ "name": COMPLETE_FOCUS_BTN, "under": root, "limit": 30 }))?
+            .into_iter()
+            .filter(|el| el.shown)
+            .collect();
+    let wrap = complete_wraps.get(target_idx).ok_or_else(|| {
+        not_confirmed(
+            FOCUS_TOOL,
+            format!("no complete-focus-button found at index {target_idx}"),
+        )
+    })?;
+    let btn = shown(json!({ "type": "SIButton", "under": wrap.path, "limit": 5 }))?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| wrap.clone());
+    press(&btn)?;
+    pause();
+    let dialog_confirmed = confirm_modal_if_open()?;
+    let after = parse_focuses(&read_texts(&root)?);
+    Ok(json!({
+        "action": "complete",
+        "confirmed": true,
+        "dialog_confirmed": dialog_confirmed,
+        "focus": matched_name,
+        "count_after": after["count"],
+        "focuses_after": after["focuses"],
+    }))
 }
 
 #[cfg(test)]

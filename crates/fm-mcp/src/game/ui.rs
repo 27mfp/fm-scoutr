@@ -35,6 +35,7 @@ pub(crate) struct Element {
     pub(crate) value: Option<String>,
     pub(crate) enabled: bool,
     pub(crate) shown: bool,
+    pub(crate) children: usize,
     pub(crate) ancestors: Vec<String>,
 }
 
@@ -48,6 +49,7 @@ impl Element {
             value: text("value"),
             enabled: value["enabled"].as_bool().unwrap_or(true),
             shown: value["shown"].as_bool().unwrap_or(false),
+            children: value["children"].as_u64().unwrap_or(0) as usize,
             ancestors: value["ancestors"]
                 .as_array()
                 .map(|names| {

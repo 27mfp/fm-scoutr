@@ -10,6 +10,7 @@ fn text(path: &str, name: Option<&str>, text: &str, ancestors: &[&str]) -> Eleme
         value: None,
         enabled: true,
         shown: true,
+        children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
     }
 }
