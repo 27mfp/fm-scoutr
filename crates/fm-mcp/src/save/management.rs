@@ -448,6 +448,307 @@ pub fn staff_list_json(
     }))
 }
 
+/// A club's youth and reserve teams (`team_slot > 0` or affiliate team) plus players loaned out
+/// and loaned in, read from the save's `players` table.
+pub fn youth_and_loans_json(
+    path: &Path,
+    requested: Option<&str>,
+    limit: usize,
+) -> Result<Value, ToolError> {
+    let save = open(path)?;
+    let info = save.info();
+    let (club_name, club_uid) = club(&save, requested)?;
+    let session = save.session();
+    let players = session_rows(&session, "players")?;
+
+    let mut youth_and_reserves: Vec<Value> = Vec::new();
+    let mut loaned_out: Vec<Value> = Vec::new();
+    let mut loaned_in: Vec<Value> = Vec::new();
+
+    for row in &players {
+        let on_loan = row.get("on_loan").and_then(Value::as_bool).unwrap_or(false);
+        let at_club = belongs_to(row, "club_name", "club_uid", &club_name, club_uid);
+        let owned_by_club = belongs_to(
+            row,
+            "loan_parent_club_name",
+            "loan_parent_club_uid",
+            &club_name,
+            club_uid,
+        );
+
+        let ca = row
+            .get("ability")
+            .and_then(|a| a.get("current"))
+            .and_then(Value::as_u64);
+        let pa = row
+            .get("ability")
+            .and_then(|a| a.get("potential"))
+            .and_then(Value::as_u64);
+
+        if on_loan && owned_by_club && !at_club {
+            loaned_out.push(json!({
+                "uid": row.get("uid"),
+                "name": row.get("name"),
+                "age": row.get("age"),
+                "positions": row.get("natural_positions"),
+                "current_ability": ca,
+                "potential": pa,
+                "loan_club_uid": row.get("club_uid"),
+                "loan_club_name": row.get("club_name"),
+                "loan_start": row.get("loan_start"),
+                "loan_end": row.get("loan_end"),
+            }));
+            continue;
+        }
+
+        if at_club && on_loan && !owned_by_club {
+            loaned_in.push(json!({
+                "uid": row.get("uid"),
+                "name": row.get("name"),
+                "age": row.get("age"),
+                "positions": row.get("natural_positions"),
+                "current_ability": ca,
+                "potential": pa,
+                "team_slot": row.get("team_slot"),
+                "parent_club_uid": row.get("loan_parent_club_uid"),
+                "parent_club_name": row.get("loan_parent_club_name"),
+                "loan_start": row.get("loan_start"),
+                "loan_end": row.get("loan_end"),
+            }));
+        }
+
+        if at_club {
+            let slot = row.get("team_slot").and_then(Value::as_u64).unwrap_or(0);
+            let affiliate_team = row
+                .get("team_club_uid")
+                .and_then(Value::as_u64)
+                .is_some_and(|tuid| club_uid.is_some_and(|cuid| tuid != u64::from(cuid)));
+            if slot > 0 || affiliate_team {
+                youth_and_reserves.push(json!({
+                    "uid": row.get("uid"),
+                    "name": row.get("name"),
+                    "age": row.get("age"),
+                    "positions": row.get("natural_positions"),
+                    "current_ability": ca,
+                    "potential": pa,
+                    "team_id": row.get("team_id"),
+                    "team_slot": slot,
+                    "team_club_name": row.get("team_club_name"),
+                    "on_loan": on_loan,
+                }));
+            }
+        }
+    }
+
+    let sort_by_ca = |list: &mut Vec<Value>| {
+        list.sort_by(|a, b| {
+            let a_ca = a
+                .get("current_ability")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let b_ca = b
+                .get("current_ability")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let a_pa = a.get("potential").and_then(Value::as_u64).unwrap_or(0);
+            let b_pa = b.get("potential").and_then(Value::as_u64).unwrap_or(0);
+            b_ca.cmp(&a_ca).then_with(|| b_pa.cmp(&a_pa))
+        });
+    };
+    sort_by_ca(&mut youth_and_reserves);
+    sort_by_ca(&mut loaned_out);
+    sort_by_ca(&mut loaned_in);
+
+    let youth_total = youth_and_reserves.len();
+    let loaned_out_total = loaned_out.len();
+    let loaned_in_total = loaned_in.len();
+    youth_and_reserves.truncate(limit);
+    loaned_out.truncate(limit);
+    loaned_in.truncate(limit);
+
+    Ok(json!({
+        "save": path.display().to_string(),
+        "club": club_name,
+        "club_uid": club_uid,
+        "game_date": info.game_date.map(|date| date.to_string()),
+        "youth_and_reserves_total": youth_total,
+        "youth_and_reserves": youth_and_reserves,
+        "loaned_out_total": loaned_out_total,
+        "loaned_out": loaned_out,
+        "loaned_in_total": loaned_in_total,
+        "loaned_in": loaned_in,
+    }))
+}
+
+/// Filter parameters for searching staff across the whole save.
+pub struct StaffSearch<'a> {
+    pub department: Option<&'a str>,
+    pub job: Option<&'a str>,
+    pub min_ability: Option<u64>,
+    pub max_wage: Option<u64>,
+    pub free_agent: Option<bool>,
+    pub attribute: Option<&'a str>,
+    pub min_attribute: Option<u64>,
+    pub include_own_club: bool,
+    pub limit: usize,
+}
+
+/// Search staff across the entire save, sorted by current ability descending.
+pub fn staff_search_json(path: &Path, query: &StaffSearch<'_>) -> Result<Value, ToolError> {
+    let department_filter = match query.department.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(valid @ ("coaching" | "recruitment" | "medical" | "board" | "other")) => Some(valid),
+        Some(other) => {
+            return Err(ToolError::invalid(
+                format!("unknown staff department {other:?}"),
+                "Pass department as coaching, recruitment, medical, board or other, or omit it.",
+            ));
+        }
+        None => None,
+    };
+    let job_filter = query
+        .job
+        .map(str::trim)
+        .filter(|j| !j.is_empty())
+        .map(str::to_ascii_lowercase);
+    let attr_filter = query
+        .attribute
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let save = open(path)?;
+    let info = save.info();
+    let own_club_uid = fm_core::managed_clubs::read(save.container(), save.info())
+        .ok()
+        .and_then(|managed| managed.clubs.first().map(|c| c.club_uid));
+    let session = save.session();
+    let all_staff = session_rows(&session, "staff")?;
+    let scanned = all_staff.len();
+
+    let mut matches: Vec<(&Value, &'static str, u64)> = all_staff
+        .iter()
+        .filter_map(|row| {
+            if row
+                .get("is_human_manager")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            if !query.include_own_club
+                && let Some(own) = own_club_uid
+                && row.get("club_uid").and_then(Value::as_u64) == Some(u64::from(own))
+            {
+                return None;
+            }
+            let job = row.get("job").and_then(Value::as_str);
+            let dept = staff_department(job);
+            if let Some(want_dept) = department_filter
+                && dept != want_dept
+            {
+                return None;
+            }
+            if let Some(ref want_job) = job_filter
+                && !job.is_some_and(|j| j.eq_ignore_ascii_case(want_job))
+            {
+                return None;
+            }
+            let ca = row
+                .get("ability")
+                .and_then(|a| a.get("current"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if let Some(min_ca) = query.min_ability
+                && ca < min_ca
+            {
+                return None;
+            }
+            if let Some(max_w) = query.max_wage
+                && let Some(wage) = row.get("wage").and_then(Value::as_u64)
+                && wage > max_w
+            {
+                return None;
+            }
+            if let Some(want_free) = query.free_agent {
+                let has_contract = row
+                    .get("has_contract")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if want_free && has_contract {
+                    return None;
+                }
+                if !want_free && !has_contract {
+                    return None;
+                }
+            }
+            if let Some(ref attr_name) = attr_filter {
+                let val = row
+                    .get("attributes")
+                    .and_then(|a| a.get(attr_name))
+                    .and_then(Value::as_u64)?;
+                if val < query.min_attribute.unwrap_or(1) {
+                    return None;
+                }
+            }
+            Some((row, dept, ca))
+        })
+        .collect();
+
+    matches.sort_by(|(a, _, a_ca), (b, _, b_ca)| {
+        let a_wage = a.get("wage").and_then(Value::as_u64).unwrap_or(0);
+        let b_wage = b.get("wage").and_then(Value::as_u64).unwrap_or(0);
+        let a_name = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let b_name = b.get("name").and_then(Value::as_str).unwrap_or("");
+        b_ca.cmp(a_ca)
+            .then_with(|| a_wage.cmp(&b_wage))
+            .then_with(|| a_name.cmp(b_name))
+    });
+
+    let total_matches = matches.len();
+    matches.truncate(query.limit);
+
+    let results: Vec<Value> = matches
+        .into_iter()
+        .map(|(row, dept, ca)| {
+            let attributes = row
+                .get("attributes")
+                .and_then(Value::as_object)
+                .map(|attrs| {
+                    attrs
+                        .iter()
+                        .filter(|(_, value)| !value.is_null())
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect::<serde_json::Map<String, Value>>()
+                })
+                .unwrap_or_default();
+            json!({
+                "uid": row.get("uid"),
+                "name": row.get("name"),
+                "age": row.get("age"),
+                "club_uid": row.get("club_uid"),
+                "club_name": row.get("club_name"),
+                "job": row.get("job"),
+                "department": dept,
+                "has_contract": row.get("has_contract"),
+                "wage": row.get("wage"),
+                "contract_end": row.get("contract_end"),
+                "current_ability": ca,
+                "potential": row.get("ability").and_then(|a| a.get("potential")),
+                "attributes": attributes,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "save": path.display().to_string(),
+        "game_date": info.game_date.map(|date| date.to_string()),
+        "scanned": scanned,
+        "total_matches": total_matches,
+        "returned": results.len(),
+        "staff": results,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
