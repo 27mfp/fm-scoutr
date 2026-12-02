@@ -13,6 +13,7 @@ use crate::game::career;
 use crate::game::club as game_club;
 use crate::game::lineup;
 use crate::game::match_day;
+use crate::game::player_actions;
 use crate::game::profile;
 use crate::game::recruitment;
 use crate::game::registration;
@@ -650,6 +651,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: game_club::player_talk,
+    },
+    Tool {
+        name: "game_player_action",
+        title: "Read or run a player's actions menu",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::player_action,
     },
     Tool {
         name: "game_squad_move_player",

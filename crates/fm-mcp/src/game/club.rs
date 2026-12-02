@@ -1026,7 +1026,7 @@ fn open_job_centre() -> Result<String, ToolError> {
         .ok_or_else(|| not_confirmed(JOB_CENTRE_CARD, "JobCentreCard not found in UI tree"))
 }
 
-fn wait_for_modal_and_handle(
+pub(crate) fn wait_for_modal_and_handle(
     confirm: bool,
 ) -> Result<(Option<String>, Option<String>, bool), ToolError> {
     let modal_open = panel_opens(MODAL_DIALOG, 10)?;
