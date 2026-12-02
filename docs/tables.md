@@ -115,13 +115,8 @@ A table whose rows have no identity of their own is compared by row content alon
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
 
-`tools/harness/pull-lab-save.py` — **a quirk of this machine only**: the game runs inside the lab's QEMU
-guest, so a save written in it lives inside `game-root.ext4` until something takes it out. The
-script dumps the newest save with `debugfs` (read-only), refuses while the guest is running unless
-given `--force`, verifies the copy opens with `fm info`, and only then puts it in the folder the
-window watches — a torn copy is deleted rather than kept. A normal install writes its saves to a
-Documents folder, and `saves.rs` now finds those: the platform defaults, every Wine/Proton prefix,
-and `FM_SCOUTR_SAVES` for anything else.
+`saves.rs` finds saves in the platform's Documents folders, every Wine/Proton prefix, and
+`FM_SCOUTR_SAVES` for anything else.
 
 `tools/harness/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder
