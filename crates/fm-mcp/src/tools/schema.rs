@@ -995,11 +995,11 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_player_instructions_read",
-            "Read a pitch slot's player instructions in one phase, through the \"Instruções de \
-             Jogador\" / \"Player Instructions\" tab on the role card, then close the card. \
-             Reports every offered instruction with its label, control kind, selected state and \
-             whether it is enabled for the current role. Requires the team selection screen \
-             (game_open_panel FullScreenTeamSelection).",
+            "Read a pitch slot's player instructions in one phase, through PlayerInstructionsCard \
+             (\"Instruções de Jogador\" on the role card), then close both cards. Reports every \
+             instruction group (for example AttackingWidth, Shooting, PassingRisk) with its \
+             current value and whether it is editable for the current role. Requires the team \
+             selection screen (game_open_panel FullScreenTeamSelection).",
             json!({
                 "slot": {
                     "type": "integer",
@@ -1023,11 +1023,12 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_player_instructions_set",
-            "Set one or more player instructions for a pitch slot in one phase through the \
-             \"Instruções de Jogador\" / \"Player Instructions\" tab on the role card, confirming \
-             each toggle by reading its state back, then close the card. Disabled instructions \
-             (locked or conflicting with the role) are refused. Requires the team selection screen \
-             (game_open_panel FullScreenTeamSelection).",
+            "Set one or more player instructions for a pitch slot in one phase through \
+             PlayerInstructionsCard (\"Instruções de Jogador\" on the role card), stepping each \
+             group to the requested value and confirming by read-back, then close both cards. \
+             Locked groups are refused; unknown values restore the original value and return the \
+             group's available options. Requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection).",
             json!({
                 "slot": {
                     "type": "integer",
@@ -1051,12 +1052,12 @@ pub fn list() -> Vec<Value> {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "label": {"type": "string"},
-                            "enabled": {"type": "boolean"}
+                            "group": {"type": "string"},
+                            "value": {"type": "string"}
                         },
-                        "required": ["label"]
+                        "required": ["group", "value"]
                     },
-                    "description": "List of {label, enabled?} instructions to toggle (enabled defaults to true)."
+                    "description": "List of {group, value} instructions to set (for example {\"group\": \"AttackingWidth\", \"value\": \"Normal\"})."
                 }
             }),
             json!(["slot", "phase", "instructions"]),
@@ -1234,6 +1235,13 @@ pub fn list() -> Vec<Value> {
              chain: each request's name, dates, status and outcome as the game reports them. \
              Read-only: it opens property channels and never sends an event. Asking the board \
              for a change is a write and is not wired yet.",
+            json!({}),
+        ),
+        tool(
+            "game_club_vision_read",
+            "Open ClubVisionCard (ClubScreen -> Visão do Clube) and read the board's overall \
+             grade, board and supporters mood, club culture, current season objectives (with \
+             importance and progress) and recent board highlights/criticisms. Read-only.",
             json!({}),
         ),
         tool(
@@ -1598,6 +1606,14 @@ pub fn output(name: &str) -> Value {
             "phase": {"type": "string", "description": "Always in_game."},
             "pressed": {"type": "boolean", "description": "False when the career was open already."},
             "open_panels": {"type": "array"}
+        }),
+        "game_club_vision_read" => json!({
+            "board_grade": {},
+            "board_mood": {},
+            "supporters_mood": {},
+            "culture": {"type": "array", "items": {"type": "string"}},
+            "objectives": {"type": "array", "items": {"type": "object"}},
+            "highlights": {"type": "array", "items": {"type": "string"}}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},

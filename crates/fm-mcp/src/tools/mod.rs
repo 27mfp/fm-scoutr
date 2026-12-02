@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::game::advice;
 use crate::game::career;
+use crate::game::club as game_club;
 use crate::game::lineup;
 use crate::game::match_day;
 use crate::game::profile;
@@ -423,6 +424,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: bridge::board_requests,
+    },
+    Tool {
+        name: "game_club_vision_read",
+        title: "Read club vision",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::club_vision_read,
     },
     Tool {
         name: "game_event_log",
