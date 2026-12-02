@@ -24,12 +24,12 @@ live on the isolated test game the same day.
 | Career and navigation | 10% | 8 | 8 | 100% |
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 9 | 9 | 100% |
-| Squad | 15% | 11 | 11 | 100% |
-| Match day | 15% | 7 | 6.5 | 93% |
-| Club | 10% | 6 | 6 | 100% |
+| Squad | 15% | 13 | 13 | 100% |
+| Match day | 15% | 7 | 7 | 100% |
+| Club | 10% | 7 | 7 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 59 | 58.5 | **99%** |
+| **Total (weighted)** | 100% | 62 | 62 | **100%** |
 
 ## Career and navigation
 
@@ -87,6 +87,8 @@ live on the isolated test game the same day.
 | Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (`SquadScreen` → Dinâmica → Visão Geral) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) |
 | Youth and reserve teams, players out on loan | done | `save_youth_and_loans_list` lists youth/reserve teams and loans from the save; `game_squad_move_player` opens any first-team, reserve or youth player's `PlayerReport` → `Desenvolvimento`, lists all affiliate/reserve availability and squad move actions via `ChildDropdown`, and executes them with modal confirmation (proven live 2026-12-02 on Jimmy Maurer in Houston 2) |
 | Squad planner | done | `save_squad_planner_read` reads the 3-season planner from the save; `game_squad_planner_read` opens `RecruitmentSquadPlannerReport` live, switches season tabs (`current`/`next`/`following`), reads all 11 pitch positions with ability ratings, and clicks a position to list ranked players (proven live 2026-12-02) |
+| Captains | done | `game_captains_manage` opens `SquadCaptainsCard` (`SquadScreen` → `Equipa Principal` → `Capitães`), reads captain, vice-captain and top leadership candidates, and changes captain/vice-captain or quick-picks stand-ins (proven live 2026-12-02) |
+| Medical centre and injuries | done | `game_medical_read` opens `MedicalCentreCurrentInjuriesReport` (`SquadScreen` → `Equipa Principal` → `Departamento Médico`) and reads current injuries, injury risk list, monitored players, and season injury summary (proven live 2026-12-02) |
 
 ## Match day
 
@@ -94,7 +96,7 @@ live on the isolated test game the same day.
 |---|---|---|
 | See the next fixture | done | `save_next_match` |
 | Play the match | done | `game_match_play`, by the instant result |
-| Read the result | partial | `game_match_play` reads the score; its orientation at a neutral venue is unknown |
+| Read the result | done | `game_match_play` reads the score from `PostMatchNewsPanel` or `FixtureSchedule`, orienting neutral-venue fixtures by opening `PastMatchTeamReport`; `game_match_report_read` reads any played fixture's `PastMatchTeamReport` (home/away teams, score, stadium and player ratings; proven live 2026-12-02 on neutral-venue Chigaco Fire 0 - 1 Houston) |
 | Team talks | done | `game_team_talk` reads groups, statements (`SpeakToMeetingAnswerActionButton` via shadow-DOM `h<idx>`) and player reactions on `TeamTalkPanel` and delivers a chosen statement or hands over to the assistant (proven live 2026-12-02 vs St. Louis CITY) |
 | Substitutions during the match | done | `game_match_sub` opens `MatchTactics` during a live match, reads the live XI/bench with ratings and body language, substitutes `out` → `in` and confirms changes (proven live 2026-12-02: L. Foster → Duncan McGuire) |
 | Tactical changes during the match | done | `game_match_tactics` opens `MatchTactics` during a live match, reads/sets mentality (Portuguese or English) and/or tactic slot 1..=3 and confirms changes (proven live 2026-12-02: Positiva → Atacar) |
@@ -110,6 +112,7 @@ live on the isolated test game the same day.
 | Ask the board for something, adjust the budget | done | `game_budget_adjust` adjusts the transfer/wage budget split via `ClubBudgetAdjustmentDialog` and `game_board_request_make` lists all categories/requests under `ClubVisionCard` → `Fazer Pedido à Direcção` (expanding `ChildDropdown` submenus) and submits requests with modal confirmation (proven live 2026-12-02) |
 | Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
 | Facilities and affiliates | done | `save_facilities_read` reads facilities and affiliate groups from the save; `game_club_facilities_read` opens `ClubFacilitiesCard` and `ClubAffiliatesCard` live to read stadium, training and youth facility details, condition ratings, and affiliate clubs (proven live 2026-12-02) |
+| League standings and competitions | done | `game_standings_read` opens `CompetitionSite` (`PortalScreen` → `Competições`) and reads all league tables (position, team, played, goal difference, points) across groups/conferences (proven live 2026-12-02 on MLS Eastern & Western Conferences) |
 
 ## Staff
 

@@ -951,7 +951,10 @@ const MODAL_CANCEL_LABELS: [&str; 4] = ["não", "no", "cancelar", "cancel"];
 
 fn matches_any_label(text: &str, labels: &[&str]) -> bool {
     let lower = text.trim().to_lowercase();
-    labels.iter().any(|l| lower == *l || lower.contains(*l))
+    labels.iter().any(|l| {
+        let ll = l.to_lowercase();
+        lower == ll || lower.contains(&ll)
+    })
 }
 
 fn open_job_centre() -> Result<String, ToolError> {
@@ -2377,6 +2380,524 @@ pub fn squad_move_player(arguments: &Value) -> ToolResult {
         "dialog_title": dialog_title,
         "dialog_message": dialog_message,
         "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
+const CAPTAINS_CARD: &str = "SquadCaptainsCard";
+const MEDICAL_REPORT: &str = "MedicalCentreCurrentInjuriesReport";
+const COMPETITION_SITE: &str = "CompetitionSite";
+const PORTAL_SCREEN: &str = "PortalScreen";
+const FIRST_TEAM_TAB_LABELS: [&str; 2] = ["Equipa Principal", "First Team"];
+const CAPTAINS_LABELS: [&str; 2] = ["Capitães", "Captains"];
+const MEDICAL_LABELS: [&str; 2] = ["Departamento Médico", "Medical Centre"];
+const COMPETITIONS_TAB_LABELS: [&str; 2] = ["Competições", "Competitions"];
+
+fn open_squad_first_team_entry(
+    entry_labels: &[&str],
+    target_panel: &str,
+) -> Result<String, ToolError> {
+    if !panel_open(target_panel)? {
+        bridge::open_tab(Some(SQUAD_SCREEN))?;
+        wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
+        let tab = wait_for(SQUAD_SCREEN, "Equipa Principal tab on SquadScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &FIRST_TEAM_TAB_LABELS))
+                }))
+        })?;
+        press(&tab)?;
+        let menu = wait_for(SQUAD_SCREEN, "Equipa Principal dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, entry_labels))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    SQUAD_SCREEN,
+                    format!("entry {entry_labels:?} not found in Equipa Principal dropdown"),
+                )
+            })?;
+        press(&item)?;
+        wait_for_panel(target_panel, target_panel)?;
+        pause();
+    }
+    let root = wait_for(target_panel, &format!("{target_panel} showing"), || {
+        Ok(find(json!({ "name": target_panel, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(target_panel)))
+    })?;
+    Ok(root.path)
+}
+
+fn read_captains_rhs(card_path: &str) -> Result<(Option<String>, Option<String>), ToolError> {
+    let rhs = find(json!({ "name": "RHSPanel", "under": card_path, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown);
+    let under = rhs.as_ref().map(|e| e.path.as_str()).unwrap_or(card_path);
+    let texts = shown(json!({ "type": "SIText", "under": under, "limit": 40 }))?;
+    let mut captain = None;
+    let mut vice = None;
+    for (i, el) in texts.iter().enumerate() {
+        match el.name.as_deref() {
+            Some("CaptainText") => {
+                captain = texts[i + 1..]
+                    .iter()
+                    .find(|t| t.name.as_deref() == Some("primary-text"))
+                    .and_then(plain);
+            }
+            Some("ViceCaptainText") => {
+                vice = texts[i + 1..]
+                    .iter()
+                    .find(|t| t.name.as_deref() == Some("primary-text"))
+                    .and_then(plain);
+            }
+            _ => {}
+        }
+    }
+    Ok((captain, vice))
+}
+
+/// The `game_captains_manage` tool: open `SquadCaptainsCard` (`SquadScreen` -> `Equipa Principal`
+/// -> `Capitães`), read current captain, vice-captain and top leadership candidates, and
+/// optionally change `captain`, `vice_captain`, or quick-pick stand-in captains.
+pub fn captains_manage(arguments: &Value) -> ToolResult {
+    let want_captain = arguments
+        .get("captain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_vice = arguments
+        .get("vice_captain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let quick_pick = arguments
+        .get("quick_pick_standins")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let card_path = open_squad_first_team_entry(&CAPTAINS_LABELS, CAPTAINS_CARD)?;
+    let (before_captain, before_vice) = read_captains_rhs(&card_path)?;
+
+    let mut changed = false;
+    let mut changes: Vec<Value> = Vec::new();
+
+    for (role_name, want_player, trigger_labels) in [
+        (
+            "captain",
+            want_captain,
+            &["Mudar capitão", "Change captain"][..],
+        ),
+        (
+            "vice_captain",
+            want_vice,
+            &[
+                "Mudar subcapitão",
+                "Change vice-captain",
+                "Change vice captain",
+            ][..],
+        ),
+    ] {
+        let Some(target_name) = want_player else {
+            continue;
+        };
+        let rhs = find(json!({ "name": "RHSPanel", "under": card_path, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown);
+        let under = rhs.as_ref().map(|e| e.path.as_str()).unwrap_or(&card_path);
+        let trigger = shown(json!({ "type": "SIText", "under": under, "limit": 40 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, trigger_labels))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    CAPTAINS_CARD,
+                    format!("no dropdown trigger for {role_name}"),
+                )
+            })?;
+        press(&trigger)?;
+        let menu = wait_for(CAPTAINS_CARD, "captain picker dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let options = shown(json!({ "type": "SIText", "under": menu.path, "limit": 80 }))?;
+        let mut best: Option<(u8, String, Element)> = None;
+        for el in options {
+            let Some(label) = plain(&el) else {
+                continue;
+            };
+            if let Some(score) = match_label_score(&label, target_name) {
+                if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                    best = Some((score, label, el));
+                }
+            }
+        }
+        let Some((_, matched, el)) = best else {
+            return Err(ToolError::invalid(
+                format!("no player matching {target_name:?} in {role_name} dropdown"),
+                "Pass a player name from the first-team squad.",
+            ));
+        };
+        press(&el)?;
+        let _ = wait_for_modal_and_handle(true)?;
+        pause();
+        changed = true;
+        changes.push(json!({ "role": role_name, "selected": matched }));
+    }
+
+    if quick_pick {
+        if let Some(qp) =
+            find(json!({ "name": "QuickPickButton", "under": card_path, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.enabled)
+        {
+            press(&qp)?;
+            pause();
+            changed = true;
+            changes.push(json!({ "role": "stand_ins", "action": "quick_pick" }));
+        }
+    }
+
+    let (captain, vice_captain) = read_captains_rhs(&card_path)?;
+
+    // Read top candidates (player, age, leadership, teamwork) from the left table.
+    let texts = shown(json!({ "type": "SIText", "under": card_path, "limit": 120 }))?;
+    let mut candidates: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        if texts[i].name.as_deref() == Some("primary-text") && texts[i].under("PlayerNameFrame") {
+            let name = plain(&texts[i]).unwrap_or_default();
+            let mut age = None;
+            let mut badges: Vec<String> = Vec::new();
+            let mut j = i + 1;
+            while j < texts.len() && j <= i + 6 {
+                if texts[j].name.as_deref() == Some("primary-text")
+                    && texts[j].under("PlayerNameFrame")
+                {
+                    break;
+                }
+                match texts[j].name.as_deref() {
+                    Some("Value") if age.is_none() => age = plain(&texts[j]),
+                    Some("badge-text") => {
+                        if let Some(b) = plain(&texts[j]) {
+                            badges.push(b);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            candidates.push(json!({
+                "player": name,
+                "age": age,
+                "leadership": badges.first(),
+                "teamwork": badges.get(1),
+            }));
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "captain": captain,
+        "vice_captain": vice_captain,
+        "before": {
+            "captain": before_captain,
+            "vice_captain": before_vice,
+        },
+        "changed": changed,
+        "changes": changes,
+        "candidates_count": candidates.len(),
+        "candidates": candidates,
+    }))
+}
+
+/// The `game_medical_read` tool: open `MedicalCentreCurrentInjuriesReport` (`SquadScreen` ->
+/// `Equipa Principal` -> `Departamento Médico`) and read current injuries, injury risk list,
+/// players under monitoring, and season injury summary.
+pub fn medical_read(_arguments: &Value) -> ToolResult {
+    let report_path = open_squad_first_team_entry(&MEDICAL_LABELS, MEDICAL_REPORT)?;
+    let texts = shown(json!({ "type": "SIText", "under": report_path, "limit": 160 }))?;
+
+    let mut injuries: Vec<Value> = Vec::new();
+    let mut risk_summary: Option<String> = None;
+    let mut risk_detail: Option<String> = None;
+    let mut at_risk: Vec<String> = Vec::new();
+    let mut monitoring_summary: Option<String> = None;
+    let mut monitoring: Vec<String> = Vec::new();
+    let mut season_injuries: Option<String> = None;
+    let mut expected_diff: Option<String> = None;
+
+    let mut section = "injuries";
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        let Some(txt) = plain(el) else {
+            i += 1;
+            continue;
+        };
+        let lower = txt.to_lowercase();
+
+        if lower.contains("em risco") || lower.contains("at risk") {
+            risk_summary = Some(txt);
+            section = "risk";
+            i += 1;
+            continue;
+        }
+        if el.name.as_deref() == Some("monitoring-text")
+            || lower.contains("monitorização")
+            || lower.contains("monitoring")
+        {
+            monitoring_summary = Some(txt);
+            section = "monitoring";
+            i += 1;
+            continue;
+        }
+        if lower.contains("lesões desde") || lower.contains("injuries since") {
+            season_injuries = Some(txt);
+            section = "season";
+            i += 1;
+            continue;
+        }
+        if el.name.as_deref() == Some("SeasonInjurySummaryDataText") {
+            expected_diff = Some(txt);
+            i += 1;
+            continue;
+        }
+
+        match section {
+            "injuries" => {
+                if el.name.as_deref() == Some("primary-text")
+                    && el.under("player-name-button-template")
+                {
+                    let mut fields: Vec<String> = Vec::new();
+                    let mut j = i + 1;
+                    while j < texts.len() && j <= i + 7 {
+                        let next = &texts[j];
+                        let Some(nt) = plain(next) else {
+                            j += 1;
+                            continue;
+                        };
+                        let nl = nt.to_lowercase();
+                        if (next.name.as_deref() == Some("primary-text")
+                            && next.under("player-name-button-template"))
+                            || nl.contains("em risco")
+                            || nl.contains("at risk")
+                        {
+                            break;
+                        }
+                        fields.push(nt);
+                        j += 1;
+                    }
+                    injuries.push(json!({
+                        "player": txt,
+                        "playing_time": fields.first(),
+                        "injury": fields.get(1),
+                        "duration": fields.get(2),
+                        "severity": fields.get(3),
+                        "treatment": fields.get(4),
+                        "returns_in": fields.get(5),
+                    }));
+                    i = j;
+                    continue;
+                }
+            }
+            "risk" => {
+                if el.name.as_deref() == Some("title-text") {
+                    section = "post_risk";
+                } else if el.name.as_deref() == Some("primary-text") {
+                    at_risk.push(txt);
+                } else if lower.contains("exausto")
+                    || lower.contains("jaded")
+                    || lower.contains("recorrente")
+                    || lower.contains("recurring")
+                {
+                    risk_detail = Some(txt);
+                }
+            }
+            "monitoring" => {
+                if el.name.as_deref() == Some("title-text") {
+                    section = "post_monitoring";
+                } else if el.text.as_deref().is_some_and(|raw| raw.contains("<link=")) {
+                    monitoring.push(txt);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "injuries_count": injuries.len(),
+        "injuries": injuries,
+        "risk": {
+            "summary": risk_summary,
+            "detail": risk_detail,
+            "players": at_risk,
+        },
+        "monitoring": {
+            "summary": monitoring_summary,
+            "players": monitoring,
+        },
+        "season_summary": {
+            "injuries": season_injuries,
+            "expected_diff": expected_diff,
+        },
+    }))
+}
+
+/// The `game_standings_read` tool: open `CompetitionSite` (`PortalScreen` -> `Competições` ->
+/// matching `competition` or the first league competition) and read all league tables (`LeagueTable`)
+/// and recent round results.
+pub fn standings_read(arguments: &Value) -> ToolResult {
+    let want_comp = arguments
+        .get("competition")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    bridge::open_tab(Some(PORTAL_SCREEN))?;
+    wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+
+    let comp_tab = wait_for(PORTAL_SCREEN, "Competições tab on PortalScreen", || {
+        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &COMPETITIONS_TAB_LABELS))
+            }))
+    })?;
+    press(&comp_tab)?;
+    let menu = wait_for(PORTAL_SCREEN, "Competições dropdown opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+
+    let comp_entries: Vec<(String, Element)> =
+        shown(json!({ "type": "SIText", "under": menu.path, "limit": 25 }))?
+            .into_iter()
+            .filter_map(|el| {
+                let s = plain(&el)?;
+                if s.eq_ignore_ascii_case("Visão Geral") || s.eq_ignore_ascii_case("Overview") {
+                    return None;
+                }
+                Some((s, el))
+            })
+            .collect();
+
+    let (comp_name, comp_el) = if let Some(q) = want_comp {
+        let mut best: Option<(u8, String, Element)> = None;
+        for (name, el) in &comp_entries {
+            if let Some(score) = match_label_score(name, q) {
+                if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                    best = Some((score, name.clone(), el.clone()));
+                }
+            }
+        }
+        best.map(|(_, n, e)| (n, e)).ok_or_else(|| {
+            ToolError::invalid(
+                format!("no competition matching {q:?}"),
+                format!(
+                    "Available competitions: {}",
+                    comp_entries
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?
+    } else {
+        comp_entries.into_iter().next().ok_or_else(|| {
+            not_confirmed(PORTAL_SCREEN, "no competitions listed under Competições")
+        })?
+    };
+
+    press(&comp_el)?;
+    wait_for_panel(COMPETITION_SITE, COMPETITION_SITE)?;
+    pause();
+
+    let site = wait_for(COMPETITION_SITE, "CompetitionSite showing", || {
+        Ok(find(json!({ "name": COMPETITION_SITE, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(COMPETITION_SITE)))
+    })?;
+
+    let table_root = find(json!({ "name": "LeagueTable", "under": site.path, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown);
+
+    let mut tables: Vec<Value> = Vec::new();
+    if let Some(tbl) = table_root {
+        let texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 260 }))?;
+        let mut current_group: Option<String> = None;
+        let mut current_rows: Vec<Value> = Vec::new();
+        let mut i = 0;
+        while i < texts.len() {
+            let el = &texts[i];
+            if el.name.as_deref() == Some("GroupNameLabel") {
+                if !current_rows.is_empty() {
+                    tables.push(json!({
+                        "group": current_group.take(),
+                        "rows": std::mem::take(&mut current_rows),
+                    }));
+                }
+                current_group = plain(el);
+                i += 1;
+                continue;
+            }
+            if el.name.as_deref() == Some("Position") {
+                let pos = plain(el).unwrap_or_default();
+                if let Some(team_el) = texts.get(i + 1) {
+                    if team_el.name.as_deref() == Some("primary-text") && team_el.under("ClubLink")
+                    {
+                        let team = plain(team_el).unwrap_or_default();
+                        let played = texts.get(i + 2).and_then(plain);
+                        let gd = texts.get(i + 3).and_then(plain);
+                        let pts = texts.get(i + 4).and_then(plain);
+                        current_rows.push(json!({
+                            "position": pos,
+                            "team": team,
+                            "played": played,
+                            "goal_difference": gd,
+                            "points": pts,
+                        }));
+                        i += 5;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        if !current_rows.is_empty() {
+            tables.push(json!({
+                "group": current_group,
+                "rows": current_rows,
+            }));
+        }
+    }
+
+    Ok(json!({
+        "competition": comp_name,
+        "tables_count": tables.len(),
+        "tables": tables,
     }))
 }
 
