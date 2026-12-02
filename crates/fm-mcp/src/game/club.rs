@@ -695,7 +695,7 @@ fn match_label_score(label: &str, query: &str) -> Option<u8> {
     }
 }
 
-fn dropdown_rows_under(
+pub(super) fn dropdown_rows_under(
     menu_child_path: &str,
 ) -> Result<Vec<(String, Element, Option<Element>)>, ToolError> {
     let rows = find(json!({ "type": "DropdownRow", "under": menu_child_path, "limit": 50 }))?;
@@ -3132,8 +3132,6 @@ pub fn discipline_read(arguments: &Value) -> ToolResult {
         .filter(|s| !s.is_empty())
         .unwrap_or("bans");
 
-    let root_path = open_squad_first_team_entry(&DISCIPLINE_LABELS, DISCIPLINE_TOOL)?;
-
     let tab_ancestor = match tab_want.to_lowercase().as_str() {
         "bans" | "suspensões" | "suspensoes" => "BansTab",
         "code_of_conduct" | "code" | "código de conduta" | "codigo de conduta" => {
@@ -3148,15 +3146,15 @@ pub fn discipline_read(arguments: &Value) -> ToolResult {
         }
     };
 
-    if tab_ancestor != "BansTab" {
-        if let Some(btn) = shown(json!({ "type": "SIText", "under": root_path, "limit": 20 }))?
-            .into_iter()
-            .find(|el| el.under(tab_ancestor))
-        {
-            press(&btn)?;
-            pause();
-        }
-    }
+    let root_path = open_squad_first_team_entry(&DISCIPLINE_LABELS, DISCIPLINE_TOOL)?;
+    let button = shown(json!({"type": "SIButton", "under": root_path, "limit": 40}))?
+        .into_iter()
+        .find(|element| element.under(tab_ancestor))
+        .ok_or_else(|| {
+            not_confirmed(DISCIPLINE_TOOL, format!("{tab_ancestor} is not available"))
+        })?;
+    press(&button)?;
+    pause();
 
     let texts: Vec<String> = shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?
         .into_iter()
@@ -3733,14 +3731,17 @@ pub fn transfer_clauses_read(arguments: &Value) -> ToolResult {
             ));
         }
     };
-    if tab_ancestor != "AllTabButton" {
-        if let Some(btn) = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
-            .into_iter()
-            .find(|el| el.under(tab_ancestor))
-        {
-            press(&btn)?;
-            pause();
-        }
+    let tab_button = shown(json!({"type": "SIText", "under": root_path, "limit": 40}))?
+        .into_iter()
+        .find(|element| element.under(tab_ancestor));
+    if let Some(button) = tab_button {
+        press(&button)?;
+        pause();
+    } else if tab_ancestor != "AllTabButton" {
+        return Err(not_confirmed(
+            TRANSFER_CLAUSES_CARD,
+            format!("{tab_ancestor} is not available"),
+        ));
     }
 
     if let Some(q) = want_player {
@@ -3902,6 +3903,17 @@ const AGENDA_LABELS: [&str; 3] = ["Agenda", "Fixtures", "Schedule"];
 /// opponent categories/clubs (when `opponent` is omitted), or pick `opponent` (optionally
 /// narrowed by `category`) and confirm the friendly.
 pub fn friendly_arrange(arguments: &Value) -> ToolResult {
+    let requested_date = arguments["date"]
+        .as_str()
+        .map(|value| {
+            super::profile::parse_date(value).ok_or_else(|| {
+                ToolError::invalid(
+                    format!("{value:?} is not a valid date"),
+                    "Pass date as YYYY-MM-DD.",
+                )
+            })
+        })
+        .transpose()?;
     let want_venue = arguments
         .get("venue")
         .and_then(Value::as_str)
@@ -3973,6 +3985,14 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.shown && el.name.as_deref() == Some(ARRANGE_FRIENDLY_CARD)))
     })?;
+
+    if let Some(date) = requested_date {
+        let widget = shown(json!({"name": "DateSelectorWidget", "under": root.path, "limit": 5}))?
+            .into_iter()
+            .find(|widget| widget.enabled)
+            .ok_or_else(|| not_confirmed(ARRANGE_FRIENDLY_CARD, "date selector is unavailable"))?;
+        super::profile::select_calendar_date(ARRANGE_FRIENDLY_CARD, &widget, date)?;
+    }
 
     let date = shown(json!({ "name": "dateSelectedText", "under": root.path, "limit": 3 }))?
         .into_iter()

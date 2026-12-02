@@ -27,6 +27,12 @@ bridge, and the desktop fallback. The tool schemas in `crates/fm-mcp/src/lib.rs`
 scripting runtime or injected code is involved. The MCP tools that use it are `save_list`,
 `save_squad_list`, `save_squad_analyze`, `save_tactics_read` and `save_next_match`.
 
+Use `save_tables_list` to discover the 32 native tables and `save_table_read` for bounded
+pages. The `save_catalog_*` tools import, list, page and compare committed snapshots in a
+caller-supplied catalog. The `save_backup_*` tools reuse the reader's backup and restore checks.
+`save_patch` and `save_bulk` write a verified copy to a new path and require a new journal.
+`save_undo` checks that journal and writes another copy.
+
 Saves are searched under `Sports Interactive/Football Manager <n>` in the local `games/` folder and
 in the Steam cloud folder `cloud/games/`. A Proton install keeps both inside its prefix, one per
 Steam app id, so the search also walks `compatdata/*/pfx/drive_c/users/*/Documents` and the
