@@ -141,6 +141,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_opposition_instructions_set",
             "game_set_pieces_setup",
             "game_set_pieces_manage",
+            "game_penalties_manage",
+            "game_set_piece_takers_manage",
             "game_match_play",
             "game_team_talk",
             "game_match_sub",

@@ -1021,6 +1021,365 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+const PENALTIES_TOOL: &str = "OnThePitchPenaltiesTool";
+const TAKER_POPUP_CARD: &str = "SetPieceTakerPopupCard";
+
+fn open_penalties_tool() -> Result<String, ToolError> {
+    if !open_panels()?.iter().any(|p| p == PENALTIES_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(PENALTIES_TOOL, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(PENALTIES_TOOL, "Penáltis tab on Tactics screen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under("SecondaryTabsList")
+                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            let l = s.to_lowercase();
+                            l == "penáltis" || l == "penalties"
+                        })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(PENALTIES_TOOL, PENALTIES_TOOL)?;
+        pause();
+    }
+    let root = wait_for(PENALTIES_TOOL, "OnThePitchPenaltiesTool showing", || {
+        Ok(find(json!({ "name": PENALTIES_TOOL, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(PENALTIES_TOOL)))
+    })?;
+    Ok(root.path)
+}
+
+fn read_penalty_takers(rhs_path: &str) -> Result<Vec<(String, String, String)>, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": rhs_path, "limit": 80 }))?;
+    let mut takers = Vec::new();
+    for (i, el) in texts.iter().enumerate() {
+        if el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template") {
+            let player = strip_markup(el.text.as_deref().unwrap_or_default());
+            let rank = i
+                .checked_sub(1)
+                .and_then(|p| texts.get(p))
+                .and_then(|t| t.text.as_deref())
+                .map(strip_markup)
+                .unwrap_or_default();
+            // The row container is 11 levels above `primary-text` (or find common prefix with rank).
+            let row_prefix = i
+                .checked_sub(1)
+                .and_then(|p| texts.get(p))
+                .map(|r| {
+                    let a: Vec<&str> = r.path.split('/').collect();
+                    let b: Vec<&str> = el.path.split('/').collect();
+                    let common = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+                    a[..common].join("/")
+                })
+                .unwrap_or_default();
+            takers.push((rank, player, row_prefix));
+        }
+    }
+    Ok(takers)
+}
+
+/// The `game_penalties_manage` tool: open `OnThePitchPenaltiesTool` (`Penáltis` tab), read the
+/// ranked penalty takers list, and optionally reorder or remove a taker (`move_up`, `move_down`,
+/// or `remove`).
+pub fn penalties_manage(arguments: &Value) -> ToolResult {
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root = open_penalties_tool()?;
+    let rhs = wait_for(
+        PENALTIES_TOOL,
+        "RHSPanel on OnThePitchPenaltiesTool",
+        || {
+            Ok(
+                find(json!({ "name": "RHSPanel", "under": root, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown),
+            )
+        },
+    )?;
+
+    let before_rows = read_penalty_takers(&rhs.path)?;
+    let to_json = |rows: &[(String, String, String)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(rank, player, _)| json!({ "rank": rank, "player": player }))
+            .collect()
+    };
+    let before = to_json(&before_rows);
+
+    let (Some(player_q), Some(act)) = (want_player, want_action) else {
+        return Ok(json!({
+            "changed": false,
+            "takers": before,
+            "note": "Pass `player` and `action` (move_up, move_down, remove) to reorder or remove a penalty taker.",
+        }));
+    };
+
+    let ql = player_q.to_lowercase();
+    let Some((_, matched_player, row_path)) = before_rows
+        .iter()
+        .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+        .cloned()
+    else {
+        return Err(ToolError::invalid(
+            format!("no penalty taker matching {player_q:?}"),
+            format!(
+                "Current takers: {}",
+                before_rows
+                    .iter()
+                    .map(|(_, p, _)| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+
+    let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
+    let btn = match act.to_lowercase().as_str() {
+        "move_up" | "up" => row_btns.into_iter().find(|b| b.under("upenabled")),
+        "move_down" | "down" => row_btns.into_iter().find(|b| b.under("downenabled")),
+        "remove" => row_btns
+            .into_iter()
+            .find(|b| !b.under("upenabled") && !b.under("downenabled")),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown penalty taker action {other:?}"),
+                "Pass one of: move_up, move_down, remove.",
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            PENALTIES_TOOL,
+            format!("button for {act} not enabled/found on {matched_player}'s row"),
+        )
+    })?;
+
+    press(&btn)?;
+    pause();
+
+    let after_rows = read_penalty_takers(&rhs.path)?;
+    let after = to_json(&after_rows);
+
+    Ok(json!({
+        "changed": after != before,
+        "player": matched_player,
+        "action": act,
+        "before": before,
+        "takers": after,
+    }))
+}
+
+fn read_set_piece_takers_side(
+    popup_path: &str,
+    side_idx: usize,
+) -> Result<Vec<(String, String, String)>, ToolError> {
+    let rows = find(json!({ "name": "row-remapper", "under": popup_path, "limit": 40 }))?;
+    let mut out = Vec::new();
+    // Each row-remapper path ends with `.../2/<side_idx>/0/0/0/0/1/2/0/0/<row_idx>` (0 = left, 1 = right).
+    let side_marker = format!("/2/{side_idx}/0/0/0/0/1/2/0/0/");
+    for row in rows {
+        if !row.shown || !row.path.contains(&side_marker) {
+            continue;
+        }
+        let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?;
+        let player = texts
+            .iter()
+            .find(|t| t.name.as_deref() == Some("primary-text"))
+            .and_then(|t| t.text.as_deref())
+            .map(strip_markup);
+        let rank = texts
+            .first()
+            .and_then(|t| t.text.as_deref())
+            .map(strip_markup)
+            .unwrap_or_default();
+        if let Some(p) = player {
+            out.push((rank, p, row.path));
+        }
+    }
+    Ok(out)
+}
+
+/// The `game_set_piece_takers_manage` tool: open `SetPieceTakerPopupCard` (from
+/// `OnThePitchSetPiecesTool` -> `taker-button`), optionally switch `set_piece_type`, read left
+/// and right foot takers, and optionally reorder or remove a taker (`move_up`, `move_down`,
+/// `remove`).
+pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
+    let want_type = arguments
+        .get("set_piece_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_side = arguments
+        .get("side")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
+        let sp_root = open_set_pieces_tool()?;
+        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
+            Ok(
+                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
+            )
+        })?;
+        press(&taker_btn)?;
+        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
+        pause();
+    }
+
+    let popup = wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
+        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
+    })?;
+
+    if let Some(sp_type) = want_type {
+        if let Some(dd) =
+            find(json!({ "name": "SetPieceTypeDropdown", "under": popup.path, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+        {
+            press(&dd)?;
+            let menu = wait_for(TAKER_POPUP_CARD, "SetPieceTypeDropdown opening", || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let ql = sp_type.to_lowercase();
+            if let Some(opt) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 15 }))?
+                .into_iter()
+                .find(|el| {
+                    el.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| s.to_lowercase().contains(&ql))
+                })
+            {
+                press(&opt)?;
+                pause();
+            }
+        }
+    }
+
+    let current_type =
+        shown(json!({ "name": "SetPieceTypeDropdownText", "under": popup.path, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .and_then(|el| el.text.as_deref().map(strip_markup));
+
+    let left_before = read_set_piece_takers_side(&popup.path, 0)?;
+    let right_before = read_set_piece_takers_side(&popup.path, 1)?;
+    let to_json = |rows: &[(String, String, String)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(rank, player, _)| json!({ "rank": rank, "player": player }))
+            .collect()
+    };
+
+    let (Some(player_q), Some(act)) = (want_player, want_action) else {
+        return Ok(json!({
+            "changed": false,
+            "set_piece_type": current_type,
+            "left_foot": to_json(&left_before),
+            "right_foot": to_json(&right_before),
+            "note": "Pass `player` and `action` (move_up, move_down, remove) and optional `side` (left/right) to edit takers.",
+        }));
+    };
+
+    let ql = player_q.to_lowercase();
+    let search_left =
+        want_side.is_none() || want_side.is_some_and(|s| s.eq_ignore_ascii_case("left"));
+    let search_right =
+        want_side.is_none() || want_side.is_some_and(|s| s.eq_ignore_ascii_case("right"));
+
+    let matched = (if search_left {
+        left_before
+            .iter()
+            .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+            .map(|(_, p, path)| ("left", p.clone(), path.clone()))
+    } else {
+        None
+    })
+    .or_else(|| {
+        if search_right {
+            right_before
+                .iter()
+                .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+                .map(|(_, p, path)| ("right", p.clone(), path.clone()))
+        } else {
+            None
+        }
+    });
+
+    let Some((matched_side, matched_player, row_path)) = matched else {
+        return Err(ToolError::invalid(
+            format!("no set piece taker matching {player_q:?}"),
+            "Call game_set_piece_takers_manage without action to list current left/right takers.",
+        ));
+    };
+
+    let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
+    // In each row-remapper: [0] = move up, [1] = move down, [2] = remove.
+    let btn = match act.to_lowercase().as_str() {
+        "move_up" | "up" => row_btns.first().cloned(),
+        "move_down" | "down" => row_btns.get(1).cloned(),
+        "remove" => row_btns.last().cloned(),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown set piece taker action {other:?}"),
+                "Pass one of: move_up, move_down, remove.",
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            TAKER_POPUP_CARD,
+            format!("button for {act} not found on {matched_player}'s row"),
+        )
+    })?;
+
+    press(&btn)?;
+    pause();
+
+    let left_after = read_set_piece_takers_side(&popup.path, 0)?;
+    let right_after = read_set_piece_takers_side(&popup.path, 1)?;
+
+    Ok(json!({
+        "changed": to_json(&left_after) != to_json(&left_before)
+            || to_json(&right_after) != to_json(&right_before),
+        "set_piece_type": current_type,
+        "side": matched_side,
+        "player": matched_player,
+        "action": act,
+        "left_foot": to_json(&left_after),
+        "right_foot": to_json(&right_after),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
