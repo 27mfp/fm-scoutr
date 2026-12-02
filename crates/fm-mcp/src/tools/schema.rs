@@ -70,6 +70,27 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_penalties_manage",
+            "Open OnThePitchPenaltiesTool (Tactics -> Penáltis), read the ranked penalty takers \
+             list, and optionally reorder or remove a taker (`move_up`, `move_down`, `remove`).",
+            json!({
+                "player": {"type": "string", "description": "Optional penalty taker name substring to reorder or remove."},
+                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+            }),
+        ),
+        tool(
+            "game_set_piece_takers_manage",
+            "Open SetPieceTakerPopupCard (from Bolas Paradas -> taker button), optionally switch \
+             `set_piece_type`, read left-foot and right-foot ranked takers, and optionally reorder \
+             or remove a taker (`move_up`, `move_down`, `remove`).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional set piece type (e.g. Cantos, Livres, Lançamentos)."},
+                "side": {"type": "string", "description": "Optional foot list filter: left or right."},
+                "player": {"type": "string", "description": "Optional taker name substring to reorder or remove."},
+                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+            }),
+        ),
+        tool(
             "game_match_play",
             "Play the match due today through the game's own screens, without a click, resuming \
              from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
@@ -2318,6 +2339,15 @@ pub fn output(name: &str) -> Value {
         }),
         "game_set_pieces_manage" => json!({
             "changed": {"type": "boolean"}
+        }),
+        "game_penalties_manage" => json!({
+            "changed": {"type": "boolean"},
+            "takers": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_set_piece_takers_manage" => json!({
+            "changed": {"type": "boolean"},
+            "left_foot": {"type": "array", "items": {"type": "object"}},
+            "right_foot": {"type": "array", "items": {"type": "object"}}
         }),
         "game_staff_hire" => json!({
             "staff": {"type": "string"}

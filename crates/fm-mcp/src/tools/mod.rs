@@ -316,6 +316,22 @@ pub const TOOLS: &[Tool] = &[
         run: tactics::set_pieces_manage,
     },
     Tool {
+        name: "game_penalties_manage",
+        title: "Read or reorder penalty takers",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::penalties_manage,
+    },
+    Tool {
+        name: "game_set_piece_takers_manage",
+        title: "Read or reorder set piece takers",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::set_piece_takers_manage,
+    },
+    Tool {
         name: "game_match_play",
         title: "Play match day",
         backend: Backend::GameBridge,
