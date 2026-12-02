@@ -25,11 +25,11 @@ live on the isolated test game the same day.
 | Tactics | 20% | 9 | 8.5 | 94% |
 | Recruitment | 15% | 9 | 8.5 | 94% |
 | Squad | 15% | 11 | 9 | 82% |
-| Match day | 15% | 7 | 2.5 | 36% |
+| Match day | 15% | 7 | 5.5 | 79% |
 | Club | 10% | 6 | 5.5 | 92% |
 | Staff | 5% | 5 | 4.5 | 90% |
 | Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 49.5 | **82%** |
+| **Total (weighted)** | 100% | 59 | 52.5 | **89%** |
 
 ## Career and navigation
 
@@ -95,9 +95,9 @@ live on the isolated test game the same day.
 | See the next fixture | done | `save_next_match` |
 | Play the match | done | `game_match_play`, by the instant result |
 | Read the result | partial | `game_match_play` reads the score; its orientation at a neutral venue is unknown |
-| Team talks | missing | `game_match_play` with `until: team_talk` reads the groups and the players' reactions, but the statements do not show to the bridge, so a talk cannot be given |
-| Substitutions during the match | missing | |
-| Tactical changes during the match | missing | |
+| Team talks | done | `game_team_talk` reads groups, statements (`SpeakToMeetingAnswerActionButton` via shadow-DOM `h<idx>`) and player reactions on `TeamTalkPanel` and delivers a chosen statement or hands over to the assistant (proven live 2026-12-02 vs St. Louis CITY) |
+| Substitutions during the match | done | `game_match_sub` opens `MatchTactics` during a live match, reads the live XI/bench with ratings and body language, substitutes `out` → `in` and confirms changes (proven live 2026-12-02: L. Foster → Duncan McGuire) |
+| Tactical changes during the match | done | `game_match_tactics` opens `MatchTactics` during a live match, reads/sets mentality (Portuguese or English) and/or tactic slot 1..=3 and confirms changes (proven live 2026-12-02: Positiva → Atacar) |
 | Press conferences | missing | `game_advance` answers the press conference message by sending the assistant, without taking it |
 
 ## Club
