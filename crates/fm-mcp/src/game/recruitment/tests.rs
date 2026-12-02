@@ -651,3 +651,17 @@ fn a_trade_item_without_a_value_is_kept() {
         json!({"kind": "Atribuição Geral de Fundos", "value": null})
     );
 }
+
+#[test]
+fn a_disabled_loan_button_is_refused_with_the_cards_reason() {
+    let reason = "De momento não é possível fazer propostas de empréstimo. O Houston não pode receber jogadores por empréstimo fora do período de transferências.";
+    let offer = json!({"player": "Harry Milne", "club": "Hearts", "considerations": [reason]});
+    let mut button = text("c/9", Some(LOAN_BUTTON), "Proposta de empréstimo", &[]);
+    assert!(loan_refused(&button, &offer).is_none());
+    button.enabled = false;
+    let error = loan_refused(&button, &offer).unwrap();
+    assert_eq!(error.code, Code::PreconditionFailed);
+    let details = error.details.as_deref().unwrap();
+    assert_eq!(details["considerations"], json!([reason]));
+    assert_eq!(details["player"], json!("Harry Milne"));
+}
