@@ -323,9 +323,10 @@ fn send_list(screen: &str, panel: &str) -> Result<Value, ToolError> {
         .ok_or_else(|| {
             not_confirmed(panel, format!("the {panel} screen shows no confirm button"))
         })?;
+    let closes_on_confirm = !button.under("DontCloseOnConfirm");
     press(&button)?;
     let dialog = answer_dialog(true)?;
-    if panel == REGISTRATION {
+    if panel == REGISTRATION && closes_on_confirm {
         wait_for_panel_closed(panel, panel)?;
     }
     Ok(dialog)

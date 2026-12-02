@@ -21,15 +21,15 @@ live on the isolated test game the same day.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 8 | 7.5 | 94% |
+| Career and navigation | 10% | 8 | 8 | 100% |
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 9 | 9 | 100% |
-| Squad | 15% | 11 | 10 | 91% |
+| Squad | 15% | 11 | 11 | 100% |
 | Match day | 15% | 7 | 6.5 | 93% |
 | Club | 10% | 6 | 6 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 59 | 57 | **97%** |
+| **Total (weighted)** | 100% | 59 | 58.5 | **99%** |
 
 ## Career and navigation
 
@@ -42,7 +42,7 @@ live on the isolated test game the same day.
 | Advance time to match day or an inbox blocker | done | `game_advance`, `game_continue` |
 | Open a game screen | done | `game_open_panel` |
 | Read and answer the inbox, take staff advice | done | `game_inbox_list`, `game_inbox_read`, `game_inbox_view`, `game_inbox_options`, `game_inbox_respond`, `game_inbox_open_action`, `game_advice_apply` |
-| Play a season with no hand at the keyboard | partial | Squad numbering and squad registration blockers still need live proof |
+| Play a season with no hand at the keyboard | done | `game_advance` routes all blockers (`game_squad_register`, `game_squad_numbers_set`, `game_team_talk`, `game_press_conference`, `game_meeting`, `game_advice_apply`, `game_inbox_open_action`, `game_match_play`); every blocker tool and hands-free advance through deadline day proven live 2026-12-02 |
 
 ## Tactics
 
@@ -80,8 +80,8 @@ live on the isolated test game the same day.
 | Pick the eleven and the bench | done | `game_quick_pick`, `game_lineup_set`, `game_lineup_clear`, `game_lineup_read` (#38), `game_team_sheet` (#37), `game_people` |
 | Transfer and loan listing, asking price | done | `game_transfer_status` |
 | Team meeting | done | `game_meeting` |
-| Squad registration | partial | `game_squad_register` works (proven live); `ask_assistant: true` and inbox blocker routing (`envia lista`) are implemented, pending live proof |
-| Squad numbers | partial | `game_squad_numbers_set` works (proven live); `ask_assistant: true` and inbox blocker routing are implemented, pending live proof |
+| Squad registration | done | `game_squad_register` ticks/clears players or delegates via `ask_assistant: true` (`Pedir ao Adjunto para Escolher`), confirms the modal dialog, and handles both modal inbox blockers and `DontCloseOnConfirm` squad-screen registrations (proven live 2026-12-02) |
+| Squad numbers | done | `game_squad_numbers_set` assigns numbers individually or delegates via `ask_assistant: true` (`Pedir a adjunto para atribuir`) and confirms the modal dialog (proven live 2026-12-02) |
 | Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
 | Talk to a player | done | `game_player_talk` opens a squad player's `PlayerReport` → `Dados Pessoais` → `Interacção`, lists available categories/topics via `ChildDropdown`, opens `QuickChatDynamicCard`, reads `SpeakToMeetingAnswerActionButton` choices via shadow-DOM `hierarchy` (`h<index>`) paths, speaks choices and ends the conversation (proven live 2026-12-02 on Artur) |
 | Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (`SquadScreen` → Dinâmica → Visão Geral) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) |
