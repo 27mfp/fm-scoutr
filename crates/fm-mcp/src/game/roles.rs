@@ -530,14 +530,14 @@ fn portuguese(phase: Phase, label: &str) -> Option<&'static str> {
 
 /// One pitch slot as `squad_read` reports it.
 #[derive(Clone, Debug, PartialEq)]
-struct Slot {
-    index: i64,
+pub(crate) struct Slot {
+    pub(crate) index: i64,
     person: String,
     player_index: Option<i64>,
     in_possession: Option<u64>,
     out_of_possession: Option<u64>,
     /// The slot's tactical position, a `PositionMask` value (`squad_read`'s `Position`).
-    position: Option<u64>,
+    pub(crate) position: Option<u64>,
 }
 
 impl Slot {
@@ -558,6 +558,11 @@ fn pitch() -> Result<Vec<Slot>, ToolError> {
             error
         }
     })?;
+    Ok(slots_in(&reply))
+}
+
+/// The pitch slots in a `squad_read` reply, by selection index.
+pub(crate) fn slots_in(reply: &Value) -> Vec<Slot> {
     let mut slots: Vec<Slot> = reply["people"]
         .as_array()
         .into_iter()
@@ -586,7 +591,7 @@ fn pitch() -> Result<Vec<Slot>, ToolError> {
         })
         .collect();
     slots.sort_by_key(|slot| slot.index);
-    Ok(slots)
+    slots
 }
 
 fn no_selection() -> ToolError {
@@ -746,9 +751,9 @@ fn table_key(position: u64) -> Option<(u8, u8)> {
     Some((band, across * 3 + side))
 }
 
-/// The table row of `slot`: its place among the pitch slots sorted by [`table_key`]. `None` when a
-/// position is unknown or two slots share a place, rather than guess.
-fn table_row(slots: &[Slot], slot: i64) -> Option<usize> {
+/// The pitch slots' selection indexes in the order the player table lists their rows: sorted by
+/// [`table_key`]. `None` when a position is unknown or two slots share a place, rather than guess.
+pub(crate) fn table_order(slots: &[Slot]) -> Option<Vec<i64>> {
     let mut keys = slots
         .iter()
         .map(|slot| Some((slot.position.and_then(table_key)?, slot.index)))
@@ -757,7 +762,12 @@ fn table_row(slots: &[Slot], slot: i64) -> Option<usize> {
     if keys.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return None;
     }
-    keys.iter().position(|(_, index)| *index == slot)
+    Some(keys.into_iter().map(|(_, index)| index).collect())
+}
+
+/// The table row of `slot`: its place in [`table_order`].
+fn table_row(slots: &[Slot], slot: i64) -> Option<usize> {
+    table_order(slots)?.iter().position(|index| *index == slot)
 }
 
 /// The names right above a role cell, innermost first.
