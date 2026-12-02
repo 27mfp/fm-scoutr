@@ -144,6 +144,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_lineup_set",
             "game_lineup_clear",
             "game_quick_pick",
+            "game_roles_read",
+            "game_role_set",
             "game_team_sheet",
             "game_squad_register",
             "game_squad_numbers_set",

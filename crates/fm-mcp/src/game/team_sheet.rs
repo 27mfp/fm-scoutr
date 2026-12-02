@@ -3,10 +3,10 @@
 //!
 //! `game_people` gives each selected person's identity and selection index but no name; the
 //! table gives names, positions, shirt numbers and status flags but no identity. The table lists
-//! the eleven first, in selection-index order (0 the goalkeeper to 10), then the bench as "S1" to
-//! "S9" (selection index 10 + n), then everyone else under "Escolha". So a row's place in the
-//! table is its selection index, and the identity joins on it (live 2026-12-01: moving players
-//! between slots 4 and 5 with `game_lineup_set` moved their rows the same way).
+//! the eleven first, then the bench as "S1" to "S9" (selection index 10 + n), then everyone else
+//! under "Escolha". The eleven are sorted by the slot's `Position`, not by selection index (on
+//! 4-2-3-1 the rows are slots 0, 1, 2, 3, 4, 5, 7, 8, 6, 10, 9), so the identity joins on the
+//! row's place in `roles::table_order`; the bench joins on its "S{n}" label.
 //!
 //! The table is virtualised: its rows rebind as it scrolls, and a row's texts bind a moment after
 //! the scroll moves, so each offset is read after a pause.
@@ -14,6 +14,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::roles;
 use crate::game::ui::{find, not_confirmed, open_panels, pause, shown, strip_markup};
 use crate::reply::{ToolError, ToolResult};
 
@@ -119,15 +120,19 @@ pub(crate) fn parse_row(texts: &[(Option<String>, String)]) -> Option<SheetRow> 
     })
 }
 
-/// Each row's selection index: its place among the eleven, or 10 + the bench slot's number.
-pub(crate) fn selection_indexes(rows: &[SheetRow]) -> Vec<Option<i64>> {
+/// Each row's selection index. The table sorts the pitch rows by the slot's position, not by
+/// selection index, so the k-th pitch row is the k-th slot of `order` ([`roles::table_order`]);
+/// with no order, or one that does not cover the pitch rows, they get none rather than a guess.
+/// A bench row's index is 10 + its "S{n}" label, which does not depend on the row's place.
+pub(crate) fn selection_indexes(rows: &[SheetRow], order: Option<&[i64]>) -> Vec<Option<i64>> {
+    let pitch_rows = rows.iter().filter(|row| row.place == "pitch").count();
+    let order = order.filter(|order| order.len() == pitch_rows);
     let mut pitch = 0;
     rows.iter()
         .map(|row| match row.place {
             "pitch" => {
-                let index = pitch;
                 pitch += 1;
-                (index < PITCH_SLOTS).then_some(index)
+                order.map(|order| order[pitch - 1])
             }
             "bench" => row
                 .slot
@@ -224,8 +229,9 @@ pub fn team_sheet(_: &Value) -> ToolResult {
         "bench" => 1,
         _ => 2,
     });
-    let indexes = selection_indexes(&rows);
     let people = bridge::people(None)?;
+    let order = roles::table_order(&roles::slots_in(&people));
+    let indexes = selection_indexes(&rows, order.as_deref());
     let person_at = |index: i64| {
         people["people"].as_array().and_then(|people| {
             people
@@ -272,6 +278,7 @@ pub fn team_sheet(_: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
     fn row(texts: &[(&str, &str)]) -> Vec<(Option<String>, String)> {
         texts
@@ -355,8 +362,156 @@ mod tests {
             make("out", "Escolha"),
         ];
         assert_eq!(
-            selection_indexes(&rows),
+            selection_indexes(&rows, Some(&[0, 1])),
             [Some(0), Some(1), Some(11), Some(19), None]
         );
+    }
+
+    #[test]
+    fn pitch_rows_take_the_slots_in_the_tables_order() {
+        let make = |place: &'static str, slot: &str| SheetRow {
+            place,
+            slot: Some(slot.to_string()),
+            roles: Vec::new(),
+            shirt: None,
+            name: slot.to_string(),
+            positions: None,
+            flag: None,
+            goals: None,
+            assists: None,
+            rating: None,
+        };
+        let rows = [
+            make("pitch", "GR"),
+            make("pitch", "DC"),
+            make("bench", "S2"),
+        ];
+        assert_eq!(
+            selection_indexes(&rows, Some(&[0, 2])),
+            [Some(0), Some(2), Some(12)]
+        );
+        // No order, or one for a different number of rows, is not guessed at.
+        assert_eq!(selection_indexes(&rows, None), [None, None, Some(12)]);
+        assert_eq!(
+            selection_indexes(&rows, Some(&[0, 1, 2])),
+            [None, None, Some(12)]
+        );
+    }
+
+    /// The table of a 4-2-3-1 team selection, whose pitch rows come in slot order
+    /// 0, 1, 2, 3, 4, 5, 7, 8, 6, 10, 9, then S1, S2 and one player left out.
+    fn table_game(
+        positions: [u64; 11],
+        order: [i64; 11],
+    ) -> impl Fn(&str) -> String + Send + 'static {
+        move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let element = |path: String, name: Option<&str>, text: &str| json!({"path": path, "shown": true, "name": name, "text": text});
+            let row_texts = |row: usize| -> Vec<Value> {
+                let at = |cell: usize| format!("R{row}/{cell}");
+                let named = |cell, name, text: &str| element(at(cell), name, text);
+                if row < 11 {
+                    let slot = order[row];
+                    vec![
+                        named(0, Some(STARTING), "pos"),
+                        named(1, None, "AlI"),
+                        named(2, None, "DL"),
+                        named(3, Some(SHIRT), &format!("{}", slot + 1)),
+                        named(4, None, &format!("P{slot}")),
+                        named(5, None, "D"),
+                        named(6, Some(GOALS), "0"),
+                    ]
+                } else if row < 13 {
+                    vec![
+                        named(0, Some(BENCH), &format!("S{}", row - 10)),
+                        named(1, None, &format!("B{}", row - 10)),
+                        named(2, None, "D"),
+                        named(3, Some(GOALS), "0"),
+                    ]
+                } else {
+                    vec![
+                        named(0, Some(LEFT_OUT), "Escolha"),
+                        named(1, None, "Out"),
+                        named(2, None, "D"),
+                        named(3, Some(GOALS), "0"),
+                    ]
+                }
+            };
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"phase": "in_game", "open_panels": [TEAM_SELECTION]}),
+                "ui_set_value" => json!({"max": 0}),
+                "squad_read" => {
+                    let people: Vec<Value> = (0..11)
+                        .map(|slot| {
+                            json!({
+                                "person": format!("person{slot}"),
+                                "player_index": 100 + slot,
+                                "selection_index": slot,
+                                "entries": {"IPRole": "1", "Position": positions[slot].to_string()},
+                            })
+                        })
+                        .collect();
+                    json!({"people": people})
+                }
+                "ui_find" => {
+                    let matches = match (
+                        request["name"].as_str(),
+                        request["type"].as_str(),
+                        request["under"].as_str(),
+                    ) {
+                        (Some("Table"), _, _) => vec![element("T".into(), Some("Table"), "")],
+                        (Some(STARTING), Some("SIText"), Some("T")) => {
+                            vec![element("T/S/0/R0/0".into(), Some(STARTING), "pos")]
+                        }
+                        (None, Some("SIScrollView"), Some("T")) => {
+                            vec![element("T/S".into(), None, "")]
+                        }
+                        (None, Some("BindingRoot"), Some("T/S/0")) => (0..14)
+                            .map(|row| element(format!("T/S/0/R{row}"), None, ""))
+                            .collect(),
+                        (None, Some("SIText"), Some(row)) => {
+                            let row: usize = row.rsplit_once('R').unwrap().1.parse().unwrap();
+                            row_texts(row)
+                                .into_iter()
+                                .map(|mut cell| {
+                                    let path = cell["path"].as_str().unwrap();
+                                    cell["path"] = json!(format!("T/S/0/{path}"));
+                                    cell
+                                })
+                                .collect()
+                        }
+                        other => panic!("unexpected ui_find {other:?}"),
+                    };
+                    json!({"matches": matches, "complete": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        }
+    }
+
+    /// `squad_read`'s `Position` per slot on tactic 2, as measured live (see `roles.rs`).
+    const T4231: [u64; 11] = [
+        1, 4, 2_097_168, 1_048_592, 8, 2_097_280, 8_192, 1_048_704, 2_048, 16_384, 4_096,
+    ];
+
+    #[test]
+    fn the_sheet_joins_a_tactics_rows_by_position_order_not_row_number() {
+        let (positions, order) = (T4231, [0, 1, 2, 3, 4, 5, 7, 8, 6, 10, 9]);
+        let server = ScriptedServer::start(table_game(positions, order));
+        let _env = BridgeEnv::set(server.addr());
+        let sheet = team_sheet(&json!({})).unwrap();
+        let pitch = sheet["pitch"].as_array().unwrap();
+        assert_eq!(pitch.len(), 11);
+        for (row, slot) in pitch.iter().zip(order) {
+            assert_eq!(row["name"], json!(format!("P{slot}")));
+            assert_eq!(row["selection_index"], json!(slot));
+            assert_eq!(row["person"], json!(format!("person{slot}")));
+            assert_eq!(row["player_index"], json!(100 + slot));
+        }
+        let bench = sheet["bench"].as_array().unwrap();
+        assert_eq!(bench[1]["selection_index"], json!(12));
+        assert_eq!(sheet["left_out"][0]["person"], Value::Null);
+        assert_eq!(sheet["complete"], json!(true));
     }
 }
