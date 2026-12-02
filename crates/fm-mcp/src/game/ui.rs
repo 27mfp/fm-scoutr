@@ -26,6 +26,17 @@ pub(crate) const WAIT_TRIES: u32 = 40;
 /// The UI bridge's own cap on `ui_find` matches.
 pub(crate) const FIND_LIMIT: i64 = 200;
 
+/// How many reads a write gets to show in the game before it counts as not confirmed (about
+/// three seconds).
+pub(crate) const READ_BACK_TRIES: u32 = 8;
+
+/// How many polls a dialog or card gets to close after its confirm press (about four seconds).
+pub(crate) const MODAL_TRIES: u32 = 10;
+
+/// How many reads a stepper's value gets to change after a press. A value that stays put after
+/// these is the end of its options; one read alone took a slow frame for the end.
+pub(crate) const STEP_READS: u32 = 4;
+
 /// How far one step of [`scan_list`] scrolls a virtualised list, in the scroll view's units.
 pub(crate) const LIST_STEP: f64 = 250.0;
 
