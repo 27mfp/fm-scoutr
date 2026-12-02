@@ -259,9 +259,8 @@ per option, so the cheaper path is this:
    and the menu bar shows no tactics button"). It works from the Portal.
 2. `game_lineup_read` returns no pitch slots while tactic 2 or 3 is active. `game_people` reads
    them.
-3. `game_team_sheet` joins each table row to a selection index by its row number
-   (`team_sheet.rs`). That is wrong on tactic 2, whose rows are sorted by position (above).
-   `roles::table_row` gives the right join.
+3. ~~`game_team_sheet` joined each table row to a selection index by its row number.~~ Fixed: it
+   joins on `roles::table_order`, the position order the table sorts the eleven by.
 4. `tools/rea/query.py` and its README assumed REA's old output. `--format json` now writes one
    evidence object, not a `records` list. Fixed on this branch.
 
