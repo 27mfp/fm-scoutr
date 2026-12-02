@@ -314,6 +314,34 @@ pub fn list() -> Vec<Value> {
             json!(["phase", "index", "value"]),
         ),
         tool(
+            "game_opposition_instructions_read",
+            "Open OnThePitchOppositionInstructionsTool (FullScreenTeamSelection -> Instruções \
+             sobre Oponentes) and read the opponent players table plus the assistant manager's \
+             advice. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_opposition_instructions_set",
+            "Set one opposition instruction (tight_marking, trigger_press, tackling or \
+             show_onto_foot) for a named opponent player on OnThePitchOppositionInstructionsTool.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Opponent player name as returned by game_opposition_instructions_read."
+                },
+                "instruction": {
+                    "type": "string",
+                    "enum": ["tight_marking", "trigger_press", "tackling", "show_onto_foot"],
+                    "description": "Which opposition instruction column to set."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target dropdown option label (for example \"Sempre\", \"Nunca\", \"-\")."
+                }
+            }),
+            json!(["player", "instruction", "value"]),
+        ),
+        tool(
             "game_set_pieces_setup",
             "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
              staff's suggestion on each (the first option when none is marked), then press \
@@ -1575,6 +1603,20 @@ pub fn output(name: &str) -> Value {
             "index": {"type": "integer"},
             "before": {"type": "string"},
             "after": {"type": "string"}
+        }),
+        "game_opposition_instructions_read" => json!({
+            "advisor": {},
+            "advice": {},
+            "advice_counter": {},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_opposition_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "instruction": {"type": "string"},
+            "value": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}}
         }),
         "game_tactic_create" => json!({
             "created": {"type": "boolean", "description": "Always true: a wizard still open afterwards is an error."},

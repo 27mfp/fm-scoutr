@@ -20,8 +20,12 @@ const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const TEAM_INSTRUCTIONS_BLOCK: &str = "TeamInstructionsBlock";
 const TEAM_INSTRUCTIONS_PITCH: &str = "TeamInstructionsPitch";
+const OPPOSITION_TOOL: &str = "OnThePitchOppositionInstructionsTool";
 const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
+const OPPOSITION_LABELS: [&str; 2] = ["instruções sobre oponentes", "opposition instructions"];
 const MAX_STEP_CLICKS: usize = 8;
+const OPP_SCROLL_STEP: f64 = 250.0;
+const OPP_MAX_SCROLLS: u32 = 20;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
 const PICKER: &str = "tactics-picker";
@@ -507,6 +511,273 @@ pub fn team_instructions_set(arguments: &Value) -> ToolResult {
         "options": seen,
         "restored": current == original,
     })))
+}
+
+fn ensure_opposition_open() -> Result<(String, String), ToolError> {
+    let step = "open opposition instructions";
+    if !open_panels()?.iter().any(|p| p == OPPOSITION_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(step, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(step, "the Opposition Instructions tab showing", || {
+            Ok(shown(json!({"type": "SIText", "limit": 80}))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().is_some_and(|t| {
+                        let lower = strip_markup(t).to_lowercase();
+                        OPPOSITION_LABELS.iter().any(|want| lower == *want)
+                    })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(step, OPPOSITION_TOOL)?;
+        pause();
+    }
+    let root = find(json!({"name": OPPOSITION_TOOL, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "OnThePitchOppositionInstructionsTool is missing"))?;
+    let scroll = wait_for(
+        step,
+        "the opposition instructions table binding rows",
+        || {
+            for dd in shown(json!({"type": "SIDropdown", "under": root, "limit": 20}))? {
+                if let Some(scroll) = scroll_of(&dd)? {
+                    return Ok(Some(scroll));
+                }
+            }
+            Ok(None)
+        },
+    )?;
+    Ok((root, scroll))
+}
+
+fn opposition_field_index(instruction: &str) -> Result<usize, ToolError> {
+    match instruction {
+        "tight_marking" => Ok(0),
+        "trigger_press" => Ok(1),
+        "tackling" => Ok(2),
+        "show_onto_foot" => Ok(3),
+        other => Err(ToolError::invalid(
+            format!("unknown opposition instruction {other:?}"),
+            "Pass instruction as tight_marking, trigger_press, tackling or show_onto_foot.",
+        )),
+    }
+}
+
+/// The `game_opposition_instructions_read` tool: open `OnThePitchOppositionInstructionsTool`
+/// (`FullScreenTeamSelection` -> "Instruções sobre Oponentes") and read every opponent player row
+/// plus the assistant manager's advice.
+pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
+    let (root, scroll) = ensure_opposition_open()?;
+    let advisor = shown(json!({"name": "AdvisorName", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+    let advice = shown(json!({"name": "AdviceFeedbackString", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+    let advice_counter = shown(json!({"name": "AdviceCounter", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+
+    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut seen: Vec<String> = Vec::new();
+    let mut players: Vec<Value> = Vec::new();
+    let mut offset = 0.0;
+    for _ in 0..OPP_MAX_SCROLLS {
+        pause();
+        for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
+            let Some(name) = el
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if seen.iter().any(|s| s == &name) {
+                continue;
+            }
+            let Some(row) = crate::game::registration::row_of(&scroll, &el.path) else {
+                continue;
+            };
+            let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
+            if dropdowns.len() < 4 {
+                continue;
+            }
+            let row_texts: Vec<String> =
+                shown(json!({"type": "SIText", "under": row, "limit": 10}))?
+                    .into_iter()
+                    .filter_map(|t| t.text.map(|s| strip_markup(&s)))
+                    .filter(|s| !s.is_empty() && s != &name)
+                    .collect();
+            seen.push(name.clone());
+            players.push(json!({
+                "player": name,
+                "position": row_texts.first().cloned(),
+                "rating": row_texts.get(1).cloned(),
+                "editable": dropdowns.iter().all(|d| d.enabled),
+            }));
+        }
+        if offset >= max {
+            break;
+        }
+        offset = (offset + OPP_SCROLL_STEP).min(max);
+        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+
+    Ok(json!({
+        "advisor": advisor,
+        "advice": advice,
+        "advice_counter": advice_counter,
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
+/// The `game_opposition_instructions_set` tool: find an opponent `player` on
+/// `OnThePitchOppositionInstructionsTool`, open one of his four instruction dropdowns
+/// (`tight_marking`, `trigger_press`, `tackling`, `show_onto_foot`) and select `value`.
+pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
+    let player_arg = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player must be a non-empty opponent player name",
+                "Call game_opposition_instructions_read to see the opponent players.",
+            )
+        })?;
+    let instruction = arguments
+        .get("instruction")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "instruction must be tight_marking, trigger_press, tackling or show_onto_foot",
+                "Pass instruction as tight_marking, trigger_press, tackling or show_onto_foot.",
+            )
+        })?;
+    let field_idx = opposition_field_index(instruction)?;
+    let value_arg = arguments
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "value must be a non-empty dropdown option label",
+                "Pass value as the option label (for example \"Sempre\", \"Nunca\", \"-\").",
+            )
+        })?;
+
+    let (_root, scroll) = ensure_opposition_open()?;
+    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut found: Option<(String, Element)> = None;
+    let mut offset = 0.0;
+    for _ in 0..OPP_MAX_SCROLLS {
+        pause();
+        for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
+            let Some(name) = el
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !crate::game::recruitment::same_player(&name, player_arg) {
+                continue;
+            }
+            if let Some(row) = crate::game::registration::row_of(&scroll, &el.path) {
+                let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
+                if let Some(dd) = dropdowns.get(field_idx) {
+                    found = Some((name, dd.clone()));
+                    break;
+                }
+            }
+        }
+        if found.is_some() || offset >= max {
+            break;
+        }
+        offset = (offset + OPP_SCROLL_STEP).min(max);
+        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+
+    let Some((shown_name, dropdown)) = found else {
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("no opponent row in OnThePitchOppositionInstructionsTool binds {player_arg:?}"),
+            "Call game_opposition_instructions_read to see the opponent players.",
+        ));
+    };
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {instruction} dropdown for {shown_name} is disabled"),
+            "Check if opposition instructions are delegated to the assistant.",
+        ));
+    }
+
+    press(&dropdown)?;
+    let options = wait_for(
+        OPPOSITION_TOOL,
+        "the opposition instruction dropdown opening",
+        || {
+            let rows = shown(json!({"type": "DropdownRow", "limit": 20}))?;
+            Ok((!rows.is_empty()).then_some(rows))
+        },
+    )?;
+    let option_labels = labels(&options)?;
+    let offered: Vec<String> = option_labels
+        .iter()
+        .flatten()
+        .map(|t| strip_markup(t))
+        .collect();
+    let needle = value_arg.to_lowercase();
+    let matched = options
+        .iter()
+        .zip(&option_labels)
+        .find(|(_, label)| {
+            label.as_deref().is_some_and(|t| {
+                let clean = strip_markup(t).to_lowercase();
+                clean == needle || clean.contains(&needle)
+            })
+        })
+        .map(|(el, label)| (el, label.as_deref().map(strip_markup).unwrap_or_default()));
+
+    let Some((option_el, picked_label)) = matched else {
+        if let Some(first) = options.first() {
+            let _ = press(first);
+        }
+        return Err(ToolError::invalid(
+            format!("{value_arg:?} is not an option for {instruction} on {shown_name}"),
+            "Pass one of the listed options.",
+        )
+        .with_details(json!({ "options": offered })));
+    };
+
+    press(option_el)?;
+    pause();
+
+    Ok(json!({
+        "confirmed": true,
+        "player": shown_name,
+        "instruction": instruction,
+        "value": picked_label,
+        "options": offered,
+    }))
 }
 
 #[cfg(test)]
