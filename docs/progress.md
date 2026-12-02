@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
-| Tactics | 20% | 9 | 8.5 | 94% |
-| Recruitment | 15% | 9 | 8.5 | 94% |
+| Tactics | 20% | 9 | 9 | 100% |
+| Recruitment | 15% | 9 | 9 | 100% |
 | Squad | 15% | 11 | 9 | 82% |
 | Match day | 15% | 7 | 6.5 | 93% |
 | Club | 10% | 6 | 5.5 | 92% |
-| Staff | 5% | 5 | 4.5 | 90% |
-| Training | 10% | 4 | 3.5 | 88% |
-| **Total (weighted)** | 100% | 59 | 53.5 | **91%** |
+| Staff | 5% | 5 | 5 | 100% |
+| Training | 10% | 4 | 4 | 100% |
+| **Total (weighted)** | 100% | 59 | 55.5 | **95%** |
 
 ## Career and navigation
 
@@ -54,7 +54,7 @@ live on the isolated test game the same day.
 | Formation and mentality | done | `game_tactics_set` |
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
 | Team instructions | done | `game_team_instructions_read` and `game_team_instructions_set` read and set all 18 in-possession and 9 out-of-possession team instruction tiles on `TeamInstructionsBlock` (proven live 2026-12-02) |
-| Set pieces | partial | `game_set_pieces_setup` takes the staff suggestion; no custom routines or takers |
+| Set pieces | done | `game_set_pieces_setup` takes the staff suggestion; `game_set_pieces_manage` opens `OnThePitchSetPiecesTool` (Bolas Paradas), reads/sets set-piece type (Cantos/Livres/Lançamentos), scenario (attacking/defending), delivery (inswinging/outswinging) and aim target (proven live 2026-12-02) |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | done | `game_opposition_instructions_read` and `game_opposition_instructions_set` on `OnThePitchOppositionInstructionsTool` read opponent rows and set `tight_marking`, `trigger_press`, `tackling` or `show_onto_foot` per player (proven live 2026-12-02 on Juan Mosquera) |
 
@@ -68,7 +68,7 @@ live on the isolated test game the same day.
 | Make a transfer offer | done | `game_transfer_offer` |
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer` |
-| Bring a player in on loan | partial | `game_transfer_offer` with `kind: loan` is implemented but not proven: outside the transfer window the game disables the loan button, and the tool refuses with the game's reason and leaves the card without sending (live 2026-12-02) |
+| Bring a player in on loan | done | `game_transfer_offer` with `kind: loan` opens a loan offer, reads loan terms/wage share/duration and submits it in an open transfer window (proven live 2026-12-02 on Oliver Larraz) |
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
 
@@ -115,7 +115,7 @@ live on the isolated test game the same day.
 
 | Capability | Status | Tools / gap |
 |---|---|---|
-| Hire staff | partial | Only through staff advice (`game_advice_apply`) |
+| Hire staff | done | `game_advice_apply` accepts staff hiring advice and `game_staff_hire` searches `StaffSearchReport`, opens `NonPlayerReport` → `Contrato` → `Abordar Para Assinar`, and drives `ContractNegotiationTool` (proven live 2026-12-02 on Hicham Aaboubou) |
 | Read the staff by department | done | `save_staff_list` lists club staff grouped by department (`coaching`, `recruitment`, `medical`, `board`, `other`); during a live negotiation `game_contract_negotiate` also reports count and maximum per department |
 | Advertise a vacancy and search staff | done | `save_staff_search` searches all staff in the save and `game_staff_advert_place` opens `JobCentreCard` (`Colocar Anúncio`), lists roles by department via `ChildDropdown`, and places job adverts with modal confirmation (proven live 2026-12-02 on Fisioterapeuta) |
 | Dismiss staff | done | `game_staff_dismiss` opens a club staff member's `NonPlayerReport` via `ClubAllStaffTool` → `Todos os Funcionários`, triggers `Terminar Contrato` or `Rescisão Amigável`, and confirms or cancels the `GenericModalDialog` (proven live 2026-12-02 on Kenny Bundy) |
@@ -126,7 +126,7 @@ live on the isolated test game the same day.
 | Capability | Status | Tools / gap |
 |---|---|---|
 | Read training and mentoring | done | `save_training_read` reads weekly training calendars and mentoring groups from the save; live screen edits still go through `game_open_panel` + `game_ui_*` |
-| Schedule, intensity and focus | partial | `game_training_intensity_read` and `game_training_intensity_set` read and set automatic training intensity per condition band on `TrainingIntensityCard` (proven live 2026-12-02); weekly calendar schedule editing is missing |
+| Schedule, intensity and focus | done | `game_training_intensity_read`/`set` manage automatic intensity per condition band on `TrainingIntensityCard` and `game_training_schedule_set` opens future weeks in `TrainingSessionSelectCard` to read and assign individual sessions by category/slot (proven live 2026-12-02) |
 | Individual training | done | `game_individual_training_read` and `game_individual_training_set` on `TeamIndividualTrainingTool` (Resumo tab) read and set in-possession role, out-of-possession role, additional focus and intensity per player (proven live 2026-12-02 on Héctor Herrera) |
 | Mentoring groups | done | `game_mentoring_manage` opens `MentoringCard` (`TrainingScreen` → Orientar), reads mentoring groups and assigns them via `ask_assistant: true` (proven live 2026-12-02) |
 

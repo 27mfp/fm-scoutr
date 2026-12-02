@@ -57,6 +57,19 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_set_pieces_manage",
+            "Open OnThePitchSetPiecesTool (Bolas Paradas) to read or customize set pieces: \
+             set_piece_type (Cantos/Corners, Livres/Free Kicks, Lançamentos/Throw-ins), scenario \
+             (attacking/defending), delivery (inswinging/outswinging) and aim_for (Misto/Mixed, \
+             Curto/Short, 1º Poste/Near Post, 2º Poste/Far Post, Centro/Centre).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional set piece type (Cantos, Livres, Lançamentos / Corners, Free Kicks, Throw-ins)."},
+                "scenario": {"type": "string", "enum": ["attacking", "defending", "ofensivo", "defensivo"], "description": "Optional scenario (attacking/defending or ofensivo/defensivo)."},
+                "delivery": {"type": "string", "enum": ["inswinging", "outswinging", "in", "out", "dentro", "fora"], "description": "Optional corner delivery (inswinging/outswinging or dentro/fora)."},
+                "aim_for": {"type": "string", "description": "Optional aim target (Misto, Curto, 1º Poste, 2º Poste, Centro / Mixed, Short, Near Post, Far Post, Centre)."}
+            }),
+        ),
+        tool(
             "game_match_play",
             "Play the match due today through the game's own screens, without a click, resuming \
              from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
@@ -1582,6 +1595,19 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["responsibility"]),
         ),
+        tool_requiring(
+            "game_staff_hire",
+            "Search for a staff member in StaffSearchReport (RecruitmentScreen -> Mais -> \
+             Recrutamento de Equipa Técnica -> Base de dados da equipa técnica), open their \
+             NonPlayerReport -> Contrato -> Abordar Para Assinar, and read or act on the \
+             ContractNegotiationTool (optional action: sign|cancel|suggest and wage).",
+            json!({
+                "staff": {"type": "string", "description": "Staff member name (e.g. from save_staff_search)."},
+                "action": {"type": "string", "enum": ["sign", "cancel", "suggest"], "description": "Optional negotiation action to forward to game_contract_negotiate."},
+                "wage": {"type": "integer", "description": "Optional weekly wage in euros to offer before acting."}
+            }),
+            json!(["staff"]),
+        ),
         tool(
             "game_squad_dynamics_read",
             "Open SquadAtmosphereCard (SquadScreen -> Dinâmica -> Visão Geral) and read player \
@@ -1647,6 +1673,18 @@ pub fn list() -> Vec<Value> {
                 }
             }),
             json!(["intensity"]),
+        ),
+        tool(
+            "game_training_schedule_set",
+            "Open an editable future week in TrainingSessionSelectCard (TrainingScreen -> \
+             TrainingOverviewCalendar), read editable slots and visible sessions (when `session` \
+             is omitted), or assign `session` (and optional `category` and 0-based `slot_index`) \
+             and confirm by reading the slot back.",
+            json!({
+                "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
+                "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
+                "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
+            }),
         ),
         tool(
             "game_mentoring_manage",
@@ -2091,6 +2129,15 @@ pub fn output(name: &str) -> Value {
         "game_press_conference" => json!({
             "finished": {"type": "boolean"},
             "transcript": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_set_pieces_manage" => json!({
+            "changed": {"type": "boolean"}
+        }),
+        "game_staff_hire" => json!({
+            "staff": {"type": "string"}
+        }),
+        "game_training_schedule_set" => json!({
+            "confirmed": {"type": "boolean"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},

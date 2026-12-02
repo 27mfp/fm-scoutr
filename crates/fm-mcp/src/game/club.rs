@@ -1808,6 +1808,192 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
     }
 }
 
+const STAFF_SEARCH_REPORT: &str = "StaffSearchReport";
+const STAFF_DB_LABELS: [&str; 2] = ["base de dados da equipa técnica", "staff search"];
+const APPROACH_SIGN_LABELS: [&str; 3] = [
+    "abordar para assinar",
+    "approach to sign",
+    "oferecer contrato",
+];
+
+/// The `game_staff_hire` tool: open `StaffSearchReport` (`RecruitmentScreen` -> Mais ->
+/// Recrutamento de Equipa Técnica -> Base de dados da equipa técnica), locate `staff` (using
+/// `PlayerSearchConditionFiltersCard` if not already visible), open `NonPlayerReport` ->
+/// Contrato -> "Abordar Para Assinar" to launch `ContractNegotiationTool`, and return the live
+/// contract terms via `game_contract_negotiate` (optionally passing `action`/`wage` directly).
+pub fn staff_hire(arguments: &Value) -> ToolResult {
+    let staff = arguments
+        .get("staff")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "staff is required",
+                "Pass the staff member's name (for example from save_staff_search).",
+            )
+        })?;
+
+    // Open StaffSearchReport if not already open.
+    if !panel_open(STAFF_SEARCH_REPORT)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(STAFF_SEARCH_REPORT, RECRUITMENT_SCREEN)?;
+        pause();
+        // If an overlay like NonPlayerReport sits over RecruitmentScreen, step back once.
+        if panel_open(NON_PLAYER_REPORT)? {
+            if let Some(back) = shown(json!({ "name": "BackButton", "limit": 5 }))?
+                .into_iter()
+                .next()
+            {
+                press(&back)?;
+                pause();
+            }
+        }
+        if !panel_open(STAFF_SEARCH_REPORT)? {
+            let more_tab = wait_for(STAFF_SEARCH_REPORT, "More tab on RecruitmentScreen", || {
+                Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+                    .into_iter()
+                    .next())
+            })?;
+            press(&more_tab)?;
+            let menu = wait_for(STAFF_SEARCH_REPORT, "More menu opening", || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+            let Some((_, _, Some(child_dd))) = top_rows
+                .into_iter()
+                .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
+            else {
+                return Err(not_confirmed(
+                    STAFF_SEARCH_REPORT,
+                    "Staff Recruitment submenu not found under RecruitmentScreen -> More",
+                ));
+            };
+            press(&child_dd)?;
+            let sub_menu = wait_for(
+                STAFF_SEARCH_REPORT,
+                "Staff Recruitment submenu opening",
+                || {
+                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                        .into_iter()
+                        .find(|el| el.shown)
+                    else {
+                        return Ok(None);
+                    };
+                    if m.children >= 2 {
+                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )?;
+            let db_entry = dropdown_rows_under(&sub_menu)?
+                .into_iter()
+                .find(|(label, _, _)| matches_any_label(label, &STAFF_DB_LABELS))
+                .map(|(_, el, _)| el)
+                .ok_or_else(|| {
+                    not_confirmed(
+                        STAFF_SEARCH_REPORT,
+                        "Staff Database entry not found under Staff Recruitment submenu",
+                    )
+                })?;
+            press(&db_entry)?;
+            wait_for_panel(STAFF_SEARCH_REPORT, STAFF_SEARCH_REPORT)?;
+            pause();
+        }
+    }
+
+    let root = find(json!({ "name": STAFF_SEARCH_REPORT, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(STAFF_SEARCH_REPORT, "StaffSearchReport not found"))?;
+
+    let find_link = |query: &str| -> Result<Option<(String, Element)>, ToolError> {
+        let texts = shown(json!({ "name": "primary-text", "under": root, "limit": 150 }))?;
+        let mut best: Option<(u8, String, Element)> = None;
+        for el in texts {
+            if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
+                continue;
+            }
+            let Some(name) = plain(&el) else {
+                continue;
+            };
+            if let Some(score) = match_label_score(&name, query) {
+                if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+                    best = Some((score, name, el));
+                }
+            }
+        }
+        Ok(best.map(|(_, n, el)| (n, el)))
+    };
+
+    let found = if let Some(hit) = find_link(staff)? {
+        hit
+    } else {
+        crate::game::recruitment::apply_name_search(staff)?;
+        pause();
+        find_link(staff)?.ok_or_else(|| {
+            ToolError::invalid(
+                format!("no staff member matching {staff:?} found in StaffSearchReport"),
+                "Check the spelling via save_staff_search (only staff within club scouting range appear).",
+            )
+        })?
+    };
+
+    let (matched_name, link_el) = found;
+    bridge::ui_follow_link(&link_el.path, None, 0)?;
+    wait_for_panel(NON_PLAYER_REPORT, NON_PLAYER_REPORT)?;
+    pause();
+
+    // Open Contrato dropdown and press "Abordar Para Assinar" / "Approach to Sign".
+    let contract_tab = wait_for(NON_PLAYER_REPORT, "Contrato tab on NonPlayerReport", || {
+        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &CONTRACT_TAB_LABELS))
+            }))
+    })?;
+    press(&contract_tab)?;
+    let menu = wait_for(NON_PLAYER_REPORT, "Contrato dropdown opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+    let rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+    let Some((matched_entry, entry_el, _)) = rows
+        .into_iter()
+        .find(|(label, _, _)| matches_any_label(label, &APPROACH_SIGN_LABELS))
+    else {
+        return Err(not_confirmed(
+            NON_PLAYER_REPORT,
+            format!("Contrato menu for {matched_name} has no Approach to Sign entry"),
+        ));
+    };
+    press(&entry_el)?;
+    wait_for_panel("ContractNegotiationTool", "ContractNegotiationTool")?;
+    pause();
+
+    // Forward optional action/wage to game_contract_negotiate so the caller can read or sign in
+    // one call.
+    let mut neg_args = json!({});
+    if let Some(a) = arguments.get("action") {
+        neg_args["action"] = a.clone();
+    }
+    if let Some(w) = arguments.get("wage") {
+        neg_args["wage"] = w.clone();
+    }
+    let mut reply = crate::game::recruitment::contract_negotiate(&neg_args)?;
+    reply["staff"] = json!(matched_name);
+    reply["opened_entry"] = json!(matched_entry);
+    Ok(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

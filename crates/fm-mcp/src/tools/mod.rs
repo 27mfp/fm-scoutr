@@ -300,6 +300,14 @@ pub const TOOLS: &[Tool] = &[
         run: career::set_pieces_setup,
     },
     Tool {
+        name: "game_set_pieces_manage",
+        title: "Read or customize set pieces",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics::set_pieces_manage,
+    },
+    Tool {
         name: "game_match_play",
         title: "Play match day",
         backend: Backend::GameBridge,
@@ -580,6 +588,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::staff_dismiss,
     },
     Tool {
+        name: "game_staff_hire",
+        title: "Approach and negotiate with staff",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::staff_hire,
+    },
+    Tool {
         name: "game_squad_dynamics_read",
         title: "Read squad dynamics",
         backend: Backend::GameBridge,
@@ -610,6 +626,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::training_intensity_set,
+    },
+    Tool {
+        name: "game_training_schedule_set",
+        title: "Read or edit training schedule",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_schedule_set,
     },
     Tool {
         name: "game_mentoring_manage",

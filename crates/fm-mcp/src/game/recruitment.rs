@@ -616,7 +616,7 @@ fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
 }
 
 /// Give the database's search card the name condition `query` and apply it.
-fn apply_name_search(query: &str) -> Result<(), ToolError> {
+pub(crate) fn apply_name_search(query: &str) -> Result<(), ToolError> {
     let edit = wait_for("search", "the database's edit-search button", || {
         Ok(shown(json!({ "type": "SIText", "name": "label" }))?
             .into_iter()
