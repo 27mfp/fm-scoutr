@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::ui::{
-    Element, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain,
-    press, shown, wait_for, wait_for_panel,
+    Element, MODAL_TRIES, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens,
+    pause, plain, press, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -906,8 +906,7 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
                 })
             }) {
                 press(ok_btn)?;
-                pause();
-                dialog_confirmed = !panel_open(MODAL_DIALOG)?;
+                dialog_confirmed = panel_closes(MODAL_DIALOG, MODAL_TRIES)?;
             }
         }
     }

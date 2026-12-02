@@ -24,9 +24,6 @@ const CARD: &str = "PlayerInstructionRoleEditCard";
 /// Selection indexes 0–10 are the pitch.
 const PITCH_SLOTS: i64 = 11;
 
-/// How often, and how long apart, a role change is read back before it counts as not confirmed.
-const READ_BACK_TRIES: u32 = 8;
-
 const OPEN_SELECTION: &str = "Open FullScreenTeamSelection with game_open_panel, then retry.";
 
 /// The two halves of a tactical role.
@@ -623,7 +620,11 @@ pub fn roles_read(_: &Value) -> ToolResult {
 
 /// Read the pitch until `done` holds, or give up after `READ_BACK_TRIES`.
 fn read_back(done: impl Fn(&[Slot]) -> bool) -> Result<(bool, Vec<Slot>), ToolError> {
-    crate::game::ui::read_until(READ_BACK_TRIES, pitch, |slots: &Vec<Slot>| done(slots))
+    crate::game::ui::read_until(
+        crate::game::ui::READ_BACK_TRIES,
+        pitch,
+        |slots: &Vec<Slot>| done(slots),
+    )
 }
 
 fn role_of(slots: &[Slot], index: i64, phase: Phase) -> Option<u64> {
@@ -1519,13 +1520,12 @@ fn step_group(
         return Ok(None);
     }
     ui::press(&btn)?;
-    ui::pause();
-    let after = read_group_value(group_path)?;
-    if after == before {
-        Ok(None)
-    } else {
-        Ok(Some(after))
-    }
+    let (moved, after) = ui::read_until(
+        ui::STEP_READS,
+        || read_group_value(group_path),
+        |after| after != before,
+    )?;
+    Ok(moved.then_some(after))
 }
 
 /// Step an instruction group to `want_value`, searching right then left. If not found, restores

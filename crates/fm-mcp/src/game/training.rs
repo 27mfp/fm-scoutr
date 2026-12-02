@@ -8,8 +8,9 @@ use crate::game::bridge;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, find, labels, matches_any, not_confirmed, panel_open, pause,
-    plain, press, scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel,
+    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, labels, matches_any, not_confirmed,
+    panel_open, pause, plain, press, read_until, scan_list, scroll_of, shown, strip_markup,
+    wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -222,12 +223,16 @@ pub fn training_intensity_set(arguments: &Value) -> ToolResult {
     };
 
     press(option_el)?;
-    pause();
-    let after_bands = read_intensity_bands(&card)?;
-    let after = after_bands
-        .get(chosen_idx)
-        .map(|(_, _, val)| val.clone())
-        .unwrap_or_default();
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(read_intensity_bands(&card)?
+                .get(chosen_idx)
+                .map(|(_, _, val)| val.clone())
+                .unwrap_or_default())
+        },
+        |after: &String| after.to_lowercase().contains(&needle),
+    )?;
     if !after.to_lowercase().contains(&needle) && after == before {
         return Err(not_confirmed(
             INTENSITY_CARD,
@@ -531,10 +536,15 @@ pub fn individual_training_set(arguments: &Value) -> ToolResult {
     };
 
     press(option_el)?;
-    pause();
-    let after = read_individual_row(&row)?
-        .map(|(_, p)| p[field_idx].1.clone())
-        .unwrap_or_default();
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(read_individual_row(&row)?
+                .map(|(_, p)| p[field_idx].1.clone())
+                .unwrap_or_default())
+        },
+        |after: &String| after.to_lowercase().contains(&needle),
+    )?;
     if !after.to_lowercase().contains(&needle) && after == before {
         return Err(not_confirmed(
             INDIVIDUAL_TOOL,

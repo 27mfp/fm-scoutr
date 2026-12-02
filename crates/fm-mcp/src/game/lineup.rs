@@ -50,9 +50,6 @@ const PERSON_INDEX_TAG: i64 = 0x0100_0000;
 /// Selection indexes 0–10 are the pitch; 11 and up the bench.
 const PITCH_SLOTS: i64 = 11;
 
-/// How often, and how long apart, a write is read back before it counts as not confirmed.
-const READ_BACK_TRIES: u32 = 8;
-
 const OPEN_SELECTION: &str = "Open FullScreenTeamSelection with game_open_panel, then retry.";
 
 /// A person identity as the game reports it (`id:value` pairs joined by commas), with the
@@ -232,9 +229,11 @@ fn eleven(people: &[Selected]) -> Option<Vec<&Selected>> {
 
 /// Read the selection until `done` holds, or give up after `READ_BACK_TRIES`.
 fn read_back(done: impl Fn(&[Selected]) -> bool) -> Result<(bool, Vec<Selected>), ToolError> {
-    crate::game::ui::read_until(READ_BACK_TRIES, selection, |slots: &Vec<Selected>| {
-        done(slots)
-    })
+    crate::game::ui::read_until(
+        crate::game::ui::READ_BACK_TRIES,
+        selection,
+        |slots: &Vec<Selected>| done(slots),
+    )
 }
 
 fn by_index(people: &[Selected], player_index: i64) -> Option<&Selected> {
