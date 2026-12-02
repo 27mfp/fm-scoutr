@@ -332,6 +332,14 @@ pub const TOOLS: &[Tool] = &[
         run: match_day::match_tactics,
     },
     Tool {
+        name: "game_press_conference",
+        title: "Attend and answer a press conference",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: match_day::press_conference,
+    },
+    Tool {
         name: "game_save",
         title: "Save game",
         backend: Backend::GameBridge,

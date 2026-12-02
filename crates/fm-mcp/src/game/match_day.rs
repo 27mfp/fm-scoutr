@@ -39,6 +39,7 @@ const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const MATCH_SCREEN: &str = "OverviewPrototype";
 const MATCH_TACTICS: &str = "MatchTactics";
 const MATCH_HEADER: &str = "OverviewHeader";
+const PRESS_CONFERENCE_CARD: &str = "PressConferenceCard";
 
 /// Element names that anchor the controls.
 const CONTINUE_BUTTON: &str = "continue-button";
@@ -1586,6 +1587,230 @@ pub fn match_tactics(arguments: &Value) -> ToolResult {
         "mentality": applied_mentality,
         "tactic_slot": applied_slot,
         "confirmed": confirmed,
+    }))
+}
+
+fn read_press_conference(
+    root: &str,
+) -> Result<
+    (
+        Vec<String>,
+        Vec<(String, Element)>,
+        Option<Element>,
+        Option<Element>,
+    ),
+    ToolError,
+> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let mut questions: Vec<String> = Vec::new();
+    let mut choices: Vec<(String, Element)> = Vec::new();
+    let mut start_btn: Option<Element> = None;
+    let mut exit_btn: Option<Element> = None;
+
+    for el in texts {
+        let Some(text) = el
+            .text
+            .as_deref()
+            .map(strip_markup)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if el.name.as_deref() == Some("continue-text") {
+            exit_btn = Some(el);
+        } else if el.under(TALK_STATEMENT) && el.name.as_deref() == Some("text") {
+            choices.push((text, el));
+        } else if el.under("TitleFrame") && el.name.as_deref() == Some("text") {
+            let l = text.to_lowercase();
+            if l.contains("iniciar conferência")
+                || l.contains("start press conference")
+                || l.contains("attend press conference")
+            {
+                start_btn = Some(el);
+            }
+        } else if el.name.as_deref() == Some("text")
+            && el.under("unity-content-container")
+            && !el.under("NonPlayerInfo")
+            && !el.under("Info")
+            && !el.under("SubActions")
+            && !el.under("StandardButton")
+            && !el.under("TextColourSetter")
+            && text.len() > 20
+            && !questions.contains(&text)
+        {
+            questions.push(text);
+        }
+    }
+    Ok((questions, choices, start_btn, exit_btn))
+}
+
+/// The `game_press_conference` tool: attend and answer a live press conference on
+/// `PressConferenceCard`. Automatically clicks "Iniciar Conferência de Imprensa" if waiting at
+/// the intro; omits `choices`/`auto` to read the current question and all answer options; passes
+/// `choices` (1-based indices or substrings), `auto: true` (answer all questions with option 1),
+/// or `leave: true` to walk out ("Sair da Conferência").
+pub fn press_conference(arguments: &Value) -> ToolResult {
+    let auto = arguments
+        .get("auto")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let leave = arguments
+        .get("leave")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let choices_arg: Vec<Value> = arguments
+        .get("choices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no press conference is open (PressConferenceCard is not in open_panels)",
+            "Open the press conference message via game_inbox_open_action (\"Ir à Conferência de Imprensa\"), then call game_press_conference.",
+        ));
+    }
+
+    let root = find(json!({ "name": PRESS_CONFERENCE_CARD, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| {
+            not_confirmed(
+                PRESS_CONFERENCE_CARD,
+                "PressConferenceCard is open but not found in UI tree",
+            )
+        })?;
+
+    if leave {
+        let (_, _, _, exit_btn) = read_press_conference(&root)?;
+        let Some(btn) = exit_btn else {
+            return Err(not_confirmed(
+                PRESS_CONFERENCE_CARD,
+                "no exit button (continue-text) found on PressConferenceCard",
+            ));
+        };
+        press(&btn)?;
+        let mut closed = false;
+        for _ in 0..15 {
+            pause();
+            if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+                closed = true;
+                break;
+            }
+        }
+        return Ok(json!({
+            "finished": closed,
+            "left_early": true,
+            "transcript": [],
+        }));
+    }
+
+    let mut transcript: Vec<Value> = Vec::new();
+    let mut choice_iter = choices_arg.into_iter();
+
+    for _round in 0..30 {
+        if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+            return Ok(json!({
+                "finished": true,
+                "transcript": transcript,
+            }));
+        }
+        let (questions, choices, start_btn, exit_btn) = read_press_conference(&root)?;
+
+        if choices.is_empty() {
+            if let Some(start_el) = start_btn {
+                press(&start_el)?;
+                pause();
+                pause();
+                continue;
+            }
+            // No more questions: press exit button if shown.
+            let mut closed = false;
+            if let Some(exit_el) = exit_btn {
+                press(&exit_el)?;
+                for _ in 0..15 {
+                    pause();
+                    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            return Ok(json!({
+                "finished": closed,
+                "questions": questions,
+                "transcript": transcript,
+            }));
+        }
+
+        let current_question = questions.last().cloned();
+        let next_pick = choice_iter.next();
+        let pick_idx = match next_pick {
+            Some(ref v) => {
+                if let Some(n) = v.as_u64() {
+                    let idx = (n as usize).saturating_sub(1);
+                    if idx >= choices.len() {
+                        return Err(ToolError::invalid(
+                            format!("choice {n} out of range (1..={})", choices.len()),
+                            "Pass a 1-based index or substring of one of the available answers.",
+                        ));
+                    }
+                    Some(idx)
+                } else if let Some(s) = v.as_str() {
+                    let q = s.trim().to_lowercase();
+                    choices
+                        .iter()
+                        .position(|(label, _)| label.to_lowercase().contains(&q))
+                        .ok_or_else(|| {
+                            ToolError::invalid(
+                                format!("no answer matching {s:?}"),
+                                "Call game_press_conference with no arguments to see available answers.",
+                            )
+                        })
+                        .map(Some)?
+                } else {
+                    return Err(ToolError::invalid(
+                        "each choice must be a 1-based integer or string",
+                        "Pass choices as [1] or [\"expectativas\"].",
+                    ));
+                }
+            }
+            None if auto => Some(0),
+            None => None,
+        };
+
+        let Some(idx) = pick_idx else {
+            let option_list: Vec<Value> = choices
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| json!({ "index": i + 1, "text": label }))
+                .collect();
+            return Ok(json!({
+                "finished": false,
+                "question": current_question,
+                "choices": option_list,
+                "transcript": transcript,
+                "note": "PressConferenceCard is open; call game_press_conference with `choices` (1-based index or substring), `auto: true`, or `leave: true`.",
+            }));
+        };
+
+        let (chosen_text, chosen_el) = choices[idx].clone();
+        press(&chosen_el)?;
+        pause();
+        pause();
+        transcript.push(json!({
+            "question": current_question,
+            "index": idx + 1,
+            "said": chosen_text,
+        }));
+    }
+
+    Ok(json!({
+        "finished": !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD),
+        "transcript": transcript,
     }))
 }
 
