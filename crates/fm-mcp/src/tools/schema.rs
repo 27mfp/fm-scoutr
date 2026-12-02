@@ -804,6 +804,56 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_roles_read",
+            "Read every pitch slot's tactical role in both phases: in_possession (the table's \
+             \"Função CPB\", the game's IPRole) and out_of_possession (\"Função SPB\", OOPRole), \
+             each as {role, value}: the game's enum name (for example InsideFullBack, \
+             OPPressingFullBack) and the raw bit it stores. role is null for a value no known role \
+             uses. Read-only and language-independent; works whichever tactic is active. It does \
+             not say whether a role is the position's or personalised for the player; \
+             game_role_set reports that. Requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection).",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_role_set",
+            "Set one pitch slot's tactical role in one phase, through the role card the team \
+             selection table's role cell opens, and confirm it by reading the roles back. role is \
+             the label the card shows (any language, ignoring case and accents) or the enum name \
+             game_roles_read reports (taken only when the card is in Portuguese). A role the card \
+             does not offer is refused with the card's options. scope position (the default) \
+             sets the role for every player in the slot's position and drops a personalised one; \
+             player personalises it for the slot's player only. The reply has before, after, the \
+             card's options, the scope shown before, and any other slot the change moved \
+             (also_changed). It fails as not_confirmed when the read-back does not show the role, \
+             after putting the original back. The card is closed on every path. Requires the team \
+             selection screen (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for the role with the ball (Função CPB), out_of_possession without it (Função SPB)."
+                },
+                "role": {
+                    "type": "string",
+                    "description": "The role's label as the card shows it (for example Lateral Invertido), or its enum name (InsideFullBack) on a Portuguese card."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player (the card's Personalizado)."
+                }
+            }),
+            json!(["slot", "phase", "role"]),
+        ),
+        tool(
             "game_lineup_read",
             "Read the lineup of the tactic bound to the tactics screen. The pitch result reads \
              the screen's position records and gives each slot's name, player identity and empty \
@@ -1214,6 +1264,25 @@ pub fn output(name: &str) -> Value {
             "changed": {"type": "boolean"},
             "slot": {"type": "integer"},
             "cleared": {"description": "The person taken out (person, player_index, and now: the selection index the game left him at — -1 for a bench player still bound but out of the selection, null for a pitch player the screen no longer binds, who game_lineup_set therefore cannot put back; use the slot's dropdown or game_quick_pick), or null when the slot was empty."}
+        }),
+        "game_roles_read" => json!({
+            "slots": {"type": "array", "items": {"type": "object"}, "description": "Pitch slots in selection order: slot, person, player_index, in_possession {role, value}, out_of_possession {role, value}."},
+            "complete": {"type": "boolean", "description": "Whether all eleven pitch slots were read."}
+        }),
+        "game_role_set" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed change is an error."},
+            "changed": {"type": "boolean"},
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "scope_before": {"type": ["string", "null"], "description": "The scope the card showed when it opened."},
+            "label": {"type": "string", "description": "The card's label for the role chosen."},
+            "before": {"type": "object", "description": "{role, value} before the call."},
+            "after": {"type": "object", "description": "{role, value} read back."},
+            "options": {"type": "array", "items": {"type": "object"}, "description": "The card's roles as {label, role}; role is null for a label not in the Portuguese table."},
+            "also_changed": {"type": "array", "items": {"type": "object"}, "description": "Other slots and phases whose role changed: {slot, phase, before, after}."},
+            "header": {"type": ["string", "null"], "description": "The card's phase header."}
         }),
         "game_team_sheet" => json!({
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
