@@ -8,7 +8,8 @@
 //! active one: the one the team selection fields and the match is played with. Live (2026-12-01,
 //! Houston career): slot 3 held "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while
 //! the training was built on slot 1's 4-3-3; pressing "1" moved the header and the starting XI
-//! to the 4-3-3.
+//! to the 4-3-3. The team selection screen shows the same picker (live, 2026-12-02), so there the
+//! tool presses it in place and leaves that screen open.
 
 use serde_json::{Value, json};
 
@@ -66,8 +67,14 @@ fn read_picker() -> Result<Picker, ToolError> {
     Ok(parse_picker(&shown(json!({ "type": "SIText" }))?))
 }
 
-/// Open the tactics screen with the menu bar's tactics button when it is not open.
+/// Open the tactics screen with the menu bar's tactics button, unless a picker is already on
+/// screen. The team selection screen (`FullScreenTeamSelection`) heads its pitch with the same
+/// picker, so a lineup edit switches tactic without leaving it; the tactics screen is opened only
+/// from screens that show no picker, and stays open.
 fn open_tactics() -> Result<(), ToolError> {
+    if read_picker()?.active.is_some() {
+        return Ok(());
+    }
     if open_panels()?.iter().any(|panel| panel == TACTIC_TOOL) {
         return Ok(());
     }
@@ -207,6 +214,7 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
     fn text(name: Option<&str>, content: &str, ancestors: &[&str]) -> Element {
         Element::parse(&json!({
@@ -262,6 +270,87 @@ mod tests {
         );
         let others: Vec<u8> = picker.others.iter().map(|(slot, _)| *slot).collect();
         assert_eq!(others, vec![1, 2]);
+    }
+
+    /// A game whose picker holds an active slot; pressing another slot's text makes it active.
+    /// `with_picker` is false for a screen with no picker (the Portal).
+    fn game(with_picker: bool, panels: &'static [&'static str]) -> ScriptedServer {
+        let mut active = 1u8;
+        let labels = ["", "4-3-3", "4-4-2", "5-2-3"];
+        let element = |slot: u8, name: Option<&str>, text: &str, ancestors: Value| {
+            json!({"path": format!("p/{slot}/{text}"), "name": name, "text": text, "shown": true,
+                   "ancestors": ancestors})
+        };
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"open_panels": panels}),
+                "ui_find" if with_picker => {
+                    let mut matches = vec![
+                        element(
+                            active,
+                            None,
+                            &active.to_string(),
+                            json!(["number", "active", PICKER]),
+                        ),
+                        element(
+                            active,
+                            Some(ACTIVE_LABEL),
+                            labels[active as usize],
+                            json!([ACTIVE_LABEL_FRAME, "active", PICKER]),
+                        ),
+                    ];
+                    for slot in (1..=3).filter(|slot| *slot != active) {
+                        matches.push(element(
+                            slot,
+                            None,
+                            &slot.to_string(),
+                            json!([PICKER, "Header"]),
+                        ));
+                    }
+                    json!({"matches": matches})
+                }
+                "ui_find" => json!({"matches": []}),
+                "ui_press" => {
+                    let path = request["path"].as_str().unwrap();
+                    active = path.split('/').nth(1).unwrap().parse().unwrap();
+                    json!({"dispatched": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        })
+    }
+
+    #[test]
+    fn a_tactic_is_chosen_in_place_from_the_team_selection_screen() {
+        let server = game(true, &["FullScreenTeamSelection"]);
+        let _env = BridgeEnv::set(server.addr());
+        let reply = tactic_choose(&json!({"slot": 2})).unwrap();
+        assert_eq!(reply["slot"], json!(2));
+        assert_eq!(reply["tactic"], json!("4-4-2"));
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(reply["previous"]["slot"], json!(1));
+        let presses: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request["op"] == json!("ui_press"))
+            .collect();
+        assert_eq!(presses.len(), 1, "only the picker's slot is pressed");
+        assert_eq!(presses[0]["path"], json!("p/2/2"));
+    }
+
+    #[test]
+    fn a_screen_with_no_picker_and_no_tactics_button_is_refused() {
+        let server = game(false, &["PortalScreen"]);
+        let _env = BridgeEnv::set(server.addr());
+        let error = tactic_choose(&json!({"slot": 2})).unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
+        assert!(
+            error.message.contains("no tactics button"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
