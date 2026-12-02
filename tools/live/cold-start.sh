@@ -27,7 +27,12 @@ echo "$(el) game_launch: $(FMCALL_TIMEOUT=400 "$call" game_launch | head -c 300)
 wait_phase main_menu || { echo "the menu never became ready"; exit 1; }
 echo "$(el) game_load_career: $("$call" game_load_career | head -c 200)"
 wait_phase in_game || { echo "the career never opened"; exit 1; }
-sleep 3
+# Wait on what the game reports rather than a fixed delay: the career is idle, then the panel is open.
+wait_until() {
+  for _ in $(seq 1 "$2"); do "$call" game_state | jq -e "$1" >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+wait_until '.is_processing == false' 30 || { echo "the career stayed busy"; exit 1; }
 echo "$(el) game_open_panel: $("$call" game_open_panel '{"panel":"FullScreenTeamSelection"}' | head -c 150)"
-sleep 4
+wait_until '.open_panels | index("FullScreenTeamSelection")' 30 || { echo "the team selection never opened"; exit 1; }
 echo "$(el) game_lineup_read: $("$call" game_lineup_read | jq -c '.pitch|{filled,total,verified}')"
