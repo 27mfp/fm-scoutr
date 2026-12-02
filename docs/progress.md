@@ -25,11 +25,11 @@ live on the isolated test game the same day.
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 10 | 10 | 100% |
 | Squad | 15% | 16 | 16 | 100% |
-| Match day | 15% | 7 | 7 | 100% |
+| Match day | 15% | 9 | 9 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 69 | 69 | **100%** |
+| **Total (weighted)** | 100% | 71 | 71 | **100%** |
 
 ## Career and navigation
 
@@ -107,6 +107,8 @@ live on the isolated test game the same day.
 | Substitutions during the match | done | `game_match_sub` opens `MatchTactics` during a live match, reads the live XI/bench with ratings and body language, substitutes `out` → `in` and confirms changes (proven live 2026-12-02: L. Foster → Duncan McGuire) |
 | Tactical changes during the match | done | `game_match_tactics` opens `MatchTactics` during a live match, reads/sets mentality (Portuguese or English) and/or tactic slot 1..=3 and confirms changes (proven live 2026-12-02: Positiva → Atacar) |
 | Press conferences | done | `game_press_conference` attends `PressConferenceCard` (opened via `game_inbox_open_action` with `Ir à Conferência de Imprensa`), reads each journalist question and all answer options (`SpeakToMeetingAnswerActionButton`), answers by `choices` or `auto: true` and leaves via `Sair da Conferência` (proven live 2026-12-02 across all 6 post-match questions vs Orlando City) |
+| Live match stats | done | `game_match_stats_read` reads clock, score, teams, mentality, shots, shots on target, xG, possession, passes completed, corners, tackles, fouls, cards and dugout advice live from `OverviewPrototype` (proven live 2026-12-02 vs Real Salt Lake) |
+| Touchline shouts | done | `game_match_shout` opens `Ordens` (`shouts-label`) during a live match, lists available team shouts and delivers a shout by index or label (proven live 2026-12-02 vs Real Salt Lake: `Muito Bem`) |
 
 ## Club
 

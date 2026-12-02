@@ -1696,6 +1696,21 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_match_stats_read",
+            "Read live in-match stats (clock, score, teams, mentality, shots, shots on target, \
+             xG, possession, passes completed, corners, tackles, fouls, cards and dugout advice) \
+             from OverviewPrototype during a live match. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_match_shout",
+            "Open touchline shouts (Ordens) during a live match, list available team shouts \
+             (when `shout` is omitted), or deliver a shout by 1-based index or label substring.",
+            json!({
+                "shout": {"type": ["integer", "string"], "description": "Optional 1-based shout index or label substring (e.g. 'Dêem o litro', 'Acalmem-se'); omit to list available shouts."}
+            }),
+        ),
+        tool(
             "game_captains_manage",
             "Open SquadCaptainsCard (SquadScreen -> Equipa Principal -> Capitães), read the \
              current club captain, vice-captain and top leadership candidates, and optionally \
@@ -2316,6 +2331,18 @@ pub fn output(name: &str) -> Value {
             "score": {"type": ["string", "null"]},
             "ratings_count": {"type": "integer"},
             "ratings": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_match_stats_read" => json!({
+            "clock": {"type": ["string", "null"]},
+            "home_team": {"type": ["string", "null"]},
+            "away_team": {"type": ["string", "null"]},
+            "score": {"type": ["string", "null"]},
+            "home_stats": {"type": "object"},
+            "away_stats": {"type": "object"}
+        }),
+        "game_match_shout" => json!({
+            "delivered": {"type": "boolean"},
+            "available": {"type": "array", "items": {"type": "string"}}
         }),
         "game_captains_manage" => json!({
             "captain": {"type": ["string", "null"]},

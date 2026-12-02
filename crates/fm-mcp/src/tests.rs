@@ -182,6 +182,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_player_talk",
             "game_squad_move_player",
             "game_match_report_read",
+            "game_match_stats_read",
+            "game_match_shout",
             "game_captains_manage",
             "game_medical_read",
             "game_standings_read",
