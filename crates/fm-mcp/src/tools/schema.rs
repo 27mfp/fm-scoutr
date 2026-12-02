@@ -1743,6 +1743,18 @@ pub fn list() -> Vec<Value> {
              teams' development levels and the staff's recommendations. Read-only.",
             json!({}),
         ),
+        tool(
+            "game_opposition_report_read",
+            "Open Tácticas -> Adversário -> Relatório sobre os Oponentes, the analysts' report \
+             on the next opponent. The overview (default) is parsed: next match, the opposing \
+             manager (preferred formation, mentality, pressing, marking), notable players, \
+             news, a summary and the performance radars with their verdicts. Any other tab \
+             (Análise da Formação, Análise dos Golos, Análise das Bolas Paradas, Análise de \
+             Equipa, Profund. do Plantel) is returned as its texts in order. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Report tab title (substring); default the overview. The reply lists them under tabs."}
+            }),
+        ),
         tool_requiring(
             "game_squad_move_player",
             "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
@@ -2589,6 +2601,17 @@ pub fn output(name: &str) -> Value {
             "facilities": {"type": "array", "items": {"type": "object"}},
             "youth_teams": {"type": "array", "items": {"type": "object"}},
             "staff_recommendations": {"type": ["string", "null"]}
+        }),
+        "game_opposition_report_read" => json!({
+            "tab": {"type": "string"},
+            "tabs": {"type": "array", "items": {"type": "string"}},
+            "next_match": {"type": "object"},
+            "manager": {"type": "object"},
+            "notable_players": {"type": "array", "items": {"type": "object"}},
+            "news": {"type": "array", "items": {"type": "string"}},
+            "summary": {"type": ["string", "null"]},
+            "radars": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}, "description": "For a tab other than the overview."}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},
