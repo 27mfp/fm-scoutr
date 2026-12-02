@@ -262,9 +262,30 @@ pub fn lineup_read(_: &Value) -> ToolResult {
             "Call game_open_panel with panel FullScreenTeamSelection, then retry; game_team_sheet reads the same lineup by name.",
         ));
     }
-    bridge::lineup_read().map_err(refused(
+    let mut reply = bridge::lineup_read().map_err(refused(
         "Open FullScreenTeamSelection with game_open_panel, then retry.",
-    ))
+    ))?;
+    if pitch_unread(&reply) {
+        // The plugin's pitch source is absent on the first open after a tactic change; the
+        // selection `game_people` reads is not.
+        let plugin_pitch = reply["pitch"].take();
+        let mut pitch = crate::game::lineup::pitch_from_selection()?;
+        if let Some(note) = plugin_pitch.get("note").and_then(Value::as_str) {
+            pitch["bridge_note"] = json!(note);
+        }
+        reply["pitch"] = pitch;
+    }
+    Ok(reply)
+}
+
+/// Whether the reply's `pitch` result found no record at all, as opposed to an unreadable one.
+fn pitch_unread(reply: &Value) -> bool {
+    let pitch = &reply["pitch"];
+    pitch.get("total").is_none_or(Value::is_null)
+        && pitch
+            .get("slots")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
 }
 
 pub fn club_values(arguments: &Value) -> ToolResult {

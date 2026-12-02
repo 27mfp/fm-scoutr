@@ -104,7 +104,7 @@ answers his message. `game_manager_profile_create`, `game_new_career`,
 `game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
 launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
 records under `pitch` and keeps the bound tactic's property-channel results at the top level.
-Each source reports a null filled count when occupancy is unknown. `save_game` (`game_save`)
+Each source reports a null filled count when occupancy is unknown. The plugin publishes no pitch records on the first open of the screen after a tactic change (any tactic), so then `pitch` is built from `squad_read` (`source: "squad_read"`, the plugin's note in `bridge_note`). `save_game` (`game_save`)
 is the game's own save; `event_log_start`,
 `event_log_read` and `event_log_stop` are one MCP surface (`game_event_log`) that starts, drains and
 stops the passive observer of every event the game dispatches.
