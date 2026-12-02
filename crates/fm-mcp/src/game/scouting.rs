@@ -36,11 +36,10 @@ const PRIORITIES_ENTRIES: [&str; 2] = ["prioridades do olheiro", "scout prioriti
 /// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
 fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
     if !panel_open(target_panel)? {
-        if !panel_open(RECRUITMENT_SCREEN)? {
-            bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-            wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
-            pause();
-        }
+        // Always bring RecruitmentScreen to the front: a player report over it keeps it in
+        // open_panels while showing its own tabs instead (live 2026-12-02).
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
         let tab = wait_for(target_panel, "the Scouting tab showing", || {
             Ok(shown(json!({"type": "SIText", "limit": 80}))?
                 .into_iter()
