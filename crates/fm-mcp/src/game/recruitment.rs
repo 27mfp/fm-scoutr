@@ -1111,6 +1111,28 @@ fn offer_root() -> Result<String, ToolError> {
     card_root(OFFER_TOOL, TOTAL_COST)
 }
 
+/// The refusal for a loan the card does not allow: the game disables its loan button (outside
+/// the transfer window, live 2026-12-02) and says why among the card's considerations ("O Houston
+/// não pode receber jogadores por empréstimo fora do período de transferências").
+fn loan_refused(button: &Element, offer: &Value) -> Option<ToolError> {
+    if button.enabled {
+        return None;
+    }
+    Some(
+        ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the offer card has its loan offer disabled; nothing was sent",
+            "Read considerations for the game's reason; a loan can be offered once the game allows it, for example in the transfer window.",
+        )
+        .with_details(json!({
+            "player": offer["player"],
+            "club": offer["club"],
+            "considerations": offer["considerations"],
+        })),
+    )
+}
+
 /// The `game_transfer_offer` tool: open a player's transfer offer, shape it and submit it.
 pub fn transfer_offer(arguments: &Value) -> ToolResult {
     let name = required_name(arguments)?;
@@ -1162,6 +1184,10 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
             .into_iter()
             .next()
             .ok_or_else(|| not_confirmed("offer", "the offer card shows no loan button"))?;
+        if let Some(refusal) = loan_refused(&button, &advice) {
+            leave_card(OFFER_TOOL)?;
+            return Err(refusal);
+        }
         press(&button)?;
         pause();
     }

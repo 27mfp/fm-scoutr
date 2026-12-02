@@ -68,7 +68,7 @@ live on the isolated test game the same day.
 | Make a transfer offer | done | `game_transfer_offer` |
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer` |
-| Bring a player in on loan | partial | `game_transfer_offer` with `kind: loan` is implemented but not proven: outside the transfer window the game disables the loan button, and the tool then fails with "the button is disabled" and leaves the offer card open instead of reporting the game's reason (live 2026-12-02) |
+| Bring a player in on loan | partial | `game_transfer_offer` with `kind: loan` is implemented but not proven: outside the transfer window the game disables the loan button, and the tool refuses with the game's reason and leaves the card without sending (live 2026-12-02) |
 | Scouting assignments and recruitment focus | partial | A director's recruitment focus advice through `game_advice_apply`, not proven live; no scouting assignments |
 | Shortlist | missing | |
 
