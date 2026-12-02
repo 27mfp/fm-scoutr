@@ -1291,6 +1291,36 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_individual_training_read",
+            "Open TeamIndividualTrainingTool (TrainingScreen -> Treino Individual -> Resumo) and \
+             read every player's in-possession role, out-of-possession role, additional focus and \
+             individual training intensity. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_individual_training_set",
+            "Change one player's individual training setting (in_possession_role, \
+             out_of_possession_role, additional_focus or intensity) on TeamIndividualTrainingTool \
+             (Resumo tab) and confirm by reading the row back.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Player name as returned by game_individual_training_read."
+                },
+                "field": {
+                    "type": "string",
+                    "enum": ["in_possession_role", "out_of_possession_role", "additional_focus", "intensity"],
+                    "default": "additional_focus",
+                    "description": "Which individual training dropdown to change (default additional_focus)."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target dropdown option label (for example \"Resistência\", \"Finalização\", \"Intensidade Normal\", \"Dupla Intensidade\")."
+                }
+            }),
+            json!(["player", "value"]),
+        ),
+        tool(
             "save_finances_read",
             "Read a club's finances as the save stores them: one row per month with balances, \
              budgets and totals, projected by section. The managed club in the newest save when \
@@ -1686,6 +1716,18 @@ pub fn output(name: &str) -> Value {
             "has_groups": {"type": "boolean"},
             "actions": {"type": "array", "items": {"type": "string"}},
             "texts": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_individual_training_read" => json!({
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_individual_training_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "field": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},
