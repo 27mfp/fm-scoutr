@@ -547,6 +547,17 @@ pub fn list() -> Vec<Value> {
             json!(["path"]),
         ),
         tool_requiring(
+            "game_ui_hover",
+            "Dispatch UI Toolkit hover events (PointerEnterEvent, PointerOverEvent, \
+             MouseEnterEvent) on one live UI element and its enclosing ActionEntry/SIButton to \
+             open hover-triggered submenus such as Shortlist or Board Request categories.",
+            json!({
+                "path": {"type": "string", "description": "The element's path from game_ui_find."},
+                "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of hovering something else."}
+            }),
+            json!(["path"]),
+        ),
+        tool_requiring(
             "game_ui_set_value",
             "Set the value of one live UI field through its own setter, which notifies the \
              screen: a TextField takes a string, a LongField, IntegerField, Slider or \
@@ -1772,6 +1783,10 @@ pub fn output(name: &str) -> Value {
             "path": {"type": "string"},
             "via": {"type": "string", "description": "How the game control was pressed."},
             "control": {"type": "string", "description": "self, ancestor, descendant, event, or link when a text's link was followed."}
+        }),
+        "game_ui_hover" => json!({
+            "path": {"type": "string"},
+            "via": {"type": "string", "description": "Which hover events were dispatched."}
         }),
         "game_ui_set_value" => json!({
             "path": {"type": "string"},

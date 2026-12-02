@@ -52,6 +52,8 @@ internal static class UiControl
                 return request["link"] is { } link
                     ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
                     : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
+            case "ui_hover":
+                return Hover(Str("path"), Str("expect"));
             case "ui_set_value":
                 return SetValue(Str("path"), request["value"]);
             default:
@@ -419,6 +421,59 @@ internal static class UiControl
         var reply = Describe(element, path);
         reply["via"] = via;
         reply["control"] = how;
+        return reply;
+    }
+
+    /// <summary>
+    /// Send hover events (<c>PointerEnterEvent</c>, <c>PointerOverEvent</c>,
+    /// <c>MouseEnterEvent</c>) to the element at <paramref name="path"/> and its ancestors up to
+    /// the enclosing <c>ActionEntry</c> / <c>SIButton</c>, to open hover-triggered submenus such
+    /// as "Juntar à Lista Preferencial" and "Fazer Pedido à Direcção" categories.
+    /// </summary>
+    public static object Hover(string path, string expect)
+    {
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        if (element.panel == null)
+        {
+            throw new InvalidOperationException("the element at " + path + " is not on a panel");
+        }
+        var sent = new List<string>();
+        var target = element;
+        for (int depth = 0; target != null && depth < 6; depth++, target = target.parent)
+        {
+            var handler = target.Cast<IEventHandler>();
+            try
+            {
+                var pe = PointerEnterEvent.GetPooled();
+                pe.target = handler;
+                target.SendEvent(pe);
+                if (depth == 0) sent.Add("PointerEnterEvent");
+            }
+            catch { }
+            try
+            {
+                var po = PointerOverEvent.GetPooled();
+                po.target = handler;
+                target.SendEvent(po);
+                if (depth == 0) sent.Add("PointerOverEvent");
+            }
+            catch { }
+            try
+            {
+                var me = MouseEnterEvent.GetPooled();
+                me.target = handler;
+                target.SendEvent(me);
+                if (depth == 0) sent.Add("MouseEnterEvent");
+            }
+            catch { }
+            if (target.name == "ActionEntry" || target.TryCast<SIButton>() != null)
+            {
+                break;
+            }
+        }
+        var reply = Describe(element, path);
+        reply["via"] = string.Join(",", sent);
         return reply;
     }
 

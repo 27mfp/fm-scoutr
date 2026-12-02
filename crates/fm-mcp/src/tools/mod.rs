@@ -580,6 +580,14 @@ pub const TOOLS: &[Tool] = &[
         run: bridge::ui_press,
     },
     Tool {
+        name: "game_ui_hover",
+        title: "Hover UI element",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: bridge::ui_hover,
+    },
+    Tool {
         name: "game_ui_set_value",
         title: "Set UI value",
         backend: Backend::GameBridge,

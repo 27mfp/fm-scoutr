@@ -345,6 +345,14 @@ pub fn ui_press(arguments: &Value) -> ToolResult {
     ))
 }
 
+pub fn ui_hover(arguments: &Value) -> ToolResult {
+    bridge::ui_hover(
+        text(arguments, "path").unwrap_or_default(),
+        text(arguments, "expect"),
+    )
+    .map_err(refused("Call game_ui_find again for a fresh path."))
+}
+
 /// The `game_ui_set_value` tool: set a field's value, or scroll a scroll view.
 pub fn ui_set_value(arguments: &Value) -> ToolResult {
     bridge::ui_set_value(
