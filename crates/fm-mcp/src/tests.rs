@@ -122,6 +122,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_inbox_view",
             "game_advice_apply",
             "game_recruitment_read",
+            "game_scouting_read",
             "game_player_read",
             "game_transfer_offer",
             "game_contract_negotiate",

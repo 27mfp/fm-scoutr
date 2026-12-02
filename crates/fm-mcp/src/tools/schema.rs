@@ -164,6 +164,21 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_scouting_read",
+            "Read the club's live scouting setup from RecruitmentScreen -> Observação: active \
+             recruitment focuses (section: focuses), active scout assignments and scout roster \
+             (section: assignments), scouting range packages and remaining budget (section: range), \
+             or scout priorities (section: priorities). Read-only.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["focuses", "assignments", "range", "priorities"],
+                    "default": "focuses",
+                    "description": "Which scouting sub-screen to read (default focuses)."
+                }
+            }),
+        ),
+        tool(
             "game_player_read",
             "Open a player's report by name (an open report, a name link on screen, a scout \
              report row, the player database or the club's first-team squad) and read it: positions, roles, attributes by section, feet, height, \
@@ -1772,6 +1787,9 @@ pub fn output(name: &str) -> Value {
             "phase": {"type": "string", "description": "Always in_game."},
             "pressed": {"type": "boolean", "description": "False when the career was open already."},
             "open_panels": {"type": "array"}
+        }),
+        "game_scouting_read" => json!({
+            "section": {"type": "string"}
         }),
         "game_club_vision_read" => json!({
             "board_grade": {},
