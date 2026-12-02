@@ -21,15 +21,15 @@ live on the isolated test game the same day.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 8 | 8 | 100% |
+| Career and navigation | 10% | 9 | 9 | 100% |
 | Tactics | 20% | 9 | 9 | 100% |
 | Recruitment | 15% | 9 | 9 | 100% |
-| Squad | 15% | 13 | 13 | 100% |
+| Squad | 15% | 16 | 16 | 100% |
 | Match day | 15% | 7 | 7 | 100% |
-| Club | 10% | 7 | 7 | 100% |
+| Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 62 | 62 | **100%** |
+| **Total (weighted)** | 100% | 67 | 67 | **100%** |
 
 ## Career and navigation
 
@@ -43,6 +43,7 @@ live on the isolated test game the same day.
 | Open a game screen | done | `game_open_panel` |
 | Read and answer the inbox, take staff advice | done | `game_inbox_list`, `game_inbox_read`, `game_inbox_view`, `game_inbox_options`, `game_inbox_respond`, `game_inbox_open_action`, `game_advice_apply` |
 | Play a season with no hand at the keyboard | done | `game_advance` routes all blockers (`game_squad_register`, `game_squad_numbers_set`, `game_team_talk`, `game_press_conference`, `game_meeting`, `game_advice_apply`, `game_inbox_open_action`, `game_match_play`); every blocker tool and hands-free advance through deadline day proven live 2026-12-02 |
+| Go on holiday | done | `game_holiday_go` opens `GoOnHolidayCard` (`PortalScreen` → `Calendário` → `Ir de Férias`), configures days, tactics/selection checkboxes and transfer offer handling, supports dry-run (`confirm: false`) and runs the holiday (`confirm: true`, proven live 2026-12-02) |
 
 ## Tactics
 
@@ -89,6 +90,9 @@ live on the isolated test game the same day.
 | Squad planner | done | `save_squad_planner_read` reads the 3-season planner from the save; `game_squad_planner_read` opens `RecruitmentSquadPlannerReport` live, switches season tabs (`current`/`next`/`following`), reads all 11 pitch positions with ability ratings, and clicks a position to list ranked players (proven live 2026-12-02) |
 | Captains | done | `game_captains_manage` opens `SquadCaptainsCard` (`SquadScreen` → `Equipa Principal` → `Capitães`), reads captain, vice-captain and top leadership candidates, and changes captain/vice-captain or quick-picks stand-ins (proven live 2026-12-02) |
 | Medical centre and injuries | done | `game_medical_read` opens `MedicalCentreCurrentInjuriesReport` (`SquadScreen` → `Equipa Principal` → `Departamento Médico`) and reads current injuries, injury risk list, monitored players, and season injury summary (proven live 2026-12-02) |
+| Manager promises | done | `game_promises_read` opens `SquadPromisesCard` (`SquadScreen` → `Dinâmica` → `Promessas`) and reads active manager promises (proven live 2026-12-02) |
+| International call-ups | done | `game_internationals_read` opens `SquadInternationalsTool` (`SquadScreen` → `Equipa Principal` → `Internacionais`) and reads called-up internationals with nation, squad level, caps, goals, expectations and happiness (proven live 2026-12-02) |
+| Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (`SquadScreen` → `Equipa Principal` → `Disciplina`), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) |
 
 ## Match day
 
@@ -113,6 +117,7 @@ live on the isolated test game the same day.
 | Club vision and objectives | done | `game_club_vision_read` opens `ClubVisionCard` and reads board grade, mood, culture, objectives and highlights (proven live 2026-12-02) |
 | Facilities and affiliates | done | `save_facilities_read` reads facilities and affiliate groups from the save; `game_club_facilities_read` opens `ClubFacilitiesCard` and `ClubAffiliatesCard` live to read stadium, training and youth facility details, condition ratings, and affiliate clubs (proven live 2026-12-02) |
 | League standings and competitions | done | `game_standings_read` opens `CompetitionSite` (`PortalScreen` → `Competições`) and reads all league tables (position, team, played, goal difference, points) across groups/conferences (proven live 2026-12-02 on MLS Eastern & Western Conferences) |
+| Supporters profile and expectations | done | `game_supporters_read` opens `ClubSupportersCard` (`ClubScreen` → `Adeptos`) and reads supporter profile breakdown, board influence, season tickets, social media followers, average attendance and expectations (proven live 2026-12-02) |
 
 ## Staff
 

@@ -1723,6 +1723,48 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_supporters_read",
+            "Open ClubSupportersCard (ClubScreen -> Adeptos) and read supporter profile \
+             breakdown, board influence, season tickets, social media followers, average \
+             attendance and supporter expectations. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_promises_read",
+            "Open SquadPromisesCard (SquadScreen -> Dinâmica -> Promessas) and read all active \
+             manager promises. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_internationals_read",
+            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais) \
+             and read called-up international players with nation, squad, caps, goals, \
+             expectations and happiness. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_discipline_read",
+            "Open DisciplineTool (SquadScreen -> Equipa Principal -> Disciplina), optionally \
+             select `tab` (bans, code_of_conduct, history), and read active/potential bans or \
+             code of conduct lines. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Optional tab: bans (default), code_of_conduct, or history."}
+            }),
+        ),
+        tool(
+            "game_holiday_go",
+            "Open GoOnHolidayCard (PortalScreen -> Calendário -> Ir de Férias), configure \
+             holiday duration (`days`), tactics/selection checkboxes, and transfer offer handling, \
+             and start the holiday when `confirm: true` (default false = dry-run).",
+            json!({
+                "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Number of days to go on holiday (default 1)."},
+                "use_current_tactics": {"type": "boolean", "description": "Optional toggle for using current match tactics while on holiday."},
+                "use_current_selection": {"type": "boolean", "description": "Optional toggle for using current team selection when possible."},
+                "transfers": {"type": "string", "description": "Optional transfer offer handling: reject, accept_asking, or accept_all."},
+                "confirm": {"type": "boolean", "default": false, "description": "When true, presses Confirmar férias to start the holiday; false configures the card without starting."}
+            }),
+        ),
+        tool(
             "game_training_intensity_read",
             "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
              automatic training intensity configured for each physical condition band. Read-only.",
@@ -2250,6 +2292,30 @@ pub fn output(name: &str) -> Value {
             "competition": {"type": "string"},
             "tables_count": {"type": "integer"},
             "tables": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_supporters_read" => json!({
+            "summary": {"type": ["string", "null"]},
+            "profile": {"type": "array", "items": {"type": "object"}},
+            "metrics": {"type": "array", "items": {"type": "object"}},
+            "expectations": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_promises_read" => json!({
+            "empty": {"type": "boolean"},
+            "lines_count": {"type": "integer"},
+            "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_internationals_read" => json!({
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_discipline_read" => json!({
+            "tab": {"type": "string"},
+            "lines_count": {"type": "integer"},
+            "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_holiday_go" => json!({
+            "started": {"type": "boolean"},
+            "days": {"type": "integer"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
