@@ -4,7 +4,8 @@ How much of managing a Football Manager career the agent surface (`fm-mcp`) cove
 thing a manager does. `roadmap.md` tells the story of what was built; this file is the checklist.
 Work in flight lives in GitHub issues; link a row to its issue when one exists.
 
-Last updated 2026-12-02 (after #35-#39).
+Last updated 2026-12-02 (after #35-#39). Checked against the code and, where the game allowed,
+live on the isolated test game the same day.
 
 ## How it is scored
 
@@ -21,14 +22,14 @@ Last updated 2026-12-02 (after #35-#39).
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 8 | 7.5 | 94% |
-| Tactics | 20% | 9 | 6 | 67% |
-| Recruitment | 15% | 9 | 6.5 | 72% |
-| Squad | 15% | 11 | 5 | 45% |
-| Match day | 15% | 6 | 1.5 | 25% |
+| Tactics | 20% | 9 | 6.5 | 72% |
+| Recruitment | 15% | 9 | 7 | 78% |
+| Squad | 15% | 11 | 5.5 | 50% |
+| Match day | 15% | 7 | 2.5 | 36% |
 | Club | 10% | 6 | 3 | 50% |
 | Staff | 5% | 5 | 1 | 20% |
-| Training | 10% | 4 | 0.5 | 13% |
-| **Total (weighted)** | 100% | 58 | 31 | **51%** |
+| Training | 10% | 4 | 1 | 25% |
+| **Total (weighted)** | 100% | 59 | 34 | **57%** |
 
 ## Career and navigation
 
@@ -52,10 +53,10 @@ Last updated 2026-12-02 (after #35-#39).
 | Choose the active tactic | done | `game_tactic_choose`, from the Portal or the team selection screen (#36) |
 | Formation and mentality | done | `game_tactics_set` |
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
-| Team instructions | partial | `game_tactics_set` writes pressing, passing and tempo; the other in and out of possession instructions are missing |
+| Team instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01). `game_tactics_set` accepts pressing, passing and tempo but the plugin does not write them: their value vocabularies are unobserved (#20) |
 | Set pieces | partial | `game_set_pieces_setup` takes the staff suggestion; no custom routines or takers |
 | Player instructions | missing | Same card as the roles ("Instruções de Jogador"); plan 008 reuses its handling |
-| Opposition instructions | missing | |
+| Opposition instructions | partial | Only what the assistant suggests, through `game_advice_apply` (live 2026-12-01); no free choice of player or instruction |
 
 ## Recruitment
 
@@ -67,8 +68,8 @@ Last updated 2026-12-02 (after #35-#39).
 | Make a transfer offer | done | `game_transfer_offer` |
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer` |
-| Bring a player in on loan | partial | `game_transfer_offer` may cover it; not confirmed live |
-| Scouting assignments and recruitment focus | missing | |
+| Bring a player in on loan | partial | `game_transfer_offer` with `kind: loan` is implemented but not proven: outside the transfer window the game disables the loan button, and the tool then fails with "the button is disabled" and leaves the offer card open instead of reporting the game's reason (live 2026-12-02) |
+| Scouting assignments and recruitment focus | partial | A director's recruitment focus advice through `game_advice_apply`, not proven live; no scouting assignments |
 | Shortlist | missing | |
 
 ## Squad
@@ -81,7 +82,7 @@ Last updated 2026-12-02 (after #35-#39).
 | Team meeting | done | `game_meeting` |
 | Squad registration | partial | `game_squad_register` works; the inbox blocker that asks for it is still cleared by hand |
 | Squad numbers | partial | `game_squad_numbers_set` works; same blocker |
-| Renew one of your players' contracts | missing | `game_contract_negotiate` only runs once advice or a deal has opened the negotiation |
+| Renew one of your players' contracts | partial | `game_contract_negotiate` runs the renewal once it is open (live 2026-12-01, `docs/game/README.md`); opening it from the report's "Contrato" menu takes `game_ui_press`, no tool of its own |
 | Talk to a player | missing | |
 | Read squad dynamics and happiness | missing | |
 | Youth and reserve teams, players out on loan | missing | |
@@ -91,12 +92,13 @@ Last updated 2026-12-02 (after #35-#39).
 
 | Capability | Status | Tools / gap |
 |---|---|---|
+| See the next fixture | done | `save_next_match` |
 | Play the match | done | `game_match_play`, by the instant result |
 | Read the result | partial | `game_match_play` reads the score; its orientation at a neutral venue is unknown |
-| Team talks | missing | The statements do not show to the bridge |
+| Team talks | missing | `game_match_play` with `until: team_talk` reads the groups and the players' reactions, but the statements do not show to the bridge, so a talk cannot be given |
 | Substitutions during the match | missing | |
 | Tactical changes during the match | missing | |
-| Press conferences | missing | |
+| Press conferences | missing | `game_advance` answers the press conference message by sending the assistant, without taking it |
 
 ## Club
 
@@ -123,9 +125,9 @@ Last updated 2026-12-02 (after #35-#39).
 
 | Capability | Status | Tools / gap |
 |---|---|---|
-| Read training and mentoring | partial | Decoded from the save (`tables.md`), no tool |
+| Read training and mentoring | partial | Decoded from the save (`tables.md`); live only by hand (`game_open_panel` TrainingScreen, then the `game_ui_*` tools) |
 | Schedule, intensity and focus | missing | |
-| Individual training | missing | |
+| Individual training | partial | Only a coach's advice, through `game_advice_apply` (live 2026-12-01: a player's focus set and confirmed) |
 | Mentoring groups | missing | |
 
 ## Outside the score: the save files
@@ -136,3 +138,10 @@ The percentage above is the live game. The save side is tracked in `roadmap.md` 
 - **Editing:** fixed-width player fields, presets and undo (`fm patch`, `fm bulk`, `fm undo`, the
   window's editor). Variable-length edits (names, contracts, transfers between clubs) are missing.
 - **Window:** catalog, players, clubs, staff, comparison, backups and the editor.
+
+## Outside the score: generic tools
+
+`game_ui_tree`, `game_ui_find`, `game_ui_press` and `game_ui_set_value` press and read any game
+control, so every row above can be done by hand through them. A row counts only when a tool does
+it on its own. `game_event_log` and the `game_debug_*` tools are instruments for finding how a
+screen works. `desktop_*` is the fallback driver.
