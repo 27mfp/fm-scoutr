@@ -15,6 +15,7 @@ use crate::game::match_day;
 use crate::game::profile;
 use crate::game::recruitment;
 use crate::game::registration;
+use crate::game::roles;
 use crate::game::save_load;
 use crate::game::tactics;
 use crate::game::team_sheet;
@@ -334,6 +335,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: lineup::quick_pick,
+    },
+    Tool {
+        name: "game_roles_read",
+        title: "Read tactical roles",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: roles::roles_read,
+    },
+    Tool {
+        name: "game_role_set",
+        title: "Set tactical role",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: roles::role_set,
     },
     Tool {
         name: "game_team_sheet",

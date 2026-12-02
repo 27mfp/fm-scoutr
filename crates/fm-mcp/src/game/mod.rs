@@ -9,6 +9,7 @@ pub(crate) mod match_day;
 pub(crate) mod profile;
 pub(crate) mod recruitment;
 pub(crate) mod registration;
+pub(crate) mod roles;
 pub(crate) mod save_load;
 pub(crate) mod tactics;
 pub(crate) mod team_sheet;
