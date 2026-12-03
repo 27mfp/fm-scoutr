@@ -3582,9 +3582,6 @@ pub fn transfer_activity_read(_arguments: &Value) -> ToolResult {
             .find(|el| el.name.as_deref() == Some(name))
             .and_then(plain)
     };
-    let no_transfers = texts
-        .iter()
-        .any(|el| el.name.as_deref() == Some("no-transfers-text"));
 
     let players: Vec<String> = texts
         .iter()
@@ -3600,7 +3597,7 @@ pub fn transfer_activity_read(_arguments: &Value) -> ToolResult {
         "potential_transfer_impact": find_named("transfer-value-text"),
         "potential_wage_impact": find_named("wage-value-text"),
         "current_spending": find_named("currrent-spending-text"),
-        "empty": no_transfers && players.is_empty(),
+        "empty": players.is_empty(),
         "entries": players,
         "selected_player": selected_player(&root_path)?,
         "offers": activity_offers(&root_path)?,

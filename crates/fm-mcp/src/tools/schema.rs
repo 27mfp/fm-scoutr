@@ -475,6 +475,19 @@ pub fn list() -> Vec<Value> {
                 }}, "description": "Additional clauses to add or update, one per type; transfers only."}
             }),
         ),
+        tool_requiring(
+            "game_transfer_offer_withdraw",
+            "Withdraw the club's offer for a player through his report's transfer menu \
+             (\"Cancelar Proposta de Transferência\"), listed only while an offer is out. \
+             confirm false (default) only checks an offer is out and can be withdrawn, pressing \
+             nothing; confirm true runs the entry, accepts the game's question, and reads the \
+             menu again to confirm the offer is gone. The game cannot restore a withdrawn offer.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_activity_read."},
+                "confirm": {"type": "boolean", "default": false, "description": "true withdraws the offer; false (default) only checks one is out."}
+            }),
+            json!(["name"]),
+        ),
         tool(
             "game_contract_negotiate",
             "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
@@ -2426,6 +2439,17 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
             "response": {"type": "array", "items": {"type": "string"}, "description": "What the director of football said after the offer was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_transfer_offer_withdraw" => json!({
+            "player": {"type": "string"},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "offer_out": {"type": "boolean", "description": "Whether an offer is still out after the call."},
+            "withdrawn": {"type": "boolean"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": "boolean"},
+            "note": {"type": "string"},
             "next_step": {"type": "string"}
         }),
         "game_contract_negotiate" => json!({

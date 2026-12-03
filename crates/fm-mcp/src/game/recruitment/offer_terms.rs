@@ -306,13 +306,18 @@ fn dropdown_options(step: &str, opener: &Element) -> Result<Vec<String>, ToolErr
 }
 
 /// The text that opens a section's add dropdown.
-fn add_opener(section: Section) -> Result<Element, ToolError> {
+/// The text that opens a section's add dropdown, or `None` when the dropdown is disabled: the card
+/// shows an offer already sent (its only action is to leave), so no term can be added.
+fn add_opener(section: Section) -> Result<Option<Element>, ToolError> {
     let dropdown = element_named(section.add_dropdown())?.ok_or_else(|| {
         not_confirmed(
             "offer terms",
             format!("the offer card shows no {}", section.add_dropdown()),
         )
     })?;
+    if !dropdown.enabled {
+        return Ok(None);
+    }
     texts_under(&dropdown.path)?
         .into_iter()
         .next()
@@ -322,17 +327,19 @@ fn add_opener(section: Section) -> Result<Element, ToolError> {
                 format!("{} shows no text to press", section.add_dropdown()),
             )
         })
+        .map(Some)
 }
 
-/// The types each section's add dropdown lists: `{fees: [...], clauses: [...]}`.
+/// The types each section's add dropdown lists: `{fees: [...], clauses: [...]}`, each empty when
+/// the dropdown is disabled.
 pub(crate) fn types() -> Result<Value, ToolError> {
     let mut types = serde_json::Map::new();
     for section in Section::ALL {
-        let opener = add_opener(section)?;
-        types.insert(
-            section.key().into(),
-            json!(dropdown_options(section.key(), &opener)?),
-        );
+        let listed = match add_opener(section)? {
+            Some(opener) => dropdown_options(section.key(), &opener)?,
+            None => Vec::new(),
+        };
+        types.insert(section.key().into(), json!(listed));
     }
     Ok(Value::Object(types))
 }
@@ -367,6 +374,29 @@ pub(crate) fn read_all() -> Result<Value, ToolError> {
     Ok(Value::Object(sections))
 }
 
+/// Whether the card can be edited, from [`types`]: an enabled add dropdown always lists types, so
+/// both lists empty means both dropdowns are disabled.
+pub(crate) fn editable(types: &Value) -> bool {
+    Section::ALL.iter().any(|section| {
+        types[section.key()]
+            .as_array()
+            .is_some_and(|listed| !listed.is_empty())
+    })
+}
+
+/// A section whose add dropdown is disabled, as on a card that shows an offer already made.
+fn locked(section: Section) -> ToolError {
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        format!(
+            "the offer card's {} add dropdown is disabled, so no term can be added",
+            section.key()
+        ),
+        "Read the card with submit false: it may show an offer already made, with leaving as its only action.",
+    )
+}
+
 /// Check every request against the types the card lists and the rows it holds, before any edit.
 pub(crate) fn validate(requests: &[TermRequest], types: &Value) -> Result<(), ToolError> {
     for request in requests {
@@ -377,6 +407,9 @@ pub(crate) fn validate(requests: &[TermRequest], types: &Value) -> Result<(), To
             .flatten()
             .filter_map(|kind| kind.as_str().map(str::to_string))
             .collect();
+        if listed.is_empty() {
+            return Err(locked(request.section));
+        }
         if type_position(&listed, &request.kind).is_none() {
             return Err(ToolError::invalid(
                 format!("the card lists no {key} type {:?}", request.kind),
@@ -424,7 +457,7 @@ pub(crate) fn apply(request: &TermRequest) -> Result<Value, ToolError> {
     let existing = rows_of(section, &request.kind)?;
     let added = existing.is_empty();
     if added {
-        let opener = add_opener(section)?;
+        let opener = add_opener(section)?.ok_or_else(|| locked(section))?;
         press(&opener)?;
         let entries = menu_entries(key)?;
         let labels: Vec<String> = entries.iter().filter_map(plain).collect();
