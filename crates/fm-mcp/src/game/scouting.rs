@@ -197,16 +197,62 @@ pub(crate) fn parse_range(texts: &[(Option<String>, String)]) -> Value {
     })
 }
 
+fn find_priority_scout(root: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        shown(json!({"type": "SIText", "under": root, "limit": 20}))?
+            .into_iter()
+            .find(|element| element.under("ScoutViewDropdown") && plain(element).is_some()),
+    )
+}
+
 fn priority_scout(root: &str) -> Result<Element, ToolError> {
-    shown(json!({"type": "SIText", "under": root, "limit": 20}))?
-        .into_iter()
-        .find(|element| element.under("ScoutViewDropdown") && plain(element).is_some())
+    find_priority_scout(root)?
         .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the scout filter is unavailable"))
+}
+
+/// What the priorities card shows when no scout has an assignment: no scout filter and no player
+/// rows, only the game's own message (live 2026-12-03: "De momento, não existem atribuições
+/// pendentes para a equipa de observação.").
+fn priorities_without_scouts(root: &str, scout: Option<&str>) -> ToolResult {
+    let texts = shown(json!({"type": "SIText", "under": root, "limit": 60}))?;
+    if texts
+        .iter()
+        .any(|el| el.under("player-name-button-template"))
+    {
+        return Err(not_confirmed(
+            PRIORITIES_CARD,
+            "the scout filter is unavailable",
+        ));
+    }
+    let lines: Vec<String> = texts
+        .iter()
+        .filter(|el| el.name.is_none())
+        .filter_map(plain)
+        .collect();
+    // An empty card says so ("no pending assignments"); one with no text at all has not loaded.
+    if lines.is_empty() {
+        return Err(not_confirmed(
+            PRIORITIES_CARD,
+            "the card shows neither a scout filter nor its empty-state message",
+        ));
+    }
+    if let Some(name) = scout {
+        return Err(ToolError::invalid(
+            format!("no scout has priorities to filter by {name:?}"),
+            "The card lists no scout assignments; give a scout an assignment first.",
+        ));
+    }
+    Ok(
+        json!({"section": "priorities", "scout": null, "count": 0, "players": [],
+        "empty": true, "lines": lines}),
+    )
 }
 
 fn scout_priorities(root: &str, scout: Option<&str>) -> ToolResult {
     let mut changed_filter = false;
-    let current = priority_scout(root)?;
+    let Some(current) = poll_for(READ_BACK_TRIES, || find_priority_scout(root))? else {
+        return priorities_without_scouts(root, scout);
+    };
     if let Some(name) = scout {
         if plain(&current).is_none_or(|value| !value.eq_ignore_ascii_case(name)) {
             press(&current)?;
@@ -332,7 +378,7 @@ const REMOVE_SHORTLIST_LABELS: [&str; 2] =
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 
 fn open_shortlist_tool() -> Result<String, ToolError> {
-    if !panel_open(SHORTLIST_TOOL)? {
+    if !panel_open(SHORTLIST_TOOL)? && !open_by_event(RECRUITMENT_SCREEN, SHORTLIST_TOOL)? {
         // Always bring RecruitmentScreen to the foreground (an overlay like PlayerReport keeps
         // RecruitmentScreen in open_panels while replacing the secondary navigation bar).
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;

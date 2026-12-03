@@ -2856,7 +2856,7 @@ const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
 /// read supporter profile breakdown, influence, season tickets, social media followers, average
 /// attendance, performance feedback and supporter expectations.
 pub fn supporters_read(_arguments: &Value) -> ToolResult {
-    if !panel_open(SUPPORTERS_CARD)? {
+    if !panel_open(SUPPORTERS_CARD)? && !open_by_event(CLUB_SCREEN, SUPPORTERS_CARD)? {
         bridge::open_tab(Some(CLUB_SCREEN))?;
         wait_for_panel(CLUB_SCREEN, CLUB_SCREEN)?;
         let tab = wait_for(CLUB_SCREEN, "Adeptos tab on ClubScreen", || {
