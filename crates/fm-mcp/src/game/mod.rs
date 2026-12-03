@@ -18,6 +18,7 @@ pub(crate) mod roles;
 pub(crate) mod save_load;
 pub(crate) mod scouting;
 pub(crate) mod set_piece_routines;
+pub(crate) mod subtabs;
 pub(crate) mod tactics;
 pub(crate) mod team_sheet;
 pub(crate) mod training;

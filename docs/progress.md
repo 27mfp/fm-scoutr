@@ -225,4 +225,4 @@ it on its own. `game_event_log` and the `game_debug_*` tools are instruments for
 screen works. `game_event_log` also records UI events and binding writes when requested
 ([#50](https://github.com/27mfp/fm-scoutr/issues/50)). Live on 2026-12-03, the Agenda subtab
 emitted `SelectSubtabEvent` and a dropdown in the holiday draft wrote
-`ReturnDateDropdownSelectedOption`. The draft was cancelled. `desktop_*` is the fallback driver.
+`ReturnDateDropdownSelectedOption`. The draft was cancelled. Twelve Club, Squad and Recruitment panels (club vision, facilities, dynamics, promises, medical, internationals, discipline, youth candidates, transfer activity and history, recruitment focus, squad planner) now open by `SelectSubtabEvent` with the club's id from the screen's tab list, before any label navigation (`crates/fm-mcp/src/game/subtabs.rs`). Each was proven live in Portuguese and English on 2026-12-03. `desktop_*` is the fallback driver.

@@ -1,0 +1,123 @@
+//! Panels a primary screen's secondary tabs open, reached through the game's own
+//! `FM.UI.SelectSubtabEvent` instead of pressing a tab and a menu entry by their text (ADR 0012,
+//! item 1; #50).
+//!
+//! Each row was recorded with `game_event_log` while the label path pressed the entry: the
+//! `SelectSubtabEvent` names the panel and the object it was sent for, and the `OpenPanelEvent`
+//! that follows carries the panel's addressable GUID. A cold start has not loaded every
+//! `PanelID` yet, so the plugin loads it by that GUID before dispatching.
+
+use crate::game::bridge;
+use crate::game::ui::{panel_open, pause, wait_for_panel};
+use crate::reply::ToolError;
+
+/// A secondary-tab panel: its `PanelID` name, its addressable GUID, and whether the event carries
+/// the object the tab row is bound to (the club, the manager) rather than none.
+struct Subtab {
+    panel: &'static str,
+    asset_guid: &'static str,
+    bound: bool,
+}
+
+const fn bound(panel: &'static str, asset_guid: &'static str) -> Subtab {
+    Subtab {
+        panel,
+        asset_guid,
+        bound: true,
+    }
+}
+
+/// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad and Recruitment
+/// entries carry the club's id; the Portal's Career entries carry the manager's.
+const SUBTABS: [Subtab; 15] = [
+    // ClubScreen
+    bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
+    bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
+    // SquadScreen
+    bound("SquadAtmosphereCard", "7d9c93953e66d3d468a7acd301e08618"),
+    bound("SquadPromisesCard", "259b7b1ce5adce94187449760f6964d4"),
+    bound(
+        "MedicalCentreCurrentInjuriesReport",
+        "441b97c2507a7674da333bd6ad56c0bd",
+    ),
+    bound(
+        "SquadInternationalsTool",
+        "65540f95134655b48b0857786150bf3b",
+    ),
+    bound("DisciplineTool", "1d20cdf2399f034488de49b4c6762090"),
+    bound(
+        "YouthReportSiteYouthCandidatesTool",
+        "e88d1df476224bc4aa5751e7ff122497",
+    ),
+    // RecruitmentScreen
+    bound(
+        "RecruitmentTransferActivityTool",
+        "ab4d79ab8c8ef994d967c50b148bacb6",
+    ),
+    bound(
+        "RecruitmentTransferHistoryReport",
+        "7d082c85954edba46a6213e6ad4e93c2",
+    ),
+    bound("RecruitmentFocusTool", "c914d186dea95f44a997f5d3609862c7"),
+    bound(
+        "RecruitmentSquadPlannerReport",
+        "32b8aab26a73bd84c90f1a32d9dff682",
+    ),
+    // PortalScreen
+    Subtab {
+        panel: "GoOnHolidayCard",
+        asset_guid: "7ee51df42b0a89646a12ba40c2446ee5",
+        bound: false,
+    },
+    bound("JobMarketReport", "5b0a6d8141dcf4d4d984c668a4a94404"),
+    bound("MyCareerMyContractCard", "00f51e1cd2f1bfd46806c90cabb6da7f"),
+];
+
+/// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means no event was sent:
+/// the panel has no recorded row, the bridge predates the operation, or the tab list has no
+/// unique row for it. The caller then falls back to its own navigation.
+pub(crate) fn open_subtab(screen: &str, panel: &str) -> Result<bool, ToolError> {
+    if panel_open(panel)? {
+        return Ok(true);
+    }
+    let Some(tab) = SUBTABS.iter().find(|tab| tab.panel == panel) else {
+        return Ok(false);
+    };
+    // Always bring the screen to the front: the tab list the plugin reads the bound object from
+    // belongs to the screen on show, and a player report over it keeps it in open_panels while
+    // showing its own tabs.
+    bridge::open_tab(Some(screen))?;
+    wait_for_panel(screen, screen)?;
+    if !bridge::open_secondary_tab(tab.panel, tab.asset_guid, tab.bound)? {
+        return Ok(false);
+    }
+    wait_for_panel(panel, panel)?;
+    pause();
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_panel_has_one_well_formed_row() {
+        for (index, tab) in SUBTABS.iter().enumerate() {
+            assert_eq!(tab.asset_guid.len(), 32, "{}", tab.panel);
+            assert!(
+                tab.asset_guid
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                tab.panel
+            );
+            assert!(
+                SUBTABS[index + 1..]
+                    .iter()
+                    .all(|other| other.panel != tab.panel),
+                "{} is listed twice",
+                tab.panel
+            );
+        }
+    }
+}
