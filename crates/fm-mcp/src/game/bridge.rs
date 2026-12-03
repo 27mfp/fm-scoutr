@@ -317,6 +317,7 @@ pub fn load_career(experiment: Option<&str>) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     if let Some(experiment) = experiment {
         fields.insert("experiment".into(), json!(experiment));
+        return request("load_experiment_save", fields);
     }
     request("load_last_save", fields)
 }
