@@ -328,6 +328,15 @@ Sent before the menu has registered its load handler, the game's `EventFmxLoadGa
 nothing at all, so the op now refuses there instead ("the main menu is not ready to load yet"):
 poll `game_state` until `phase` is `main_menu`, then load.
 
+### `load_experiment_save` (isolated live tests)
+
+`{"op":"load_experiment_save","experiment":"scoutr-experiment-012345abcdef"}`
+requests a prepared copy from the local Documents game directory. The operation checks
+the name and that the file exists, then copies the game's load record and fills in the file
+name, local save method and full load scope. It runs from the main menu. The response
+reports dispatch and the requested name. The experiment runner waits for the career
+and checks the recorded save path before running any probe.
+
 ### `game_state` (read-only)
 
 `{"op":"game_state"}` says where the game is without changing it. `phase` is `in_game` (the
@@ -343,7 +352,7 @@ FullScreenTeamSelection` → `open_panels` includes `FullScreenTeamSelection`.
 
 `main_menu` never walks the module registry's `m_modules` list: polled while the game boots, that
 walk read a half-built list and killed the game with an access violation no `catch` stops (live,
-2026-11-30). Only `load_last_save` still walks it, once the menu is up.
+2026-11-30). The two load ops still walk it once the menu is up.
 
 `game_launch` is MCP-side only: it answers `already_running` when the bridge pings, otherwise runs
 `steam -applaunch <FM_STEAM_APP_ID, default 4530370>` and waits for the bridge (`wait_seconds`,
