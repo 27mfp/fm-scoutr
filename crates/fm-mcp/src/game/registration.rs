@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use crate::game::career::answer_dialog;
 use crate::game::recruitment::same_player;
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, find, labels, not_confirmed, panel_open, pause, press,
-    scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel_closed,
+    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, labels, not_confirmed, panel_open,
+    pause, press, read_until, scan_list, scroll_of, shown, strip_markup, wait_for,
+    wait_for_panel_closed,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -201,9 +202,17 @@ fn register_one(scroll: &str, name: &str, register: bool) -> Result<Value, ToolE
         .with_details(json!({ "name": shown_name, "registered": before })));
     }
     press(&checkbox)?;
-    pause();
-    let now_name = row_name(&row)?;
-    let now = first_of_type("SICheckBox", &row)?.and_then(|checkbox| checkbox.value);
+    let want = if register { "true" } else { "false" };
+    let (_, (now_name, now)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok((
+                row_name(&row)?,
+                first_of_type("SICheckBox", &row)?.and_then(|checkbox| checkbox.value),
+            ))
+        },
+        |(_, now): &(Option<String>, Option<String>)| now.as_deref() == Some(want),
+    )?;
     if !now_name
         .as_deref()
         .is_some_and(|now| same_player(now, name))
