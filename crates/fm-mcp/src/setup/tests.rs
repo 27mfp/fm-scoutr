@@ -78,6 +78,7 @@ fn steam_with_game(scratch: &Scratch, options: Option<&str>) -> (PathBuf, PathBu
     );
     let game = second.join("steamapps/common/Football Manager 27");
     fs::create_dir_all(&game).unwrap();
+    fs::write(game.join(layout::GAME_EXE), "MZ").unwrap();
     if let Some(options) = options {
         scratch.write(
             "Steam/userdata/123/config/localconfig.vdf",
@@ -369,4 +370,22 @@ fn manual_steps_name_the_launch_option_and_the_client() {
     let steps = manual_steps(&machine(&scratch, root), "fm-mcp");
     assert!(steps.iter().any(|step| step.contains(LAUNCH_OPTION)));
     assert!(steps.iter().any(|step| step.starts_with("claude mcp add")));
+}
+
+#[test]
+fn a_folder_without_the_game_is_refused_before_anything_is_written() {
+    let scratch = Scratch::new();
+    let wrong = scratch.0.join("typo/Football Manager 27");
+    fs::create_dir_all(&wrong).unwrap();
+    let mut machine = machine(&scratch, scratch.0.join("no-steam"));
+    machine.game_dir = Some(wrong.clone());
+
+    let checks = doctor(&machine, &live(), "fm-mcp");
+    let game = check(&checks, "game");
+    assert_eq!(game.status, Status::Fail);
+    assert!(game.detail.contains("fm.exe"), "{}", game.detail);
+
+    let error = setup(&machine, &SetupOptions::default(), None, false).unwrap_err();
+    assert!(error.contains("not the game folder"), "{error}");
+    assert_eq!(fs::read_dir(&wrong).unwrap().count(), 0, "nothing written");
 }

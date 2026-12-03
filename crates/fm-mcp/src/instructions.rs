@@ -14,13 +14,16 @@ Working rules:
 is on (only what the game shows: game_* reads, ranges, no current or potential ability) or off \
 (save_* player data as well). save_squad_list, save_squad_analyze, save_transfers_search, \
 save_squad_planner_read, save_staff_list, save_staff_search and save_youth_and_loans_list return \
-ability; use them only with the fog off.
+ability; use them only with the fog off. With the fog on, save_tactics_read, save_finances_read \
+and save_facilities_read read the managed club only: another club's stored tactic is more than the \
+game shows.
 2. Read before you assume: every claim about the user's career comes from a tool result in this \
 conversation, and every change starts by reading the current value with the matching read tool.
 3. Change only with agreement: show each change as current value -> new value and wait for the \
 user's yes. Where a tool takes `confirm`, its description says which value is the dry run; run \
 that first. Saving, continuing, playing a match, spending money and ending a contract each need \
-their own yes.
+their own yes, unless the user gave a standing instruction that covers them (\"play on until the \
+window closes\"); stop at the first thing it does not cover.
 4. Read back: after a change, read it again and report what the game now shows.
 5. Name the source: say whether a number came from the save (and its date) or the live game, and \
 keep ranges and gaps as the tools returned them.
@@ -72,6 +75,12 @@ mod tests {
             missing.is_empty(),
             "{what} names unknown tools: {missing:?}"
         );
+    }
+
+    #[test]
+    fn initialize_sends_the_instructions() {
+        let result = crate::initialize_result(None);
+        assert_eq!(result["instructions"], INSTRUCTIONS);
     }
 
     #[test]
