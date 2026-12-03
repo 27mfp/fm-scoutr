@@ -474,8 +474,11 @@ pub fn open_tab(panel: Option<&str>) -> Result<Value, ToolError> {
 
 /// Select a secondary tab using its panel identity. An older bridge or an unloaded asset
 /// returns false, allowing the caller to navigate through its existing UI flow.
-pub fn open_secondary_tab(panel: &str) -> Result<bool, ToolError> {
-    let fields = Map::from_iter([("panel".into(), json!(panel))]);
+pub fn open_secondary_tab(panel: &str, asset_guid: &str) -> Result<bool, ToolError> {
+    let fields = Map::from_iter([
+        ("panel".into(), json!(panel)),
+        ("asset_guid".into(), json!(asset_guid)),
+    ]);
     match request("open_secondary_tab", fields) {
         Ok(reply) => Ok(reply["dispatched"] == json!(true)),
         Err(error)
@@ -757,7 +760,7 @@ pub(crate) mod tests {
                 reply.to_string()
             });
             let _env = BridgeEnv::set(server.addr());
-            let actual = open_secondary_tab("GoOnHolidayCard");
+            let actual = open_secondary_tab("GoOnHolidayCard", "7ee51df42b0a89646a12ba40c2446ee5");
             match expected {
                 Some(dispatched) => assert_eq!(actual.unwrap(), dispatched),
                 None => assert_eq!(actual.unwrap_err().code, Code::BackendError),
@@ -765,6 +768,7 @@ pub(crate) mod tests {
             let request: Value = serde_json::from_str(&server.request()).unwrap();
             assert_eq!(request["op"], "open_secondary_tab");
             assert_eq!(request["panel"], "GoOnHolidayCard");
+            assert_eq!(request["asset_guid"], "7ee51df42b0a89646a12ba40c2446ee5");
         }
     }
 

@@ -349,6 +349,7 @@ internal sealed class Request
     public bool StopOnMatchDay = true;
     public string TypeName;
     public string Panel;
+    public string AssetGuid;
     public string Experiment;
     public string Filter;
     public readonly List<string> Properties = new();
@@ -435,6 +436,7 @@ internal sealed class Request
             request.PassingDirectness = Text(root, "passing_directness");
             request.Tempo = Text(root, "tempo");
             request.Panel = Text(root, "panel");
+            request.AssetGuid = Text(root, "asset_guid");
             request.Experiment = Text(root, "experiment");
             request.Filter = Text(root, "filter");
             return request;
@@ -510,7 +512,7 @@ internal static class Ops
             case "open_tab":
                 return OpenTab.Run(request.Panel);
             case "open_secondary_tab":
-                return OpenTab.Run(request.Panel, secondary: true);
+                return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid);
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "event_log_start":

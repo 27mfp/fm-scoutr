@@ -2842,6 +2842,7 @@ const PROMISES_CARD: &str = "SquadPromisesCard";
 const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
 const DISCIPLINE_TOOL: &str = "DisciplineTool";
 const HOLIDAY_CARD: &str = "GoOnHolidayCard";
+const HOLIDAY_ASSET_GUID: &str = "7ee51df42b0a89646a12ba40c2446ee5";
 
 const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
 const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
@@ -3134,7 +3135,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
         wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
         // A live capture showed SelectSubtabEvent targeting GoOnHolidayCard. The game
         // supplies the holiday binding when handling that event.
-        if !bridge::open_secondary_tab(HOLIDAY_CARD)? {
+        if !bridge::open_secondary_tab(HOLIDAY_CARD, HOLIDAY_ASSET_GUID)? {
             let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
                 Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
                     .into_iter()

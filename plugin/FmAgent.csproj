@@ -74,6 +74,10 @@
       <HintPath>$(FmGameDir)/BepInEx/interop/Unity.Addressables.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Unity.ResourceManager">
+      <HintPath>$(FmGameDir)/BepInEx/interop/Unity.ResourceManager.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.UIElementsModule">
       <HintPath>$(FmGameDir)/BepInEx/interop/UnityEngine.UIElementsModule.dll</HintPath>
       <Private>false</Private>
