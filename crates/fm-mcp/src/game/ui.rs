@@ -46,6 +46,19 @@ pub(crate) const LIST_STEP: f64 = 250.0;
 /// How many views [`scan_list`] reads before giving up on a list.
 pub(crate) const LIST_VIEWS: u32 = 20;
 
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// One element as `ui_find` reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Element {
@@ -57,6 +70,9 @@ pub(crate) struct Element {
     pub(crate) shown: bool,
     pub(crate) children: usize,
     pub(crate) ancestors: Vec<String>,
+    /// The element's USS classes: where the game keeps a state its template names do not show,
+    /// such as which segment of a segmented button is chosen.
+    pub(crate) classes: Vec<String>,
 }
 
 impl Element {
@@ -70,17 +86,17 @@ impl Element {
             enabled: value["enabled"].as_bool().unwrap_or(true),
             shown: value["shown"].as_bool().unwrap_or(false),
             children: value["children"].as_u64().unwrap_or(0) as usize,
-            ancestors: value["ancestors"]
-                .as_array()
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            ancestors: strings(&value["ancestors"]),
+            classes: strings(&value["classes"]),
         }
+    }
+
+    /// Whether this is the chosen segment of a segmented button row. The template's name says
+    /// "active" for one segment whichever is chosen; the class the style setter adds does not.
+    pub(crate) fn is_active_segment(&self) -> bool {
+        self.classes
+            .iter()
+            .any(|class| class.starts_with("buttons-segmented-button-row-active"))
     }
 
     pub(crate) fn under(&self, anchor: &str) -> bool {
