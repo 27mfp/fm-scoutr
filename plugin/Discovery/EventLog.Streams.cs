@@ -194,7 +194,7 @@ internal static partial class EventLog
                 ["stream"] = "ui",
                 ["event"] = name,
             };
-            var properties = PropertiesOf(__0);
+            var properties = UiPayload(__0, name);
             if (properties.Count > 0)
             {
                 entry["payload"] = properties;
@@ -205,6 +205,52 @@ internal static partial class EventLog
         {
             // The observer must never break the observed call.
         }
+    }
+
+    private static Dictionary<string, object> UiPayload(EventBase evt, string name)
+    {
+        if (name == "SI.Bindable.Events.OpenPanelEvent"
+            && evt.TryCast<SI.Bindable.Events.OpenPanelEvent>() is { } open)
+        {
+            var bindings = new List<object>();
+            if (open.Arguments != null)
+            {
+                for (var index = 0; index < Math.Min(open.Arguments.Count, 16); index++)
+                {
+                    var argument = open.Arguments[index];
+                    bindings.Add(new Dictionary<string, object>
+                    {
+                        ["name"] = argument.name,
+                        ["path"] = argument.path,
+                        ["key"] = argument.key.m_key.ToString(),
+                        ["method"] = argument.method.ToString(),
+                        ["binding_path"] = PathOf(NodeOf(argument.key)),
+                    });
+                }
+            }
+            return new Dictionary<string, object>
+            {
+                ["panel_guid"] = open.PanelID?.AssetGUID,
+                ["panel"] = open.PanelID?.Asset?.name,
+                ["anchor"] = open.Anchor,
+                ["arguments"] = open.Arguments?.Count,
+                ["bindings"] = bindings,
+                ["rebind"] = open.RebindMethod.ToString(),
+                ["check_existing"] = open.CheckForExistingOpenedPanel,
+            };
+        }
+        if (name == "FM.UI.SelectSubtabEvent" && evt.TryCast<FM.UI.SelectSubtabEvent>() is { } tab)
+        {
+            return new Dictionary<string, object>
+            {
+                ["panel"] = tab.SubtabPanelID?.name,
+                ["panel_id"] = tab.SubtabPanelID?.ID,
+                ["secondary"] = tab.SecondaryTab,
+                ["object_id"] = tab.ObjectUniqueID,
+                ["action_entry"] = tab.ActionEntry?.DataType?.FullName,
+            };
+        }
+        return PropertiesOf(evt);
     }
 
     private static void SubsystemWritePrefix(Bindings.Key __0, TypedValue __1)

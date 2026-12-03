@@ -472,6 +472,25 @@ pub fn open_tab(panel: Option<&str>) -> Result<Value, ToolError> {
     request("open_tab", fields)
 }
 
+/// Select a secondary tab using its panel identity. An older bridge or an unloaded asset
+/// returns false, allowing the caller to navigate through its existing UI flow.
+pub fn open_secondary_tab(panel: &str, asset_guid: &str) -> Result<bool, ToolError> {
+    let fields = Map::from_iter([
+        ("panel".into(), json!(panel)),
+        ("asset_guid".into(), json!(asset_guid)),
+    ]);
+    match request("open_secondary_tab", fields) {
+        Ok(reply) => Ok(reply["dispatched"] == json!(true)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'open_secondary_tab'" =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The persons the open screens have bound: one row per bindings record that carries a person,
 /// with its identity, the node's path and the record's text and number entries. `filter` keeps
 /// only paths containing that text. Read-only.
@@ -713,6 +732,44 @@ pub(crate) mod tests {
         let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
         assert_eq!(request["op"], json!("ping"));
         assert!(request["id"].is_i64(), "{request}");
+    }
+
+    #[test]
+    fn secondary_tab_reports_whether_the_game_dispatched_it() {
+        for (result, expected) in [
+            (
+                json!({"ok": true, "result": {"dispatched": true}}),
+                Some(true),
+            ),
+            (
+                json!({"ok": true, "result": {"dispatched": false}}),
+                Some(false),
+            ),
+            (
+                json!({"ok": false, "error": "NotSupportedException: unknown op 'open_secondary_tab'"}),
+                Some(false),
+            ),
+            (
+                json!({"ok": false, "error": "the game did not run the request in time"}),
+                None,
+            ),
+        ] {
+            let server = TestServer::start(move |line| {
+                let mut reply = result;
+                reply["id"] = json!(id_of(line));
+                reply.to_string()
+            });
+            let _env = BridgeEnv::set(server.addr());
+            let actual = open_secondary_tab("GoOnHolidayCard", "7ee51df42b0a89646a12ba40c2446ee5");
+            match expected {
+                Some(dispatched) => assert_eq!(actual.unwrap(), dispatched),
+                None => assert_eq!(actual.unwrap_err().code, Code::BackendError),
+            }
+            let request: Value = serde_json::from_str(&server.request()).unwrap();
+            assert_eq!(request["op"], "open_secondary_tab");
+            assert_eq!(request["panel"], "GoOnHolidayCard");
+            assert_eq!(request["asset_guid"], "7ee51df42b0a89646a12ba40c2446ee5");
+        }
     }
 
     #[test]

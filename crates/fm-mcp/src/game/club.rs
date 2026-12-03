@@ -2842,6 +2842,7 @@ const PROMISES_CARD: &str = "SquadPromisesCard";
 const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
 const DISCIPLINE_TOOL: &str = "DisciplineTool";
 const HOLIDAY_CARD: &str = "GoOnHolidayCard";
+const HOLIDAY_ASSET_GUID: &str = "7ee51df42b0a89646a12ba40c2446ee5";
 
 const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
 const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
@@ -3132,31 +3133,37 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
     if !panel_open(HOLIDAY_CARD)? {
         bridge::open_tab(Some(PORTAL_SCREEN))?;
         wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-        let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+        // A live capture showed SelectSubtabEvent targeting GoOnHolidayCard. The game
+        // supplies the holiday binding when handling that event.
+        if !bridge::open_secondary_tab(HOLIDAY_CARD, HOLIDAY_ASSET_GUID)? {
+            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under(SECONDARY_TABS)
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
+                    }))
+            })?;
+            press(&cal_tab)?;
+            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
-                }))
-        })?;
-        press(&cal_tab)?;
-        let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
-            Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children > 0))
-        })?;
-        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
-            .into_iter()
-            .find(|el| {
-                plain(el)
-                    .as_deref()
-                    .is_some_and(|s| matches_any_label(s, &HOLIDAY_LABELS))
-            })
-            .ok_or_else(|| not_confirmed(PORTAL_SCREEN, "Ir de Férias not found in Calendário"))?;
-        press(&item)?;
+                    plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, &HOLIDAY_LABELS))
+                })
+                .ok_or_else(|| {
+                    not_confirmed(PORTAL_SCREEN, "Ir de Férias not found in Calendário")
+                })?;
+            press(&item)?;
+        }
         wait_for_panel(HOLIDAY_CARD, HOLIDAY_CARD)?;
         pause();
     }
