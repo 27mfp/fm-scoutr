@@ -14,5 +14,8 @@ Run these only against the isolated test game (see
 - `cold-start.sh --games DIRECTORY --preferences DIRECTORY SAVE` runs the experiment launcher
   and checks that the team-selection panel and lineup can be read. Use `--plugin` to test a
   candidate build.
-- `bridge.py '{"op":…}'` sends one request straight to the bridge (127.0.0.1:27128), for ops the
+- `holiday-probe.sh` verifies that the secondary-tab event opens the holiday card and that
+  changing the number of days reaches the game's binding. Run it as the command passed to
+  `experiment-session.py` with the candidate plugin in both Portuguese and English.
+- `bridge.py '{"op":…}'` sends one request straight to the test bridge (port `FM_BRIDGE_PORT`, default 27128), for ops the
   MCP server does not expose.

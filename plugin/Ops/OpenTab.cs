@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
+using SI.Bindable;
+using UnityEngine.AddressableAssets;
+using UnityEngine.ResourceManagement.AsyncOperations;
 using SI.Core;
 using UnityEngine;
 
@@ -20,7 +24,7 @@ internal static class OpenTab
 {
     private const int MaxListed = 400;
 
-    public static object Run(string panel)
+    public static object Run(string panel, bool secondary = false, string assetGuid = null)
     {
         var loaded = Resources.FindObjectsOfTypeAll<SI.Bindable.PanelID>()
             .Where(id => id != null)
@@ -36,7 +40,7 @@ internal static class OpenTab
                 .ToList();
             if (matches.Count == 1)
             {
-                return Send(matches[0].Id, matches[0].Name, matches[0].Number);
+                return Send(matches[0].Id, matches[0].Name, matches[0].Number, secondary);
             }
             if (matches.Count > 1)
             {
@@ -44,6 +48,11 @@ internal static class OpenTab
                     "the panel '" + wanted + "' matches " + matches.Count + " loaded PanelID assets; name it by id: " +
                     string.Join(", ", matches.Select(entry => entry.Name + "=" + entry.Number)));
             }
+        }
+
+        if (secondary && assetGuid != null)
+        {
+            return LoadSecondary(wanted, assetGuid);
         }
 
         var filter = wanted ?? string.Empty;
@@ -65,31 +74,123 @@ internal static class OpenTab
         };
     }
 
-    private static object Send(SI.Bindable.PanelID id, string name, uint number)
+    private const int AssetTimeoutMs = 8000;
+    private static AssetRequest _pending;
+    private static AssetReferenceT<PanelID> _retained;
+    private static long _retainUntil;
+
+    private sealed class AssetRequest
+    {
+        public string Name;
+        public long Deadline;
+        public AssetReferenceT<PanelID> Asset;
+        public AsyncOperationHandle<PanelID> Handle;
+        public TaskCompletionSource<object> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static Task<object> LoadSecondary(string name, string guid)
+    {
+        if (string.IsNullOrEmpty(name) || !Guid.TryParseExact(guid, "N", out _))
+        {
+            throw new ArgumentException("a secondary tab asset requires a panel name and asset GUID");
+        }
+        if (_pending != null || _retained != null)
+        {
+            throw new InvalidOperationException("another secondary tab asset is still in use");
+        }
+        var asset = new AssetReferenceT<PanelID>(guid);
+        _pending = new AssetRequest
+        {
+            Name = name,
+            Deadline = Environment.TickCount64 + AssetTimeoutMs,
+            Asset = asset,
+            Handle = asset.LoadAssetAsync(),
+        };
+        return _pending.Completion.Task;
+    }
+
+    public static void Tick()
+    {
+        if (_retained != null && Environment.TickCount64 >= _retainUntil)
+        {
+            var asset = _retained;
+            _retained = null;
+            asset.ReleaseAsset();
+        }
+        var pending = _pending;
+        if (pending == null) return;
+        try
+        {
+            if (!pending.Handle.IsDone && Environment.TickCount64 < pending.Deadline) return;
+            _pending = null;
+            var id = pending.Handle.IsDone ? pending.Handle.Result : null;
+            if (id == null || !string.Equals(id.name, pending.Name, StringComparison.Ordinal))
+            {
+                pending.Completion.TrySetResult(new Dictionary<string, object>
+                {
+                    ["dispatched"] = false,
+                    ["note"] = "the addressable did not load the expected PanelID",
+                });
+                return;
+            }
+            // Let the game take its own reference as it opens the tab over subsequent frames.
+            _retained = pending.Asset;
+            _retainUntil = Environment.TickCount64 + AssetTimeoutMs;
+            pending.Completion.TrySetResult(Send(id, id.name, id.ID, secondary: true));
+        }
+        catch (Exception error)
+        {
+            _pending = null;
+            pending.Completion.TrySetException(error);
+        }
+        finally
+        {
+            if (_pending == null && _retained != pending.Asset)
+            {
+                pending.Asset.ReleaseAsset();
+            }
+        }
+    }
+
+    private static object Send(SI.Bindable.PanelID id, string name, uint number, bool secondary)
     {
         var events = GameSubsystems.Get<EventSubsystem>();
         if (events == null)
         {
             throw new InvalidOperationException("the game's event subsystem is unavailable");
         }
-        var evt = EventBase<FM.UI.OpenPrimaryTabEvent>.GetPooled();
-        if (evt == null)
+        EventBase evt;
+        string eventName;
+        if (secondary)
         {
-            throw new InvalidOperationException("the game's OpenPrimaryTabEvent pool returned nothing");
+            var tab = EventBase<FM.UI.SelectSubtabEvent>.GetPooled()
+                ?? throw new InvalidOperationException("the game's SelectSubtabEvent pool returned nothing");
+            tab.SubtabPanelID = id;
+            tab.ObjectUniqueID = -1;
+            tab.SecondaryTab = true;
+            evt = tab;
+            eventName = "FM.UI.SelectSubtabEvent";
         }
-        evt.MainTabPanelID = id;
+        else
+        {
+            var tab = EventBase<FM.UI.OpenPrimaryTabEvent>.GetPooled()
+                ?? throw new InvalidOperationException("the game's OpenPrimaryTabEvent pool returned nothing");
+            tab.MainTabPanelID = id;
+            evt = tab;
+            eventName = "FM.UI.OpenPrimaryTabEvent";
+        }
         try
         {
             events.SendEvent(evt);
         }
         catch (Exception error)
         {
-            throw new InvalidOperationException("the OpenPrimaryTabEvent dispatch failed: " + Plugin.Describe(error));
+            throw new InvalidOperationException("the " + eventName + " dispatch failed: " + Plugin.Describe(error));
         }
         return new Dictionary<string, object>
         {
             ["dispatched"] = true,
-            ["event"] = "FM.UI.OpenPrimaryTabEvent",
+            ["event"] = eventName,
             ["panel"] = name,
             ["id"] = number,
             ["note"] = "the tab handler opens the panel over the next frames; read the screen to confirm it",
