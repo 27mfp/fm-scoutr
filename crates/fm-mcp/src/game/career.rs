@@ -398,9 +398,16 @@ const NO_OPTIONS: &str = "the inbox lists no response options for it; its action
 const NEEDS_NAVIGATION: &str =
     "none of its options can be answered silently; each needs a screen or a popup";
 const AN_OFFER: &str = "it is an offer for one of your players: accepting or rejecting it is a decision, not a silent answer";
+/// Live (2026-12-01) the first silent option was a refusal on every message the advance answered:
+/// "Cancelar" on "Ennali certo no Stoke" cancelled an agreed sale, "Rejeitar todas as propostas
+/// restantes", and "Rejeitar" to players asking to talk ("Holmes pede para discutir assuntos
+/// pessoais", whose only silent option is that "Rejeitar"). So only the press conference is
+/// answered without the caller.
+const A_DECISION: &str =
+    "it is a decision for the manager: its options change the squad, a deal or a player's mood";
 /// The option that opens an incoming offer ("Ver Prop."): its message's "Rejeitar" and "Aceitar"
 /// are silent replies (live 2026-12-01), which the first-silent rule would otherwise send.
-const VIEW_OFFER: &str = "ver prop";
+const VIEW_OFFER: &[&str] = &["Ver Prop.", "Ver Proposta"];
 
 /// What to do with one message's options.
 #[derive(Debug, PartialEq)]
@@ -409,27 +416,73 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// The first option the inbox can answer silently (`dispatchable`, not disabled), unless the
-/// message holds an offer.
-fn plan_answer(options: &[Value]) -> Plan {
+/// The option that opens a press conference ("Ir à Conferência de Imprensa"). It marks the message
+/// as one, whatever the flow state: live (2026-12-01) the post-match conference held the game in
+/// `PressConference`, but the pre-match one ("Conferência de imprensa de antevisão do jogo") came
+/// in `Messages`. Both listed "Enviar Adjunto" as their only silent option.
+const GO_TO_CONFERENCE: &[&str] = &["Ir à Conferência", "Ir à Conferência de Imprensa"];
+
+/// Whether a message's options are a press conference's.
+fn is_press_conference(options: &[Value]) -> bool {
+    options.iter().any(|option| {
+        option["label"]
+            .as_str()
+            .is_some_and(|label| starts_with_label(label, GO_TO_CONFERENCE))
+    })
+}
+
+/// What to do with a message's options. Only a press conference is answered here, and only when
+/// `conferences` is on, with its one silent option ("Enviar Adjunto"); any other message with
+/// options is a decision left to the caller.
+fn plan_answer(options: &[Value], conferences: bool) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
     }
     let views_offer = |option: &Value| {
         option["label"]
             .as_str()
-            .is_some_and(|label| starts_with_label(label, &[VIEW_OFFER]))
+            .is_some_and(|label| starts_with_label(label, VIEW_OFFER))
     };
     if options.iter().any(views_offer) {
         return Plan::Blocked(AN_OFFER);
     }
-    options
+    let silent: Vec<&Value> = options
         .iter()
-        .find(|option| option["dispatchable"] == json!(true) && option["disabled"] != json!(true))
-        .map_or(Plan::Blocked(NEEDS_NAVIGATION), |option| Plan::Answer {
+        .filter(|option| option["dispatchable"] == json!(true) && option["disabled"] != json!(true))
+        .collect();
+    match silent.as_slice() {
+        [] => Plan::Blocked(NEEDS_NAVIGATION),
+        [option] if conferences && is_press_conference(options) => Plan::Answer {
             option_index: option["index"].as_i64().unwrap_or_default(),
             label: option["label"].as_str().unwrap_or_default().to_string(),
-        })
+        },
+        _ => Plan::Blocked(A_DECISION),
+    }
+}
+
+/// The blocker reported for the new decision at `at`, with every decision of the run listed.
+fn decision_blocker(blockers: &[Value], at: usize) -> Value {
+    let mut found = blockers[at].clone();
+    found["others"] = json!(blockers.len() - 1);
+    found["decisions"] = json!(decision_list(blockers));
+    if let Some(found) = found.as_object_mut() {
+        found.remove("new");
+    }
+    found
+}
+
+/// Every decision among the blockers: index, title and options, for the caller to weigh together.
+fn decision_list(blockers: &[Value]) -> Vec<Value> {
+    blockers
+        .iter()
+        .filter(|found| is_decision(found["reason"].as_str().unwrap_or_default()))
+        .map(|found| json!({ "id": found["id"], "index": found["index"], "title": found["title"], "options": found["options"] }))
+        .collect()
+}
+
+/// Whether the caller has an option to act on, including options that open a screen.
+fn is_decision(reason: &str) -> bool {
+    [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
 }
 
 /// The tool a blocking screen or message points at, or `None` when the first move is to open the
@@ -465,7 +518,7 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
             .iter()
             .any(|word| text.contains(word.as_str()))
     };
-    if has(&[VIEW_OFFER, "propõe troca"]) {
+    if has(VIEW_OFFER) || has(&["propõe troca"]) {
         Some("game_trade_offer")
     } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
         Some("game_set_pieces_setup")
@@ -548,12 +601,79 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
     let tool = tool_for(panels, &texts);
     json!({
         "index": message.index,
+        "id": message.id,
         "title": message.title,
         "reason": reason,
         "options": option_summary(options),
         "tool": tool,
-        "next_step": blocker_next_step(tool, panels, Some(message.index)),
+        "next_step": next_step_for(reason, tool, panels, message.index),
     })
+}
+
+/// A blocker's next step: a decision says how to make it, anything else which tool to call.
+fn next_step_for(reason: &str, tool: Option<&str>, panels: &[String], index: i64) -> String {
+    if reason == A_DECISION {
+        format!(
+            "Decide it: read message {index} (game_inbox_view) and what it is about (game_player_read for the player, game_club_values, game_people), then answer with game_inbox_respond and one of its dispatchable options, or game_inbox_open_action for one that opens a screen (a talk, a contract), or ask the user first. Unanswered, it stops game_advance again only while the game waits on it; otherwise the game settles it, perhaps by its default."
+        )
+    } else {
+        blocker_next_step(tool, panels, Some(index))
+    }
+}
+
+/// The blocker with its index as the inbox lists it `now`. The index was read before the
+/// messages were answered and marked read, and a message arriving meanwhile shifts the list: live
+/// (2026-12-01) "Negócio de Lawrence Ennali cancelado" arrived at the top and the injury named as
+/// message 0 was message 1. The message's id finds it again; the id is not part of the reply.
+fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
+    if let Some(decisions) = found["decisions"].as_array_mut() {
+        for decision in decisions {
+            let id = decision
+                .as_object_mut()
+                .and_then(|decision| decision.remove("id"));
+            if let Some(message) = id
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(id)))
+            {
+                decision["index"] = json!(message.index);
+            }
+        }
+    }
+    let id = found
+        .as_object_mut()
+        .and_then(|found| found.remove("id"))
+        .and_then(|id| id.as_str().map(str::to_string));
+    let Some(message) = id.and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(&id)))
+    else {
+        return found;
+    };
+    if found["index"] != json!(message.index) {
+        found["index"] = json!(message.index);
+        let tool = found["tool"].as_str().map(str::to_string);
+        let reason = found["reason"].as_str().unwrap_or_default().to_string();
+        found["next_step"] = json!(next_step_for(
+            &reason,
+            tool.as_deref(),
+            panels,
+            message.index
+        ));
+    }
+    let others: Vec<String> = found["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["index"] != found["index"])
+        .map(|decision| decision["index"].to_string())
+        .collect();
+    if !others.is_empty() {
+        found["next_step"] = json!(format!(
+            "{} Settle the other decisions too (messages {}, in decisions) before calling game_advance again: once read they no longer stop it.",
+            found["next_step"].as_str().unwrap_or_default(),
+            others.join(", ")
+        ));
+    }
+    found
 }
 
 /// Press the title bar's continue button to open the inbox. Only in a message state, where that
@@ -681,7 +801,8 @@ struct Run {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
-    FirstSilent,
+    /// Answer the press conference that holds the game; leave every other message to the caller.
+    PressConference,
     None,
 }
 
@@ -692,8 +813,9 @@ enum Outcome {
     Blocked(Value),
 }
 
-/// Clear the inbox's hold on the calendar: answer what can be answered silently, then mark the
-/// rest read. Stops with a blocker when a message needs a screen.
+/// Clear the inbox's hold on the calendar: send the assistant to a press conference, mark the rest
+/// read. Stops with a blocker on a new decision, or when a message holding the game needs a screen
+/// or an answer.
 fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome, ToolError> {
     let state = flow.state.clone().unwrap_or_default();
     // Detail, because the plugin binds the priority flag (`holding`) only in the detailed rows.
@@ -701,48 +823,42 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     let pending = respondable(&messages, &state);
     let mut blockers: Vec<Value> = Vec::new();
     let mut answered = 0;
-    if answer == Answer::FirstSilent {
-        for listed in &pending {
-            // An answer can add or remove rows, so the index from the first read may now name
-            // another message: find this one again by its id before reading or answering it.
-            let now = parse_messages(&bridge::inbox_list(false, false)?);
-            let Some(message) = now
-                .iter()
-                .find(|row| same_message(row, listed))
-                .filter(|row| row.can_respond && !row.responded)
-            else {
-                continue;
-            };
-            let reply = bridge::inbox_options(message.index, true)?;
-            let options = reply["options"].as_array().cloned().unwrap_or_default();
-            match plan_answer(&options) {
-                Plan::Answer {
-                    option_index,
-                    label,
-                } => {
-                    bridge::inbox_respond(message.index, option_index, true, true)?;
-                    wait_responded(message)?;
-                    run.log.push(json!({
-                        "action": "answer",
-                        "index": message.index,
-                        "title": message.title,
-                        "option_index": option_index,
-                        "option": label,
-                    }));
-                    answered += 1;
-                }
-                Plan::Blocked(reason) => {
-                    blockers.push(blocker(message, reason, &options, &flow.panels));
-                }
+    for listed in &pending {
+        // An answer can add or remove rows, so the index from the first read may now name
+        // another message: find this one again by its id before reading or answering it.
+        let now = parse_messages(&bridge::inbox_list(false, false)?);
+        let Some(message) = now
+            .iter()
+            .find(|row| same_message(row, listed))
+            .filter(|row| row.can_respond && !row.responded)
+        else {
+            continue;
+        };
+        let reply = bridge::inbox_options(message.index, true)?;
+        let options = reply["options"].as_array().cloned().unwrap_or_default();
+        match plan_answer(&options, answer == Answer::PressConference) {
+            Plan::Answer {
+                option_index,
+                label,
+            } => {
+                bridge::inbox_respond(message.index, option_index, true, true)?;
+                wait_responded(message)?;
+                run.log.push(json!({
+                    "action": "answer",
+                    "index": message.index,
+                    "title": message.title,
+                    "option_index": option_index,
+                    "option": label,
+                }));
+                answered += 1;
+            }
+            Plan::Blocked(reason) => {
+                let mut found = blocker(message, reason, &options, &flow.panels);
+                found["new"] = json!(!listed.read);
+                blockers.push(found);
             }
         }
     }
-    if answered > 0 && !Flow::read()?.in_state(&MESSAGE_STATES) {
-        return Ok(Outcome::Moved);
-    }
-    // A message with no silent answer holds the calendar only sometimes: match reports and staff
-    // recommendations list no options yet clear when read (live 2026-12-01). Mark everything read
-    // first; a message counts as the blocker only when the game is still held after that.
     for found in &blockers {
         run.log.push(json!({
             "action": "left_unanswered",
@@ -752,11 +868,21 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         }));
     }
 
+    // Leave new decisions unread so an immediate retry still sees them.
+    if let Some(at) = blockers.iter().position(|found| {
+        found["new"] == json!(true) && is_decision(found["reason"].as_str().unwrap_or_default())
+    }) {
+        return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
+    }
+    if answered > 0 && !Flow::read()?.in_state(&MESSAGE_STATES) {
+        return Ok(Outcome::Moved);
+    }
+
+    // Reports and staff recommendations without options can clear when read.
     open_inbox_with_button("messages")?;
     let button = wait_for("messages", "the mark-all-read control appearing", || {
         first_named(MARK_ALL_READ)
     })?;
-    // Disabled once every message is read: then the flow is held by an answer, not by unread mail.
     if button.enabled {
         press(&button)?;
         run.log.push(json!({ "action": "mark_all_read" }));
@@ -774,6 +900,10 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
     if let Some(first) = blockers.first() {
         let mut first = first.clone();
         first["others"] = json!(blockers.len() - 1);
+        first["decisions"] = json!(decision_list(&blockers));
+        if let Some(found) = first.as_object_mut() {
+            found.remove("new");
+        }
         return Ok(Outcome::Blocked(first));
     }
     // Nothing to name: live (2026-12-01) the game still reported `Messages` just after a match day
@@ -879,6 +1009,8 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
             Move::Messages => {
                 waits = 0;
                 if let Outcome::Blocked(found) = handle_messages(&flow, answer, run)? {
+                    let now = parse_messages(&bridge::inbox_list(false, false)?);
+                    let found = reindexed(found, &now, &flow.panels);
                     let next_step = found["next_step"].as_str().unwrap_or_default().to_string();
                     return Ok(report(run, &flow, "blocked", found, next_step));
                 }
@@ -912,10 +1044,15 @@ pub fn advance(arguments: &Value) -> ToolResult {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_PRESSES)
         .clamp(1, MAX_PRESSES);
-    let answer = if text_arg(arguments, "answer") == Some("none") {
-        Answer::None
-    } else {
-        Answer::FirstSilent
+    let answer = match text_arg(arguments, "answer").unwrap_or("press_conference") {
+        "press_conference" => Answer::PressConference,
+        "none" => Answer::None,
+        other => {
+            return Err(ToolError::invalid(
+                format!("answer {other:?} is not press_conference or none"),
+                "Pass answer press_conference (the default) or none. first_silent is gone: it answered decisions on its own (it cancelled an agreed sale); answer those with game_inbox_respond.",
+            ));
+        }
     };
     let mut run = Run::default();
     advance_loop(max, answer, &mut run).map_err(|error| {
