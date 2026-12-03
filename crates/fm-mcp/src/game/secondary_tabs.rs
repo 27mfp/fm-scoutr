@@ -13,14 +13,14 @@ use crate::reply::ToolError;
 
 /// A secondary-tab panel: its `PanelID` name, its addressable GUID, and whether the event carries
 /// the object the tab row is bound to (the club, the manager) rather than none.
-struct Subtab {
+struct SecondaryTab {
     panel: &'static str,
     asset_guid: &'static str,
     bound: bool,
 }
 
-const fn bound(panel: &'static str, asset_guid: &'static str) -> Subtab {
-    Subtab {
+const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
+    SecondaryTab {
         panel,
         asset_guid,
         bound: true,
@@ -29,7 +29,7 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> Subtab {
 
 /// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad and Recruitment
 /// entries carry the club's id; the Portal's Career entries carry the manager's.
-const SUBTABS: [Subtab; 15] = [
+const ROWS: [SecondaryTab; 15] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
@@ -64,7 +64,7 @@ const SUBTABS: [Subtab; 15] = [
         "32b8aab26a73bd84c90f1a32d9dff682",
     ),
     // PortalScreen
-    Subtab {
+    SecondaryTab {
         panel: "GoOnHolidayCard",
         asset_guid: "7ee51df42b0a89646a12ba40c2446ee5",
         bound: false,
@@ -76,11 +76,11 @@ const SUBTABS: [Subtab; 15] = [
 /// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means no event was sent:
 /// the panel has no recorded row, the bridge predates the operation, or the tab list has no
 /// unique row for it. The caller then falls back to its own navigation.
-pub(crate) fn open_subtab(screen: &str, panel: &str) -> Result<bool, ToolError> {
+pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
     if panel_open(panel)? {
         return Ok(true);
     }
-    let Some(tab) = SUBTABS.iter().find(|tab| tab.panel == panel) else {
+    let Some(tab) = ROWS.iter().find(|tab| tab.panel == panel) else {
         return Ok(false);
     };
     // Always bring the screen to the front: the tab list the plugin reads the bound object from
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn each_panel_has_one_well_formed_row() {
-        for (index, tab) in SUBTABS.iter().enumerate() {
+        for (index, tab) in ROWS.iter().enumerate() {
             assert_eq!(tab.asset_guid.len(), 32, "{}", tab.panel);
             assert!(
                 tab.asset_guid
@@ -112,7 +112,7 @@ mod tests {
                 tab.panel
             );
             assert!(
-                SUBTABS[index + 1..]
+                ROWS[index + 1..]
                     .iter()
                     .all(|other| other.panel != tab.panel),
                 "{} is listed twice",
