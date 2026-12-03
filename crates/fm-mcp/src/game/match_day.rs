@@ -58,6 +58,11 @@ const CLOCK: &str = "time";
 const SCORE_BAR: &str = "scorebar";
 const FIXTURES_LIST: &str = "FixtureSchedule";
 const FIXTURE_CELL: &str = "CellButton";
+/// Where a played fixture's score sits: a list's cell, or the portal's large fixtures tile
+/// (`tile_states_fixture_schedule_large`), whose score is under `ResultContainer` (live
+/// 2026-12-01, the 1-3 home loss to Minnesota, read nowhere else when the game skipped the
+/// post-match news).
+const FIXTURE_SCORES: [&str; 2] = [FIXTURE_CELL, "ResultContainer"];
 /// The club named on a fixture row.
 const CLUB_LINK: &str = "ClubLink";
 /// The fixtures list, opened after the match when it is not on screen.
@@ -689,6 +694,10 @@ impl Played {
     }
 }
 
+fn is_score_cell(text: &Element) -> bool {
+    FIXTURE_SCORES.iter().any(|cell| text.under(cell))
+}
+
 /// The latest played fixture in a fixtures list, read in tree order.
 ///
 /// Live (2026-12-01) a row runs: the date, the club (`primary-text` under `ClubLink`), the venue
@@ -700,7 +709,7 @@ impl Played {
 pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
     let plain = |element: &Element| element.text.as_deref().map(strip_markup);
     let (at, score, goals) = texts.iter().enumerate().rev().find_map(|(at, text)| {
-        let score = plain(text).filter(|_| text.under(FIXTURE_CELL))?;
+        let score = plain(text).filter(|_| is_score_cell(text))?;
         let goals = parse_score(&score)?;
         Some((at, score, goals))
     })?;
@@ -709,7 +718,7 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
     let venue = club_at.and_then(|club| {
         texts[club + 1..at]
             .iter()
-            .filter(|text| !text.under(CLUB_LINK) && !text.under(FIXTURE_CELL))
+            .filter(|text| !text.under(CLUB_LINK) && !is_score_cell(text))
             .find_map(|text| plain(text).as_deref().and_then(Venue::parse))
     });
     Some(Played {
@@ -2574,6 +2583,47 @@ mod tests {
         assert_eq!(strip_markup(&styled("1 - 4")), "1 - 4");
         assert_eq!(Venue::parse("h"), Some(Venue::Home));
         assert_eq!(Venue::parse("AMG"), None);
+    }
+
+    #[test]
+    fn the_portals_large_tile_gives_its_score_under_the_result_container() {
+        let cell = |text: &str, ancestors: &[&str]| {
+            Element::parse(&json!({"path": "0/1", "text": text, "shown": true,
+                                   "ancestors": ancestors}))
+        };
+        let row = ["Container", "BindingRoot_FixtureRow", "View", FIXTURES_LIST];
+        let score = [
+            "ResultContainer",
+            "BindableSwitchElement_HasResult",
+            "Container",
+        ];
+        let upcoming = [
+            "BindableSwitchElement_HasResult",
+            "Container",
+            "BindingRoot_FixtureRow",
+        ];
+        let texts = vec![
+            cell("Qua 29/7", &row),
+            cell("MLS", &["CompRemapper", "Container"]),
+            cell("Nashville", &[CLUB_LINK, "ClubSwitchElement"]),
+            cell("C", &row),
+            cell("1 - 0", &score),
+            cell("Sáb 1/8", &row),
+            cell("MLS", &["CompRemapper", "Container"]),
+            cell("Minnesota", &[CLUB_LINK, "ClubSwitchElement"]),
+            cell("C", &row),
+            cell("1 - 3", &score),
+            cell("Sáb 8/8", &row),
+            cell("MLS", &["CompRemapper", "Container"]),
+            cell("Sporting KC", &[CLUB_LINK, "ClubSwitchElement"]),
+            cell("C", &row),
+            cell("16:00", &upcoming),
+        ];
+        let played = latest_result(&texts).unwrap();
+        assert_eq!(played.opponent.as_deref(), Some("Minnesota"));
+        assert_eq!(played.venue, Some(Venue::Home));
+        assert_eq!(played.oriented(), Some((1, 3)));
+        assert!(played.is_complete());
     }
 
     #[test]
