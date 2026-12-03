@@ -313,10 +313,10 @@ pub fn club_values(properties: &[String]) -> Result<Value, ToolError> {
 /// This is the click the restarts needed: the op refuses while a career is loaded, otherwise it
 /// dispatches the game's own last-save load and reports it. The load runs in the game over tens
 /// of seconds, so the caller polls `game_continue` to see when the world opens.
-pub fn load_career(expected: Option<&str>) -> Result<Value, ToolError> {
+pub fn load_career(experiment: Option<&str>) -> Result<Value, ToolError> {
     let mut fields = Map::new();
-    if let Some(expected) = expected {
-        fields.insert("expected".into(), json!(expected));
+    if let Some(experiment) = experiment {
+        fields.insert("experiment".into(), json!(experiment));
     }
     request("load_last_save", fields)
 }

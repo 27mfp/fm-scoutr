@@ -205,11 +205,7 @@ def run_experiment(args, state):
             with source.open("rb") as original, copy.open("xb") as experiment:
                 shutil.copyfileobj(original, experiment)
             for path in files:
-                if path.name in NAME_FIELDS and path.is_file():
-                    set_preference(path, copy.stem)
-                elif path.name in METHOD_FIELDS and path.is_file():
-                    set_preference(path, "0")
-                elif path.name in LANGUAGE_FIELDS:
+                if path.name in LANGUAGE_FIELDS:
                     set_preference(path, args.language)
             if installed:
                 write_atomic(installed, args.plugin.read_bytes())
@@ -231,12 +227,14 @@ def run_experiment(args, state):
                     return False
 
             wait_for(main_menu, bool, 180, "the main menu and test bridge")
-            dispatch = call(nested, "game_load_career", {"expected": copy.stem})
+            dispatch = call(nested, "game_load_career", {"experiment": copy.stem})
             if not dispatch.get("dispatched") or dispatch.get("save_name") != copy.stem:
                 raise RuntimeError(f"The bridge did not verify {copy.name}: {dispatch}")
             wait_for(lambda: call(nested, "game_state"),
                      lambda game: game.get("phase") == "in_game" and game.get("is_processing") is False,
                      180, "the experiment save")
+            wait_for(lambda: preference_value(preferences / "last_saved_game.xml").get("value"),
+                     lambda name: name == copy.stem, 20, "the game to confirm the loaded save")
             print(f"Experiment save loaded: {copy.name}", flush=True)
             return subprocess.run(args.command, env=nested, check=False).returncode
         finally:

@@ -670,9 +670,10 @@ tools/live/experiment-session.py --games "$FM_LOCAL_GAMES" \
   --preferences "$FM_PREFERENCES" career.fm -- tools/live/mcp-call.sh game_lineup_read
 ```
 
-The runner backs up the last-saved preferences, points the main menu at the copy and checks
-the name in the game’s last-save record before loading it. It closes the isolated game, removes
-the copy and restores the preferences when the probe exits. Use `--language english` or
+The runner backs up the last-saved preferences and loads the experiment save from the main
+menu using the game's own load record. It checks the name the game records after loading before
+running the probe. It closes the isolated game, removes the copy and restores the preferences when
+the probe exits. Use `--language english` or
 `--language portuguese` for language proofs and `--plugin /path/to/FmAgent.dll` with
 `FM_GAME_DIR` to test a candidate plugin. These overrides are also restored after the run.
 

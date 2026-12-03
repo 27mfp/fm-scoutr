@@ -600,9 +600,9 @@ pub fn list() -> Vec<Value> {
              (game_state phase is not main_menu) instead of claiming a load it did not start. The \
              load runs over tens of seconds: poll game_state until phase is in_game.",
             json!({
-                "expected": {
-                    "type": "string", "minLength": 1,
-                    "description": "Refuse to load unless the game's last-save record names this file without its extension."
+                "experiment": {
+                    "type": "string", "pattern": "^scoutr-experiment-[0-9a-f]{12}$",
+                    "description": "Load a prepared local experiment save by name from the main menu."
                 }
             }),
         ),
