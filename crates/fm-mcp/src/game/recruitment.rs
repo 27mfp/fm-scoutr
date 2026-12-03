@@ -1321,6 +1321,146 @@ fn loan_refused(button: &Element, offer: &Value) -> Option<ToolError> {
     )
 }
 
+/// What [`shape_transfer`] set on the card, each as read back.
+struct Shaped {
+    used_suggestion: Option<String>,
+    fee_set: Option<Value>,
+    terms_set: Vec<Value>,
+}
+
+/// Shape the open transfer offer: the director's suggestion or a fee, then the requested fees and
+/// clauses.
+fn shape_transfer(
+    root: &str,
+    fee: Option<i64>,
+    suggestion: bool,
+    requests: &[offer_terms::TermRequest],
+) -> Result<Shaped, ToolError> {
+    let used_suggestion = if suggestion {
+        // The card keeps the terms it last showed: once the suggestion is in them (an earlier
+        // read pressed it), the card drops its third action.
+        if action_texts(&card_texts(root)?).len() == SUGGESTION_ACTION {
+            Some(SUGGESTION_IN_PLACE.to_string())
+        } else {
+            let label = press_action(root, SUGGESTION_ACTION)?;
+            pause();
+            Some(label)
+        }
+    } else {
+        None
+    };
+    let fee_set = match fee {
+        Some(fee) => Some(set_money(root, fee)?),
+        None => None,
+    };
+    let mut terms_set = Vec::new();
+    for request in requests {
+        let mut set = offer_terms::apply(request)?;
+        set["section"] = json!(request.section.key());
+        terms_set.push(set);
+    }
+    Ok(Shaped {
+        used_suggestion,
+        fee_set,
+        terms_set,
+    })
+}
+
+/// Undo this call's edits to the card and leave it. Returns the Undo presses.
+fn undo_and_leave(before: &Value) -> Result<u32, ToolError> {
+    let undone = offer_terms::restore(before);
+    let left = leave_card(OFFER_TOOL);
+    let undone = undone?;
+    left?;
+    Ok(undone)
+}
+
+/// The error to report when shaping failed: `error`, unless undoing the edits failed too, which
+/// comes first since the card then still holds them.
+fn abandon(before: &Value, error: ToolError) -> ToolError {
+    match undo_and_leave(before) {
+        Ok(_) => error,
+        Err(undo) => {
+            let mut details = undo
+                .details
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            details["cause"] = json!(error.message);
+            undo.with_details(details)
+        }
+    }
+}
+
+/// A transfer (not a loan) offer on the open card: shape it, then submit it or undo the edits.
+fn transfer_with_terms(
+    root: &str,
+    menu_entry: String,
+    advice: &Value,
+    fee: Option<i64>,
+    suggestion: bool,
+    submit: bool,
+    requests: &[offer_terms::TermRequest],
+) -> ToolResult {
+    let before = offer_terms::snapshot()?;
+    let types = offer_terms::types()?;
+    if let Err(error) = offer_terms::validate(requests, &types) {
+        leave_card(OFFER_TOOL)?;
+        return Err(error);
+    }
+    let shaped = match shape_transfer(root, fee, suggestion, requests) {
+        Ok(shaped) => shaped,
+        Err(error) => return Err(abandon(&before, error)),
+    };
+    pause();
+    let read = offer_terms::read_all().and_then(|read| Ok((read, card_texts(root)?)));
+    let (read, offer) = match read {
+        Ok((read, texts)) => (read, parse_offer(&texts)),
+        Err(error) => return Err(abandon(&before, error)),
+    };
+    let mut reply = json!({
+        "player": offer["player"],
+        "club": offer["club"],
+        "menu_entry": menu_entry,
+        "kind": "transfer",
+        "director_advice": advice["says"],
+        "used_suggestion": shaped.used_suggestion,
+        "fee": shaped.fee_set,
+        "terms": offer["terms"],
+        "fees": read["fees"],
+        "clauses": read["clauses"],
+        "fee_types": types["fees"],
+        "clause_types": types["clauses"],
+        "terms_set": shaped.terms_set,
+        "transfer_cost": offer["transfer_cost"],
+        "total_cost": offer["total_cost"],
+        "budgets": offer["budgets"],
+        "transfer_status": offer["transfer_status"],
+        "player_info": offer["player_info"],
+        "considerations": offer["considerations"],
+    });
+    if !submit {
+        let undone = undo_and_leave(&before)?;
+        reply["submitted"] = json!(false);
+        reply["undone"] = json!(undone);
+        reply["next_step"] = json!(
+            "Nothing was sent, and the card's terms were undone to what they were. Call again with submit true to bid with these terms."
+        );
+        return Ok(reply);
+    }
+    let pressed = press_action(root, 0)?;
+    let (dialog, says, _) = await_answer(OFFER_TOOL, root, &offer)?;
+    reply["submitted"] = json!(true);
+    reply["pressed"] = json!(pressed);
+    reply["dialog"] = json!(dialog);
+    reply["response"] = says;
+    reply["next_step"] = json!(
+        "game_transfer_activity_read shows the offer as sent, with its fees and clauses. The club \
+         answers over the next days: call game_advance, then read its reply with game_inbox_list."
+    );
+    Ok(reply)
+}
+
 /// The `game_transfer_offer` tool: open a player's transfer offer, shape it and submit it.
 pub fn transfer_offer(arguments: &Value) -> ToolResult {
     let name = required_name(arguments)?;
@@ -1363,11 +1503,23 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         ));
     }
     let entry = arguments.get("entry").and_then(Value::as_str);
+    let requests = offer_terms::parse_requests(arguments)?;
+    if loan && !requests.is_empty() {
+        return Err(ToolError::invalid(
+            "fees and clauses are set on a transfer offer only",
+            "Leave fees and clauses out for a loan; a loan's terms are not driven yet.",
+        ));
+    }
 
     let menu_entry = open_offer(&name, entry)?;
     let root = offer_root()?;
     let advice = parse_offer(&card_texts(&root)?);
-    if loan {
+    if !loan {
+        return transfer_with_terms(
+            &root, menu_entry, &advice, fee, suggestion, submit, &requests,
+        );
+    }
+    {
         let button = shown(json!({ "name": LOAN_BUTTON, "under": root }))?
             .into_iter()
             .next()
@@ -1635,6 +1787,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     Ok(reply)
 }
 
+mod offer_terms;
 mod selling;
 mod trade;
 pub use selling::transfer_status;
