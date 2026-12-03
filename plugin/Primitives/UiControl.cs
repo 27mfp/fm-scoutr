@@ -19,8 +19,10 @@ namespace FmAgent;
 /// whose text contains <c>text</c> (case-insensitive), whose name or type equals <c>name</c> or
 /// <c>type</c>, at any depth below <c>under</c> (default: every document), with its <c>path</c>,
 /// its ancestors' names and whether it is shown.</item>
-/// <item><c>{"op":"ui_press","path":…,"expect":…,"submit_event":bool}</c>: press the game's own
+/// <item><c>{"op":"ui_press","path":…,"expect":…,"submit_event":bool,"toggle":bool}</c>: press the game's own
 /// control for the element through the control's API (see <see cref="PressControl"/>).
+/// <c>toggle</c> on a table row adds or removes the row from a multi-selection list's selection,
+/// as a Ctrl+click does, instead of replacing the selection.
 /// <c>submit_event</c> lets an element with no control take a <c>NavigationSubmitEvent</c>, the
 /// controller's press. Never a pointer event: a synthetic <c>ClickEvent</c> on an
 /// <c>SIButton</c> crashed the game natively. <c>expect</c>, when given, must be contained in the
@@ -51,7 +53,8 @@ internal static class UiControl
             case "ui_press":
                 return request["link"] is { } link
                     ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
-                    : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
+                    : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false,
+                        request["toggle"]?.GetValue<bool>() ?? false);
             case "ui_hover":
                 return Hover(Str("path"), Str("expect"));
             case "ui_set_value":
@@ -336,7 +339,7 @@ internal static class UiControl
     /// (dropdown rows, menu tiles); failing that, the element's only <c>SIButton</c> descendant.
     /// Returns how it pressed, or null when there is no such control.
     /// </summary>
-    private static (string Via, string Control) PressControl(VisualElement element)
+    private static (string Via, string Control) PressControl(VisualElement element, bool toggle = false)
     {
         var depth = 0;
         for (var current = element; current != null && depth < 16; current = current.hierarchy.parent, depth++)
@@ -349,11 +352,26 @@ internal static class UiControl
                 // nor a submit event selects the row; its table's SetListSelection with the cell's
                 // own SelectionIndex does, as a click would (live 2026-12-01, the load list).
                 var table = Ancestor<StreamedListView>(cell);
+                if (table != null && toggle)
+                {
+                    // Ctrl+click: the list's controller adds the row to, or drops it from, a
+                    // multi-selection (the focus editor's scout picker), and the list writes its
+                    // selected-items binding as a click would.
+                    var controller = table.ListElement?.Controller
+                        ?? throw new InvalidOperationException("the row's list has no selection controller");
+                    controller.UpdateSelection(true, false, cell.SelectionIndex);
+                    return ("VirtualisationController.UpdateSelection(toggle)", where);
+                }
                 if (table != null)
                 {
                     table.SetListSelection(cell.SelectionIndex);
                     return ("StreamedListView.SetListSelection", where);
                 }
+            }
+            if (toggle)
+            {
+                // A toggle presses a table row or nothing: never another control on the way up.
+                continue;
             }
             var radio = current.TryCast<SIRadioButton>();
             if (radio != null)
@@ -437,6 +455,10 @@ internal static class UiControl
                 SendSubmit(navigatable);
                 return ("NavigationSubmitEvent", where);
             }
+        }
+        if (toggle)
+        {
+            return (null, null);
         }
         var found = new List<SIButton>();
         var pending = new Stack<VisualElement>();
@@ -543,7 +565,7 @@ internal static class UiControl
         return reply;
     }
 
-    public static object Press(string path, string expect, bool submitEvent)
+    public static object Press(string path, string expect, bool submitEvent, bool toggle = false)
     {
         var element = Resolve(path);
         Expect(element, path, expect);
@@ -551,7 +573,13 @@ internal static class UiControl
         {
             throw new InvalidOperationException("the element at " + path + " is not on a panel");
         }
-        var (via, how) = PressControl(element);
+        var (via, how) = PressControl(element, toggle);
+        if (toggle && via == null)
+        {
+            throw new InvalidOperationException(
+                "toggle needs a table row (a SelectionCell in a list) at or above " + path
+                + "; nothing was pressed");
+        }
         if (via == null && submitEvent)
         {
             if (!element.enabledInHierarchy)

@@ -310,12 +310,22 @@ pub fn list() -> Vec<Value> {
             "game_scouting_focus_manage",
             "Create a new recruitment focus through RecruitmentFocusDialogStepOne (action: create, \
              with optional name, positions like [\"ST\", \"AMC\"], and priority: top|standard|ongoing), \
-             or complete/archive an active focus (action: complete, by name or 0-based index).",
+             complete/archive an active focus (action: complete, by name or 0-based index), rename \
+             one (action: edit), or add or take off one scout (action: assign_scout | \
+             unassign_scout, with index and scout); the focus keeps its other scouts, and the \
+             saved focus is read back from a reopened editor. confirm: false makes the scout \
+             change in the editor, reports it as would_be, and discards it.",
             json!({
                 "action": {
                     "type": "string",
-                    "enum": ["create", "complete", "edit"],
-                    "description": "Create, complete, or rename an active focus."
+                    "enum": ["create", "complete", "edit", "assign_scout", "unassign_scout"],
+                    "description": "Create, complete, rename an active focus, or assign/unassign one of its scouts."
+                },
+                "scout": {
+                    "type": "string", "description": "Scout name for assign_scout/unassign_scout, as the game shows it (case-insensitive)."
+                },
+                "confirm": {
+                    "type": "boolean", "default": true, "description": "For assign_scout/unassign_scout: false previews the change and discards it."
                 },
                 "new_name": {
                     "type": "string", "description": "New focus name for edit. Requires index."
@@ -337,10 +347,28 @@ pub fn list() -> Vec<Value> {
                 "index": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Optional 0-based active focus index for complete."
+                    "description": "0-based active focus index from game_scouting_read: optional for complete, required for edit, assign_scout and unassign_scout."
                 }
             }),
             json!(["action"]),
+        ),
+        tool_requiring(
+            "game_scouting_manage",
+            "Change the club's scouting on RecruitmentScreen -> Observação. section range: choose \
+             the scouting range package at index (from game_scouting_read section range); the \
+             game asks to confirm the cost, and confirm: false answers No, leaving the range as \
+             it was. section priorities: move_up, move_down, prioritise (first in the list) or \
+             cancel (stop scouting) one player, by name, in the every-scout list (the scout filter \
+             is reset to every scout first); confirm: false checks the action and sends no game \
+             event. Each write is read back.",
+            json!({
+                "section": {"type": "string", "enum": ["range", "priorities"], "description": "range: the scouting range package; priorities: the scout priorities list."},
+                "index": {"type": "integer", "minimum": 0, "description": "Range package index, for section range."},
+                "action": {"type": "string", "enum": ["move_up", "move_down", "prioritise", "cancel"], "description": "For section priorities."},
+                "player": {"type": "string", "description": "Player name from the priorities read, for section priorities (case-insensitive)."},
+                "confirm": {"type": "boolean", "default": true, "description": "false: range answers the game's question with No; priorities send no game event (only the filter view resets)."}
+            }),
+            json!(["section"]),
         ),
         tool(
             "game_shortlist_read",
@@ -776,6 +804,7 @@ pub fn list() -> Vec<Value> {
                 "path": {"type": "string", "description": "The element's path from game_ui_find."},
                 "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of pressing something else."},
                 "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."},
+                "toggle": {"type": "boolean", "default": false, "description": "On a table row, add the row to or drop it from a multi-selection list's selection, as a Ctrl+click does, instead of replacing the selection. Presses nothing but a table row."},
                 "link": {"type": "integer", "minimum": 0, "description": "Follow the text's <link=\"n\"> tag with this id instead of pressing a control, as a click on a person's or club's name does."}
             }),
             json!(["path"]),
@@ -2787,6 +2816,11 @@ pub fn output(name: &str) -> Value {
             "count_label": {},
             "count": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_scouting_manage" => json!({
+            "section": {"type": "string"},
+            "changed": {"type": "boolean"},
+            "confirmed": {"type": "boolean"}
         }),
         "game_shortlist_manage" => json!({
             "changed": {"type": "boolean"},
