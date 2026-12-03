@@ -8,7 +8,7 @@
 //! `PanelID` yet, so the plugin loads it by that GUID before dispatching.
 
 use crate::game::bridge;
-use crate::game::ui::{panel_open, pause, wait_for_panel};
+use crate::game::ui::{WAIT_TRIES, panel_open, pause, wait_for_panel};
 use crate::reply::ToolError;
 
 /// A secondary-tab panel: its `PanelID` name, its addressable GUID, and whether the event carries
@@ -69,13 +69,6 @@ const ROWS: [SecondaryTab; 26] = [
         "RecruitmentShortlistTool",
         "6eb3e66627a5fe7469f9d179885acaa9",
     ),
-    // TrainingScreen
-    bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
-    bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
-    bound(
-        "TeamIndividualTrainingTool",
-        "41012275212b88b46957d71fc17c5876",
-    ),
     bound(
         "RecruitmentTransferActivityTool",
         "ab4d79ab8c8ef994d967c50b148bacb6",
@@ -89,6 +82,13 @@ const ROWS: [SecondaryTab; 26] = [
         "RecruitmentSquadPlannerReport",
         "32b8aab26a73bd84c90f1a32d9dff682",
     ),
+    // TrainingScreen
+    bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
+    bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
+    bound(
+        "TeamIndividualTrainingTool",
+        "41012275212b88b46957d71fc17c5876",
+    ),
     // PortalScreen
     SecondaryTab {
         panel: "GoOnHolidayCard",
@@ -99,9 +99,10 @@ const ROWS: [SecondaryTab; 26] = [
     bound("MyCareerMyContractCard", "00f51e1cd2f1bfd46806c90cabb6da7f"),
 ];
 
-/// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means no event was sent:
-/// the panel has no recorded row, the bridge predates the operation, or the tab list has no
-/// unique row for it. The caller then falls back to its own navigation.
+/// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means the event path did not
+/// open it: the panel has no recorded row, the bridge predates the operation, the tab list has no
+/// unique row for it, or the event was sent and the panel never opened. The caller then falls back
+/// to its own navigation.
 pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
     if panel_open(panel)? {
         return Ok(true);
@@ -117,9 +118,24 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     if !bridge::open_secondary_tab(tab.panel, tab.asset_guid, tab.bound)? {
         return Ok(false);
     }
+    // A dispatched event the game ignores (a tab disabled for this club, say) leaves the screen
+    // as it was; the label path may still reach the panel, so it is not an error yet.
+    if !poll_panel(panel)? {
+        return Ok(false);
+    }
     wait_for_panel(panel, panel)?;
     pause();
     Ok(true)
+}
+
+fn poll_panel(panel: &str) -> Result<bool, ToolError> {
+    for _ in 0..WAIT_TRIES {
+        if panel_open(panel)? {
+            return Ok(true);
+        }
+        pause();
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
