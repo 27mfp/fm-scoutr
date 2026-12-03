@@ -2306,6 +2306,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["HomeTeam".into(), "Container".into()],
+                classes: Vec::new(),
             },
             Element {
                 path: "0/6/0/score".into(),
@@ -2316,6 +2317,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["Container".into()],
+                classes: Vec::new(),
             },
             Element {
                 path: "0/6/0/away".into(),
@@ -2326,6 +2328,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["AwayTeam".into(), "Container".into()],
+                classes: Vec::new(),
             },
         ];
         let (home, away, score) = past_match_report_sides(&report_texts).unwrap();

@@ -794,7 +794,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
 
-fn open_set_pieces_tool() -> Result<String, ToolError> {
+pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
     if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
         if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
             crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
@@ -825,6 +825,15 @@ fn open_set_pieces_tool() -> Result<String, ToolError> {
 
 fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
     let texts = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?;
+    // A segmented row's chosen segment is known by its button's class, not by the template
+    // names its text sits under (live 2026-12-03: those named "Cantos para Dentro" the active
+    // one while the game showed and used "Cantos para Fora").
+    let active: Vec<String> = find(json!({ "type": "SIButton", "under": root, "limit": 80 }))?
+        .into_iter()
+        .filter(Element::is_active_segment)
+        .map(|button| format!("{}/", button.path))
+        .collect();
+    let in_active = |t: &Element| active.iter().any(|prefix| t.path.starts_with(prefix));
     let mut set_piece_type: Option<String> = None;
     let mut scenario: Option<String> = None;
     let mut delivery: Option<String> = None;
@@ -842,11 +851,9 @@ fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
         };
         if t.under("SelectBar") && t.under("SelectionField") && set_piece_type.is_none() {
             set_piece_type = Some(val);
-        } else if t.under("SelectBar") && t.under("buttons-segmented-button-row-active-regular") {
+        } else if t.under("SelectBar") && in_active(&t) {
             scenario = Some(val);
-        } else if t.under("deliveryvisible")
-            && t.under("buttons-segmented-button-row-active-regular")
-        {
+        } else if t.under("deliveryvisible") && in_active(&t) {
             delivery = Some(val);
         } else if t.under("taker-button") && t.name.as_deref() == Some("label") {
             taker = Some(val);

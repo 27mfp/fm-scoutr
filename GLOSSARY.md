@@ -518,6 +518,14 @@ stages, the promises before the contract.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
+**Youth intake**:
+The yearly arrival of the club's new youth players. Before the intake day the squad screen's
+"Camadas Jovens" -> "Candidatos da formação" page shows its preview (a verdict and, per position,
+how many prospects come and how good they look); from the intake day it lists the candidates, each
+a player the **player actions menu** can sign or release. `game_youth_candidates_read` reads it.
+_Avoid_: youth candidates (that is the page), newgens
+_(`crates/fm-mcp/src/game/youth.rs`)_
+
 **Player actions menu**:
 The player report's "Acções" button: a cascading context menu of every action the game offers on
 that player at that moment, in folders (Plantel, Tempo de Jogo Acordado, Transferência, Contrato,
@@ -532,6 +540,25 @@ _(`crates/fm-mcp/src/game/player_actions.rs`)_
 The labels from a **player actions menu**'s first level to one action, e.g.
 `["Contrato", "Dispensar no final do contracto"]`.
 _(`crates/fm-mcp/src/game/player_actions.rs`)_
+
+**Opposition report**:
+The scouting report on the next opponent, under Tácticas -> Adversário: its overview (the
+opposing manager's formation, mentality, pressing and marking, the notable players, the news) and
+five more tabs. Read, never written.
+_(`crates/fm-mcp/src/game/opposition.rs`)_
+
+**Data Hub**:
+The game's match and squad analytics, under Tácticas -> Central de Dados: key conclusions with
+radars and per-player highlight cards, then tabs for the last match (xG), team, players,
+formation, goals and set pieces. Read, never written.
+_(`crates/fm-mcp/src/game/opposition.rs`)_
+
+**Set-piece routine**:
+One numbered routine on the set-piece screen ("Jogada N"): the instruction it gives each slot,
+A1-A4 in the box, C1-C2 creators and D1-D3 defensive recoverers (each with a fallback). Distinct
+from the set-piece takers (`game_set_pieces_manage`), who take the kick.
+_Avoid_: set-piece plan
+_(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the

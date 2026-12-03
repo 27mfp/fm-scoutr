@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 11 | 11 | 100% |
-| Tactics | 20% | 10 | 10 | 100% |
-| Recruitment | 15% | 11 | 10.5 | 95% |
-| Squad | 15% | 18 | 17.5 | 97% |
-| Match day | 15% | 9 | 9 | 100% |
+| Tactics | 20% | 12 | 11.5 | 96% |
+| Recruitment | 15% | 12 | 11.5 | 96% |
+| Squad | 15% | 19 | 18 | 95% |
+| Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 76 | 75 | **99%** |
+| **Total (weighted)** | 100% | 81 | 79 | **98%** |
 
 ## Career and navigation
 
@@ -59,6 +59,8 @@ live on the isolated test game the same day.
 | Team instructions | done | `game_team_instructions_read` and `game_team_instructions_set` read and set all 18 in-possession and 9 out-of-possession team instruction tiles on `TeamInstructionsBlock` (proven live 2026-12-02) |
 | Set pieces | done | `game_set_pieces_setup` takes the staff suggestion; `game_set_pieces_manage` opens `OnThePitchSetPiecesTool` (Bolas Paradas), reads/sets set-piece type (Cantos/Livres/Lançamentos), scenario (attacking/defending), delivery (inswinging/outswinging) and aim target (proven live 2026-12-02) |
 | Set piece and penalty takers | done | `game_penalties_manage` opens `OnThePitchPenaltiesTool` (Penáltis) and reads/reorders/removes penalty takers (`move_up`/`move_down`/`remove`); `game_set_piece_takers_manage` opens `SetPieceTakerPopupCard` and reads/reorders/removes left- and right-foot set-piece takers by type (both proven live 2026-12-02) |
+| Set-piece routines | partial | `game_set_piece_routine` reads each slot's instruction (A in the box, C creators, D recoverers with their fallback), sets one with read-back, creates a routine from a template, duplicates or removes the current one (all proven live 2026-12-03 and reverted); switching to another routine is not supported, since its numbered toggles answer only a pointer click |
+| Analyse the team's performance (Data Hub) | done | `game_data_hub_read` opens Tácticas -> Central de Dados and parses the key conclusions (summary, radars, highlight cards per player and role); the last match (with xG), team, player, formation, goals and set-piece analyses come back as their texts (proven live 2026-12-03) |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | done | `game_opposition_instructions_read` and `game_opposition_instructions_set` on `OnThePitchOppositionInstructionsTool` read opponent rows and set `tight_marking`, `trigger_press`, `tackling` or `show_onto_foot` per player (proven live 2026-12-02 on Juan Mosquera) |
 
@@ -76,6 +78,7 @@ live on the isolated test game the same day.
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
 | Transfer activity, clauses and history | done | `game_transfer_activity_read` reads `RecruitmentTransferActivityTool` (active offers, DoF offers, budget impact), `game_transfer_clauses_read` reads `RecruitmentClausesCard` (all/in/out/international slots and selected clause details), and `game_transfer_history_read` reads `RecruitmentTransferHistoryReport` (season ins and outs; all three proven live 2026-12-02) |
+| Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
 
 ## Squad
@@ -100,12 +103,14 @@ live on the isolated test game the same day.
 | Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (`SquadScreen` → `Equipa Principal` → `Disciplina`), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) |
 | Every action on a player's report | done | `game_player_action` reads the report's Acções menu (folders and actions, by hover) and runs one by its menu path with `confirm: true`, accepting its dialog; proven live 2026-12-02 by changing a player's agreed playing time and setting it back |
 | Release a player | partial | `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02); immediate termination is not offered for an MLS player outside the transfer window, so it is unverified |
+| Youth intake | partial | `game_youth_candidates_read` reads the Candidatos da formação page: the intake preview (verdict, prospects and grade per position) proven live 2026-12-02; the candidates list after the intake day is parsed (unit test) but not yet seen live, and signing a candidate goes through `game_player_action`, unproven |
 
 ## Match day
 
 | Capability | Status | Tools / gap |
 |---|---|---|
 | See the next fixture | done | `save_next_match` |
+| Opposition report on the next opponent | done | `game_opposition_report_read` opens Tácticas -> Adversário -> Relatório sobre os Oponentes and parses the overview (next match, the opposing manager's formation, mentality, pressing and marking, notable players, news, summary, performance radars); the formation, goals, set-piece, team and squad-depth tabs come back as their texts (proven live 2026-12-02 on San Jose) |
 | Play the match | done | `game_match_play`, by the instant result |
 | Read the result | done | `game_match_play` reads the score from `PostMatchNewsPanel` or `FixtureSchedule`, orienting neutral-venue fixtures by opening `PastMatchTeamReport`; `game_match_report_read` reads any played fixture's `PastMatchTeamReport` (home/away teams, score, stadium and player ratings; proven live 2026-12-02 on neutral-venue Chigaco Fire 0 - 1 Houston) |
 | Team talks | done | `game_team_talk` reads groups, statements (`SpeakToMeetingAnswerActionButton` via shadow-DOM `h<idx>`) and player reactions on `TeamTalkPanel` and delivers a chosen statement or hands over to the assistant (proven live 2026-12-02 vs St. Louis CITY) |
