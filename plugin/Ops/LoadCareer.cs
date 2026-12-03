@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
 using System.Reflection;
 using System.Threading.Tasks;
 using FM.GamePlugin;
@@ -38,12 +40,12 @@ internal static class LoadCareer
         public int Frames;
         public Exception Error;
         public object Reply;
-        public string Expected;
+        public string Experiment;
     }
 
     private static Job _job;
 
-    public static Task<object> Begin(string expected)
+    public static Task<object> Begin(string experiment)
     {
         if (_job != null)
         {
@@ -58,7 +60,7 @@ internal static class LoadCareer
         {
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             StartedAt = Environment.TickCount64,
-            Expected = expected,
+            Experiment = experiment,
         };
         _job = job;
         return job.Completion.Task;
@@ -138,14 +140,12 @@ internal static class LoadCareer
                         "; " + DiagnosticMap());
                 }
             }
-            // FileBrowserHandler may not exist at startup. Verify the record the load handler
-            // will receive rather than the file browser's optional last path.
-            var saveName = Inbox.RecordScalar(typed, "SelectedFileName");
-            if (job.Expected != null && !string.Equals(saveName, job.Expected, StringComparison.Ordinal))
+            if (job.Experiment != null)
             {
-                throw new InvalidOperationException(
-                    $"the game's last-save record names '{saveName ?? "(missing)"}'; expected '{job.Expected}'");
+                typed = ExperimentRecord(typed, job.Experiment);
+                via = "StartLoadingSave with an explicit local experiment save";
             }
+            var saveName = Inbox.RecordScalar(typed, "SelectedFileName");
             try
             {
                 handler.StartLoadingSave(typed);
@@ -172,6 +172,35 @@ internal static class LoadCareer
         throw new InvalidOperationException(
             "the main menu is not ready to load yet (its load handler is not registered); poll game_state " +
             "until phase is main_menu, then retry; " + DiagnosticMap());
+    }
+
+    /// <summary>Fill the fields the game's local load browser sets on a selected file.</summary>
+    private static SI.Core.Record ExperimentRecord(SI.Core.Record template, string name)
+    {
+        if (!Regex.IsMatch(name, @"\Ascoutr-experiment-[0-9a-f]{12}\z", RegexOptions.CultureInvariant))
+        {
+            throw new InvalidOperationException("expected the name of a prepared Scoutr experiment save");
+        }
+        var games = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "Sports Interactive", "Football Manager 27", "games");
+        if (!File.Exists(Path.Combine(games, name + ".fm")))
+        {
+            throw new InvalidOperationException("the experiment save is missing from the local games directory");
+        }
+
+        var record = new SI.Core.Record();
+        var keys = template.Keys.GetEnumerator();
+        while (keys.MoveNext())
+        {
+            var key = keys.Current;
+            record[key] = TypedValue.CreateCopyFrom(template[key]);
+        }
+        record[Inbox.PropertyId("SelectedFileName")] = TypedValue.Create(name);
+        record[Inbox.PropertyId("SelectedFolderName")] = TypedValue.Create("");
+        record[Inbox.PropertyId("SelectedFileType")] = TypedValue.Create(".fm");
+        record[Inbox.PropertyId("SelectedSaveMethod")] = TypedValue.Create(0);
+        record[Inbox.PropertyId("SelectedLoadScope")] = TypedValue.Create(0);
+        return record;
     }
 
     /// <summary>

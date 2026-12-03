@@ -192,7 +192,7 @@ pub fn board_requests(_: &Value) -> ToolResult {
 }
 
 pub fn load_career(arguments: &Value) -> ToolResult {
-    bridge::load_career(text(arguments, "expected")).map_err(refused(
+    bridge::load_career(text(arguments, "experiment")).map_err(refused(
         "Call game_state; loading needs phase main_menu with last_save_loadable true.",
     ))
 }
