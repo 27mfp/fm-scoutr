@@ -178,4 +178,7 @@ The percentage above is the live game. The save side is tracked in `roadmap.md` 
 `game_ui_tree`, `game_ui_find`, `game_ui_press` and `game_ui_set_value` press and read any game
 control, so every row above can be done by hand through them. A row counts only when a tool does
 it on its own. `game_event_log` and the `game_debug_*` tools are instruments for finding how a
-screen works. `desktop_*` is the fallback driver.
+screen works. `game_event_log` also records UI events and binding writes when requested
+([#50](https://github.com/27mfp/fm-scoutr/issues/50)). Live on 2026-12-03, the Agenda subtab
+emitted `SelectSubtabEvent` and a dropdown in the holiday draft wrote
+`ReturnDateDropdownSelectedOption`. The draft was cancelled. `desktop_*` is the fallback driver.
