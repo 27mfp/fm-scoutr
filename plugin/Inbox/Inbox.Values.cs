@@ -74,7 +74,7 @@ internal static partial class Inbox
     }
 
     /// <summary>Raw text of a named record field; null when the name or value is absent.</summary>
-    private static string RecordScalar(SI.Core.Record record, string name)
+    internal static string RecordScalar(SI.Core.Record record, string name)
     {
         var id = TryPropertyId(name);
         if (!id.HasValue)

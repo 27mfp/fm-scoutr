@@ -349,6 +349,7 @@ internal sealed class Request
     public bool StopOnMatchDay = true;
     public string TypeName;
     public string Panel;
+    public string Expected;
     public string Filter;
     public readonly List<string> Properties = new();
     public string Formation;
@@ -434,6 +435,7 @@ internal sealed class Request
             request.PassingDirectness = Text(root, "passing_directness");
             request.Tempo = Text(root, "tempo");
             request.Panel = Text(root, "panel");
+            request.Expected = Text(root, "expected");
             request.Filter = Text(root, "filter");
             return request;
         }
@@ -485,7 +487,7 @@ internal static class Ops
             case "club_values":
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
-                return LoadCareer.Begin();
+                return LoadCareer.Begin(request.Expected);
             case "save_game":
                 return SaveGame.Run();
             case "tactics_set":

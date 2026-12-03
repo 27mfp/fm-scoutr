@@ -2,7 +2,7 @@
 # Start the isolated desktop for live tests: a nested Hyprland and, inside it, Steam with the
 # BepInEx override and the test bridge port. See docs/game/README.md#isolated-desktop-for-live-tests.
 #
-#   tools/live/isolated-session.sh
+#   tools/live/isolated-session.sh [steam arguments...]
 #
 # Writes the session's variables to $FM_LIVE_DIR/session/mcp-env.sh and names that folder in
 # /tmp/fm-scoutr-isolated-current, which is where mcp-call.sh looks for them.
@@ -46,12 +46,21 @@ exec-once = $dir/write-env.sh
 CONF
 
 env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" >"$dir/hyprland.log" 2>&1 &
+echo "$!" >"$dir/session/hyprland.pid"
 for _ in $(seq 1 60); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.5; done
 [ -f "$dir/session/mcp-env.sh" ] || { echo "the nested session did not start; see $dir/hyprland.log" >&2; exit 1; }
+# Require the host's window rule before starting Steam or issuing game input.
+if ! hyprctl clients -j | jq -e --argjson pid "$(cat "$dir/session/hyprland.pid")" '
+    any(.[]; .pid == $pid and .class == "aquamarine" and .workspace.name == "fm-agent")
+' >/dev/null; then
+    echo "The nested compositor must open on the host's fm-agent workspace." >&2
+    kill "$(cat "$dir/session/hyprland.pid")"
+    exit 1
+fi
 . "$dir/session/mcp-env.sh"
 
 # Steam runs inside the nested session so the game opens there and inherits FM_BRIDGE_PORT;
 # WINEDLLOVERRIDES loads BepInEx (the winhttp proxy) only for this Steam, not the host's.
-WINEDLLOVERRIDES="winhttp=n,b" setsid steam >"$dir/steam.log" 2>&1 &
+WINEDLLOVERRIDES="winhttp=n,b" setsid steam "$@" >"$dir/steam.log" 2>&1 &
 echo "isolated session ready ($dir/session/mcp-env.sh):"
 cat "$dir/session/mcp-env.sh"

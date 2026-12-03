@@ -3,6 +3,9 @@
 Run these only against the isolated test game (see
 [`docs/game/README.md`](../../docs/game/README.md#isolated-desktop-for-live-tests)).
 
+- `experiment-session.py` opens an experiment save on the nested desktop, runs the probe command,
+  and restores the last-saved preferences and any requested language or plugin override on exit.
+  Use it for live action proofs.
 - `isolated-session.sh` starts the nested Hyprland and Steam inside it, with the BepInEx override
   and the test bridge port, and records the session's variables for the scripts below.
 - `mcp-call.sh TOOL [JSON]` calls one `fm-mcp` tool and prints its text. It sources the isolated

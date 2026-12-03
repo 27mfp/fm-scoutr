@@ -660,6 +660,26 @@ override lives only in that Steam's environment, so the host's Steam launches th
 BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
 `/tmp/fm-scoutr-isolated-current`.
 
+Run live action proofs through `tools/live/experiment-session.py`. Give it the source save,
+the local Documents game directory and the active preference version directory. The source can
+come from Steam Cloud or another folder. The experiment save lives in the local game directory
+and Steam is launched offline inside the nested session.
+
+```sh
+tools/live/experiment-session.py --games "$FM_LOCAL_GAMES" \
+  --preferences "$FM_PREFERENCES" career.fm -- tools/live/mcp-call.sh game_lineup_read
+```
+
+The runner backs up the last-saved preferences, points the main menu at the copy and checks
+the name in the game’s last-save record before loading it. It closes the isolated game, removes
+the copy and restores the preferences when the probe exits. Use `--language english` or
+`--language portuguese` for language proofs and `--plugin /path/to/FmAgent.dll` with
+`FM_GAME_DIR` to test a candidate plugin. These overrides are also restored after the run.
+
+If the runner was forcibly stopped, close the isolated game and Steam before running
+`tools/live/experiment-session.py --recover <experiment-directory>` with the directory it reports.
+The recovery uses the originals kept in that directory.
+
 Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
 (what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
 (what a Lua-config session answers); each refuses the other's form, and `linux_ui.py` sends both.

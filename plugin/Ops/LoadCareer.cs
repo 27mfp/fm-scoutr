@@ -38,11 +38,12 @@ internal static class LoadCareer
         public int Frames;
         public Exception Error;
         public object Reply;
+        public string Expected;
     }
 
     private static Job _job;
 
-    public static Task<object> Begin()
+    public static Task<object> Begin(string expected)
     {
         if (_job != null)
         {
@@ -57,6 +58,7 @@ internal static class LoadCareer
         {
             Completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously),
             StartedAt = Environment.TickCount64,
+            Expected = expected,
         };
         _job = job;
         return job.Completion.Task;
@@ -136,6 +138,14 @@ internal static class LoadCareer
                         "; " + DiagnosticMap());
                 }
             }
+            // FileBrowserHandler may not exist at startup. Verify the record the load handler
+            // will receive rather than the file browser's optional last path.
+            var saveName = Inbox.RecordScalar(typed, "SelectedFileName");
+            if (job.Expected != null && !string.Equals(saveName, job.Expected, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"the game's last-save record names '{saveName ?? "(missing)"}'; expected '{job.Expected}'");
+            }
             try
             {
                 handler.StartLoadingSave(typed);
@@ -149,6 +159,7 @@ internal static class LoadCareer
                 ["dispatched"] = true,
                 ["via"] = via,
                 ["save_path"] = LastSavePath(),
+                ["save_name"] = saveName,
                 ["note"] = "the load runs in the game over tens of seconds; poll game_state until " +
                            "phase is in_game (it reads the state without continuing the game)",
             };
