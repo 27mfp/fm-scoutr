@@ -1213,7 +1213,12 @@ fn advance_stops_on_a_new_decision_without_answering_it() {
         .iter()
         .map(|step| step["action"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, ["continue", "left_unanswered", "mark_all_read"]);
+    assert_eq!(actions, ["continue", "left_unanswered"]);
+    let retry = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(retry["stopped"], json!("blocked"));
+    assert_eq!(retry["continues"], json!(0));
+    assert_eq!(retry["blocker"]["index"], json!(3));
+    assert!(!ops(&server.requests()).contains(&"ui_press"));
     assert!(!ops(&server.requests()).contains(&"inbox_respond"));
 }
 
@@ -1362,13 +1367,13 @@ fn advance_with_answer_none_still_lists_the_options_of_what_waits() {
     let reply = advance(&json!({"answer": "none"})).unwrap();
     assert_eq!(reply["stopped"], json!("blocked"));
     assert_eq!(reply["log"][0]["action"], json!("left_unanswered"));
-    assert_eq!(reply["log"][1]["action"], json!("mark_all_read"));
     assert_eq!(reply["blocker"]["index"], json!(2));
     // The options are read even when nothing is answered: the caller decides from them.
     assert_eq!(reply["blocker"]["options"][0]["label"], json!("Rejeitar"));
     let requests = server.requests();
     assert!(!ops(&requests).contains(&"inbox_respond"));
     assert!(ops(&requests).contains(&"inbox_options"));
+    assert!(!ops(&requests).contains(&"ui_press"));
 }
 
 #[test]
