@@ -500,22 +500,26 @@ bench at `Index` 11.
 
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
-`{"op":"event_log_start"}` applies two Harmony prefixes and starts a 64-entry ring;
-`event_log_read` drains it; `event_log_stop` unhooks and returns what was left. Every prefix
-returns and the game's call proceeds — nothing is altered.
+Start with `{"op":"event_log_start","ui":true,"writes":true}`. The two flags default to
+false. Start clears the 256-entry ring and adds the requested hooks. `event_log_read`
+drains the ring. `event_log_stop` removes the hooks and returns the remaining entries.
+The `patched` and `failed` fields show which hooks the current game build accepted.
 
-- `GameInteropSubsystem.SendEvent(uint, InteropReference, TypedValue)` — the one path every
-  dispatched event goes through, this plugin's own included. Each entry is
-  `{"context":"SendEvent","event_id":N,"event":"EventFmx…","payload_type":"…","payload":{…}}`:
-  the id names the event through the game's own `InteropEventIDs`, and the payload reference's
-  own properties (up to 24) say what it carries — on the `ID`-bearing references that is the
-  entity (`person:1145176065`, `newsitem:1852404845`, `game:1734438245`). The `TypedValue` struct
-  never appears in a prefix signature: it does not marshal for the Harmony-IL2CPP trampoline, so
-  the prefix takes its two neighbours, and falls back to the id alone if the reference will not
-  bind.
-- The tactics/selection/budget `EventContext` classes' `Serialize` — the screens' write path,
-  where `FillEvent` copies a context's bound values onto a fresh event and every `get_*` property
-  is then read by name, code zero per type.
+| Stream | What it records |
+|---|---|
+| `event` | Event ID, optional name and payload from `GameInteropSubsystem.SendEvent` and `GamePlugin.SendEvent`. |
+| `context` | Properties copied into typed events by the tactics and team-selection `EventContext.Serialize` methods. |
+| `ui` | UI event type and available payload properties from `EventSubsystem` and `EventDispatcher`. |
+| `write` | Binding key, property, path and available value from `UpdateChannelData` and `PerformChannelActions`. A batch entry may carry only the target. |
+
+Each entry includes `seq` and `frame` so you can follow the order of one interaction.
+For a focused capture, drain the log, perform one action, then read the result.
+Each hook lets the observed game call proceed.
+
+On the isolated desktop (2026-12-03), selecting Agenda emitted `FM.UI.SelectSubtabEvent`
+and `SI.Bindable.Events.OpenPanelEvent`. Selecting the next month in the holiday draft
+wrote `ReturnDateDropdownSelectedOption` and `ReturnDateType`. The selection was checked
+on screen before cancelling the draft.
 
 Live, at the portal after one `continue_game` (2026-11-29):
 

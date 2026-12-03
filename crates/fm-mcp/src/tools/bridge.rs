@@ -209,7 +209,12 @@ pub fn save_game(_: &Value) -> ToolResult {
 
 /// The `game_event_log` tool: start, drain or stop the game's passive event log.
 pub fn event_log(arguments: &Value) -> ToolResult {
-    bridge::event_log(text(arguments, "action").unwrap_or("read")).map_err(refused(
+    bridge::event_log(
+        text(arguments, "action").unwrap_or("read"),
+        flag(arguments, "ui", false),
+        flag(arguments, "writes", false),
+    )
+    .map_err(refused(
         "Call game_event_log with action start before reading.",
     ))
 }
