@@ -3569,7 +3569,8 @@ fn open_recruitment_transfers_entry(
 
 /// The `game_transfer_activity_read` tool: open `RecruitmentTransferActivityTool`
 /// (`RecruitmentScreen` -> `Transferências` -> `Actividade de Transferências`) and read active
-/// transfer counts, budget/wage impact and active transfer rows.
+/// transfer counts, budget/wage impact and active transfer rows, and the selected player's
+/// offers with the fees and clauses each carries.
 pub fn transfer_activity_read(_arguments: &Value) -> ToolResult {
     let root_path =
         open_recruitment_transfers_entry(&TRANSFER_ACTIVITY_LABELS, TRANSFER_ACTIVITY_TOOL)?;
@@ -3601,7 +3602,85 @@ pub fn transfer_activity_read(_arguments: &Value) -> ToolResult {
         "current_spending": find_named("currrent-spending-text"),
         "empty": no_transfers && players.is_empty(),
         "entries": players,
+        "selected_player": selected_player(&root_path)?,
+        "offers": activity_offers(&root_path)?,
     }))
+}
+
+/// The table of the selected player's offers on the activity tool, one row per offer.
+const TRANSFERS_TABLE: &str = "transfers-table";
+/// A row of a streamed table.
+const TABLE_ROW_CLASS: &str = "streamed-table__row";
+/// The frame that holds the selected player's name on the activity tool's banner.
+const PLAYER_NAME_FRAME: &str = "PlayerNameFrame";
+
+/// The player whose offers the activity tool shows, from its banner.
+fn selected_player(root: &str) -> Result<Option<String>, ToolError> {
+    let Some(frame) = shown(json!({ "name": PLAYER_NAME_FRAME, "under": root, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    Ok(
+        shown(json!({ "type": "SIText", "under": frame.path, "limit": 10 }))?
+            .iter()
+            .find_map(plain),
+    )
+}
+
+/// Each offer row of the selected player's table: club, kind, the fees and clauses it carries,
+/// its status and its amount.
+fn activity_offers(root: &str) -> Result<Vec<Value>, ToolError> {
+    let Some(table) = shown(json!({ "name": TRANSFERS_TABLE, "under": root, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
+    };
+    let rows = shown(json!({ "type": "BindingRoot", "under": table.path, "limit": 60 }))?;
+    rows.iter()
+        .filter(|row| row.classes.iter().any(|class| class == TABLE_ROW_CLASS))
+        .map(|row| {
+            let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 60 }))?;
+            let texts: Vec<(Option<String>, String)> = texts
+                .iter()
+                .filter_map(|text| plain(text).map(|plain| (text.name.clone(), plain)))
+                .collect();
+            Ok(offer_row(&texts))
+        })
+        .collect()
+}
+
+/// Read one offer row from its texts in tree order, each with its element name: the club is
+/// the first `primary-text`, the kind the `text` beside it, the terms every `MainText`, the
+/// status `offer-status-text` and the amount the nameless text after the status
+/// (`fee (total)`).
+pub(crate) fn offer_row(texts: &[(Option<String>, String)]) -> Value {
+    let named = |name: &str| {
+        texts
+            .iter()
+            .find(|(n, _)| n.as_deref() == Some(name))
+            .map(|(_, text)| text.clone())
+    };
+    let terms: Vec<&String> = texts
+        .iter()
+        .filter(|(n, _)| n.as_deref() == Some("MainText"))
+        .map(|(_, text)| text)
+        .collect();
+    let amount = texts
+        .iter()
+        .skip_while(|(n, _)| n.as_deref() != Some("offer-status-text"))
+        .skip(1)
+        .find(|(n, _)| n.is_none())
+        .map(|(_, text)| text.clone());
+    json!({
+        "club": named("primary-text"),
+        "kind": named("text"),
+        "terms": terms,
+        "status": named("offer-status-text"),
+        "amount": amount,
+    })
 }
 
 /// The `game_transfer_clauses_read` tool: open `RecruitmentClausesCard` (`RecruitmentScreen` ->
@@ -4082,6 +4161,32 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offer_row_reads_club_terms_status_and_amount() {
+        let n = |name: &str| Some(name.to_owned());
+        let texts = vec![
+            (n("primary-text"), "Moreirense".to_owned()),
+            (n("text"), "Transferência".to_owned()),
+            (n("MainText"), "100 000 € em 2 prestações".to_owned()),
+            (n("MainText"), "10% da próxima venda".to_owned()),
+            (n("offer-status-text"), "Proposta feita".to_owned()),
+            (None, "500m € (600m €)".to_owned()),
+        ];
+        assert_eq!(
+            super::offer_row(&texts),
+            serde_json::json!({
+                "club": "Moreirense",
+                "kind": "Transferência",
+                "terms": ["100 000 € em 2 prestações", "10% da próxima venda"],
+                "status": "Proposta feita",
+                "amount": "500m € (600m €)",
+            })
+        );
+        let bare = super::offer_row(&[(n("offer-status-text"), "Proposta feita".to_owned())]);
+        assert_eq!(bare["terms"], serde_json::json!([]));
+        assert_eq!(bare["amount"], serde_json::Value::Null);
+    }
+
     use super::*;
 
     #[test]
