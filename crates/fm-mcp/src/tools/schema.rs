@@ -1756,6 +1756,18 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_data_hub_read",
+            "Open Tácticas -> Central de Dados, the analysts' Data Hub on the club. Its first \
+             tab (Conclusões Importantes) is parsed: the summary, the performance radars and \
+             the highlight cards (title, verdict, comment, e.g. a player performing well above \
+             average for his role). Any other tab (Último Jogo, Análises de Equipa, Análises de \
+             Jogadores, Análise da Formação, Análise dos Golos, Análise das Bolas Paradas) is \
+             returned as its texts in order. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Tab title (substring); default the key conclusions. The reply lists them under tabs."}
+            }),
+        ),
+        tool(
             "game_set_piece_routine",
             "On the Bolas Paradas screen (FullScreenTeamSelection), read the routines (Jogada N) \
              and the instruction each slot of the current routine has: A slots in the box \
@@ -2641,6 +2653,14 @@ pub fn output(name: &str) -> Value {
             "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
             "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
             "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."}
+        }),
+        "game_data_hub_read" => json!({
+            "tab": {"type": "string"},
+            "tabs": {"type": "array", "items": {"type": "string"}},
+            "summary": {"type": ["string", "null"]},
+            "radars": {"type": "array", "items": {"type": "object"}},
+            "highlights": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}, "description": "For a tab other than the key conclusions."}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},

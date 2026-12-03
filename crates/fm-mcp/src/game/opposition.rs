@@ -19,6 +19,8 @@ const TACTICS_MENU_LABELS: [&str; 2] = ["tácticas", "tactics"];
 const OPPONENT_TAB_LABELS: [&str; 2] = ["adversário", "opposition"];
 const REPORT_ENTRY_LABELS: [&str; 2] = ["relatório sobre os oponentes", "opposition report"];
 const TAB_TITLE: &str = "navigation-tab-title-text";
+const DATA_HUB: &str = "Data Hub";
+const DATA_HUB_LABELS: [&str; 2] = ["central de dados", "data hub"];
 const STEP: &str = "opposition report";
 
 /// The opposing manager's labels on the overview; each is followed by its value, unless the
@@ -33,28 +35,55 @@ const MANAGER_LABELS: [&str; 7] = [
     "Tipo de Marcação",
 ];
 
+/// Show the tactics bar (Adversário, Central de Dados…) and return its entry labelled one of
+/// `labels`. The team selection screen shows that bar itself, with no main menu above it;
+/// elsewhere the main menu's TÁCTICAS tab brings it.
+fn tactics_bar_entry(labels: &[&str]) -> Result<Element, ToolError> {
+    if let Some(entry) = nav_entry(labels)? {
+        return Ok(entry);
+    }
+    // The match-day team selection shows neither that bar nor the main menu: step out to the
+    // portal first.
+    if shown(json!({ "name": "NavigationTabPortalBindingVariables", "limit": 3 }))?.is_empty() {
+        crate::game::bridge::open_tab(Some("PortalScreen"))?;
+        wait_for_panel(STEP, "PortalScreen")?;
+    }
+    let tactics = wait_for(STEP, "the TÁCTICAS menu tab", || {
+        for label in TACTICS_MENU_LABELS {
+            if let Some(tab) = shown(json!({ "type": "SIText", "text": label, "limit": 20 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under("NavigationTabPortalBindingVariables")
+                        && plain(el).is_some_and(|t| matches_any(&t, &TACTICS_MENU_LABELS))
+                })
+            {
+                return Ok(Some(tab));
+            }
+        }
+        Ok(None)
+    })?;
+    press(&tactics)?;
+    wait_for(STEP, "the tactics bar showing", || nav_entry(labels))
+}
+
+/// Open the Data Hub (Tácticas -> Central de Dados), the analysts' report on the club itself.
+fn open_data_hub() -> Result<String, ToolError> {
+    if !panel_open(DATA_HUB)? {
+        let tab = tactics_bar_entry(&DATA_HUB_LABELS)?;
+        press(&tab)?;
+        wait_for_panel(STEP, DATA_HUB)?;
+    }
+    find(json!({ "name": DATA_HUB, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(STEP, "the Data Hub is open but not found"))
+}
+
 /// Open the opposition report and return its root path.
 fn open_report() -> Result<String, ToolError> {
     if !panel_open(TEAM_REPORT)? {
-        // The main menu's TÁCTICAS tab, then the bar's Adversário dropdown.
-        let tactics = wait_for(STEP, "the TÁCTICAS menu tab", || {
-            for label in TACTICS_MENU_LABELS {
-                if let Some(tab) = shown(json!({ "type": "SIText", "text": label, "limit": 20 }))?
-                    .into_iter()
-                    .find(|el| {
-                        el.under("NavigationTabPortalBindingVariables")
-                            && plain(el).is_some_and(|t| matches_any(&t, &TACTICS_MENU_LABELS))
-                    })
-                {
-                    return Ok(Some(tab));
-                }
-            }
-            Ok(None)
-        })?;
-        press(&tactics)?;
-        let tab = wait_for(STEP, "the Adversário tab on the tactics bar", || {
-            nav_entry(&OPPONENT_TAB_LABELS)
-        })?;
+        let tab = tactics_bar_entry(&OPPONENT_TAB_LABELS)?;
         press(&tab)?;
         let entry = poll_for(MENU_TRIES, || {
             let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
@@ -199,17 +228,15 @@ pub(crate) fn parse_overview(texts: &[Element]) -> Value {
     })
 }
 
-/// The `game_opposition_report_read` tool: open the report on the next opponent and read its
-/// overview, or the texts of another tab.
-pub fn opposition_report_read(arguments: &Value) -> ToolResult {
-    let want_tab = arguments
-        .get("tab")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let root = open_report()?;
+/// Read one tab of a report (`root`): the first tab through `parse_first`, any other as its
+/// texts in order. The reply carries the tab's title and every tab's.
+fn read_tab(
+    root: &str,
+    want_tab: Option<&str>,
+    parse_first: fn(&[Element]) -> Value,
+) -> ToolResult {
     let tab_list = wait_for(STEP, "the report's tabs binding", || {
-        let tabs = tabs(&root)?;
+        let tabs = tabs(root)?;
         Ok((!tabs.is_empty()).then_some(tabs))
     })?;
     let titles: Vec<String> = tab_list.iter().map(|(t, _)| t.clone()).collect();
@@ -249,7 +276,7 @@ pub fn opposition_report_read(arguments: &Value) -> ToolResult {
     })?;
     let texts = settled(READ_BACK_TRIES, read)?;
     let mut reply = if Some(&title) == titles.first() {
-        parse_overview(&texts)
+        parse_first(&texts)
     } else {
         let body: Vec<String> = texts
             .iter()
@@ -261,6 +288,62 @@ pub fn opposition_report_read(arguments: &Value) -> ToolResult {
     reply["tab"] = json!(title);
     reply["tabs"] = json!(titles);
     Ok(reply)
+}
+
+fn tab_arg(arguments: &Value) -> Option<&str> {
+    arguments
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// The `game_opposition_report_read` tool: open the report on the next opponent and read its
+/// overview, or the texts of another tab.
+pub fn opposition_report_read(arguments: &Value) -> ToolResult {
+    let root = open_report()?;
+    read_tab(&root, tab_arg(arguments), parse_overview)
+}
+
+/// The Data Hub's first tab, "Conclusões Importantes": the summary, the radars and the
+/// analysts' highlight cards, each a title, a verdict and its comment.
+pub(crate) fn parse_conclusions(texts: &[Element]) -> Value {
+    let radars = parse_overview(texts)["radars"].clone();
+    let mut summary = None;
+    let mut highlights: Vec<Value> = Vec::new();
+    let mut verdict: Option<String> = None;
+    let plain_texts: Vec<(String, &Element)> = texts
+        .iter()
+        .filter_map(|el| plain(el).map(|t| (t, el)))
+        .collect();
+    for (i, (text, el)) in plain_texts.iter().enumerate() {
+        let name = el.name.as_deref();
+        if text == "Sumário" || text == "Summary" {
+            summary = plain_texts.get(i + 1).map(|(t, _)| t.clone());
+        } else if name == Some("Label") && el.under("HasPerformanceValue") {
+            verdict = Some(text.clone());
+        } else if name == Some("title-text") {
+            // A card's title follows its content: attach the verdict and comment gathered.
+            if let Some(v) = verdict.take() {
+                let comment = plain_texts[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|(_, e)| e.name.as_deref() != Some("title-text"))
+                    .find(|(t, e)| e.name.as_deref() == Some("text") && t.len() > 30)
+                    .map(|(t, _)| t.clone());
+                highlights.push(json!({ "title": text, "verdict": v, "comment": comment }));
+            }
+        }
+    }
+    json!({ "summary": summary, "radars": radars, "highlights": highlights })
+}
+
+/// The `game_data_hub_read` tool: open the Data Hub on the club and read its key conclusions,
+/// or the texts of another tab (last match, team and player analyses, formation, goals, set
+/// pieces).
+pub fn data_hub_read(arguments: &Value) -> ToolResult {
+    let root = open_data_hub()?;
+    read_tab(&root, tab_arg(arguments), parse_conclusions)
 }
 
 #[cfg(test)]

@@ -680,6 +680,14 @@ pub const TOOLS: &[Tool] = &[
         run: opposition::opposition_report_read,
     },
     Tool {
+        name: "game_data_hub_read",
+        title: "Read the Data Hub",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: opposition::data_hub_read,
+    },
+    Tool {
         name: "game_set_piece_routine",
         title: "Read or edit a set-piece routine",
         backend: Backend::GameBridge,
