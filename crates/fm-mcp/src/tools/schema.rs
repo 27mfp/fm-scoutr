@@ -811,13 +811,24 @@ pub fn list() -> Vec<Value> {
              screen, a button or the game itself sends, and what it carries. \"start\" installs \
              the passive hooks and empties the ring, \"read\" drains what was recorded since, \
              \"stop\" unhooks and returns what was left. Nothing is altered: every hook returns \
-             and the game's own call proceeds.",
+             and the game's own call proceeds. Each entry carries its stream, a sequence number \
+             and the frame, so one press's burst reads in order.",
             json!({
                 "action": {
                     "type": "string",
                     "enum": ["start", "read", "stop"],
                     "default": "read",
                     "description": "start installs the hooks and clears the ring; read drains the ring; stop unhooks and returns what was left."
+                },
+                "ui": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "On start, also record the screens' own UI events (stream \"ui\"), where a tab or menu press shows. Pointer and layout chatter is dropped."
+                },
+                "writes": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "On start, also record binding writes (stream \"write\"): the property and its binding path, where a dropdown or toggle shows."
                 }
             }),
             json!(["action"]),

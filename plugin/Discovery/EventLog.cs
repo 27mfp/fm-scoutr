@@ -10,27 +10,13 @@ using SI.Interop;
 namespace FmAgent;
 
 /// <summary>
-/// The passive event-payload observer (issue #21): two Harmony prefixes the operator approved on
-/// 2026-11-29, both off until the bridge op <c>event_log_start</c> applies them, drained by
-/// <c>event_log_read</c> and unhooked by <c>event_log_stop</c>. Nothing is altered — every prefix
-/// returns and the game's call proceeds.
-///
-/// <list type="bullet">
-/// <item><c>GameInteropSubsystem.SendEvent(uint, InteropReference, TypedValue)</c> — the one path
-/// every dispatched game event goes through, whether a screen, the inbox reply or this plugin
-/// sent it. The prefix declares the event id and the payload reference, and records both: the id
-/// answers WHICH event an action sends (the quick pick included, which no context hook sees), and
-/// the reference's own properties answer WHAT it carries.</item>
-/// <item>Each FM.UI <c>EventContext</c> in the tactics/selection families' <c>Serialize</c> — the
-/// screens' write path. <c>FillEvent</c> copies the context's bound values onto a fresh event and
-/// every <c>get_*</c> property is read by name, code zero per type.</item>
-/// </list>
-/// The TypedValue struct itself never appears in a prefix signature: it does not marshal for the
-/// Harmony-IL2CPP trampoline, which is why the dispatcher prefix takes its two neighbours only.
-/// </summary>
-internal static class EventLog
+/// A passive observer of dispatched game events and typed event contexts (issue #21).
+/// Start installs the hooks, read drains the ring, and stop removes the hooks. The optional
+/// UI-event and binding-write hooks are implemented in EventLog.Streams.cs.
+internal static partial class EventLog
 {
-    private const int Capacity = 64;
+    // Room for a press's whole burst once the UI and write streams are on; chatter is filtered.
+    private const int Capacity = 256;
 
     // The context families the agent surface writes through: team selection, tactic edits,
     // budget adjustments. Their Serialize takes the reference-only stream.
@@ -61,20 +47,36 @@ internal static class EventLog
 
     private static Dictionary<uint, string> _eventNames;
 
-    public static object Start()
+    /// <summary>
+    /// Start recording dispatches and contexts. The optional `ui` and `writes` flags add streams.
+    /// Starting again clears the ring and adds requested streams that have yet to be enabled.
+    /// </summary>
+    public static object Start(string raw)
     {
+        var (ui, writes) = StreamFlags(raw);
         lock (Gate)
         {
             if (_patched)
             {
                 Entries.Clear();
-                return new Dictionary<string, object> { ["recording"] = true, ["already_patched"] = true };
+                var added = new List<string>();
+                var missed = new List<string>();
+                PatchStreams(ui, writes, added, missed);
+                return new Dictionary<string, object>
+                {
+                    ["recording"] = true,
+                    ["already_patched"] = true,
+                    ["streams"] = Streams(),
+                    ["patched"] = added,
+                    ["failed"] = missed,
+                };
             }
             _harmony = new Harmony("com.fmscoutr.fmagent.eventlog");
             _prefix = typeof(EventLog).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic);
             var patched = new List<string>();
             var failed = new List<string>();
             PatchDispatcher(patched, failed);
+            PatchPluginDispatcher(patched, failed);
             // Every FM.UI EventContext whose Serialize takes the reference-only stream, filtered
             // to the tactics/selection/budget families the agent surface needs. All take
             // reference-only parameters, so the trampolines compile.
@@ -103,13 +105,20 @@ internal static class EventLog
                 }
             }
             _patched = true;
+            PatchStreams(ui, writes, patched, failed);
             Entries.Clear();
-            return new Dictionary<string, object> { ["recording"] = true, ["patched"] = patched, ["failed"] = failed };
+            return new Dictionary<string, object>
+            {
+                ["recording"] = true,
+                ["streams"] = Streams(),
+                ["patched"] = patched,
+                ["failed"] = failed,
+            };
         }
     }
 
     /// <summary>
-    /// Hook the one dispatcher every event goes through. The prefix declaring the payload
+    /// Hook the interop subsystem's dispatcher. The prefix declaring the payload
     /// reference is tried first; if its trampoline will not compile, the id alone is still worth
     /// recording, so the patch is retried with that signature and the reply names which bound.
     /// </summary>
@@ -198,18 +207,30 @@ internal static class EventLog
 
     private static void RecordDispatch(uint eventId, object reference, object typedValue)
     {
+        _lastDispatch = (Frame(), eventId);
+        RecordDispatch(eventId, reference, typedValue, "GameInteropSubsystem.SendEvent");
+    }
+
+    private static void RecordDispatch(uint eventId, object reference, object typedValue, string via)
+    {
         try
         {
             if (!_patched)
             {
                 return;
             }
+            var name = EventName(eventId);
+            if (name != null && IgnoredEvents.Contains(name))
+            {
+                return;
+            }
             var entry = new Dictionary<string, object>
             {
+                ["stream"] = "event",
                 ["context"] = "SendEvent",
+                ["via"] = via,
                 ["event_id"] = eventId,
             };
-            var name = EventName(eventId);
             if (name != null)
             {
                 entry["event"] = name;
@@ -437,6 +458,7 @@ internal static class EventLog
             {
                 _harmony?.UnpatchSelf();
                 _patched = false;
+                ResetStreams();
             }
             var drained = Drain();
             return new Dictionary<string, object> { ["recording"] = false, ["entries"] = drained };
@@ -447,7 +469,7 @@ internal static class EventLog
     {
         lock (Gate)
         {
-            return new Dictionary<string, object> { ["recording"] = _patched, ["entries"] = Drain() };
+            return new Dictionary<string, object> { ["recording"] = _patched, ["streams"] = Streams(), ["entries"] = Drain() };
         }
     }
 
@@ -479,6 +501,7 @@ internal static class EventLog
             var contextType = __instance.GetType().Name;
             var entry = new Dictionary<string, object>
             {
+                ["stream"] = "context",
                 ["context"] = contextType,
             };
             var identityMethod = __instance.GetType().GetMethod(
@@ -531,14 +554,7 @@ internal static class EventLog
                 entry["fill_error"] = error.GetType().Name + ": " + error.Message;
             }
 
-            lock (Gate)
-            {
-                while (Entries.Count >= Capacity)
-                {
-                    Entries.Dequeue();
-                }
-                Entries.Enqueue(entry);
-            }
+            Enqueue(entry);
         }
         catch
         {
@@ -546,10 +562,16 @@ internal static class EventLog
         }
     }
 
+    /// <summary>
+    /// Every entry gets a sequence number and the frame it was seen in, so the streams can be put
+    /// back in order and a press's burst told apart from the next one.
+    /// </summary>
     private static void Enqueue(Dictionary<string, object> entry)
     {
         lock (Gate)
         {
+            entry["seq"] = ++_sequence;
+            entry["frame"] = Frame();
             while (Entries.Count >= Capacity)
             {
                 Entries.Dequeue();
