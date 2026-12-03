@@ -10,6 +10,7 @@ fn text(path: &str, name: Option<&str>, text: &str, ancestors: &[&str]) -> Eleme
         value: None,
         enabled: true,
         shown: true,
+        children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
     }
 }
@@ -725,4 +726,18 @@ fn our_own_offer_card_is_not_an_incoming_offer() {
         "Sugerir Termos",
         "Usar sugestão de Onstad"
     ])));
+}
+
+#[test]
+fn a_disabled_loan_button_is_refused_with_the_cards_reason() {
+    let reason = "De momento não é possível fazer propostas de empréstimo. O Houston não pode receber jogadores por empréstimo fora do período de transferências.";
+    let offer = json!({"player": "Harry Milne", "club": "Hearts", "considerations": [reason]});
+    let mut button = text("c/9", Some(LOAN_BUTTON), "Proposta de empréstimo", &[]);
+    assert!(loan_refused(&button, &offer).is_none());
+    button.enabled = false;
+    let error = loan_refused(&button, &offer).unwrap();
+    assert_eq!(error.code, Code::PreconditionFailed);
+    let details = error.details.as_deref().unwrap();
+    assert_eq!(details["considerations"], json!([reason]));
+    assert_eq!(details["player"], json!("Harry Milne"));
 }

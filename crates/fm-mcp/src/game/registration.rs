@@ -34,8 +34,12 @@ const PLAYER_NAME: &str = "primary-text";
 const NAME_TEMPLATE: &str = "player-name-button-template";
 /// The registration card's confirm button sits under this switch while it can be pressed.
 const CAN_CONFIRM: &str = "CanConfirm";
+/// The registration card's assistant-pick button sits under this switch while it can be pressed.
+const CAN_ASK_ASSISTANT: &str = "CanAskAssistant";
 /// The squad numbers screen's confirm label starts so ("Confirmar Numeração do Plantel").
 const CONFIRM_LABEL: &str = "confirmar";
+/// The squad numbers screen's assistant-assign label starts with one of these.
+const ASSISTANT_NUMBERS_LABELS: [&str; 3] = ["pedir a adjunto", "ask assistant", "auto number"];
 /// The number a squad numbers row shows: the dropdown's `SIText` named `value`.
 const NUMBER_VALUE: &str = "value";
 /// The quota lines of the registration card end with one of these ("26/30 Máx.").
@@ -127,8 +131,8 @@ fn first_of_type(kind: &str, under: &str) -> Result<Option<Element>, ToolError> 
         .next())
 }
 
-fn names_arg(arguments: &Value, key: &str) -> Result<Vec<String>, ToolError> {
-    let names: Vec<String> = arguments
+fn names_arg(arguments: &Value, key: &str) -> Vec<String> {
+    arguments
         .get(key)
         .and_then(Value::as_array)
         .into_iter()
@@ -137,14 +141,47 @@ fn names_arg(arguments: &Value, key: &str) -> Result<Vec<String>, ToolError> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_string)
-        .collect();
-    if names.is_empty() {
-        return Err(ToolError::invalid(
-            format!("{key} must name at least one player"),
-            format!("Pass {key} as a list of player names as the game shows them."),
-        ));
-    }
-    Ok(names)
+        .collect()
+}
+
+/// Press the registration card's "ask assistant" button (`CanAskAssistant`).
+fn ask_assistant_registration(card: &str) -> Result<String, ToolError> {
+    let button = shown(json!({ "type": "SIText", "under": card }))?
+        .into_iter()
+        .find(|text| text.under(CAN_ASK_ASSISTANT))
+        .ok_or_else(|| {
+            not_confirmed(
+                REGISTRATION,
+                "the registration card shows no ask-assistant button under CanAskAssistant",
+            )
+        })?;
+    let label = strip_markup(button.text.as_deref().unwrap_or(CAN_ASK_ASSISTANT));
+    press(&button)?;
+    pause();
+    Ok(label)
+}
+
+/// Press the squad numbers screen's assistant auto-assign button ("Pedir a adjunto para atribuir").
+fn ask_assistant_numbers(screen: &str) -> Result<String, ToolError> {
+    let button = shown(json!({ "type": "SIText", "under": screen }))?
+        .into_iter()
+        .find(|text| {
+            let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
+            ASSISTANT_NUMBERS_LABELS
+                .iter()
+                .any(|prefix| label.starts_with(prefix))
+                || text.under(CAN_ASK_ASSISTANT)
+        })
+        .ok_or_else(|| {
+            not_confirmed(
+                NUMBERS,
+                "the squad numbers screen shows no assistant auto-assign button",
+            )
+        })?;
+    let label = strip_markup(button.text.as_deref().unwrap_or_default());
+    press(&button)?;
+    pause();
+    Ok(label)
 }
 
 fn not_found(name: &str, panel: &str) -> ToolError {
@@ -205,10 +242,20 @@ fn register_one(scroll: &str, name: &str, register: bool) -> Result<Value, ToolE
     Ok(json!({ "name": shown_name, "registered": register, "changed": true }))
 }
 
-/// The `game_squad_register` tool: tick (or clear) players on the open registration card, then
-/// send the list.
+/// The `game_squad_register` tool: tick (or clear) players on the open registration card, or ask
+/// the assistant to pick the squad, then send the list.
 pub fn squad_register(arguments: &Value) -> ToolResult {
-    let names = names_arg(arguments, "players")?;
+    let names = names_arg(arguments, "players");
+    let ask_assistant = arguments
+        .get("ask_assistant")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if names.is_empty() && !ask_assistant {
+        return Err(ToolError::invalid(
+            "players must name at least one player unless ask_assistant is true",
+            "Pass players as a list of player names, or pass ask_assistant true to let the assistant pick.",
+        ));
+    }
     let register = arguments
         .get("register")
         .and_then(Value::as_bool)
@@ -229,14 +276,21 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         !shown(json!({ "type": "SIText", "under": card.path, "text": REGISTRATION_CLOSED }))?
             .is_empty();
 
+    let asked = if ask_assistant {
+        Some(ask_assistant_registration(&card.path)?)
+    } else {
+        None
+    };
+
     let mut players = Vec::new();
     for name in &names {
         players.push(register_one(&scroll, name, register)?);
     }
     let quotas = quotas(&card.path)?;
-    let changed = players
-        .iter()
-        .any(|player| player["changed"] == json!(true));
+    let changed = asked.is_some()
+        || players
+            .iter()
+            .any(|player| player["changed"] == json!(true));
     // Sent even when nothing changed: a new signing arrives ticked, and only sending the list
     // answers his message (live 2026-12-01, Lloris and Hoyos).
     let sent = if confirm {
@@ -245,6 +299,7 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         None
     };
     Ok(json!({
+        "asked_assistant": asked,
         "players": players,
         "quotas": quotas,
         "window_closed": closed,
@@ -268,9 +323,10 @@ fn send_list(screen: &str, panel: &str) -> Result<Value, ToolError> {
         .ok_or_else(|| {
             not_confirmed(panel, format!("the {panel} screen shows no confirm button"))
         })?;
+    let closes_on_confirm = !button.under("DontCloseOnConfirm");
     press(&button)?;
     let dialog = answer_dialog(true)?;
-    if panel == REGISTRATION {
+    if panel == REGISTRATION && closes_on_confirm {
         wait_for_panel_closed(panel, panel)?;
     }
     Ok(dialog)
@@ -440,14 +496,18 @@ fn number_one(
     Ok(json!({ "name": shown_name, "number": number, "was": current, "changed": true }))
 }
 
-/// The `game_squad_numbers_set` tool: give players numbers on the open squad numbers screen,
-/// then send the list.
+/// The `game_squad_numbers_set` tool: give players numbers on the open squad numbers screen, or
+/// ask the assistant to auto-assign them, then send the list.
 pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
     let entries = arguments
         .get("numbers")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let ask_assistant = arguments
+        .get("ask_assistant")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut wanted: Vec<(String, u32)> = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
         let name = entry
@@ -470,10 +530,10 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
         };
         wanted.push((name.to_string(), number));
     }
-    if wanted.is_empty() {
+    if wanted.is_empty() && !ask_assistant {
         return Err(ToolError::invalid(
-            "numbers must hold at least one {name, number} with a number from 1 to 99",
-            "Pass numbers as [{\"name\": \"Hugo Lloris\", \"number\": 13}].",
+            "numbers must hold at least one {name, number} unless ask_assistant is true",
+            "Pass numbers as [{\"name\": \"Hugo Lloris\", \"number\": 13}], or pass ask_assistant true to let the assistant assign them.",
         ));
     }
     let confirm = arguments
@@ -491,21 +551,29 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
         Ok(None)
     })?;
 
+    let asked = if ask_assistant {
+        Some(ask_assistant_numbers(&screen.path)?)
+    } else {
+        None
+    };
+
     let mut players = Vec::new();
     for (name, number) in &wanted {
         // Read again for each player: the one before may have freed or taken a number.
         let worn = worn_numbers(&scroll)?;
         players.push(number_one(&scroll, name, *number, &worn)?);
     }
-    let changed = players
-        .iter()
-        .any(|player| player["changed"] == json!(true));
+    let changed = asked.is_some()
+        || players
+            .iter()
+            .any(|player| player["changed"] == json!(true));
     let sent = if confirm {
         Some(send_list(&screen.path, NUMBERS)?)
     } else {
         None
     };
     Ok(json!({
+        "asked_assistant": asked,
         "players": players,
         "sent": sent,
         "next_step": match (&sent, changed) {
@@ -562,5 +630,24 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, Code::InvalidArgument);
         assert!(error.message.contains("numbers[1]"), "{}", error.message);
+    }
+
+    #[test]
+    fn empty_register_or_numbers_without_ask_assistant_is_refused() {
+        let reg_err = squad_register(&json!({})).unwrap_err();
+        assert_eq!(reg_err.code, Code::InvalidArgument);
+        assert!(
+            reg_err.message.contains("ask_assistant"),
+            "{}",
+            reg_err.message
+        );
+
+        let num_err = squad_numbers_set(&json!({})).unwrap_err();
+        assert_eq!(num_err.code, Code::InvalidArgument);
+        assert!(
+            num_err.message.contains("ask_assistant"),
+            "{}",
+            num_err.message
+        );
     }
 }

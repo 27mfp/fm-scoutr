@@ -363,6 +363,18 @@ pub fn ui_press(path: &str, expect: Option<&str>, submit_event: bool) -> Result<
     request("ui_press", fields)
 }
 
+/// The `ui_hover` bridge primitive: dispatch UI Toolkit hover events (`PointerEnterEvent`,
+/// `PointerOverEvent`, `MouseEnterEvent`) on `path` and its enclosing menu item to open
+/// hover-triggered submenus.
+pub fn ui_hover(path: &str, expect: Option<&str>) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    if let Some(expect) = expect {
+        fields.insert("expect".into(), json!(expect));
+    }
+    request("ui_hover", fields)
+}
+
 /// The `ui_press` bridge primitive on a link: follow the `<link="n">` tag numbered `link` of the
 /// text at `path`, as a click on the link's characters does (a person's name in a list).
 pub fn ui_follow_link(path: &str, expect: Option<&str>, link: u64) -> Result<Value, ToolError> {

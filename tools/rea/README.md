@@ -6,7 +6,7 @@ The evidence comes from REA (`npx -y rea-agents@6.8.0`), run against the install
 export FM_REA_DIR=/tmp/fm-rea   # where the evidence and the index live
 G="$HOME/.local/share/Steam/steamapps/common/Football Manager 27"
 npx -y rea-agents@6.8.0 inspect-il2cpp-metadata "$G/fm_Data/il2cpp_data/Metadata/global-metadata.dat" \
-  --binary "$G/GameAssembly.dll" > "$FM_REA_DIR/il2cpp.evidence"
+  --binary "$G/GameAssembly.dll" --format json > "$FM_REA_DIR/il2cpp.evidence"
 npx -y rea-agents@6.8.0 execute-rizin-command "$G/GameAssembly.dll" 'pD 900 @ 0x18091aa10' --format json > rz.json
 ```
 

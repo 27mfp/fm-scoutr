@@ -250,6 +250,23 @@ fn a_blocker_names_the_tool_for_its_screen_or_its_words() {
         Some("game_squad_numbers_set")
     );
 
+    assert_eq!(
+        tool_for(&[], &["Houston envia lista", "Responder"]),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        blocker_next_step(
+            Some("game_squad_register"),
+            &open(REGISTRATION_CARD),
+            Some(4)
+        ),
+        "Call game_squad_register."
+    );
+    assert_eq!(
+        blocker_next_step(Some("game_squad_numbers_set"), &open(NUMBERS_TOOL), Some(5)),
+        "Call game_squad_numbers_set."
+    );
+
     let step = blocker_next_step(Some("game_meeting"), &[], Some(3));
     assert!(
         step.contains("game_inbox_open_action with index 3"),

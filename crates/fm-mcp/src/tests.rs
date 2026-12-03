@@ -122,6 +122,12 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_inbox_view",
             "game_advice_apply",
             "game_recruitment_read",
+            "game_scouting_read",
+            "game_scouting_focus_manage",
+            "game_shortlist_read",
+            "game_shortlist_manage",
+            "game_squad_planner_read",
+            "game_squad_planner_edit",
             "game_player_read",
             "game_transfer_offer",
             "game_contract_negotiate",
@@ -130,8 +136,19 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_meeting",
             "game_tactic_create",
             "game_tactic_choose",
+            "game_team_instructions_read",
+            "game_team_instructions_set",
+            "game_opposition_instructions_read",
+            "game_opposition_instructions_set",
             "game_set_pieces_setup",
+            "game_set_pieces_manage",
+            "game_penalties_manage",
+            "game_set_piece_takers_manage",
             "game_match_play",
+            "game_team_talk",
+            "game_match_sub",
+            "game_match_tactics",
+            "game_press_conference",
             "game_save",
             "game_save_as",
             "game_load_save",
@@ -144,6 +161,10 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_lineup_set",
             "game_lineup_clear",
             "game_quick_pick",
+            "game_roles_read",
+            "game_role_set",
+            "game_player_instructions_read",
+            "game_player_instructions_set",
             "game_team_sheet",
             "game_squad_register",
             "game_squad_numbers_set",
@@ -151,10 +172,46 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_people",
             "game_club_values",
             "game_board_requests",
+            "game_club_vision_read",
+            "game_club_facilities_read",
+            "game_board_request_make",
+            "game_budget_adjust",
+            "game_staff_responsibilities_read",
+            "game_staff_responsibilities_set",
+            "game_staff_advert_place",
+            "game_staff_dismiss",
+            "game_staff_hire",
+            "game_squad_dynamics_read",
+            "game_player_talk",
+            "game_squad_move_player",
+            "game_match_report_read",
+            "game_match_stats_read",
+            "game_match_shout",
+            "game_captains_manage",
+            "game_medical_read",
+            "game_standings_read",
+            "game_supporters_read",
+            "game_promises_read",
+            "game_internationals_read",
+            "game_discipline_read",
+            "game_holiday_go",
+            "game_job_market_read",
+            "game_career_manage",
+            "game_transfer_activity_read",
+            "game_transfer_clauses_read",
+            "game_transfer_history_read",
+            "game_friendly_arrange",
+            "game_training_intensity_read",
+            "game_training_intensity_set",
+            "game_training_schedule_set",
+            "game_mentoring_manage",
+            "game_individual_training_read",
+            "game_individual_training_set",
             "game_event_log",
             "game_ui_tree",
             "game_ui_find",
             "game_ui_press",
+            "game_ui_hover",
             "game_ui_set_value",
             "game_debug_reference_fields",
             "game_debug_inbox_fields",
@@ -165,6 +222,12 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "save_next_match",
             "save_finances_read",
             "save_transfers_search",
+            "save_squad_planner_read",
+            "save_training_read",
+            "save_facilities_read",
+            "save_staff_list",
+            "save_youth_and_loans_list",
+            "save_staff_search",
             "desktop_window_list",
             "desktop_capture",
             "desktop_click",
@@ -249,6 +312,8 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_advance",
             "game_save",
             "game_load_save",
+            "game_staff_dismiss",
+            "game_career_manage",
         ]
         .contains(&name);
         assert_eq!(hints["destructiveHint"], json!(destructive), "{name}");
@@ -503,6 +568,73 @@ fn lineup_read_refuses_without_the_team_selection_screen() {
             .unwrap()
             .contains("FullScreenTeamSelection")
     );
+}
+
+/// Script `game_state`, `lineup_read` and `squad_read` for the team selection screen.
+fn lineup_server(pitch: Value, people: Value) -> ScriptedServer {
+    ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({"phase": "in_game", "open_panels": ["FullScreenTeamSelection"]}),
+            "lineup_read" => {
+                json!({"total": null, "filled": null, "verified": false, "pitch": pitch})
+            }
+            "squad_read" => json!({"people": people}),
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    })
+}
+
+fn person(slot: i64) -> Value {
+    json!({"person": format!("p{slot}"), "player_index": 100 + slot, "selection_index": slot})
+}
+
+/// The first open after a tactic change publishes no pitch record: the pitch then comes from the
+/// selection `squad_read` lists.
+#[test]
+fn lineup_read_falls_back_to_the_selection_when_the_pitch_records_are_absent() {
+    let pitch = json!({"source": "tactic-positions2", "total": null, "filled": null,
+        "verified": false, "slots": [], "note": "no pitch position records were found"});
+    let people: Vec<Value> = (-1..14).map(person).collect();
+    let server = lineup_server(pitch, json!(people));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    let pitch = &reply["pitch"];
+    assert_eq!(pitch["source"], json!("squad_read"));
+    assert_eq!(pitch["total"], json!(11));
+    assert_eq!(pitch["filled"], json!(11));
+    assert_eq!(pitch["verified"], json!(true));
+    assert_eq!(pitch["slots"].as_array().unwrap().len(), 11);
+    assert_eq!(pitch["slots"][3]["player"], json!("p3"));
+    assert_eq!(
+        pitch["bridge_note"],
+        json!("no pitch position records were found")
+    );
+}
+
+/// A missing holder leaves the count unknown rather than claiming a full lineup.
+#[test]
+fn lineup_read_fallback_does_not_claim_a_full_pitch() {
+    let pitch = json!({"source": "tactic-positions2", "total": null, "slots": []});
+    let people: Vec<Value> = (0..14).filter(|slot| *slot != 4).map(person).collect();
+    let server = lineup_server(pitch, json!(people));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    assert_eq!(reply["pitch"]["verified"], json!(false));
+    assert_eq!(reply["pitch"]["filled"], json!(null));
+    assert_eq!(reply["pitch"]["slots"][4]["empty"], json!(null));
+}
+
+/// A pitch the plugin did read is returned as it is, with no `squad_read` round trip.
+#[test]
+fn lineup_read_keeps_the_pitch_the_plugin_read() {
+    let pitch = json!({"source": "tactic-positions2", "total": 11, "filled": 11,
+        "verified": true, "slots": [{"slot": "16"}], "note": null});
+    let server = lineup_server(pitch.clone(), json!([]));
+    let _env = BridgeEnv::set(server.addr());
+    let reply = structured(&tools_call("game_lineup_read"));
+    assert_eq!(reply["pitch"], pitch);
 }
 
 /// A game tool with no bridge answering fails as `backend_unavailable`, retryable, naming the

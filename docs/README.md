@@ -31,6 +31,7 @@ Every document in the repository, by the job it does. Start at the root
 | File | What is in it |
 |---|---|
 | [`roadmap.md`](roadmap.md) | What is done and what is next |
+| [`progress.md`](progress.md) | How much of managing a career the agent surface covers, one row per capability, scored |
 | [`plans/README.md`](plans/README.md) | The implementation plans, archived once delivered |
 | [`agents/issue-tracker.md`](agents/issue-tracker.md) | Tickets, specs, dependencies and wayfinding in GitHub Issues |
 | [`agents/triage-labels.md`](agents/triage-labels.md) | The five triage labels and who may apply them |
