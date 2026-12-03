@@ -1707,6 +1707,34 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_player_action",
+            "Open a player's report and its \"Acções\" menu: every action the game offers on \
+             that player (squad moves, transfer status, loans, offering him to clubs, trades, \
+             contract extension or release at the end of his contract, training, interaction). \
+             Without path, read the menu: each first-level entry and, for folders, the entries \
+             they list (read by hover, nothing is pressed). With path, walk those labels to one \
+             action: confirm false (default) only checks it is offered and enabled; confirm true \
+             runs it and accepts the confirmation dialog when one opens. Works for any player \
+             the report can open, the club's own or another club's.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "The player's name, as save_squad_list or the player database shows it."
+                },
+                "path": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Whole menu labels, exactly as a read of the menu returned them (case aside), from the first level to the action; a partial label is refused with the labels it could mean. E.g. [\"Contrato\", \"Dispensar no final do contracto\"] or [\"Transferência\", \"Oferecer a Cubes Fora da MLS\"]. Omit to read the menu."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "true to run the action and accept its confirmation; false (default) for a dry run."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool_requiring(
             "game_squad_move_player",
             "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
              expand squad/affiliate ChildDropdown submenus (Enviar Para Satélite, Disponível Para \
@@ -2530,6 +2558,18 @@ pub fn output(name: &str) -> Value {
         }),
         "game_staff_advert_place" => json!({
             "placed": {"type": "boolean"}
+        }),
+        "game_player_action" => json!({
+            "player": {"type": "string"},
+            "actions": {"type": "array", "items": {"type": "object"}, "description": "Without path: the menu, each entry with action, enabled and, for folders, children."},
+            "path": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
+            "offered": {"type": "boolean"},
+            "ran": {"type": "boolean"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": "boolean"},
+            "opened_panels": {"type": "array", "items": {"type": "string"}}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},

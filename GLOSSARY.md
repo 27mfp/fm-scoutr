@@ -518,6 +518,21 @@ stages, the promises before the contract.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
+**Player actions menu**:
+The player report's "Acções" button: a cascading context menu of every action the game offers on
+that player at that moment, in folders (Plantel, Tempo de Jogo Acordado, Transferência, Contrato,
+Treino, Interacção, Vários…). What it offers depends on the player, the club and the date: an MLS
+player out of the transfer window offers release at the end of his contract
+("Dispensar no final do contracto") but no immediate termination. `game_player_action` reads it
+and runs one action by its **menu path**.
+_Avoid_: context menu (in tool names), right-click menu
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
+**Menu path**:
+The labels from a **player actions menu**'s first level to one action, e.g.
+`["Contrato", "Dispensar no final do contracto"]`.
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the
 loan list ("Disponível para empréstimo"), and his asking price, set on the player report's

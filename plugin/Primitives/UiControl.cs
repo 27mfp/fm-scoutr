@@ -293,7 +293,9 @@ internal static class UiControl
     /// Press the game's own control for <paramref name="element"/>, through the control's own API
     /// and never a synthetic pointer event (a synthetic <c>ClickEvent</c> crashed the game natively
     /// on a button). The control is the element or its nearest ancestor that is a table row's
-    /// <c>SelectionCell</c> (the row is selected), an <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c> or a submittable <c>NavigatableVisualElement</c>
+    /// <c>SelectionCell</c> (the row is selected), an <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c>,
+    /// an <c>SIDropdown</c>, a context menu's <c>EntryElement</c> (a folder opens, an item runs its action),
+    /// an "Acções" <c>PluginContextMenuBindings</c> (its menu opens) or a submittable <c>NavigatableVisualElement</c>
     /// (dropdown rows, menu tiles); failing that, the element's only <c>SIButton</c> descendant.
     /// Returns how it pressed, or null when there is no such control.
     /// </summary>
@@ -340,6 +342,40 @@ internal static class UiControl
                 // what the hover calls, and neither Submit nor a submit event reaches it.
                 if (!dropdown.IsOpen) dropdown.ShowDropdown();
                 return ("SIDropdown.ShowDropdown", where);
+            }
+            var entry = current.TryCast<CascadingMenu.EntryElement>();
+            if (entry != null)
+            {
+                // A disabled entry is an action the game does not allow now; running its
+                // HandleInteraction directly would bypass that.
+                if (!entry.enabledInHierarchy)
+                {
+                    throw new InvalidOperationException("the menu entry is disabled");
+                }
+                // A context menu's entry. HandleSelection opens a folder but only highlights an
+                // item (live 2026-12-02), so an item runs its own HandleInteraction, the action
+                // a click would run, and the menu hears of the click so it closes.
+                var menu = entry.m_controller;
+                var data = menu?.Description?.GetEntry(entry.Target);
+                if (data != null && data.FirstChild == null && data.HandleInteraction != null)
+                {
+                    data.HandleInteraction.Invoke();
+                    menu.m_itemClicked?.Invoke();
+                    return ("MenuEntry.HandleInteraction", where);
+                }
+                entry.HandleSelection();
+                return ("EntryElement.HandleSelection", where);
+            }
+            var contextMenu = current.TryCast<FM.UI.PluginContextMenuBindings>();
+            if (contextMenu != null && contextMenu.m_manipulator != null)
+            {
+                // An "Acções" button: a context menu its ContextMenuDescriptionManipulator opens on
+                // a pointer press or a shortcut, and a submit event does not reach. The shortcut
+                // path opens the same menu without a pointer event (live 2026-12-02).
+                var shortcut = NavigationSubmitEvent.GetPooled();
+                shortcut.target = contextMenu.Cast<IEventHandler>();
+                contextMenu.m_manipulator.OpenOnShortcutEvent(shortcut);
+                return ("ContextMenuDescriptionManipulator.OpenOnShortcutEvent", where);
             }
             var navigatable = current.TryCast<NavigatableVisualElement>();
             if (navigatable != null && navigatable.CanSubmit)
