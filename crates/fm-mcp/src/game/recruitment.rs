@@ -1695,7 +1695,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     if action == "cancel" && !edits.is_empty() {
         return Err(ToolError::invalid(
             "cancel takes no term edits",
-            "Leave bonuses, clauses, set_terms and remove_terms out to cancel, or pass action read or sign.",
+            "Leave promises, bonuses, clauses, set_terms and remove_terms out to cancel, or pass action read or sign.",
         ));
     }
     let player = arguments
@@ -1772,7 +1772,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         "opened_entry": opened_entry,
         "open_dialog": open_dialog,
     });
-    for key in ["bonus_types", "clause_types"] {
+    for key in ["promise_types", "bonus_types", "clause_types"] {
         if let Some(types) = rows.get(key) {
             reply[key] = types.clone();
         }
@@ -1836,7 +1836,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         }
         _ => {
             reply["next_step"] = json!(
-                "Call again with action sign to agree these terms or cancel to walk away; first, wage changes the wage, set_terms a row's amount or option, bonuses and clauses add rows from bonus_types and clause_types, and remove_terms drops removable rows."
+                "Call again with action sign to agree these terms or cancel to walk away; first, wage changes the wage, set_terms a row's amount or option, promises, bonuses and clauses add rows from promise_types, bonus_types and clause_types, and remove_terms drops removable rows."
             );
         }
     }
