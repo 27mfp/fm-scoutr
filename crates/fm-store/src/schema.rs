@@ -79,6 +79,7 @@ pub(super) const TABLES: &[Table] = &[
             text("short_name", "$.short_name"),
             integer("nation_id", "$.nation_id"),
             integer("reputation", "$.reputation"),
+            integer("gender_code", "$.gender_code"),
         ],
     },
     Table {
@@ -444,24 +445,18 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
         for table in TABLES {
             transaction.execute_batch(&table.schema())?;
         }
-        // A column is added only where the table lacks it: a table this build created already
-        // declares the ones the migrations would add, and SQLite refuses a second column of
-        // the same name.
-        //
-        // `row_hash` is added the way a table is, without spending a catalog version: a
-        // snapshot imported before it existed has the column empty, and `fm compare` reports
-        // such a snapshot as not comparable rather than pretending its rows match.
+        // Every column declared in `TABLES` (plus `row_hash`) is added where an older catalog
+        // lacks it, without spending a catalog version: a table this build created already
+        // declares them, and SQLite refuses a second column of the same name. Deriving the
+        // migrations from `TABLES` keeps new projected columns (like `staff.unique_id`) from
+        // being forgotten when migrating catalogs written by older builds.
         for table in TABLES {
             add_column(&transaction, table.sql, "row_hash", "INTEGER")?;
+            for column in table.columns {
+                add_column(&transaction, table.sql, column.name, column.sql_type)?;
+            }
         }
-        add_column(&transaction, "competitions", "name", "TEXT")?;
-        // The columns the window's club and staff views read.
-        add_column(&transaction, "players", "unique_id", "INTEGER")?;
         backfill_player_unique_ids(&transaction)?;
-        add_column(&transaction, "clubs", "short_name", "TEXT")?;
-        add_column(&transaction, "staff", "age", "INTEGER")?;
-        add_column(&transaction, "staff", "current_ability", "INTEGER")?;
-        add_column(&transaction, "staff", "potential_ability", "INTEGER")?;
         if version < VERSION {
             transaction.pragma_update(None, "user_version", VERSION)?;
         }

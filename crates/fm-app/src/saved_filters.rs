@@ -1,7 +1,7 @@
 //! Saved filters: a Players filter combination kept under a name, to apply again later.
 //!
-//! A saved filter is the text of the filter inputs as the reader typed it, plus the My club only
-//! and Shortlist only toggles; it is not tied to a career, because "under-21 strikers" means the
+//! A saved filter is the text of the filter inputs as the reader typed it, plus the My club only,
+//! Shortlist only and same-gender toggles; it is not tied to a career, because "under-21 strikers" means the
 //! same thing in every save. Only fields holding text are stored, keyed by field name, so a field
 //! added later reads as empty in an older file. The file is replaced atomically.
 
@@ -36,6 +36,14 @@ pub struct SavedFilter {
     pub my_club: bool,
     #[serde(default)]
     pub shortlist: bool,
+    /// The Men only / Women only toggle. A file written before it existed reads as on, the
+    /// window's default.
+    #[serde(default = "same_gender_default")]
+    pub same_gender: bool,
+}
+
+fn same_gender_default() -> bool {
+    true
 }
 
 impl SavedFilter {
@@ -52,6 +60,7 @@ impl SavedFilter {
             fields,
             my_club,
             shortlist,
+            same_gender: true,
         }
     }
 
@@ -168,6 +177,11 @@ mod tests {
         save_to(&path, &saved).expect("write the saved filters");
         assert!(!path.with_extension("json.tmp").exists());
         assert_eq!(load_from(&path), saved);
+
+        // A file written before the same-gender toggle existed reads it as on.
+        let old: SavedFilter =
+            serde_json::from_str(r#"{"name":"Old","my_club":true}"#).expect("an older filter");
+        assert!(old.same_gender);
 
         saved.remove("Mine");
         assert!(saved.get("Mine").is_none());

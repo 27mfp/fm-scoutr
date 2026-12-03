@@ -282,6 +282,18 @@ impl FmScoutr {
         }
     }
 
+    /// The managed club's gender (`0` = men's, `1` = women's), read from its players' rows in the
+    /// loaded snapshot so Players can hide players at clubs of the other gender. A managed club
+    /// with no loaded players has no gender, and the toggle is not shown.
+    pub(super) fn managed_club_gender(&self) -> Option<i64> {
+        let club_uid = i64::from(self.managed_club.as_ref()?.0);
+        self.players
+            .iter()
+            .find(|player| player.row.club_uid == Some(club_uid))
+            .and_then(|player| player.row.club_gender)
+            .filter(|code| matches!(code, 0 | 1))
+    }
+
     /// Change only the delegate's highlight, not the table state: column widths, sort order,
     /// viewport and filtering must stay exactly as the reader left them.
     pub(super) fn update_my_club_highlight(&mut self, cx: &mut Context<Self>) {
@@ -305,7 +317,7 @@ impl FmScoutr {
     /// Confirmation captures the exact discovered file; never derive a deletion target from a
     /// row index after the watcher may have reordered it. The UI thread never does filesystem IO.
     pub(super) fn ask_remove_save(&mut self, cx: &mut Context<Self>) {
-        if self.remove_running.is_some() || self.import.is_some() {
+        if self.remove_running.is_some() || self.import_running() {
             return;
         }
         self.remove_pending = self.selected_entry().cloned();
@@ -318,7 +330,7 @@ impl FmScoutr {
             return;
         };
         if self.remove_running.is_some()
-            || self.import.is_some()
+            || self.import_running()
             || self.saves_pane.backup_action().running()
             || self.saves_pane.restore_action().running()
             || self

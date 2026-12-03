@@ -51,6 +51,7 @@ pub(super) fn row(uid: i64, name: &str, club: (i64, &str), age: i64) -> fm_store
         name: name.into(),
         club_uid: Some(club.0),
         club: Some(club.1.into()),
+        club_gender: None,
         nation_id: None,
         age: Some(age),
         current_ability: 100 + uid % 50,
