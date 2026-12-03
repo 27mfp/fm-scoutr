@@ -538,9 +538,18 @@ _(`crates/fm-mcp/src/game/recruitment.rs`)_
 A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
 a fee or the **director of football's advice**, as a transfer or a loan, and on a transfer any
 **additional fees** and **transfer clauses**. `game_transfer_offer` sends one; the other club
-answers in the inbox days later.
+answers in the inbox days later. While it is out the club can **withdraw** it.
 _Avoid_: bid (in tool names), deal, proposal
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
+
+**Withdraw** (a transfer offer):
+Take back a **transfer offer** that is out, before the other club accepts it. The game's player menu
+lists the action under Transferência ("Cancelar Proposta de Transferência", "Withdraw Transfer
+Offer") only while an offer is out, and asks before it runs; `game_transfer_offer_withdraw` runs it.
+A withdrawn offer cannot be restored, and in every run so far the offer card for that player then
+opened locked, taking no new offer.
+_Avoid_: cancel (the game's Portuguese word, which elsewhere means leaving a card unsent), retract
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
 
 **Additional fee**:
 Money a **transfer offer** pays beside its fee: instalments every 6 or 12 months, or a sum after
