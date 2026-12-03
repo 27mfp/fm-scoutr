@@ -217,9 +217,12 @@ A loaded save is also where the career's saves go, `game_save_as` included. Obse
 with its autosave settings: autosaves wrote to the loaded save's name and shifted the older copies to
 `(v02)` and `(v03)` (**save rotation**), so a fixture that is played on did not survive three
 autosaves. Load the fixture, then `game_save_as` a working name before you advance; a `game_save`
-after that wrote the working file and left the fixture as it was. If the row is not among the bound
-rows, the tool scrolls the list, but that path has not run live yet (every save loaded so far was in
-the first twelve rows); the details-pane check makes a wrong row fail rather than load.
+after that wrote the working file and "last save overwrite backup", and left the fixture as it was. If the row is not among the bound
+rows, the tool scrolls the list, but that path has not run live yet. With twelve saves the list
+scrolls (its `SIScrollView` max read 208) yet binds all twelve rows, so the row is found without a
+scroll: "auto save (v02)", row 7 of 12 and below the fold, loaded that way (title bar 17/5/2026).
+The details-pane check makes a wrong row fail rather than load. The load browser has no
+"Cancelar". When it is already open the tool opens it again from the FM menu, and that works.
 
 Live (2026-12-01, Houston): `game_save_as` wrote "Tiago Ramos - Houston fixture" (78 MB, in-game
 date 2026-05-10) and refused the same name again. `game_load_save` loaded "Tiago Ramos - Houston
@@ -235,10 +238,17 @@ Composed in Rust on the same primitives: `crates/fm-mcp/src/game/career.rs` (`ga
 (`game_inbox_view`, `game_advice_apply`). Shared moves (find, press, wait, strip the
 labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
 
-- `game_advance` presses continue up to `days_or_times` times. In a message state it answers each
-  pending message's first silent option, marks everything read (`MarkAllReadEnabled`), and stops on
-  an **inbox blocker** (a message whose only actions need a screen) with the tool to call next, or
-  on match day. Messages with no options at all (match reports, staff recommendations, press
+- `game_advance` presses continue up to `days_or_times` times. In a message state it answers only press
+  conferences (a message with an "Ir à Conferência de Imprensa" option, whose one silent option is
+  "Enviar Adjunto"; the pre-match one comes in `Messages`, the post-match one holds the game in
+  `PressConference`), marks everything read (`MarkAllReadEnabled`), and stops on
+  an **inbox blocker** with the tool to call next, or on match day. Every other message with
+  options is a decision the caller makes: live (2026-12-01) the former first-silent rule answered
+  "Cancelar" on an agreed sale, "Rejeitar todas as propostas restantes", and "Rejeitar" to players
+  asking to talk. A new (unread) decision stops the run even when the game would go on without it,
+  with its options and the run's other decisions in `decisions` (re-indexed by id, and named in
+  `next_step`, because they are all marked read at once); once read it stops a later run
+  only if the game is held on it, so calling again without answering leaves it to the game. Messages with no options at all (match reports, staff recommendations, press
   questions) are left unanswered: they clear when read. When every message is read already the
   mark-all-read control is disabled and is not pressed. A continue whose day runs past the
   plugin's 10 s settle (a match round) is a wait, not an error. The post-match press conference
@@ -251,7 +261,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   game can report `Messages` with nothing pending and move on a moment later, so that state gets
   the mark-read wait before it is reported as a hold. An incoming offer (a message whose options
   include "Ver Prop.") is never answered silently, though its "Rejeitar" and "Aceitar" are silent
-  replies: it is a blocker that names `game_trade_offer` with the message's index.
+  replies: it is a blocker that names `game_trade_offer` with the message's index. A blocker's
+  index is read again by the message's id just before the reply. Messages can arrive while the
+  messages are answered and marked read, and they shift the list: live (2026-12-01) "Negócio de
+  Lawrence Ennali cancelado" arrived on top, and the injury the advance had named as message 0
+  was message 1.
 - `game_inbox_view` opens a message and reads it as the inbox screen draws it: the texts under
   `MessageAttachments` in screen order, once two reads agree. `game_inbox_read` reads the game's
   record of the message instead, which holds only the first paragraph; the substance is in the
@@ -353,7 +367,8 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   across the screen hit the 200-match cap before the latest rows). Otherwise the result is read
   from a fixtures list (`FixtureSchedule`): the one on screen, else the portal's "Agenda" (`PortalScreen` opened by tab event), else
   `CompetitionFixturesTool` (whose tab event was ignored from the tactics screen and from the
-  portal). The score is the last `primary-text` under `CellButton` that reads as one; the
+  portal). The score is the last text under `CellButton` (or, in the portal's large fixtures
+  tile `tile_states_fixture_schedule_large`, under `ResultContainer`) that reads as one; the
   opponent the `ClubLink` text before it; the venue the one-letter text between them ("C"/"F"/"N",
   casa, fora, neutro). The list prints the home side first (a 1-3 home loss to St. Louis read
   "1 - 3"), so the tool turns it into `goals_for`, `goals_against` and `outcome` at home and
@@ -524,8 +539,26 @@ The screens, in order:
    General Allocation Money was read, the director advised accepting, and it was rejected. Over
    the following weeks five more trades (NYCFC, Inter Miami twice, and CF Montréal twice with
    the money on the received side) were read and rejected, each reporting `closed: true` and
-   leaving the message answered. A plain cash offer has not arrived yet (the MLS regular season,
-   outside a transfer window), so it is not mapped.
+   leaving the message answered.
+
+   A plain cash offer ("Stoke faz oferta de 500m € por Ennali") opens `TransferOfferTool`
+   instead, the card our own transfer offers use, so `game_trade_offer` waits for either card. It
+   counts that card as an incoming offer only if its actions answer an offer ("Aceitar
+   Proposta", "Rejeitar Proposta"; ours are "Apresentar Proposta", …), and reads it with
+   `parse_offer`: `kind: "transfer"`, the club, the player, the terms (fee, instalments, add-ons,
+   sell-on percentage), the fee and total, the director's bubbles as `advice` and the
+   `comments-list` notes (the decision deadline, the MLS sell-on share, solidarity). It also
+   offers "Adiar Proposta" and "Discutir criação de interesse no mercado". It has no "Pedir
+   opinião", so `advice` is a trade-only action. Accept and reject close the card at once, with no
+   confirmation. A summary message ("Houston: Chegam propostas por Ennali") holds only "Aceitar/Rejeitar todas as
+   propostas restantes" and is refused as no offer to view. Verified live (2026-12-01, the
+   "ofertas" test save): Stoke's offer for Ennali and Miami FC's for Miller were accepted. QPR's
+   and Millwall's for Ennali, FC Twente's for Herrera and UCV's for Correa were rejected. Each
+   reported `closed: true` and left the message answered. Both accepted sales were then
+   cancelled, and not by the game. The sale's agreement message ("Ennali certo no Stoke") offers
+   "Cancelar" as its first silent option, and `game_advance` answered it that way. Its log
+   showed `{"action": "answer", "option": "Cancelar", "title": "Ennali certo no Stoke"}` on a
+   replay from the same fork. A completed sale has not been seen yet.
 
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.

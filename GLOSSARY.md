@@ -385,9 +385,11 @@ _Avoid_: game state (that is the whole `game_state` read), continue state
 _(`plugin/Ops/Continue.cs`, `game_continue`, `game_advance`)_
 
 **Inbox blocker**:
-A message that holds the **continue flow state** and that `game_advance` cannot clear itself: none
-of its responses is silent, so it needs a screen (an **induction** wizard, a team meeting). A
-message with no responses that clears once read is not a blocker.
+A message `game_advance` stops on and leaves to the caller: one that holds the **continue flow
+state** and needs a screen (an **induction** wizard, a team meeting), or a decision, a new message
+whose responses choose something for the club (an injury treatment, an **incoming offer**, a
+player asking to talk). The only messages it answers itself are press conferences. A message with
+no responses that clears once read is not a blocker.
 _Avoid_: blocking message, popup
 _(`crates/fm-mcp/src/game/career.rs`)_
 
@@ -578,9 +580,11 @@ _(`crates/fm-mcp/src/game/recruitment/selling.rs`)_
 
 **Incoming offer**:
 Another club's offer for one of the club's own players, arriving as an inbox message ("… propõe
-troca com o Houston") and read on `TradeOfferTool` ("Ver Prop."): what each club gives, and the
-director of football's verdict. In the MLS it is often a trade of players, draft picks and General
-Allocation Money. `game_trade_offer` reads, accepts or rejects it.
+troca com o Houston", "… faz oferta de … por …") and opened by "Ver Prop.". A trade is read on
+`TradeOfferTool`: what each club gives, and the director of football's verdict. In the MLS it is
+often a trade of players, draft picks and General Allocation Money. A cash offer opens
+`TransferOfferTool`, the **transfer offer** card: the fee, the instalments and add-ons, and the
+director's notes. `game_trade_offer` reads, accepts or rejects either.
 _Avoid_: bid (that is our **transfer offer**), proposal, trade proposal
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
