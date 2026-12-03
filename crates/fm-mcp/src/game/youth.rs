@@ -9,6 +9,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::ui::{
     Element, MENU_TRIES, find, matches_any, nav_entry, not_confirmed, panel_open, plain, poll_for,
     press, shown, wait_for, wait_for_panel,
@@ -111,9 +112,10 @@ pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
                 None => pending_level = Some(text),
                 Some(level) => youth_teams.push(json!({ "team": text, "level": level })),
             }
-        } else if text.eq_ignore_ascii_case("Recomendações da equipa técnica")
-            || text.eq_ignore_ascii_case("Staff recommendations")
-        {
+        } else if labels::is_label(
+            &text,
+            &["Recomendações da equipa técnica", "Staff recommendations"],
+        ) {
             after_recommendations = true;
         } else if after_recommendations {
             recommended = Some(text);

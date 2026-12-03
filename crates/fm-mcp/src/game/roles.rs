@@ -72,7 +72,7 @@ impl Phase {
         }
     }
 
-    /// The card's header in the Portuguese game. In another language the header is not checked.
+    /// The card's header in the Portuguese game; [`crate::game::labels::is_label`] reads it in any language.
     fn header(self) -> &'static str {
         match self {
             Self::InPossession => "Função com posse de bola",
@@ -508,6 +508,13 @@ fn fold(text: &str) -> String {
         })
         .collect();
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` reads as one of the tab `labels` in the client's language (or, as before, as
+/// its Portuguese text with the accents left out).
+fn is_tab(text: &str, labels: &[&str]) -> bool {
+    crate::game::labels::is_label(&ui::strip_markup(text), labels)
+        || labels.iter().any(|label| fold(label) == fold(text))
 }
 
 /// The enum name a Portuguese card label stands for.
@@ -1061,7 +1068,10 @@ fn on_card(request: &Request, target: &Slot, before: &[Slot], cell: &Element) ->
         )
     })?;
     let header = header(&card)?;
-    if header.as_deref() == Some(phase.other().header()) {
+    if header
+        .as_deref()
+        .is_some_and(|h| crate::game::labels::is_label(h, &[phase.other().header()]))
+    {
         return Err(ui::not_confirmed(
             "open the role card",
             format!(
@@ -1217,7 +1227,7 @@ fn on_card(request: &Request, target: &Slot, before: &[Slot], cell: &Element) ->
 /// The player instructions card opened by pressing "Instruções de Jogador" on the role card.
 const INSTRUCTIONS_CARD: &str = "PlayerInstructionsCard";
 /// The "Instruções de Jogador" / "Player Instructions" button inside `PlayerInstructionRoleEditCard`.
-const PLAYER_INSTRUCTIONS_TAB: [&str; 2] = ["instrucoes de jogador", "player instructions"];
+const PLAYER_INSTRUCTIONS_TAB: [&str; 2] = ["instruções de jogador", "player instructions"];
 /// Element name prefix for every instruction group tile on `PlayerInstructionsCard`.
 const INSTRUCTION_GROUP_PREFIX: &str = "PlayerInstructionGroup";
 /// Maximum stepper clicks in one direction while searching for a value on an instruction group.
@@ -1316,7 +1326,10 @@ fn open_card_for_slot(
         )
     })?;
     let card_header = header(&card)?;
-    if card_header.as_deref() == Some(phase.other().header()) {
+    if card_header
+        .as_deref()
+        .is_some_and(|h| crate::game::labels::is_label(h, &[phase.other().header()]))
+    {
         return Err(ui::not_confirmed(
             "open the role card",
             format!(
@@ -1394,7 +1407,7 @@ fn open_instructions_card(role_card: &str, phase: Phase) -> Result<(String, Stri
         .find(|text| {
             text.text
                 .as_deref()
-                .is_some_and(|label| PLAYER_INSTRUCTIONS_TAB.contains(&fold(label).as_str()))
+                .is_some_and(|label| is_tab(label, &PLAYER_INSTRUCTIONS_TAB))
         })
         .ok_or_else(|| {
             ui::not_confirmed(
@@ -1418,7 +1431,7 @@ fn open_instructions_card(role_card: &str, phase: Phase) -> Result<(String, Stri
                 .find(|el| {
                     el.text
                         .as_deref()
-                        .is_some_and(|text| OOP_INSTRUCTIONS_TAB.contains(&fold(text).as_str()))
+                        .is_some_and(|text| is_tab(text, &OOP_INSTRUCTIONS_TAB))
                 })
                 .ok_or_else(|| {
                     ui::not_confirmed(

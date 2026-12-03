@@ -27,9 +27,11 @@ import subprocess
 import sys
 
 TOKEN = re.compile(r"#\d")
-# A gender agreement marker glued to the word it inflects ("Camadas Jovensmale_club#1"); the
-# game drops it when it draws the text.
-AGREEMENT = re.compile(r"(?:fe)?male(?:_[a-z]+)?#\d+")
+# An agreement marker glued to the word it inflects, which the game drops when it draws the text:
+# a gender in Portuguese ("Camadas Jovensmale_club#1"), the noun agreed with in English
+# ("Youth Setupclub#1"). A variable stands on its own ("team#1") and is kept. Mirrors
+# without_agreement in crates/fm-mcp/src/game/labels.rs.
+AGREEMENT = re.compile(r"(?:fe)?male(?:_[a-z]+)?#\d+|(?<=[^\W\d_])(?:team|person|club)#\d+")
 MARKUP = re.compile(r"<[^>]+>")
 SHOW_ID = re.compile(r"^\d+:")
 
@@ -96,6 +98,7 @@ def main():
         f.write("//! label a game flow matches, keyed by the label lowercased (docs/game/README.md\n")
         f.write("//! \"Labels in any language\").\n\n")
         f.write("/// `(label, ids)`, sorted by label for a binary search.\n")
+        f.write("#[rustfmt::skip]\n")
         f.write("pub(crate) const LABEL_IDS: &[(&str, &[u32])] = &[\n")
         for key in sorted(rows):
             ids = ", ".join(str(i) for i in rows[key])

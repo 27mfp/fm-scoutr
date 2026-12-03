@@ -592,6 +592,51 @@ mod tests {
         })
     }
 
+    /// A screen whose only elements are `elements`, answering `ui_find` by the bridge's own
+    /// case-insensitive text filter.
+    fn screen_server(elements: Vec<Value>) -> ScriptedServer {
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(request["op"], "ui_find", "only reads run");
+            let text = request["text"].as_str().unwrap_or("").to_lowercase();
+            let matches: Vec<&Value> = elements
+                .iter()
+                .filter(|el| el["text"].as_str().unwrap().to_lowercase().contains(&text))
+                .collect();
+            json!({"id": id_of(line), "ok": true, "result": {"matches": matches}}).to_string()
+        })
+    }
+
+    fn tab(path: &str, text: &str) -> Value {
+        json!({"path": path, "text": text, "shown": true, "ancestors": ["ButtonOrDropdownSwitch"]})
+    }
+
+    #[test]
+    fn a_tab_is_found_in_a_client_language_the_flow_was_not_written_in() {
+        // The client runs in German: neither the Portuguese nor the English word is on screen.
+        labels::testing::translate("calendário", "Kalender");
+        labels::testing::translate("visão geral", "Übersicht");
+        let server = screen_server(vec![tab("0/1", "Übersicht"), tab("0/2", "Kalender")]);
+        let _env = BridgeEnv::set(server.addr());
+        let entry = nav_entry(&["Calendário", "Calendar"])
+            .unwrap()
+            .expect("the tab is found");
+        assert_eq!(entry.path, "0/2");
+        assert!(nav_entry(&["Mensagens", "Inbox"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn shown_labelled_matches_whole_labels_in_the_clients_language() {
+        labels::testing::translate("calendário", "Kalender");
+        let server = screen_server(vec![tab("0/1", "Kalenderwoche"), tab("0/2", " kalender ")]);
+        let _env = BridgeEnv::set(server.addr());
+        let found = shown_labelled(json!({"limit": 20}), &["Calendário"]).unwrap();
+        assert_eq!(
+            found.iter().map(|el| el.path.as_str()).collect::<Vec<_>>(),
+            ["0/2"]
+        );
+    }
+
     #[test]
     fn scan_list_walks_to_the_end_and_stops_there() {
         let offsets = Arc::new(Mutex::new(Vec::new()));

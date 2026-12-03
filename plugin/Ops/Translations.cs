@@ -14,6 +14,10 @@ namespace FmAgent;
 /// <item><c>{"find": ["text", …], "from": a, "to": b}</c> walks ids <c>a</c> to <c>b</c> and answers,
 /// for each text, the ids whose current-language string equals it (ignoring case and surrounding
 /// space). This is how a Portuguese label is turned into the id a tool keeps.</item>
+/// <item><c>{"show_ids": true|false}</c> sets the game's ShowIDs switch, a capture aid
+/// (tools/lang/README.md): labels built while it is on show as <c>id:text</c>, and
+/// <c>ui_find</c> then reports that id as <c>tid</c> and the text without it. It changes what
+/// the player sees, so a tool never sets it.</item>
 /// </list>
 /// The reply always names the current language.
 /// </summary>
@@ -55,16 +59,6 @@ internal static class Translations
                 strings[id.ToString()] = Text(id);
             }
             reply["strings"] = strings;
-        }
-        if (request["texts"] is JsonArray texts)
-        {
-            var formatted = new Dictionary<string, object>();
-            foreach (var node in texts)
-            {
-                var text = node.GetValue<string>();
-                formatted[text] = FromText(text);
-            }
-            reply["formatted"] = formatted;
         }
         if (request["find"] is JsonArray find)
         {
@@ -111,20 +105,6 @@ internal static class Translations
     }
 
     private static string Key(string text) => (text ?? "").Trim().ToLowerInvariant();
-
-    /// <summary>A source-language (English) string through the game's string-keyed lookup.</summary>
-    private static string FromText(string source)
-    {
-        try
-        {
-            string text = SI.Translation.TranslationManager.Format(source);
-            return text;
-        }
-        catch (Exception e)
-        {
-            return "!" + e.GetType().Name + ": " + e.Message;
-        }
-    }
 
     private static string Text(int id)
     {

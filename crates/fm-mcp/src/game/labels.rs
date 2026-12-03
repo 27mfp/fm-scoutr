@@ -1,4 +1,4 @@
-//! Labels in any client language (ADR 0012). A flow names a label the way it reads in Portuguese
+//! Labels in any client language (ADR 0013). A flow names a label the way it reads in Portuguese
 //! or English; [`localized`] adds what that label reads in the language the game runs now, from
 //! the game's own string table, so the same match finds the same element in any language.
 //!
@@ -17,15 +17,18 @@ use crate::game::label_ids::LABEL_IDS;
 
 /// How long one read of the string table is trusted. The client's language changes only through
 /// its preferences, so a stale read costs at most this long after a change.
+#[cfg_attr(test, allow(dead_code))]
 const FRESH: Duration = Duration::from_secs(60);
 
 /// The current language's text for every id in [`LABEL_IDS`], and when it was read. An empty map
 /// means the read failed (no game, or a plugin without the op): labels match by their own text.
+#[cfg_attr(test, allow(dead_code))]
 struct Table {
     read: Instant,
     strings: HashMap<u32, String>,
 }
 
+#[cfg_attr(test, allow(dead_code))]
 static TABLE: Mutex<Option<Table>> = Mutex::new(None);
 
 /// A label as every comparison here sees it: no surrounding or repeated space, lowercase.
@@ -153,34 +156,60 @@ fn parse_strings(reply: &Value) -> HashMap<u32, String> {
     out
 }
 
-/// `text` without the gender agreement markers the string table glues to an inflected word
-/// (`Camadas Jovensmale_club#1`, `…female_team#2`): the game drops them when it draws the label.
+/// `text` without the agreement markers the string table glues to an inflected word, which the
+/// game drops when it draws the label: a gender in Portuguese (`Camadas Jovensmale_club#1`,
+/// `…female_team#2`, `Pendentes.male#1`), the noun agreed with in English
+/// (`Youth Setupclub#1`, `Player Databaseteam#1`). A variable stands on its own (`team#1`,
+/// `number#1 days`) and is kept.
 fn without_agreement(text: &str) -> String {
+    const NOUNS: [&str; 3] = ["team", "person", "club"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("male") {
-        let start = if rest[..at].ends_with("fe") {
-            at - 2
-        } else {
-            at
+    while let Some(hash) = rest.find('#') {
+        let digits = rest[hash + 1..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        let before = &rest[..hash];
+        let run = before.len()
+            - before
+                .trim_end_matches(|c: char| c.is_ascii_lowercase() || c == '_')
+                .len();
+        let word = &before[before.len() - run..];
+        let gender = word.rfind("male").filter(|&at| {
+            let tail = &word[at + "male".len()..];
+            tail.is_empty()
+                || tail
+                    .strip_prefix('_')
+                    .is_some_and(|t| !t.is_empty() && !t.contains('_'))
+        });
+        let glued = |noun: &str| {
+            word.ends_with(noun)
+                && before[..before.len() - noun.len()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphabetic)
         };
-        let tail = &rest[at + "male".len()..];
-        let word = tail
-            .strip_prefix('_')
-            .map(|t| t.len() - t.trim_start_matches(|c: char| c.is_ascii_lowercase()).len() + 1)
-            .unwrap_or(0);
-        let after = &tail[word..];
-        let digits = after
-            .strip_prefix('#')
-            .map(|t| t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len())
-            .unwrap_or(0);
-        if digits > 0 {
-            out.push_str(&rest[..start]);
-            rest = &after[1 + digits..];
-        } else {
-            out.push_str(&rest[..at + "male".len()]);
-            rest = tail;
+        let marker = match gender {
+            _ if digits == 0 => None,
+            Some(at) => {
+                let at = before.len() - run + at;
+                Some(if before[..at].ends_with("fe") {
+                    at - 2
+                } else {
+                    at
+                })
+            }
+            None => NOUNS
+                .iter()
+                .find(|noun| glued(noun))
+                .map(|noun| before.len() - noun.len()),
+        };
+        match marker {
+            Some(start) => out.push_str(&rest[..start]),
+            None => out.push_str(&rest[..hash + 1 + digits]),
         }
+        rest = &rest[hash + 1 + digits..];
     }
     out.push_str(rest);
     out
@@ -278,5 +307,17 @@ mod tests {
         assert_eq!(without_agreement("Pendentes.male#1"), "Pendentes.");
         assert_eq!(without_agreement("Female players"), "Female players");
         assert_eq!(without_agreement("male_x"), "male_x");
+        assert_eq!(without_agreement("Youth Setupclub#1"), "Youth Setup");
+        assert_eq!(
+            without_agreement("Player Databaseteam#1"),
+            "Player Database"
+        );
+        assert_eq!(
+            without_agreement("Unhappyperson#2 players"),
+            "Unhappy players"
+        );
+        assert_eq!(without_agreement("team#1"), "team#1");
+        assert_eq!(without_agreement("number#1 days"), "number#1 days");
+        assert_eq!(without_agreement("(team#1)"), "(team#1)");
     }
 }

@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 
 use crate::game::bridge;
+use crate::game::labels::localized;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -146,8 +147,18 @@ fn norm(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether `text` reads as one of `labels` in any client language, ignoring a closing "!".
 fn labelled_as(text: &str, labels: &[&str]) -> bool {
-    labels.contains(&norm(text).as_str())
+    let text = norm(text);
+    localized(labels).iter().any(|label| norm(label) == text)
+}
+
+/// Whether `text` starts with one of `prefixes` as the client reads them, ignoring case.
+fn starts_with_label(text: &str, prefixes: &[&str]) -> bool {
+    let text = text.trim().to_lowercase();
+    localized(prefixes)
+        .iter()
+        .any(|prefix| text.starts_with(prefix.as_str()))
 }
 
 /// Add `details` keys to an error without losing the ones it has.
@@ -407,7 +418,7 @@ fn plan_answer(options: &[Value]) -> Plan {
     let views_offer = |option: &Value| {
         option["label"]
             .as_str()
-            .is_some_and(|label| label.to_lowercase().starts_with(VIEW_OFFER))
+            .is_some_and(|label| starts_with_label(label, &[VIEW_OFFER]))
     };
     if options.iter().any(views_offer) {
         return Plan::Blocked(AN_OFFER);
@@ -449,7 +460,11 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
         return Some("game_squad_numbers_set");
     }
     let text = texts.join(" ").to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    let has = |words: &[&str]| {
+        localized(words)
+            .iter()
+            .any(|word| text.contains(word.as_str()))
+    };
     if has(&[VIEW_OFFER, "propõe troca"]) {
         Some("game_trade_offer")
     } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
@@ -1156,6 +1171,29 @@ pub(crate) fn parse_dialog(texts: &[Element]) -> Option<Dialog> {
         no: button(DIALOG_NO),
     };
     dialog.yes.is_some().then_some(dialog)
+}
+
+/// The button of a [`CONFIRM_DIALOG`] that confirms (`confirm`) or declines, from the texts under
+/// it: the primary or secondary button, whatever it reads, so the answer is the same in every
+/// client language. A dialog drawn without those frames falls back to the button's label.
+pub(crate) fn dialog_button(texts: &[Element], confirm: bool) -> Option<Element> {
+    const YES: [&str; 6] = ["ok", "confirmar", "confirm", "sim", "yes", "continuar"];
+    const NO: [&str; 4] = ["não", "no", "cancelar", "cancel"];
+    let dialog = parse_dialog(texts);
+    let framed = dialog.and_then(|d| if confirm { d.yes } else { d.no });
+    framed.or_else(|| {
+        let labels: &[&str] = if confirm { &YES } else { &NO };
+        texts
+            .iter()
+            .find(|text| {
+                text.shown
+                    && text
+                        .text
+                        .as_deref()
+                        .is_some_and(|t| crate::game::labels::is_label(&strip_markup(t), labels))
+            })
+            .cloned()
+    })
 }
 
 /// Answer the confirmation dialog a press opened: its primary button when `confirm`, else its
@@ -1931,7 +1969,7 @@ fn parse_step(text: &str) -> Option<(u32, u32)> {
 }
 
 fn is_suggestion(text: &str) -> bool {
-    text.trim().to_lowercase().starts_with(SUGGESTION_PREFIX)
+    starts_with_label(text, &[SUGGESTION_PREFIX])
 }
 
 #[derive(Clone, Debug, PartialEq)]
