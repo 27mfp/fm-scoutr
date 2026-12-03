@@ -340,6 +340,15 @@ pub fn ui_press(arguments: &Value) -> ToolResult {
             "Pass the path of an SIText from game_ui_find whose text holds that <link=\"n\"> tag.",
         ));
     }
+    if flag(arguments, "toggle", false) {
+        return bridge::ui_toggle_row(
+            text(arguments, "path").unwrap_or_default(),
+            text(arguments, "expect"),
+        )
+        .map_err(refused(
+            "Pass the path of a table row (or an element inside one) from game_ui_find; toggle presses nothing else.",
+        ));
+    }
     bridge::ui_press(
         text(arguments, "path").unwrap_or_default(),
         text(arguments, "expect"),

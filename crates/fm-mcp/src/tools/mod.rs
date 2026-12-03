@@ -178,11 +178,19 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "game_scouting_focus_manage",
-        title: "Create or complete a recruitment focus",
+        title: "Create, complete or staff a recruitment focus",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
         run: scouting::scouting_focus_manage,
+    },
+    Tool {
+        name: "game_scouting_manage",
+        title: "Set the scouting range or scout priorities",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: scouting::scouting_manage,
     },
     Tool {
         name: "game_shortlist_read",
