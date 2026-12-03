@@ -7,7 +7,7 @@ exec "$here/experiment-session.py" "$@" -- bash -euo pipefail -c '
     "$call" game_open_panel "{\"panel\":\"FullScreenTeamSelection\"}" | jq -e ".dispatched"
     for _ in {1..30}; do
         if "$call" game_state | jq -e "(.open_panels // []) | index(\"FullScreenTeamSelection\")" >/dev/null; then
-            "$call" game_lineup_read | jq -e ".pitch | {filled,total,verified}"
+            "$call" game_lineup_read | jq -e ".pitch | select(type == \"object\" and .filled != null and .total != null) | {filled,total,verified}"
             exit
         fi
         sleep 1

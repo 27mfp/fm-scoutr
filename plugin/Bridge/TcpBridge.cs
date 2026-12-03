@@ -487,7 +487,10 @@ internal static class Ops
             case "club_values":
                 return Inbox.BeginValues(request.Properties);
             case "load_last_save":
-                return LoadCareer.Begin(request.Experiment);
+                return LoadCareer.Begin(null);
+            case "load_experiment_save":
+                return LoadCareer.Begin(request.Experiment
+                    ?? throw new InvalidOperationException("load_experiment_save requires an experiment name"));
             case "save_game":
                 return SaveGame.Run();
             case "tactics_set":

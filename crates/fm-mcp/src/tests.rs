@@ -688,6 +688,23 @@ fn game_tools_fail_honestly_without_a_bridge() {
 }
 
 #[test]
+fn an_experiment_load_never_uses_the_most_recent_save_op() {
+    let server = TestServer::start(|line| {
+        format!(
+            r#"{{"id":{},"ok":true,"result":{{"dispatched":true}}}}"#,
+            id_of(line)
+        )
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let name = "scoutr-experiment-012345abcdef";
+    let response = call("game_load_career", json!({"experiment": name}));
+    assert_eq!(response["result"]["isError"], json!(false));
+    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+    assert_eq!(request["op"], json!("load_experiment_save"));
+    assert_eq!(request["experiment"], json!(name));
+}
+
+#[test]
 fn game_event_log_maps_each_action_to_its_op() {
     for (action, op) in [
         ("start", "event_log_start"),

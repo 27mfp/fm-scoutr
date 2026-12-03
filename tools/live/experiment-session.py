@@ -166,6 +166,12 @@ def stop_session(directory, base):
         marker.unlink()
 
 
+def remove_experiment_save(copy):
+    for rotated in copy.parent.glob(f"{copy.stem} (*.fm"):
+        rotated.unlink()
+    copy.unlink(missing_ok=True)
+
+
 def run_experiment(args, state):
     source, preferences = args.save.resolve(), args.preferences.resolve()
     if not source.is_file() or source.suffix.lower() != ".fm":
@@ -194,12 +200,15 @@ def run_experiment(args, state):
 
     installed = None
     if args.plugin:
+        if not env.get("FM_GAME_DIR"):
+            raise ValueError("Set FM_GAME_DIR to install a candidate plugin")
         game_dir = Path(env["FM_GAME_DIR"])
         installed = game_dir / "BepInEx/plugins/FmAgent/FmAgent.dll"
         if not installed.parent.is_dir():
             raise ValueError(f"Plugin directory missing: {installed.parent}")
         files.append(installed)
 
+    (state / "experiment-save").write_text(str(copy))
     with kept_files(files, state):
         try:
             with source.open("rb") as original, copy.open("xb") as experiment:
@@ -235,13 +244,11 @@ def run_experiment(args, state):
                      180, "the experiment save")
             wait_for(lambda: preference_value(preferences / "last_saved_game.xml").get("value"),
                      lambda name: name == copy.stem, 20, "the game to confirm the loaded save")
-            print(f"Experiment save loaded: {copy.name}", flush=True)
+            print(f"Loaded experiment save {copy.name}", flush=True)
             return subprocess.run(args.command, env=nested, check=False).returncode
         finally:
             stop_session(state, env)
-            for rotated in copy.parent.glob(f"{copy.stem} (*.fm"):
-                rotated.unlink()
-            copy.unlink(missing_ok=True)
+            remove_experiment_save(copy)
 
 
 def main():
@@ -269,7 +276,12 @@ def main():
                 parser.error("--recover must name an experiment directory under the live state directory")
             if processes():
                 raise RuntimeError("Close Steam and Football Manager before restoring preferences")
+            stop_session(state, os.environ.copy())
+            file = state / "experiment-save"
+            if file.is_file():
+                remove_experiment_save(Path(file.read_text()))
             restore_files(state / "backup")
+            shutil.rmtree(state)
             return 0
         for manifest in root.glob("experiment-*/backup/manifest.json"):
             raise RuntimeError(f"Originals are still kept under {manifest.parent.parent}. Use --recover")

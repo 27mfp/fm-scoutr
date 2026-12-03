@@ -39,7 +39,8 @@ The event log's UI-event and binding-write streams (`plugin/Discovery/EventLog.S
 the approach of the `InteropRecorder` in
 [FootballManagerMCP/FootballManagerMCP](https://github.com/FootballManagerMCP/FootballManagerMCP):
 which game methods to hook, the per-frame de-duplication between their layers, and the chatter
-it filters.
+it filters. The experiment save runner and the bridge's explicit load record follow the same
+project's `SaveSession` and `LastSavedPreferences`.
 
 ```text
 MIT License
