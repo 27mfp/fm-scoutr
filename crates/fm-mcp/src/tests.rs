@@ -319,6 +319,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_load_save",
             "game_staff_dismiss",
             "game_player_action",
+            "game_set_piece_routine",
             "game_career_manage",
         ]
         .contains(&name);
