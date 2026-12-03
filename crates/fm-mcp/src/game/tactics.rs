@@ -1179,10 +1179,12 @@ pub fn penalties_manage(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let after_rows = read_penalty_takers(&rhs.path)?;
-    let after = to_json(&after_rows);
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || Ok(to_json(&read_penalty_takers(&rhs.path)?)),
+        |after| *after != before,
+    )?;
 
     Ok(json!({
         "changed": after != before,
@@ -1374,10 +1376,19 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let left_after = read_set_piece_takers_side(&popup.path, 0)?;
-    let right_after = read_set_piece_takers_side(&popup.path, 1)?;
+    let (_, (left_after, right_after)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok((
+                read_set_piece_takers_side(&popup.path, 0)?,
+                read_set_piece_takers_side(&popup.path, 1)?,
+            ))
+        },
+        |(left, right)| {
+            to_json(left) != to_json(&left_before) || to_json(right) != to_json(&right_before)
+        },
+    )?;
 
     Ok(json!({
         "changed": to_json(&left_after) != to_json(&left_before)

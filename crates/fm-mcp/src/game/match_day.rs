@@ -1420,11 +1420,11 @@ pub fn match_sub(arguments: &Value) -> ToolResult {
             })
         {
             press(&all_btn)?;
-            pause();
-            if let Some(m2) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            {
+            if let Some(m2) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown))
+            })? {
                 sub_pick = shown(json!({ "name": "playertext", "under": m2.path, "limit": 80 }))?
                     .into_iter()
                     .find(|el| {

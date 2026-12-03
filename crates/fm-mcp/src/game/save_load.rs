@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, find, not_confirmed, open_panels, parent, pause, press,
-    scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel, wait_tries,
+    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, not_confirmed, open_panels, parent,
+    pause, press, read_until, scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel,
+    wait_tries,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use crate::save::saves;
@@ -184,11 +185,16 @@ pub fn save_as(arguments: &Value) -> ToolResult {
             .next())
     })?;
     bridge::ui_set_value(&field.path, json!(name))?;
-    pause();
-    let typed = find(json!({ "type": "TextField", "under": root }))?
-        .into_iter()
-        .find(|element| element.path == field.path)
-        .and_then(|element| element.value);
+    let (_, typed) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(find(json!({ "type": "TextField", "under": root }))?
+                .into_iter()
+                .find(|element| element.path == field.path)
+                .and_then(|element| element.value))
+        },
+        |typed| typed.as_deref() == Some(name.as_str()),
+    )?;
     if typed.as_deref() != Some(name.as_str()) {
         return Err(not_confirmed(
             "save as",

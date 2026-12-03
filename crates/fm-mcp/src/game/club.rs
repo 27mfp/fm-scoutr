@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::ui::{
-    Element, MODAL_TRIES, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens,
-    pause, plain, press, shown, wait_for, wait_for_panel,
+    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
+    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
+    read_until, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -642,20 +643,37 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
     };
     let pressed_action = plain(&btn).unwrap_or_default();
     press(&btn)?;
-    pause();
 
-    // Read back the updated row.
-    let after_raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
-    let after_texts: Vec<(Option<String>, String)> = after_raw
-        .into_iter()
-        .filter_map(|el| {
-            let text = plain(&el)?;
-            Some((el.name, text))
-        })
-        .collect();
-    let after_item = parse_responsibilities(&after_texts)
-        .into_iter()
-        .find(|row| row["responsibility"] == json!(matched_name));
+    // Read the row back until its action flips: Delegar becomes Assumir controlo and back.
+    let (confirmed, after_item) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let after_texts: Vec<(Option<String>, String)> =
+                shown(json!({"type": "SIText", "under": menu, "limit": 120}))?
+                    .into_iter()
+                    .filter_map(|el| {
+                        let text = plain(&el)?;
+                        Some((el.name, text))
+                    })
+                    .collect();
+            Ok(parse_responsibilities(&after_texts)
+                .into_iter()
+                .find(|row| row["responsibility"] == json!(matched_name)))
+        },
+        |row: &Option<Value>| {
+            row.as_ref()
+                .and_then(|row| row["action"].as_str())
+                .is_some_and(|action| action != pressed_action)
+        },
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            "set responsibility",
+            format!(
+                "pressed {pressed_action:?} for {matched_name:?} but the row still reads {after_item:?}"
+            ),
+        ));
+    }
 
     Ok(json!({
         "confirmed": true,
@@ -942,18 +960,19 @@ fn matches_any_label(text: &str, labels: &[&str]) -> bool {
     })
 }
 
-fn open_job_centre() -> Result<String, ToolError> {
-    if !panel_open(JOB_CENTRE_CARD)? {
-        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-        wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
-        pause();
-        let more_tab = wait_for(JOB_CENTRE_CARD, "More tab on RecruitmentScreen", || {
-            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                .into_iter()
-                .next())
-        })?;
-        press(&more_tab)?;
-        let menu = wait_for(JOB_CENTRE_CARD, "More menu opening", || {
+/// Open RecruitmentScreen's "Recrutamento de Equipa Técnica" menu and return the path of the
+/// menu level that lists its entries. A wide window shows it on the bar as a dropdown; a narrow
+/// one folds it under "Mais", where it is a submenu.
+fn staff_recruitment_menu(step: &str) -> Result<String, ToolError> {
+    let (target, folded) = wait_for(step, "Staff Recruitment or the More tab", || {
+        if let Some(entry) = nav_entry(&STAFF_RECRUITMENT_LABELS)? {
+            return Ok(Some((entry, false)));
+        }
+        Ok(more_tab()?.map(|more| (more, true)))
+    })?;
+    press(&target)?;
+    if folded {
+        let menu = wait_for(step, "More menu opening", || {
             Ok(find(json!({ "name": MENU, "limit": 3 }))?
                 .into_iter()
                 .find(|el| el.shown && el.children > 0))
@@ -964,24 +983,28 @@ fn open_job_centre() -> Result<String, ToolError> {
             .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
         else {
             return Err(not_confirmed(
-                JOB_CENTRE_CARD,
+                step,
                 "Staff Recruitment submenu not found under RecruitmentScreen -> More",
             ));
         };
         press(&child_dd)?;
-        let sub_menu = wait_for(JOB_CENTRE_CARD, "Staff Recruitment submenu opening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
+    }
+    // Folded, the submenu opens as the menu's second level; on the bar, as its only one.
+    let levels = if folded { 2 } else { 1 };
+    wait_for(step, "Staff Recruitment menu opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children >= levels)
+            .map(|m| format!("{}/{}", m.path, m.children - 1)))
+    })
+}
+
+fn open_job_centre() -> Result<String, ToolError> {
+    if !panel_open(JOB_CENTRE_CARD)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
+        pause();
+        let sub_menu = staff_recruitment_menu(JOB_CENTRE_CARD)?;
         let advert_entry = dropdown_rows_under(&sub_menu)?
             .into_iter()
             .find(|(label, _, _)| matches_any_label(label, &JOB_ADVERTS_LABELS))
@@ -1836,45 +1859,7 @@ pub fn staff_hire(arguments: &Value) -> ToolResult {
             }
         }
         if !panel_open(STAFF_SEARCH_REPORT)? {
-            let more_tab = wait_for(STAFF_SEARCH_REPORT, "More tab on RecruitmentScreen", || {
-                Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                    .into_iter()
-                    .next())
-            })?;
-            press(&more_tab)?;
-            let menu = wait_for(STAFF_SEARCH_REPORT, "More menu opening", || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
-            let Some((_, _, Some(child_dd))) = top_rows
-                .into_iter()
-                .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
-            else {
-                return Err(not_confirmed(
-                    STAFF_SEARCH_REPORT,
-                    "Staff Recruitment submenu not found under RecruitmentScreen -> More",
-                ));
-            };
-            press(&child_dd)?;
-            let sub_menu = wait_for(
-                STAFF_SEARCH_REPORT,
-                "Staff Recruitment submenu opening",
-                || {
-                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                        .into_iter()
-                        .find(|el| el.shown)
-                    else {
-                        return Ok(None);
-                    };
-                    if m.children >= 2 {
-                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )?;
+            let sub_menu = staff_recruitment_menu(STAFF_SEARCH_REPORT)?;
             let db_entry = dropdown_rows_under(&sub_menu)?
                 .into_iter()
                 .find(|(label, _, _)| matches_any_label(label, &STAFF_DB_LABELS))
@@ -2253,11 +2238,11 @@ pub fn squad_move_player(arguments: &Value) -> ToolResult {
                     not_confirmed(PLAYER_REPORT, format!("submenu {cat_label} disappeared"))
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
@@ -4025,11 +4010,11 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
                     )
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
