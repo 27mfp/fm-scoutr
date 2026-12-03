@@ -599,7 +599,12 @@ pub fn list() -> Vec<Value> {
              Refuses while a career is already loaded, and refuses while the menu is not ready \
              (game_state phase is not main_menu) instead of claiming a load it did not start. The \
              load runs over tens of seconds: poll game_state until phase is in_game.",
-            json!({}),
+            json!({
+                "experiment": {
+                    "type": "string", "pattern": "^scoutr-experiment-[0-9a-f]{12}$",
+                    "description": "Load a prepared local experiment save by name from the main menu."
+                }
+            }),
         ),
         tool(
             "game_save",

@@ -26,6 +26,10 @@ The `.fm` the game writes while a career is open (`state/current.fm` in the scou
 opposed to a **snapshot** in the catalog. It is a file, not a catalog import.
 _Avoid_: live snapshot, current save (when the catalog sense is meant)
 
+**Experiment save**:
+A disposable copy of a **save** that a live test opens in the isolated desktop.
+_Avoid_: test career, investigation save
+
 **Save rotation**:
 What the game's autosave does to the **save** a career was loaded from or last saved as: it writes
 that save's name and shifts the older copies to `(v02)` and `(v03)`. Observed on the test install

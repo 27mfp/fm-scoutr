@@ -96,7 +96,7 @@ internal static partial class Inbox
     /// upstream-style enumeration of every registered property is only a fallback: it reads
     /// the name of every entry and is far too much work to do at request start.
     /// </summary>
-    private static uint PropertyId(string name)
+    internal static uint PropertyId(string name)
     {
         if (PropertyIdCache.TryGetValue(name, out var cached))
         {

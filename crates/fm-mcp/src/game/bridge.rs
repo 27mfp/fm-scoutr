@@ -313,8 +313,13 @@ pub fn club_values(properties: &[String]) -> Result<Value, ToolError> {
 /// This is the click the restarts needed: the op refuses while a career is loaded, otherwise it
 /// dispatches the game's own last-save load and reports it. The load runs in the game over tens
 /// of seconds, so the caller polls `game_continue` to see when the world opens.
-pub fn load_career() -> Result<Value, ToolError> {
-    request("load_last_save", Map::new())
+pub fn load_career(experiment: Option<&str>) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    if let Some(experiment) = experiment {
+        fields.insert("experiment".into(), json!(experiment));
+        return request("load_experiment_save", fields);
+    }
+    request("load_last_save", fields)
 }
 
 /// Save the open career to its own file — the game's "Guardar", not "Guardar como".
@@ -748,7 +753,7 @@ pub(crate) mod tests {
             ),
             (
                 "load_last_save",
-                load_career as fn() -> Result<Value, ToolError>,
+                (|| load_career(None)) as fn() -> Result<Value, ToolError>,
             ),
             (
                 "tactics_set",

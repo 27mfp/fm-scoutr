@@ -49,7 +49,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Capability | Status | Tools / gap |
 |---|---|---|
 | Launch the game and read its state | done | `game_launch`, `game_state` |
-| Load a career or a named save | done | `game_load_career`, `game_load_save` |
+| Load a career or a named save | done | `game_load_career`, `game_load_save`. Isolated live tests use a named local experiment save and verify the loaded path ([#57](https://github.com/27mfp/fm-scoutr/issues/57)). |
 | Save, and save under a new name | done | `game_save`, `game_save_as` |
 | Start a new career (profile, club, begin) | done | `game_manager_profile_create`, `game_new_career`, `game_new_career_club`, `game_new_career_begin` |
 | Advance time to match day or an inbox blocker | done | `game_advance`, `game_continue`; it stops at every new decision (a message with options) and leaves it unread for both `answer` values, and a blocker follows its message when the inbox shifts (index re-listed by id) |
