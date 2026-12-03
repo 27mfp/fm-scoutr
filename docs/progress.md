@@ -22,14 +22,14 @@ live on the isolated test game the same day.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 11 | 11 | 100% |
-| Tactics | 20% | 11 | 10.5 | 95% |
+| Tactics | 20% | 12 | 11.5 | 96% |
 | Recruitment | 15% | 12 | 11.5 | 96% |
 | Squad | 15% | 19 | 18 | 95% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 80 | 78 | **98%** |
+| **Total (weighted)** | 100% | 81 | 79 | **98%** |
 
 ## Career and navigation
 
@@ -60,6 +60,7 @@ live on the isolated test game the same day.
 | Set pieces | done | `game_set_pieces_setup` takes the staff suggestion; `game_set_pieces_manage` opens `OnThePitchSetPiecesTool` (Bolas Paradas), reads/sets set-piece type (Cantos/Livres/Lançamentos), scenario (attacking/defending), delivery (inswinging/outswinging) and aim target (proven live 2026-12-02) |
 | Set piece and penalty takers | done | `game_penalties_manage` opens `OnThePitchPenaltiesTool` (Penáltis) and reads/reorders/removes penalty takers (`move_up`/`move_down`/`remove`); `game_set_piece_takers_manage` opens `SetPieceTakerPopupCard` and reads/reorders/removes left- and right-foot set-piece takers by type (both proven live 2026-12-02) |
 | Set-piece routines | partial | `game_set_piece_routine` reads each slot's instruction (A in the box, C creators, D recoverers with their fallback), sets one with read-back, creates a routine from a template, duplicates or removes the current one (all proven live 2026-12-03 and reverted); switching to another routine is not supported, since its numbered toggles answer only a pointer click |
+| Analyse the team's performance (Data Hub) | done | `game_data_hub_read` opens Tácticas -> Central de Dados and parses the key conclusions (summary, radars, highlight cards per player and role); the last match (with xG), team, player, formation, goals and set-piece analyses come back as their texts (proven live 2026-12-03) |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | done | `game_opposition_instructions_read` and `game_opposition_instructions_set` on `OnThePitchOppositionInstructionsTool` read opponent rows and set `tight_marking`, `trigger_press`, `tackling` or `show_onto_foot` per player (proven live 2026-12-02 on Juan Mosquera) |
 
