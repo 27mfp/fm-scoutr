@@ -15,8 +15,15 @@ planned: the same steps, minus the launch option.
 
 `setup` finds the game through Steam's own library and app manifests (any library, including a
 second disk); `--game-dir` or `FM_GAME_DIR` names it instead. It refuses to write into the game
-folder while the game runs. It never edits Steam's files: Steam rewrites them from memory while it
+folder while the game runs. It finds the game by its folder, so a renamed folder still counts. Where
+it cannot tell (no `/proc`), it refuses to write until you pass `--game-closed`. `--dry-run` is
+always allowed. It never edits Steam's files: Steam rewrites them from memory while it
 runs.
+
+`setup` needs `curl` (unless you pass `--bepinex-zip`), `unzip`, and `sha256sum` or `shasum`. It
+names any it cannot find before it creates anything. It extracts BepInEx in a private scratch
+folder, then copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.ini`,
+even with `--reinstall-bepinex`, and says which it kept.
 
 ## Steps
 

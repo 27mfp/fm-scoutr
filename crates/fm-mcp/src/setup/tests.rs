@@ -283,7 +283,7 @@ fn setup_installs_the_plugin_and_skill_and_is_idempotent() {
             ..options.clone()
         },
         None,
-        false,
+        GameState::Closed,
     )
     .unwrap();
     assert!(
@@ -292,7 +292,7 @@ fn setup_installs_the_plugin_and_skill_and_is_idempotent() {
     );
     assert!(!game.join(layout::PLUGIN).exists());
 
-    let steps = setup(&machine, &options, None, false).unwrap();
+    let steps = setup(&machine, &options, None, GameState::Closed).unwrap();
     assert!(
         steps
             .iter()
@@ -307,7 +307,7 @@ fn setup_installs_the_plugin_and_skill_and_is_idempotent() {
         .join("home/.claude/skills/fm-scoutr-analysis/SKILL.md");
     assert_eq!(fs::read_to_string(skill).unwrap(), SKILL);
 
-    let again = setup(&machine, &options, None, false).unwrap();
+    let again = setup(&machine, &options, None, GameState::Closed).unwrap();
     assert!(
         again
             .iter()
@@ -326,7 +326,7 @@ fn setup_refuses_to_write_into_a_running_game() {
         plugin: Some(dll),
         ..SetupOptions::default()
     };
-    let error = setup(&machine(&scratch, root), &options, None, true).unwrap_err();
+    let error = setup(&machine(&scratch, root), &options, None, GameState::Running).unwrap_err();
     assert!(error.contains("close it"));
     assert!(!game.join(layout::PLUGIN).exists());
 }
@@ -340,7 +340,7 @@ fn setup_leaves_a_home_without_claude_code_alone() {
         &machine(&scratch, root),
         &SetupOptions::default(),
         None,
-        false,
+        GameState::Closed,
     )
     .unwrap();
     assert!(!scratch.0.join("home/.claude").exists());
@@ -357,7 +357,7 @@ fn a_zip_that_is_not_the_pinned_bepinex_is_refused() {
         skip_skill: true,
         ..SetupOptions::default()
     };
-    let error = setup(&machine(&scratch, root), &options, None, false).unwrap_err();
+    let error = setup(&machine(&scratch, root), &options, None, GameState::Closed).unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
     assert!(!game.join(layout::LOADER).exists());
 }
@@ -385,7 +385,187 @@ fn a_folder_without_the_game_is_refused_before_anything_is_written() {
     assert_eq!(game.status, Status::Fail);
     assert!(game.detail.contains("fm.exe"), "{}", game.detail);
 
-    let error = setup(&machine, &SetupOptions::default(), None, false).unwrap_err();
+    let error = setup(&machine, &SetupOptions::default(), None, GameState::Closed).unwrap_err();
     assert!(error.contains("not the game folder"), "{error}");
     assert_eq!(fs::read_dir(&wrong).unwrap().count(), 0, "nothing written");
+}
+
+/// A fake `/proc` with one process per command line.
+fn fake_proc(scratch: &Scratch, cmdlines: &[&str]) -> PathBuf {
+    for (pid, cmdline) in cmdlines.iter().enumerate() {
+        scratch.write(
+            &format!("proc/{}/cmdline", 100 + pid),
+            &cmdline.replace(' ', "\0"),
+        );
+    }
+    fs::create_dir_all(scratch.0.join("proc")).unwrap();
+    scratch.0.join("proc")
+}
+
+#[test]
+fn the_game_is_found_running_by_its_folder_not_its_name() {
+    let scratch = Scratch::new();
+    let game = Path::new("/games/MyFM/fm27");
+    let other = Path::new("/games/Other");
+    let linux = fake_proc(&scratch, &["bash", "wine /games/MyFM/fm27/fm.exe"]);
+    assert_eq!(game_state_in(&linux, game), GameState::Running);
+    assert_eq!(game_state_in(&linux, other), GameState::Closed);
+
+    let wine = Scratch::new();
+    let proc = fake_proc(&wine, &["Z:\\GAMES\\myfm\\FM27\\FM.EXE"]);
+    assert_eq!(game_state_in(&proc, game), GameState::Running);
+
+    // The name check stays as a second signal.
+    let named = Scratch::new();
+    let proc = fake_proc(&named, &["proton /x/Football Manager 27/fm.exe"]);
+    assert_eq!(game_state_in(&proc, other), GameState::Running);
+}
+
+#[test]
+fn a_game_that_cannot_be_looked_for_is_unknown() {
+    let scratch = Scratch::new();
+    let missing = scratch.0.join("no-proc");
+    assert_eq!(game_state_in(&missing, Path::new("/g")), GameState::Unknown);
+}
+
+#[test]
+fn setup_fails_closed_when_the_game_state_is_unknown() {
+    let scratch = Scratch::new();
+    let (root, game) = steam_with_game(&scratch, None);
+    install_bepinex_files(&game, BEPINEX_VERSION);
+    let dll = scratch.write("build/FmAgent.dll", "plugin");
+    let mut options = SetupOptions {
+        plugin: Some(dll),
+        ..SetupOptions::default()
+    };
+    let machine = machine(&scratch, root);
+    let error = setup(&machine, &options, None, GameState::Unknown).unwrap_err();
+    assert!(error.contains("--game-closed"), "{error}");
+    assert!(!game.join(layout::PLUGIN).exists());
+
+    options.dry_run = true;
+    assert!(setup(&machine, &options, None, GameState::Unknown).is_ok());
+    options.dry_run = false;
+    options.game_closed = true;
+    setup(&machine, &options, None, GameState::Unknown).unwrap();
+    assert!(game.join(layout::PLUGIN).is_file());
+}
+
+#[test]
+fn a_merge_keeps_the_users_settings_and_replaces_the_rest() {
+    let scratch = Scratch::new();
+    let game = scratch.0.join("game");
+    scratch.write("game/BepInEx/config/BepInEx.cfg", "mine");
+    scratch.write("game/doorstop_config.ini", "mine");
+    scratch.write("game/winhttp.dll", "old");
+    scratch.write("new/BepInEx/config/BepInEx.cfg", "default");
+    scratch.write("new/BepInEx/config/Fresh.cfg", "default");
+    scratch.write("new/doorstop_config.ini", "default");
+    scratch.write("new/winhttp.dll", "new");
+    scratch.write("new/BepInEx/core/BepInEx.Unity.IL2CPP.dll", "core");
+
+    let mut kept = Vec::new();
+    merge_tree(&scratch.0.join("new"), Path::new(""), &game, &mut kept).unwrap();
+    let read = |path: &str| fs::read_to_string(game.join(path)).unwrap();
+    assert_eq!(read("BepInEx/config/BepInEx.cfg"), "mine");
+    assert_eq!(read("doorstop_config.ini"), "mine");
+    assert_eq!(read("BepInEx/config/Fresh.cfg"), "default");
+    assert_eq!(read("winhttp.dll"), "new");
+    assert_eq!(read("BepInEx/core/BepInEx.Unity.IL2CPP.dll"), "core");
+    kept.sort();
+    assert_eq!(kept, ["BepInEx/config/BepInEx.cfg", "doorstop_config.ini"]);
+}
+
+#[test]
+fn a_broken_archive_leaves_the_game_folder_untouched() {
+    let scratch = Scratch::new();
+    let game = scratch.0.join("game");
+    fs::create_dir_all(&game).unwrap();
+    let zip = scratch.write("bad.zip", "not a zip");
+    // The SHA-256 check refuses it first; either way nothing reaches the game folder.
+    assert!(install_bepinex(&game, Some(&zip)).is_err());
+    assert_eq!(fs::read_dir(&game).unwrap().count(), 0);
+}
+
+#[test]
+fn missing_tools_are_named_before_anything_is_created() {
+    let scratch = Scratch::new();
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let error = check_tools(bin.as_os_str(), false).unwrap_err();
+    for tool in ["curl", "unzip", "sha256sum or shasum"] {
+        assert!(error.contains(tool), "{error}");
+    }
+    assert!(
+        !check_tools(bin.as_os_str(), true)
+            .unwrap_err()
+            .contains("curl")
+    );
+
+    // `shasum` stands in for `sha256sum`.
+    use std::os::unix::fs::PermissionsExt as _;
+    for tool in ["unzip", "shasum"] {
+        let path = scratch.write(&format!("bin/{tool}"), "#!/bin/sh\n");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    check_tools(bin.as_os_str(), true).unwrap();
+}
+
+#[test]
+fn the_scratch_folder_is_private_and_unique() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let a = PrivateDir::new().unwrap();
+    let b = PrivateDir::new().unwrap();
+    assert_ne!(a.0, b.0);
+    assert_eq!(
+        fs::metadata(&a.0).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn a_failed_write_leaves_no_temporary_file() {
+    let scratch = Scratch::new();
+    // The target is a non-empty folder, so the final rename fails.
+    scratch.write("dir/target/inner", "x");
+    let target = scratch.0.join("dir/target");
+    assert!(write_file(&target, b"bytes").is_err());
+    assert!(!scratch.0.join("dir/.target.fm-mcp-new").exists());
+}
+
+#[test]
+fn the_client_check_reads_the_servers_not_any_mention() {
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert!(registers_fm_mcp(&json(
+        r#"{"mcpServers":{"fm":{"command":"/home/me/bin/fm-mcp"}}}"#
+    )));
+    assert!(registers_fm_mcp(&json(
+        r#"{"projects":{"/p":{"mcpServers":{"x":{"command":"sh","args":["-c","C:\\tools\\fm-mcp.exe"]}}}}}"#
+    )));
+    assert!(!registers_fm_mcp(&json(
+        r#"{"note":"fm-mcp is great","mcpServers":{"other":{"command":"fm-mcp-notes"}}}"#
+    )));
+    assert!(!registers_fm_mcp(&json("{}")));
+}
+
+#[test]
+fn an_install_dir_that_leaves_the_library_is_refused() {
+    let scratch = Scratch::new();
+    let library = scratch.0.join("lib");
+    fs::create_dir_all(library.join("steamapps/common")).unwrap();
+    fs::create_dir_all(scratch.0.join("outside")).unwrap();
+    for (installdir, found) in [
+        ("../../../outside", false),
+        ("/tmp", false),
+        ("", false),
+        ("Game", true),
+    ] {
+        fs::create_dir_all(library.join("steamapps/common/Game")).unwrap();
+        scratch.write(
+            "lib/steamapps/appmanifest_1.acf",
+            &format!("\"AppState\"\n{{\n\t\"installdir\"\t\t\"{installdir}\"\n}}\n"),
+        );
+        let dir = steam::game_dir(std::slice::from_ref(&library), "1");
+        assert_eq!(dir.is_some(), found, "{installdir:?}");
+    }
 }

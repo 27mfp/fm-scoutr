@@ -315,7 +315,8 @@ fn client_check(machine: &Machine, exe: &str) -> Check {
         .home
         .as_ref()
         .and_then(|home| fs::read_to_string(home.join(".claude.json")).ok())
-        .is_some_and(|config| config.contains("fm-mcp"));
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|config| registers_fm_mcp(&config));
     if registered {
         Check::ok("mcp_client", "Claude Code has an fm-mcp server")
     } else {
@@ -326,6 +327,35 @@ fn client_check(machine: &Machine, exe: &str) -> Check {
             register_command(exe),
         )
     }
+}
+
+/// Whether `~/.claude.json` has an `mcpServers` entry, at the top or under a project, whose
+/// command or arguments name an `fm-mcp` binary.
+fn registers_fm_mcp(config: &serde_json::Value) -> bool {
+    let mut tables = vec![config.get("mcpServers")];
+    if let Some(projects) = config.get("projects").and_then(|p| p.as_object()) {
+        tables.extend(projects.values().map(|project| project.get("mcpServers")));
+    }
+    tables
+        .into_iter()
+        .flatten()
+        .filter_map(|table| table.as_object())
+        .flat_map(|table| table.values())
+        .any(|server| {
+            let command = server.get("command").and_then(|c| c.as_str());
+            let args = server
+                .get("args")
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str());
+            command.into_iter().chain(args).any(is_fm_mcp_binary)
+        })
+}
+
+fn is_fm_mcp_binary(text: &str) -> bool {
+    let name = text.rsplit(['/', '\\']).next().unwrap_or(text);
+    name == "fm-mcp" || name.eq_ignore_ascii_case("fm-mcp.exe")
 }
 
 /// The command that registers this binary with Claude Code.
@@ -374,6 +404,8 @@ pub struct SetupOptions {
     pub bepinex_zip: Option<PathBuf>,
     pub reinstall_bepinex: bool,
     pub skip_skill: bool,
+    /// The user says the game is closed: write even when that cannot be checked.
+    pub game_closed: bool,
 }
 
 /// One thing `setup` did, or would do.
@@ -404,45 +436,68 @@ pub fn setup(
     machine: &Machine,
     options: &SetupOptions,
     exe: Option<&Path>,
-    game_running: bool,
+    game: GameState,
 ) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
-    let game = machine.find_game().ok_or_else(|| {
+    let game_dir = machine.find_game().ok_or_else(|| {
         format!(
             "Football Manager 27 (Steam app {}) was not found; name its folder with --game-dir",
             machine.app_id
         )
     })?;
-    if let Some(why) = Machine::not_the_game(&game) {
+    if let Some(why) = Machine::not_the_game(&game_dir) {
         return Err(format!(
             "{why}: that is not the game folder; name the right one with --game-dir"
         ));
     }
     steps.push(Step {
-        what: format!("game folder: {}", game.display()),
+        what: format!("game folder: {}", game_dir.display()),
         done: true,
     });
 
     let need_bepinex = options.reinstall_bepinex
-        || !(game.join(layout::LOADER).is_file() && game.join(layout::BEPINEX_CORE).is_file());
+        || !(game_dir.join(layout::LOADER).is_file()
+            && game_dir.join(layout::BEPINEX_CORE).is_file());
     let plugin = plugin_source(options.plugin.as_deref(), exe);
     let need_plugin = match &plugin {
-        Some(source) => !same_bytes(source, &game.join(layout::PLUGIN)),
+        Some(source) => !same_bytes(source, &game_dir.join(layout::PLUGIN)),
         None => false,
     };
-    if (need_bepinex || need_plugin) && game_running && !options.dry_run {
-        return Err("the game is running: close it, then run fm-mcp setup again".into());
+    if (need_bepinex || need_plugin) && !options.dry_run {
+        match game {
+            GameState::Running => {
+                return Err("the game is running: close it, then run fm-mcp setup again".into());
+            }
+            GameState::Unknown if !options.game_closed => {
+                return Err(
+                    "cannot tell whether the game is running (no /proc to look in): \
+                    close it, then run fm-mcp setup --game-closed"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if need_bepinex && !options.dry_run {
+        preflight(options.bepinex_zip.is_some())?;
     }
 
     if need_bepinex {
         let what = format!("install BepInEx {BEPINEX_VERSION} into the game folder");
+        let mut kept = Vec::new();
         if !options.dry_run {
-            install_bepinex(&game, options.bepinex_zip.as_deref())?;
+            kept = install_bepinex(&game_dir, options.bepinex_zip.as_deref())?;
         }
         steps.push(Step {
             what,
             done: !options.dry_run,
         });
+        if !kept.is_empty() {
+            steps.push(Step {
+                what: format!("kept your existing settings: {}", kept.join(", ")),
+                done: true,
+            });
+        }
     } else {
         steps.push(Step {
             what: "BepInEx already installed".into(),
@@ -452,7 +507,7 @@ pub fn setup(
 
     match plugin {
         Some(source) if need_plugin => {
-            let target = game.join(layout::PLUGIN);
+            let target = game_dir.join(layout::PLUGIN);
             if !options.dry_run {
                 copy_atomically(&source, &target)?;
             }
@@ -466,7 +521,7 @@ pub fn setup(
             done: true,
         }),
         None => steps.push(Step {
-            what: if game.join(layout::INTEROP).is_file() {
+            what: if game_dir.join(layout::INTEROP).is_file() {
                 "no FmAgent.dll to install: build it with plugin/build.sh, then run setup again".into()
             } else {
                 "no FmAgent.dll to install: start the game once with BepInEx (it generates the assemblies the plugin builds against), build it with plugin/build.sh, then run setup again".into()
@@ -511,13 +566,19 @@ fn write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         ".{}.fm-mcp-new",
         target.file_name().unwrap_or_default().to_string_lossy()
     ));
-    let mut file =
-        fs::File::create(&temporary).map_err(|e| format!("write {}: {e}", temporary.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("write {}: {e}", temporary.display()))?;
+    let written = fs::File::create(&temporary).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("write {}: {e}", temporary.display()));
+    }
     // A rename replaces the file whole: a reader never sees half a DLL.
-    fs::rename(&temporary, target).map_err(|e| format!("replace {}: {e}", target.display()))
+    fs::rename(&temporary, target).map_err(|e| {
+        let _ = fs::remove_file(&temporary);
+        format!("replace {}: {e}", target.display())
+    })
 }
 
 fn copy_atomically(source: &Path, target: &Path) -> Result<(), String> {
@@ -525,52 +586,174 @@ fn copy_atomically(source: &Path, target: &Path) -> Result<(), String> {
     write_file(target, &bytes)
 }
 
-fn install_bepinex(game: &Path, zip: Option<&Path>) -> Result<(), String> {
-    let scratch = std::env::temp_dir().join(format!("fm-mcp-bepinex-{}", std::process::id()));
-    fs::create_dir_all(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
-    let result = (|| {
-        let archive = match zip {
-            Some(zip) => zip.to_path_buf(),
-            None => {
-                let archive = scratch.join("bepinex.zip");
-                run(Command::new("curl")
-                    .args([
-                        "--fail",
-                        "--location",
-                        "--silent",
-                        "--show-error",
-                        "--output",
-                    ])
-                    .arg(&archive)
-                    .arg(BEPINEX_URL))?;
-                archive
+/// A private scratch folder (mode 0700, random name), removed when dropped.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let base = std::env::temp_dir();
+        for attempt in 0u32..32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let salt = (nanos as u64)
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(u64::from(std::process::id()) << 16 | u64::from(attempt));
+            let path = base.join(format!("fm-mcp-bepinex-{salt:016x}"));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("create {}: {e}", path.display())),
             }
-        };
-        let digest = sha256(&archive)?;
-        if digest != BEPINEX_SHA256 {
-            return Err(format!(
-                "{} is not BepInEx {BEPINEX_VERSION}: its SHA-256 is {digest}, expected {BEPINEX_SHA256}",
-                archive.display()
-            ));
         }
-        run(Command::new("unzip")
-            .args(["-o", "-q"])
-            .arg(&archive)
-            .arg("-d")
-            .arg(game))
-    })();
-    let _ = fs::remove_dir_all(&scratch);
-    result
+        Err("could not create a private scratch folder".into())
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The first of `names` that is an executable file on `path`.
+fn find_tool<'a>(path: &std::ffi::OsStr, names: &[&'a str]) -> Option<&'a str> {
+    names.iter().copied().find(|name| {
+        std::env::split_paths(path).any(|dir| {
+            fs::metadata(dir.join(name)).is_ok_and(|meta| {
+                use std::os::unix::fs::PermissionsExt as _;
+                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+            })
+        })
+    })
+}
+
+/// Name every tool `setup` needs and cannot find on `path`, before anything is created.
+fn check_tools(path: &std::ffi::OsStr, have_zip: bool) -> Result<(), String> {
+    let mut missing = Vec::new();
+    if !have_zip && find_tool(path, &["curl"]).is_none() {
+        missing.push("curl (install it, or download the archive and pass --bepinex-zip ZIP)");
+    }
+    if find_tool(path, &["unzip"]).is_none() {
+        missing.push("unzip (install your distribution's unzip package)");
+    }
+    if find_tool(path, &["sha256sum", "shasum"]).is_none() {
+        missing.push("sha256sum or shasum (install coreutils)");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "setup needs tools that are not on PATH: {}",
+            missing.join("; ")
+        ))
+    }
+}
+
+fn preflight(have_zip: bool) -> Result<(), String> {
+    check_tools(&std::env::var_os("PATH").unwrap_or_default(), have_zip)
+}
+
+/// Install BepInEx; returns the user's files it kept instead of overwriting.
+fn install_bepinex(game: &Path, zip: Option<&Path>) -> Result<Vec<String>, String> {
+    let scratch = PrivateDir::new()?;
+    let archive = match zip {
+        Some(zip) => zip.to_path_buf(),
+        None => {
+            let archive = scratch.0.join("bepinex.zip");
+            run(Command::new("curl")
+                .args([
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--output",
+                ])
+                .arg(&archive)
+                .arg(BEPINEX_URL))?;
+            archive
+        }
+    };
+    let digest = sha256(&archive)?;
+    if digest != BEPINEX_SHA256 {
+        return Err(format!(
+            "{} is not BepInEx {BEPINEX_VERSION}: its SHA-256 is {digest}, expected {BEPINEX_SHA256}",
+            archive.display()
+        ));
+    }
+    // Extract away from the game folder: a failure here leaves the game untouched.
+    let extracted = scratch.0.join("extracted");
+    fs::create_dir(&extracted).map_err(|e| format!("create {}: {e}", extracted.display()))?;
+    run(Command::new("unzip")
+        .args(["-o", "-q"])
+        .arg(&archive)
+        .arg("-d")
+        .arg(&extracted))?;
+    let mut kept = Vec::new();
+    merge_tree(&extracted, Path::new(""), game, &mut kept)?;
+    Ok(kept)
+}
+
+/// Whether a BepInEx file holds the user's settings: an existing one is never replaced.
+fn is_user_setting(relative: &Path) -> bool {
+    let text = relative
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    text == "doorstop_config.ini" || (text.starts_with("bepinex/config/") && text.ends_with(".cfg"))
+}
+
+/// Copy `from/relative` into `game/relative`, keeping the user's settings files.
+fn merge_tree(
+    from: &Path,
+    relative: &Path,
+    game: &Path,
+    kept: &mut Vec<String>,
+) -> Result<(), String> {
+    let dir = from.join(relative);
+    let mut entries: Vec<_> = fs::read_dir(&dir)
+        .map_err(|e| format!("read {}: {e}", dir.display()))?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let relative = relative.join(entry.file_name());
+        let target = game.join(&relative);
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("read {}: {e}", entry.path().display()))?;
+        if kind.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            merge_tree(from, &relative, game, kept)?;
+        } else if kind.is_file() {
+            if is_user_setting(&relative) && target.exists() {
+                kept.push(relative.display().to_string());
+                continue;
+            }
+            let bytes = fs::read(entry.path())
+                .map_err(|e| format!("read {}: {e}", entry.path().display()))?;
+            write_file(&target, &bytes)?;
+        }
+    }
+    Ok(())
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
-    let output = Command::new("sha256sum")
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let tool = find_tool(&path_var, &["sha256sum", "shasum"]).unwrap_or("sha256sum");
+    let mut command = Command::new(tool);
+    if tool == "shasum" {
+        command.args(["-a", "256"]);
+    }
+    let output = command
         .arg(path)
         .output()
-        .map_err(|e| format!("sha256sum: {e}"))?;
+        .map_err(|e| format!("{tool}: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "sha256sum {}: {}",
+            "{tool} {}: {}",
             path.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ));
@@ -579,7 +762,7 @@ fn sha256(path: &Path) -> Result<String, String> {
         .split_whitespace()
         .next()
         .map(str::to_string)
-        .ok_or_else(|| "sha256sum printed nothing".into())
+        .ok_or_else(|| format!("{tool} printed nothing"))
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -595,17 +778,65 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Whether a Proton `fm.exe` of Football Manager is running.
-pub fn game_running() -> bool {
-    let Ok(processes) = fs::read_dir("/proc") else {
-        return false;
-    };
-    processes.flatten().any(|process| {
-        fs::read(process.path().join("cmdline")).is_ok_and(|cmdline| {
-            let cmdline = String::from_utf8_lossy(&cmdline);
-            cmdline.contains("Football Manager") && cmdline.contains("fm.exe")
+/// Whether the game is running, as far as this machine can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameState {
+    Closed,
+    Running,
+    /// The process list could not be read: no answer, so no writes without `--game-closed`.
+    Unknown,
+}
+
+/// A command line with `\` read as `/`, NUL as a space, and case folded, so a Wine path
+/// (`Z:\home\me\game\fm.exe`) compares with a Linux one.
+fn normalize(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\\' => '/',
+            '\0' => ' ',
+            c => c.to_ascii_lowercase(),
         })
-    })
+        .collect()
+}
+
+/// Whether this command line is the game: it runs `fm.exe` of this game folder, or any
+/// Football Manager `fm.exe`.
+fn is_game_cmdline(cmdline: &str, game: &Path) -> bool {
+    let cmdline = normalize(cmdline);
+    let exe = normalize(&game.join(layout::GAME_EXE).to_string_lossy());
+    cmdline.contains(&exe)
+        || (cmdline.contains("football manager") && cmdline.contains(layout::GAME_EXE))
+}
+
+/// Look for the game among the processes under `proc`, ignoring this one.
+fn game_state_in(proc: &Path, game: &Path) -> GameState {
+    let Ok(processes) = fs::read_dir(proc) else {
+        return GameState::Unknown;
+    };
+    let own = std::process::id().to_string();
+    let mut readable = 0;
+    for process in processes.flatten() {
+        let name = process.file_name().to_string_lossy().into_owned();
+        if name == own || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(cmdline) = fs::read(process.path().join("cmdline")) {
+            readable += 1;
+            if is_game_cmdline(&String::from_utf8_lossy(&cmdline), game) {
+                return GameState::Running;
+            }
+        }
+    }
+    if readable == 0 {
+        GameState::Unknown
+    } else {
+        GameState::Closed
+    }
+}
+
+/// Whether the game in `game` is running.
+pub fn game_state(game: &Path) -> GameState {
+    game_state_in(Path::new("/proc"), game)
 }
 
 const USAGE: &str = "\
@@ -621,7 +852,8 @@ setup options:
   --plugin DLL            the FmAgent.dll to install
   --bepinex-zip ZIP       a downloaded BepInEx archive instead of fetching it
   --reinstall-bepinex     install BepInEx even when one is there
-  --no-skill              leave the Claude Code skill alone";
+  --no-skill              leave the Claude Code skill alone
+  --game-closed           say the game is closed, where this machine cannot tell (no /proc)";
 
 /// Run a command line. `None` means no command was given: serve MCP.
 pub fn cli(args: &[String]) -> Option<ExitCode> {
@@ -668,7 +900,10 @@ pub fn cli(args: &[String]) -> Option<ExitCode> {
                 Err(error) => return Some(usage_error(&error)),
             };
             let machine = Machine::from_env(game_dir);
-            match setup(&machine, &options, exe.as_deref(), game_running()) {
+            let state = machine
+                .find_game()
+                .map_or(GameState::Closed, |game| game_state(&game));
+            match setup(&machine, &options, exe.as_deref(), state) {
                 Ok(steps) => {
                     for step in &steps {
                         let mark = if step.done {
@@ -744,6 +979,7 @@ fn parse_setup(args: &[String]) -> Result<(SetupOptions, Option<PathBuf>), Strin
             "--dry-run" => options.dry_run = true,
             "--reinstall-bepinex" => options.reinstall_bepinex = true,
             "--no-skill" => options.skip_skill = true,
+            "--game-closed" => options.game_closed = true,
             "--game-dir" => game_dir = Some(value("--game-dir")?),
             "--plugin" => options.plugin = Some(value("--plugin")?),
             "--bepinex-zip" => options.bepinex_zip = Some(value("--bepinex-zip")?),
