@@ -460,12 +460,17 @@ fn a_restore_will_not_replace_something_that_was_never_a_save() {
     fs::write(&target, b"notes, not a save").expect("the stray file writes");
 
     for force in [false, true] {
-        assert!(restore(&made.path, &target, &root, force).is_err());
+        assert!(restore_to_save(&made.path, &target, &root, force).is_err());
         assert_eq!(
             fs::read(&target).expect("the target reads"),
             b"notes, not a save"
         );
     }
+
+    assert!(restore(&made.path, &target, &root, false).is_err());
+    let report = restore(&made.path, &target, &root, true).expect("force replaces the file");
+    assert!(report.copy.is_none());
+    assert_eq!(fs::read(&target).unwrap(), fs::read(&save).unwrap());
 }
 
 #[test]
