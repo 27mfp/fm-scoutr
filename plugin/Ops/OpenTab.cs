@@ -20,7 +20,7 @@ internal static class OpenTab
 {
     private const int MaxListed = 400;
 
-    public static object Run(string panel)
+    public static object Run(string panel, bool secondary = false)
     {
         var loaded = Resources.FindObjectsOfTypeAll<SI.Bindable.PanelID>()
             .Where(id => id != null)
@@ -36,7 +36,7 @@ internal static class OpenTab
                 .ToList();
             if (matches.Count == 1)
             {
-                return Send(matches[0].Id, matches[0].Name, matches[0].Number);
+                return Send(matches[0].Id, matches[0].Name, matches[0].Number, secondary);
             }
             if (matches.Count > 1)
             {
@@ -65,31 +65,45 @@ internal static class OpenTab
         };
     }
 
-    private static object Send(SI.Bindable.PanelID id, string name, uint number)
+    private static object Send(SI.Bindable.PanelID id, string name, uint number, bool secondary)
     {
         var events = GameSubsystems.Get<EventSubsystem>();
         if (events == null)
         {
             throw new InvalidOperationException("the game's event subsystem is unavailable");
         }
-        var evt = EventBase<FM.UI.OpenPrimaryTabEvent>.GetPooled();
-        if (evt == null)
+        EventBase evt;
+        string eventName;
+        if (secondary)
         {
-            throw new InvalidOperationException("the game's OpenPrimaryTabEvent pool returned nothing");
+            var tab = EventBase<FM.UI.SelectSubtabEvent>.GetPooled()
+                ?? throw new InvalidOperationException("the game's SelectSubtabEvent pool returned nothing");
+            tab.SubtabPanelID = id;
+            tab.ObjectUniqueID = -1;
+            tab.SecondaryTab = true;
+            evt = tab;
+            eventName = "FM.UI.SelectSubtabEvent";
         }
-        evt.MainTabPanelID = id;
+        else
+        {
+            var tab = EventBase<FM.UI.OpenPrimaryTabEvent>.GetPooled()
+                ?? throw new InvalidOperationException("the game's OpenPrimaryTabEvent pool returned nothing");
+            tab.MainTabPanelID = id;
+            evt = tab;
+            eventName = "FM.UI.OpenPrimaryTabEvent";
+        }
         try
         {
             events.SendEvent(evt);
         }
         catch (Exception error)
         {
-            throw new InvalidOperationException("the OpenPrimaryTabEvent dispatch failed: " + Plugin.Describe(error));
+            throw new InvalidOperationException("the " + eventName + " dispatch failed: " + Plugin.Describe(error));
         }
         return new Dictionary<string, object>
         {
             ["dispatched"] = true,
-            ["event"] = "FM.UI.OpenPrimaryTabEvent",
+            ["event"] = eventName,
             ["panel"] = name,
             ["id"] = number,
             ["note"] = "the tab handler opens the panel over the next frames; read the screen to confirm it",

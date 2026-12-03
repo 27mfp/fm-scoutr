@@ -507,6 +507,12 @@ bench (`Index` 11–21). The squad beyond the matchday list is not bound there. 
 first substitute (`PlayerIndex` 2447) and `slot` 10 put him up front, and the striker went to the
 bench at `Index` 11.
 
+### `open_secondary_tab`
+
+This internal bridge operation sends `FM.UI.SelectSubtabEvent` for one loaded `PanelID`.
+Its arguments match the player's selection of a secondary tab for the current entity.
+The request uses the same `panel` field as `open_tab`. Read the game state to confirm it opened.
+
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
 Start with `{"op":"event_log_start","ui":true,"writes":true}`. The two flags default to
@@ -523,6 +529,8 @@ The `patched` and `failed` fields show which hooks the current game build accept
 
 Each entry includes `seq` and `frame` so you can follow the order of one interaction.
 For a focused capture, drain the log, perform one action, then read the result.
+Navigation events include their typed targets. `OpenPanelEvent` reports the panel asset GUID,
+anchor, binding arguments and rebind mode. `SelectSubtabEvent` reports its panel and object IDs.
 Each hook lets the observed game call proceed.
 
 On the isolated desktop (2026-12-03), selecting Agenda emitted `FM.UI.SelectSubtabEvent`
