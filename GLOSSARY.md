@@ -536,10 +536,27 @@ _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Transfer offer**:
 A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
-a fee or the **director of football's advice**, as a transfer or a loan. `game_transfer_offer`
-sends one; the other club answers in the inbox days later.
+a fee or the **director of football's advice**, as a transfer or a loan, and on a transfer any
+**additional fees** and **transfer clauses**. `game_transfer_offer` sends one; the other club
+answers in the inbox days later.
 _Avoid_: bid (in tool names), deal, proposal
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
+
+**Additional fee**:
+Money a **transfer offer** pays beside its fee: instalments every 6 or 12 months, or a sum after
+league games, per league game, after caps, after a number of league goals, a player in exchange, or
+a bonus for a competition feat or a player award. Each is a row of the card's fees section, chosen
+from its add dropdown; `game_transfer_offer` sets them through `fees`.
+_Avoid_: add-on, bonus (one kind of it), instalment (one kind of it)
+_(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
+
+**Transfer clause**:
+A condition of a transfer beyond the money: a sell-on percentage of the fee or of the profit, a
+buy-back price, a wage contribution, a friendly, first refusal, or the terms of a loan back.
+Proposed on a **transfer offer** (the card's clauses section; `game_transfer_offer` sets them
+through `clauses`), and once the deal is done, read with `game_transfer_clauses_read`.
+_Avoid_: contract clause (that is the player's contract), condition
+_(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
 **Director of football's advice**:
 What the director of football says on a **transfer offer** before it is sent: whether the scouts

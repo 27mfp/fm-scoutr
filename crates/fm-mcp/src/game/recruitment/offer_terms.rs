@@ -42,6 +42,14 @@ impl Section {
         }
     }
 
+    /// The reply key that lists the types the section's add dropdown offers.
+    pub(crate) fn types_key(self) -> &'static str {
+        match self {
+            Section::Fees => "fee_types",
+            Section::Clauses => "clause_types",
+        }
+    }
+
     fn add_dropdown(self) -> &'static str {
         match self {
             Section::Fees => "fees-add-dropdown",
@@ -118,7 +126,8 @@ pub(crate) fn parse_requests(arguments: &Value) -> Result<Vec<TermRequest>, Tool
                     ToolError::invalid(
                         format!("every {key} entry needs a type"),
                         format!(
-                            "Pass type exactly as the card lists it in {key}_types (call with submit false to read them)."
+                            "Pass type exactly as the card lists it in {} (call with submit false to read them).",
+                            section.types_key()
                         ),
                     )
                 })?
@@ -371,7 +380,10 @@ pub(crate) fn validate(requests: &[TermRequest], types: &Value) -> Result<(), To
         if type_position(&listed, &request.kind).is_none() {
             return Err(ToolError::invalid(
                 format!("the card lists no {key} type {:?}", request.kind),
-                format!("Pass type exactly as one of {key}_types."),
+                format!(
+                    "Pass type exactly as one of {}, listed in details.",
+                    request.section.types_key()
+                ),
             )
             .with_details(json!({ "types": listed })));
         }
