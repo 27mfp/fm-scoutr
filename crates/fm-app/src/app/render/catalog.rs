@@ -85,7 +85,7 @@ impl FmScoutr {
             summary
         };
         let click_hint = match self.view {
-            View::Catalog(fm_store::View::Clubs) => "Click a club for its squad",
+            View::Catalog(fm_store::View::Clubs) => "Click a club for its profile",
             View::Catalog(fm_store::View::Staff) => "Click a row for the profile",
             _ => "",
         };
@@ -101,6 +101,12 @@ impl FmScoutr {
                 .as_ref()
                 .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
         .then(|| self.render_staff_profile(window, cx));
+        let club_popup = (self.view == View::Catalog(fm_store::View::Clubs)
+            && self
+                .club_profile
+                .as_ref()
+                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
+        .then(|| self.render_club_profile(window, cx));
         v_flex()
             .relative()
             .flex_1()
@@ -168,6 +174,7 @@ impl FmScoutr {
             .child(status)
             .child(body)
             .children(staff_popup)
+            .children(club_popup)
             .into_any_element()
     }
 

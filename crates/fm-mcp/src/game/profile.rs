@@ -20,6 +20,21 @@ use crate::game::bridge;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
+const MONTH_LABELS: [&str; 12] = [
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+];
+
 /// How long the appearance screen gets to load its 3D avatar, before a preset is pressed and
 /// again before the choice is confirmed. Confirming while the avatar was still loading crashed
 /// the game natively (2026-11-30); the screen reports no load state to wait on instead.
@@ -1106,12 +1121,21 @@ fn birth_date(want: Option<&str>, rng: &mut Rng) -> Result<String, ToolError> {
             1 + rng.below(28) as u32,
         ),
     };
-    let (year, month, day) = date;
     let widget = shown(json!({ "name": DATE_WIDGET }))?
         .into_iter()
         .next()
         .ok_or_else(|| not_confirmed(step, "the date of birth is not on screen"))?;
-    press(&widget)?;
+    select_calendar_date(step, &widget, date)?;
+    Ok(format!("{:04}-{:02}-{:02}", date.0, date.1, date.2))
+}
+
+pub(super) fn select_calendar_date(
+    step: &str,
+    widget: &Element,
+    date: (u32, u32, u32),
+) -> Result<(), ToolError> {
+    let (year, month, day) = date;
+    press(widget)?;
     let bar = wait_for(step, "the calendar opening", || {
         let dropdowns: Vec<Element> = shown(json!({ "type": "SIDropdown" }))?
             .into_iter()
@@ -1129,18 +1153,24 @@ fn birth_date(want: Option<&str>, rng: &mut Rng) -> Result<String, ToolError> {
         ));
     };
     let list = open_list(step, || press(year_dropdown))?;
-    let (row, _) = choose_row(step, &list, Some(&year.to_string()), rng)?;
+    let (row, _) = choose_row(step, &list, Some(&year.to_string()), &mut Rng::new(0))?;
     press(&row)?;
     pause();
     let list = open_list(step, || press(month_dropdown))?;
-    let (rows, _) = list_rows(&list)?;
-    if rows.len() != 12 {
-        return Err(not_confirmed(
-            step,
-            format!("the month list holds {} rows", rows.len()),
-        ));
-    }
-    press(&rows[month as usize - 1])?;
+    let (rows, names) = list_rows(&list)?;
+    let candidates = [MONTH_LABELS[month as usize - 1]];
+    let row = names
+        .iter()
+        .position(|name| crate::game::labels::is_label(name, &candidates))
+        .and_then(|index| rows.get(index))
+        .or_else(|| (rows.len() == 12).then(|| &rows[month as usize - 1]))
+        .ok_or_else(|| {
+            ToolError::invalid(
+                format!("month {month} is unavailable"),
+                format!("Available months: {}.", names.join(", ")),
+            )
+        })?;
+    press(row)?;
     pause();
     let cells = shown(json!({ "type": DAY_CELL }))?;
     let texts: Vec<String> = labels(&cells)?
@@ -1149,6 +1179,12 @@ fn birth_date(want: Option<&str>, rng: &mut Rng) -> Result<String, ToolError> {
         .collect();
     let index = day_cell(&texts, day)
         .ok_or_else(|| not_confirmed(step, format!("the calendar shows no day {day}")))?;
+    if !cells[index].enabled {
+        return Err(ToolError::invalid(
+            format!("{year:04}-{month:02}-{day:02} is unavailable"),
+            "Choose a date the calendar marks as available.",
+        ));
+    }
     press(&cells[index])?;
     pause();
     let confirm = shown(json!({ "name": DATE_CONFIRM }))?
@@ -1157,17 +1193,19 @@ fn birth_date(want: Option<&str>, rng: &mut Rng) -> Result<String, ToolError> {
         .ok_or_else(|| not_confirmed(step, "the calendar has no confirm button"))?;
     press(&confirm)?;
     pause();
-    wait_for(step, "the date of birth showing the date", || {
+    wait_for(step, "the date selector showing the requested date", || {
         Ok(shown(json!({ "name": DATE_TEXT }))?
             .iter()
             .any(|text| {
-                text.text
-                    .as_deref()
-                    .is_some_and(|text| shows_date(text, date))
+                text.path.starts_with(&format!("{}/", widget.path))
+                    && text
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| shows_date(text, date))
             })
             .then_some(()))
     })?;
-    Ok(format!("{year:04}-{month:02}-{day:02}"))
+    Ok(())
 }
 
 /// Choose the favourite club: continent → nation → men's or women's football → initial → club.

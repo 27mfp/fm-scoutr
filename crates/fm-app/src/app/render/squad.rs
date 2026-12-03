@@ -79,12 +79,84 @@ impl FmScoutr {
             .min_h(px(0.))
             .gap_2()
             .child(heading)
+            .when(!self.squad.rows().is_empty(), |pane| {
+                pane.child(self.render_squad_overview(cx))
+            })
             // Squad actions write the manager's own players; a club picked from Clubs is shown
             // to be read, not edited in bulk.
             .when(!picked || self.bulk_running, |pane| {
                 pane.child(self.render_squad_actions(cx))
             })
             .child(body)
+            .into_any_element()
+    }
+
+    /// Compact summary strip over the loaded squad: positional depth, averages, expiring
+    /// contracts, loans and suspensions.
+    pub(crate) fn render_squad_overview(&self, cx: &Context<Self>) -> AnyElement {
+        let save_date = self
+            .selected_entry()
+            .and_then(|e| e.info.as_ref())
+            .and_then(|info| info.game_date)
+            .map(|date| date.to_string());
+        let ov = squad_view::analyze(self.squad.rows(), save_date.as_deref());
+        let avg_age = ov
+            .avg_age
+            .map_or_else(|| String::from("—"), |v| format!("{v:.1}"));
+        let avg_ca = ov
+            .avg_ca
+            .map_or_else(|| String::from("—"), |v| format!("{v:.0}"));
+        let avg_pa = ov
+            .avg_pa
+            .map_or_else(|| String::from("—"), |v| format!("{v:.0}"));
+        let chip = |label: &str, value: String| {
+            h_flex()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(cx.theme().secondary)
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label.to_string()),
+                )
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(value))
+        };
+        h_flex()
+            .debug_selector(|| String::from("squad-overview-card"))
+            .gap_2()
+            .flex_wrap()
+            .child(chip(
+                "Squad",
+                format!(
+                    "{} first team · {} other slots",
+                    ov.first_team, ov.youth_and_reserves
+                ),
+            ))
+            .child(chip(
+                if ov.first_team > 0 {
+                    "First-team lines"
+                } else {
+                    "All-player lines"
+                },
+                format!(
+                    "GK {} · DEF {} · MID {} · FWD {} · Unknown {}",
+                    ov.gk, ov.def, ov.mid, ov.fwd, ov.unknown_position
+                ),
+            ))
+            .child(chip("Avg age", avg_age))
+            .child(chip("Avg CA/PA", format!("{avg_ca} / {avg_pa}")))
+            .when(ov.expiring_soon > 0, |row| {
+                row.child(chip("Expiring ≤6m", ov.expiring_soon.to_string()))
+            })
+            .when(ov.loaned_in > 0, |row| {
+                row.child(chip("Loaned in", ov.loaned_in.to_string()))
+            })
+            .when(ov.suspended > 0, |row| {
+                row.child(chip("Suspension records", ov.suspended.to_string()))
+            })
             .into_any_element()
     }
 

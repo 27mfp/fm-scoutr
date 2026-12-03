@@ -19,7 +19,9 @@ mod saves;
 mod shortlist;
 mod widgets;
 
-use panes::{compare_view, saves_list, saves_view, squad_view, staff_profile, tables_view};
+use panes::{
+    club_profile, compare_view, saves_list, saves_view, squad_view, staff_profile, tables_view,
+};
 use widgets::{catalog_table, players_table, table_width};
 
 use std::path::PathBuf;

@@ -264,15 +264,105 @@ fn is_ask_assistant(text: &str) -> bool {
     }) && labels::contains_label(&lower, &ASK_ASSISTANT_KEYWORDS)
 }
 
-/// The `game_mentoring_read` tool: open `MentoringCard` (`TrainingScreen` -> "Orientar") and read
-/// the current mentoring groups and available actions (or optionally ask the assistant to assign
-/// mentoring groups with `ask_assistant: true`).
+const CREATE_MENTORING_GROUP: &[&str] = &["criar novo grupo de mentoria"];
+
+fn mentoring_groups(card: &str) -> Result<Vec<String>, ToolError> {
+    Ok(
+        shown(json!({"type": "SIText", "under": card, "limit": 200}))?
+            .iter()
+            .filter(|element| element.under("groups-list"))
+            .filter_map(plain)
+            .collect(),
+    )
+}
+
+fn create_mentoring_group(card: &str) -> ToolResult {
+    let before = mentoring_groups(card)?;
+    let create = shown(json!({"type": "SIText", "under": card, "limit": 80}))?
+        .into_iter()
+        .find(|element| {
+            element.enabled
+                && plain(element).is_some_and(|text| matches_any(&text, CREATE_MENTORING_GROUP))
+        })
+        .ok_or_else(|| not_confirmed(MENTORING_CARD, "Create mentoring group is unavailable"))?;
+    press(&create)?;
+    let group = wait_for(MENTORING_CARD, "a new group listed by the game", || {
+        Ok(mentoring_groups(card)?
+            .into_iter()
+            .find(|name| !before.contains(name)))
+    })?;
+    Ok(json!({"created": true, "group": group, "members_added": 0}))
+}
+
+fn delete_mentoring_group(card: &str, name: &str) -> ToolResult {
+    let labels = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
+    let mut matching = labels
+        .iter()
+        .filter(|element| element.under("groups-list") && plain(element).as_deref() == Some(name));
+    let group = matching
+        .next()
+        .filter(|group| group.enabled)
+        .filter(|_| matching.next().is_none())
+        .ok_or_else(|| {
+            not_confirmed(
+                MENTORING_CARD,
+                format!("no unique selectable group named {name:?}"),
+            )
+        })?;
+    press(group)?;
+    let selection = || -> Result<Option<Element>, ToolError> {
+        Ok(
+            shown(json!({"name": "group_name", "under": card, "limit": 10}))?
+                .into_iter()
+                .find(|element| {
+                    element.under("frame-mentoring-group")
+                        && plain(element).as_deref() == Some(name)
+                }),
+        )
+    };
+    wait_for(MENTORING_CARD, "the requested group selected", selection)?;
+    let delete = shown(json!({"type": "SIButton", "under": card, "limit": 50}))?
+        .into_iter()
+        .find(|element| {
+            element.enabled
+                && element.under("DeleteButton")
+                && element.under("frame-mentoring-group")
+        })
+        .ok_or_else(|| {
+            not_confirmed(
+                MENTORING_CARD,
+                "Delete is unavailable on the selected group",
+            )
+        })?;
+    press(&delete)?;
+    wait_for(MENTORING_CARD, "the group removed from the list", || {
+        Ok((!mentoring_groups(card)?.iter().any(|group| group == name)).then_some(()))
+    })?;
+    Ok(json!({"deleted": true, "group": name}))
+}
+
+/// Read or manage groups on the live mentoring card.
 pub fn mentoring_manage(arguments: &Value) -> ToolResult {
     let ask_assistant = arguments
         .get("ask_assistant")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let create = arguments["create_empty_group"].as_bool().unwrap_or(false);
+    let delete = arguments["delete_group"].as_str().map(str::trim);
+    if u8::from(create) + u8::from(ask_assistant) + u8::from(delete.is_some()) > 1 {
+        return Err(ToolError::invalid(
+            "mentoring actions are mutually exclusive",
+            "Pass only one mentoring action.",
+        ));
+    }
     let card = open_training_card(MENTORING_CARD, &MENTORING_TABS)?;
+    if create {
+        return create_mentoring_group(&card);
+    }
+
+    if let Some(name) = delete {
+        return delete_mentoring_group(&card, name);
+    }
 
     let mut asked = None;
     if ask_assistant {
