@@ -234,7 +234,24 @@ internal static class UiControl
             ["shown"] = Shown(element),
             ["children"] = element.childCount,
             ["ancestors"] = ancestors,
+            ["classes"] = Classes(element),
         };
+    }
+
+    /// <summary>
+    /// The element's USS classes. A segmented button's template name stays the same whichever
+    /// segment is chosen; the chosen state lives in a class its style setter adds (live
+    /// 2026-12-02, a corner's delivery).
+    /// </summary>
+    private static List<string> Classes(VisualElement element)
+    {
+        var classes = new List<string>();
+        // By index over the element's own list: casting GetClasses()'s enumerator to drive it
+        // crashed the game natively (live 2026-12-03).
+        var list = element.GetClassesForIteration();
+        if (list == null) return classes;
+        for (var i = 0; i < list.Count && i < 24; i++) classes.Add(list[i]);
+        return classes;
     }
 
     private static VisualElement Resolve(string path)
@@ -340,7 +357,17 @@ internal static class UiControl
             {
                 // A nested dropdown (a row's ChildDropdown) opens on hover only; ShowDropdown is
                 // what the hover calls, and neither Submit nor a submit event reaches it.
-                if (!dropdown.IsOpen) dropdown.ShowDropdown();
+                // A press on an open dropdown closes it, as a click does; nothing else does
+                // (live 2026-12-03: a second ShowDropdown left the set-piece routine menu open).
+                // IsOpen can stay true after its menu went away (live 2026-12-03, the routine
+                // "+" and the tactics bar's Adversário), so it closes only a menu on screen.
+                if (dropdown.IsOpen && FloatingMenuShown(dropdown))
+                {
+                    dropdown.HideDropdown();
+                    return ("SIDropdown.HideDropdown", where);
+                }
+                if (dropdown.IsOpen) dropdown.HideDropdown();
+                dropdown.ShowDropdown();
                 return ("SIDropdown.ShowDropdown", where);
             }
             var entry = current.TryCast<CascadingMenu.EntryElement>();
@@ -412,6 +439,24 @@ internal static class UiControl
             throw new InvalidOperationException("the element holds more than one button; ui_find a narrower path");
         }
         return found.Count == 1 ? (PressButton(found[0]), "descendant") : (null, null);
+    }
+
+    /// <summary>Whether the shared menu host (<c>FloatingElement</c>) shows a menu now.</summary>
+    private static bool FloatingMenuShown(VisualElement element)
+    {
+        var root = element.panel?.visualTree;
+        if (root == null) return false;
+        var pending = new Stack<VisualElement>();
+        pending.Push(root);
+        var visited = 0;
+        while (pending.Count > 0 && visited < 4000)
+        {
+            var current = pending.Pop();
+            visited++;
+            if (current.name == "FloatingElement") return current.childCount > 0 && Shown(current);
+            for (var i = 0; i < current.hierarchy.childCount; i++) pending.Push(current.hierarchy[i]);
+        }
+        return false;
     }
 
     private static T Ancestor<T>(VisualElement element) where T : VisualElement

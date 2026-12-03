@@ -12,6 +12,7 @@ fn text(path: &str, name: Option<&str>, text: &str, ancestors: &[&str]) -> Eleme
         shown: true,
         children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
+        classes: Vec::new(),
     }
 }
 
@@ -665,4 +666,62 @@ fn a_disabled_loan_button_is_refused_with_the_cards_reason() {
     let details = error.details.as_deref().unwrap();
     assert_eq!(details["considerations"], json!([reason]));
     assert_eq!(details["player"], json!("Harry Milne"));
+}
+
+fn result(path: &str, id: u64, name: &str) -> Element {
+    text(
+        path,
+        Some("primary-text"),
+        &format!("<link=\"{id}\">{name}</link>"),
+        &["PlayerResult"],
+    )
+}
+
+#[test]
+fn one_player_by_the_name_is_picked() {
+    let found = vec![result("s/0", 7, "Erling Haaland")];
+    assert!(matches!(
+        pick_player(found, "Erling Haaland"),
+        Pick::One(link) if link.path == "s/0"
+    ));
+    assert_eq!(pick_player(Vec::new(), "Erling Haaland"), Pick::None);
+}
+
+#[test]
+fn two_links_to_one_player_are_one_player() {
+    let found = vec![
+        result("s/0", 7, "Erling Haaland"),
+        result("s/3", 7, "E. Haaland"),
+    ];
+    assert!(matches!(pick_player(found, "E. Haaland"), Pick::One(_)));
+}
+
+#[test]
+fn namesakes_are_never_guessed_between() {
+    let found = vec![
+        result("s/0", 11, "João Silva"),
+        result("s/1", 12, "João Silva"),
+    ];
+    assert_eq!(
+        pick_player(found, "João Silva"),
+        Pick::Ambiguous(vec![("João Silva".into(), 11), ("João Silva".into(), 12)])
+    );
+    // An initial reads as several players: none is chosen.
+    let found = vec![
+        result("s/0", 11, "João Silva"),
+        result("s/1", 13, "Jorge Silva"),
+    ];
+    assert!(matches!(pick_player(found, "J. Silva"), Pick::Ambiguous(seen) if seen.len() == 2));
+}
+
+#[test]
+fn the_whole_name_wins_over_an_abbreviated_reading() {
+    let found = vec![
+        result("s/0", 13, "J. Silva"),
+        result("s/1", 11, "Jorge Silva"),
+    ];
+    assert!(matches!(
+        pick_player(found, "Jorge Silva"),
+        Pick::One(link) if link.path == "s/1"
+    ));
 }
