@@ -507,7 +507,7 @@ internal static class Ops
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "event_log_start":
-                return EventLog.Start();
+                return EventLog.Start(request.Raw);
             case "event_log_read":
                 return EventLog.Read();
             case "event_log_stop":

@@ -709,6 +709,41 @@ fn game_event_log_maps_each_action_to_its_op() {
 }
 
 #[test]
+fn game_event_log_start_asks_only_for_the_streams_named() {
+    for (arguments, ui, writes) in [
+        (json!({"action": "start"}), Value::Null, Value::Null),
+        (
+            json!({"action": "start", "ui": true}),
+            json!(true),
+            Value::Null,
+        ),
+        (
+            json!({"action": "start", "ui": true, "writes": true}),
+            json!(true),
+            json!(true),
+        ),
+        (
+            json!({"action": "read", "writes": true}),
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        let server = TestServer::start(|line| {
+            format!(
+                r#"{{"id":{},"ok":true,"result":{{"recording":true,"entries":[]}}}}"#,
+                id_of(line)
+            )
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let response = call("game_event_log", arguments.clone());
+        assert_eq!(response["result"]["isError"], json!(false), "{arguments}");
+        let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
+        assert_eq!(request["ui"], ui, "{arguments}");
+        assert_eq!(request["writes"], writes, "{arguments}");
+    }
+}
+
+#[test]
 fn game_event_log_refuses_an_unknown_action_without_a_bridge() {
     let error = error_of(&call("game_event_log", json!({"action": "clear"})));
     assert_eq!(error["code"], json!("invalid_argument"));

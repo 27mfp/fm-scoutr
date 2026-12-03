@@ -402,13 +402,26 @@ pub fn ui_set_value(path: &str, value: Value) -> Result<Value, ToolError> {
 /// The three plugin ops are one surface because they share the same ring: `start` installs the
 /// hooks and clears it, `read` drains it, `stop` unhooks and returns what was left. Nothing the
 /// game does is altered — every hook returns and the game's call proceeds.
-pub fn event_log(action: &str) -> Result<Value, ToolError> {
+///
+/// `start` may add two streams, both off unless asked for: `ui` (the screens' own events, where a
+/// tab or menu press shows) and `writes` (binding writes, where a dropdown or toggle shows). The
+/// other actions take no fields.
+pub fn event_log(action: &str, ui: bool, writes: bool) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
     let op = match action {
-        "start" => "event_log_start",
+        "start" => {
+            if ui {
+                fields.insert("ui".into(), json!(true));
+            }
+            if writes {
+                fields.insert("writes".into(), json!(true));
+            }
+            "event_log_start"
+        }
         "stop" => "event_log_stop",
         _ => "event_log_read",
     };
-    request(op, Map::new())
+    request(op, fields)
 }
 
 /// Write the tactic fields the schema names onto the live tactic, and verify by reading back.
