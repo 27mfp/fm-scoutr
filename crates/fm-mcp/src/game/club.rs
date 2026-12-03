@@ -953,11 +953,7 @@ const MUTUAL_LABELS: [&str; 2] = ["rescisão amigável", "mutual termination"];
 const MODAL_CANCEL_LABELS: [&str; 4] = ["não", "no", "cancelar", "cancel"];
 
 fn matches_any_label(text: &str, labels: &[&str]) -> bool {
-    let lower = text.trim().to_lowercase();
-    labels.iter().any(|l| {
-        let ll = l.to_lowercase();
-        lower == ll || lower.contains(&ll)
-    })
+    crate::game::labels::contains_label(text, labels)
 }
 
 /// Open RecruitmentScreen's "Recrutamento de Equipa Técnica" menu and return the path of the

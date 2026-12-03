@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::game::bridge;
+use crate::game::{bridge, labels};
 use crate::reply::{Backend, Code, ToolError};
 
 /// The first-visit tutorial dialog, as `game_state` lists it in `open_panels`.
@@ -250,10 +250,10 @@ pub(crate) fn plain(element: &Element) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Whether `label`, trimmed and lowercased, is one of `candidates` (already lowercase).
+/// Whether `label` reads as one of `candidates` in the client's language, ignoring case and
+/// surrounding space ([`labels::is_label`]).
 pub(crate) fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
+    labels::is_label(label, candidates)
 }
 
 /// Read with `read` until `done` holds, pausing before each of up to `tries` reads. Returns
@@ -278,19 +278,40 @@ pub(crate) fn read_until<T: Default>(
 /// The bar shows as many entries as the window fits and folds the rest under "Mais"
 /// (`MoreText`): at 1896x1030 the recruitment bar shows "Listas Preferenciais" and
 /// "Recrutamento de Equipa Técnica" itself and keeps "Mais" hidden.
-pub(crate) fn nav_entry(labels: &[&str]) -> Result<Option<Element>, ToolError> {
-    for label in labels {
+pub(crate) fn nav_entry(wanted: &[&str]) -> Result<Option<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    for label in &localized {
         if let Some(entry) = shown(json!({ "text": label, "limit": 20 }))?
             .into_iter()
             .find(|el| {
                 el.under("ButtonOrDropdownSwitch")
-                    && plain(el).is_some_and(|text| matches_any(&text, labels))
+                    && plain(el).is_some_and(|text| localized.contains(&labels::norm(&text)))
             })
         {
             return Ok(Some(entry));
         }
     }
     Ok(None)
+}
+
+/// The shown elements matching `query` whose text reads as one of `wanted` in the client's
+/// language. `query` is a `ui_find` query without `text`; one `ui_find` runs per localized label,
+/// since the bridge filters text by substring and knows no language.
+pub(crate) fn shown_labelled(query: Value, wanted: &[&str]) -> Result<Vec<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    let mut out: Vec<Element> = Vec::new();
+    for label in &localized {
+        let mut query = query.clone();
+        query["text"] = json!(label);
+        for element in shown(query)? {
+            if plain(&element).is_some_and(|text| localized.contains(&labels::norm(&text)))
+                && !out.iter().any(|seen| seen.path == element.path)
+            {
+                out.push(element);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The bar's "Mais" button, when the window is too narrow for every entry.
