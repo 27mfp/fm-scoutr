@@ -14,8 +14,8 @@ every such step. Lists like `["Dinâmica", "Dynamics"]` only cover the languages
 in, and they break again when Sports Interactive renames a label.
 
 MCPFM, an independent bridge for the same game, reads data through the game's bindings and sends
-the game's own events by id. Its authors run the game in French and report that the tools work in
-any language for that reason. Our plugin already has the same primitives (`send_event`, the
+the game's own events by id. Its authors run the game in French and say other languages "should
+work, but they haven't been tested": nothing in their lookups depends on the language. Our plugin already has the same primitives (`send_event`, the
 bindings-tree reads, the event log, ADR 0011).
 
 ## Decision
@@ -25,7 +25,8 @@ preference:
 
 1. A **binding path** read, or a **game event** sent by id, so no control is touched at all.
 2. An element's **name**, **type**, **USS class** or **panel**, or its **index** inside a named
-   container (the third tab of `SecondaryNavigationBarTabs`).
+   container (the third tab of `SecondaryNavigationBarTabs`). Matching by USS class needs the
+   plugin support added in #49.
 
 A literal display string in a flow's source is a defect, whether it stands alone or sits in a
 list of translations.

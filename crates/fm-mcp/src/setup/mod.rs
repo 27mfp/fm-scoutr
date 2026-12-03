@@ -30,6 +30,8 @@ pub const LAUNCH_OPTION: &str = "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%";
 
 /// Files inside the game folder, relative to it.
 pub mod layout {
+    /// The game's executable: a folder without it is not the game folder.
+    pub const GAME_EXE: &str = "fm.exe";
     pub const LOADER: &str = "winhttp.dll";
     pub const BEPINEX_CORE: &str = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
     pub const BEPINEX_LOG: &str = "BepInEx/LogOutput.log";
@@ -68,6 +70,12 @@ impl Machine {
         self.game_dir
             .clone()
             .or_else(|| steam::game_dir(&steam::libraries(&self.steam_roots), &self.app_id))
+    }
+
+    /// Why `game` is not the game folder, if it is not.
+    fn not_the_game(game: &Path) -> Option<String> {
+        (!game.join(layout::GAME_EXE).is_file())
+            .then(|| format!("{} has no {}", game.display(), layout::GAME_EXE))
     }
 
     fn skill_path(&self) -> Option<PathBuf> {
@@ -143,10 +151,18 @@ pub struct Live {
 pub fn doctor(machine: &Machine, live: &Live, exe: &str) -> Vec<Check> {
     let mut checks = Vec::new();
     match machine.find_game() {
-        Some(game) => {
-            checks.push(Check::ok("game", game.display().to_string()));
-            checks.extend(game_checks(machine, &game));
-        }
+        Some(game) => match Machine::not_the_game(&game) {
+            Some(why) => checks.push(Check::bad(
+                "game",
+                Status::Fail,
+                why,
+                "name the folder that holds fm.exe with --game-dir or FM_GAME_DIR",
+            )),
+            None => {
+                checks.push(Check::ok("game", game.display().to_string()));
+                checks.extend(game_checks(machine, &game));
+            }
+        },
         None => checks.push(Check::bad(
             "game",
             Status::Fail,
@@ -397,6 +413,11 @@ pub fn setup(
             machine.app_id
         )
     })?;
+    if let Some(why) = Machine::not_the_game(&game) {
+        return Err(format!(
+            "{why}: that is not the game folder; name the right one with --game-dir"
+        ));
+    }
     steps.push(Step {
         what: format!("game folder: {}", game.display()),
         done: true,
