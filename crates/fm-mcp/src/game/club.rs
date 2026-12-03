@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::labels::{contains_label, is_label, localized};
+use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
@@ -36,7 +37,7 @@ fn is_vision_label(label: &str) -> bool {
 /// Ensure `ClubVisionCard` is open, navigating via `ClubScreen` -> "Visão do Clube" ->
 /// "Visão do Clube" (`NavEntry`) when needed.
 fn open_club_vision() -> Result<String, ToolError> {
-    if !panel_open(CLUB_VISION_CARD)? {
+    if !panel_open(CLUB_VISION_CARD)? && !open_by_event(CLUB_SCREEN, CLUB_VISION_CARD)? {
         if !panel_open(CLUB_SCREEN)? {
             bridge::open_tab(Some(CLUB_SCREEN))?;
             wait_for_panel(CLUB_VISION_CARD, CLUB_SCREEN)?;
@@ -169,7 +170,7 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
 
 /// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
 fn open_squad_dynamics() -> Result<String, ToolError> {
-    if !panel_open(SQUAD_ATMOSPHERE_CARD)? {
+    if !panel_open(SQUAD_ATMOSPHERE_CARD)? && !open_by_event(SQUAD_SCREEN, SQUAD_ATMOSPHERE_CARD)? {
         if !panel_open(SQUAD_SCREEN)? {
             bridge::open_tab(Some(SQUAD_SCREEN))?;
             wait_for_panel(SQUAD_ATMOSPHERE_CARD, SQUAD_SCREEN)?;
@@ -1949,7 +1950,7 @@ const FACILITIES_LABELS: [&str; 2] = ["infra-estruturas", "facilities"];
 const AFFILIATES_LABELS: [&str; 2] = ["clubes parceiros", "affiliates"];
 
 fn open_club_profile_card(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(CLUB_SCREEN, target_panel)? {
         bridge::open_tab(Some(CLUB_SCREEN))?;
         wait_for_panel(target_panel, CLUB_SCREEN)?;
         pause();
@@ -2341,7 +2342,7 @@ fn open_squad_first_team_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(SQUAD_SCREEN, target_panel)? {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
         let tab = wait_for(SQUAD_SCREEN, "Equipa Principal tab on SquadScreen", || {
@@ -2842,7 +2843,6 @@ const PROMISES_CARD: &str = "SquadPromisesCard";
 const INTERNATIONALS_TOOL: &str = "SquadInternationalsTool";
 const DISCIPLINE_TOOL: &str = "DisciplineTool";
 const HOLIDAY_CARD: &str = "GoOnHolidayCard";
-const HOLIDAY_ASSET_GUID: &str = "7ee51df42b0a89646a12ba40c2446ee5";
 
 const SUPPORTERS_LABELS: [&str; 2] = ["Adeptos", "Supporters"];
 const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
@@ -2949,7 +2949,7 @@ pub fn supporters_read(_arguments: &Value) -> ToolResult {
 /// The `game_promises_read` tool: open `SquadPromisesCard` (`SquadScreen` -> `Dinâmica` ->
 /// `Promessas`) and read all active manager promises.
 pub fn promises_read(_arguments: &Value) -> ToolResult {
-    if !panel_open(PROMISES_CARD)? {
+    if !panel_open(PROMISES_CARD)? && !open_by_event(SQUAD_SCREEN, PROMISES_CARD)? {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
         let tab = wait_for(SQUAD_SCREEN, "Dinâmica tab on SquadScreen", || {
@@ -3130,13 +3130,8 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let root_path = open_portal_secondary_entry(
-        HOLIDAY_CARD,
-        HOLIDAY_ASSET_GUID,
-        false,
-        &CALENDAR_TAB_LABELS,
-        &HOLIDAY_LABELS,
-    )?;
+    let root_path =
+        open_portal_secondary_entry(HOLIDAY_CARD, &CALENDAR_TAB_LABELS, &HOLIDAY_LABELS)?;
 
     // Select "Voltar de férias depois de: N dia(s)" (radio index 1 under ReturnRadioGroup).
     let return_radios: Vec<Element> =
@@ -3247,55 +3242,49 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
 }
 
 const JOB_MARKET_REPORT: &str = "JobMarketReport";
-const JOB_MARKET_ASSET: &str = "5b0a6d8141dcf4d4d984c668a4a94404";
 const MY_CONTRACT_CARD: &str = "MyCareerMyContractCard";
-const MY_CONTRACT_ASSET: &str = "00f51e1cd2f1bfd46806c90cabb6da7f";
 const CAREER_TAB_LABELS: [&str; 2] = ["Carreira", "Career"];
 const JOB_MARKET_LABELS: [&str; 3] = ["Vagas para Treinador", "Job Security", "Jobs"];
 const MY_CONTRACT_LABELS: [&str; 2] = ["Contrato", "Contract"];
 
 fn open_portal_secondary_entry(
     target_panel: &str,
-    asset_guid: &str,
-    use_tab_object: bool,
     tab_labels: &[&str],
     entry_labels: &[&str],
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(PORTAL_SCREEN, target_panel)? {
         bridge::open_tab(Some(PORTAL_SCREEN))?;
         wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-        if !bridge::open_secondary_tab(target_panel, asset_guid, use_tab_object)? {
-            let tab = wait_for(PORTAL_SCREEN, "the secondary tab on PortalScreen", || {
-                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| {
-                        el.under(SECONDARY_TABS)
-                            && plain(el)
-                                .as_deref()
-                                .is_some_and(|s| matches_any_label(s, tab_labels))
-                    }))
-            })?;
-            press(&tab)?;
-            let menu = wait_for(PORTAL_SCREEN, "the PortalScreen dropdown opening", || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+        let tab = wait_for(PORTAL_SCREEN, "the secondary tab on PortalScreen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
                 .into_iter()
                 .find(|el| {
-                    plain(el)
-                        .as_deref()
-                        .is_some_and(|s| matches_any_label(s, entry_labels))
-                })
-                .ok_or_else(|| {
-                    not_confirmed(
-                        PORTAL_SCREEN,
-                        format!("{target_panel} is absent from the PortalScreen dropdown"),
-                    )
-                })?;
-            press(&item)?;
-        }
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, tab_labels))
+                }))
+        })?;
+        press(&tab)?;
+        let menu = wait_for(PORTAL_SCREEN, "the PortalScreen dropdown opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                plain(el)
+                    .as_deref()
+                    .is_some_and(|s| matches_any_label(s, entry_labels))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    PORTAL_SCREEN,
+                    format!("{target_panel} is absent from the PortalScreen dropdown"),
+                )
+            })?;
+        press(&item)?;
         wait_for_panel(target_panel, target_panel)?;
         pause();
     }
@@ -3315,13 +3304,8 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let root_path = open_portal_secondary_entry(
-        JOB_MARKET_REPORT,
-        JOB_MARKET_ASSET,
-        true,
-        &CAREER_TAB_LABELS,
-        &JOB_MARKET_LABELS,
-    )?;
+    let root_path =
+        open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
     let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
 
     let summary = texts
@@ -3425,13 +3409,8 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     if let Some("apply_all") = action {
-        let root_path = open_portal_secondary_entry(
-            JOB_MARKET_REPORT,
-            JOB_MARKET_ASSET,
-            true,
-            &CAREER_TAB_LABELS,
-            &JOB_MARKET_LABELS,
-        )?;
+        let root_path =
+            open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
         let btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
             .into_iter()
             .find(|el| {
@@ -3454,13 +3433,8 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         }));
     }
 
-    let root_path = open_portal_secondary_entry(
-        MY_CONTRACT_CARD,
-        MY_CONTRACT_ASSET,
-        true,
-        &CAREER_TAB_LABELS,
-        &MY_CONTRACT_LABELS,
-    )?;
+    let root_path =
+        open_portal_secondary_entry(MY_CONTRACT_CARD, &CAREER_TAB_LABELS, &MY_CONTRACT_LABELS)?;
     let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 80 }))?;
 
     let find_named = |name: &str| -> Option<String> {
@@ -3541,7 +3515,7 @@ fn open_recruitment_transfers_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(RECRUITMENT_SCREEN, target_panel)? {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(RECRUITMENT_SCREEN, RECRUITMENT_SCREEN)?;
         let tab = wait_for(
