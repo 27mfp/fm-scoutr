@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::game::club::wait_for_modal_and_handle;
+use crate::game::labels::is_label;
 use crate::game::tactics::{open_set_pieces_tool, set_pieces_manage};
 use crate::game::ui::{
     Element, MENU_TRIES, READ_BACK_TRIES, find, not_confirmed, plain, poll_for, press, read_until,
@@ -190,9 +191,7 @@ fn run_menu_entry(tool: &str, menu: &str, labels: &[&str]) -> Result<(), ToolErr
         Ok(
             shown(json!({ "type": "SIText", "under": host.path, "limit": 40 }))?
                 .into_iter()
-                .find(|el| {
-                    plain(el).is_some_and(|t| labels.iter().any(|l| t.eq_ignore_ascii_case(l)))
-                }),
+                .find(|el| plain(el).is_some_and(|t| is_label(&t, labels))),
         )
     })?
     .ok_or_else(|| not_confirmed(STEP, format!("{menu} offers none of {labels:?}")))?;

@@ -13,8 +13,8 @@ use crate::game::bridge;
 use crate::game::club::wait_for_modal_and_handle;
 use crate::game::recruitment::{open_player, same_player};
 use crate::game::ui::{
-    Element, MENU_TRIES, find, matches_any, not_confirmed, open_panels, plain, poll_for, press,
-    shown, wait_for,
+    Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown,
+    shown_labelled, wait_for,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -110,18 +110,11 @@ fn level(index: usize, player: &str) -> Result<Option<Level>, ToolError> {
 /// Open the player report's actions menu.
 fn open_actions(player: &str) -> Result<Level, ToolError> {
     let button = wait_for(STEP, "the Acções button on the player report", || {
-        for label in ACTIONS_LABELS {
-            if let Some(button) = shown(json!({ "type": "SIText", "text": label, "limit": 20 }))?
+        Ok(
+            shown_labelled(json!({ "type": "SIText", "limit": 20 }), &ACTIONS_LABELS)?
                 .into_iter()
-                .find(|el| {
-                    el.under(FRAME_ACTIONS)
-                        && plain(el).is_some_and(|text| matches_any(&text, &ACTIONS_LABELS))
-                })
-            {
-                return Ok(Some(button));
-            }
-        }
-        Ok(None)
+                .find(|el| el.under(FRAME_ACTIONS)),
+        )
     })?;
     press(&button)?;
     wait_for(STEP, "the Acções menu opening", || {

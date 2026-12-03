@@ -7,6 +7,18 @@ Work in flight lives in GitHub issues; link a row to its issue when one exists.
 Last updated 2026-12-02 (after #35-#39, and #48's player actions menu). Checked against the code and, where the game allowed,
 live on the isolated test game the same day.
 
+**Client language** (ADR 0013, 2026-12-03): the tools find labels through the game's string table,
+so they no longer need a Portuguese client.
+- Portuguese: every read tool was run live and passed, except `game_match_stats_read`, which needs
+  a match in progress.
+- English: the same run passed 41 of 44 tools, against 34 before this change. The two tools it
+  failed (the player database and the youth tab) passed after the last fix, which only added ids.
+- Write tools were proven live in Portuguese only. Confirmation dialogs are answered by their
+  primary or secondary button, and the cancel path was run live (`game_career_manage`
+  `apply_all` with `confirm: false`).
+
+A "done" row holds in any language once its labels have ids (`tools/lang/README.md`).
+
 ## How it is scored
 
 - Each row is **done** (1), **partial** (½) or **missing** (0).

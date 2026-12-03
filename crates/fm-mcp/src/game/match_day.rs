@@ -16,6 +16,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::lineup;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
@@ -1414,8 +1415,7 @@ pub fn match_sub(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| {
                 el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                    let l = s.to_lowercase();
-                    l.contains("todos os jogadores") || l.contains("all players")
+                    labels::contains_label(&s, &["todos os jogadores", "all players"])
                 })
             })
         {
@@ -1637,11 +1637,14 @@ fn read_press_conference(
         } else if el.under(TALK_STATEMENT) && el.name.as_deref() == Some("text") {
             choices.push((text, el));
         } else if el.under("TitleFrame") && el.name.as_deref() == Some("text") {
-            let l = text.to_lowercase();
-            if l.contains("iniciar conferência")
-                || l.contains("start press conference")
-                || l.contains("attend press conference")
-            {
+            if labels::contains_label(
+                &text,
+                &[
+                    "iniciar conferência",
+                    "start press conference",
+                    "attend press conference",
+                ],
+            ) {
                 start_btn = Some(el);
             }
         } else if el.name.as_deref() == Some("text")
@@ -1923,11 +1926,10 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             let agenda = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
-                    el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                        s.eq_ignore_ascii_case("Agenda")
-                            || s.eq_ignore_ascii_case("Fixtures")
-                            || s.eq_ignore_ascii_case("Schedule")
-                    })
+                    el.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| labels::is_label(&s, &["Agenda", "Fixtures", "Schedule"]))
                 })
                 .ok_or_else(|| {
                     not_confirmed(PORTAL_SCREEN, "Agenda entry not found in Calendário")

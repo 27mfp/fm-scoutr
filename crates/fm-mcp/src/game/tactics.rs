@@ -13,6 +13,7 @@
 
 use serde_json::{Value, json};
 
+use crate::game::labels;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -253,8 +254,7 @@ fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
                 .into_iter()
                 .find(|el| {
                     el.text.as_deref().is_some_and(|t| {
-                        let lower = strip_markup(t).to_lowercase();
-                        TEAM_INSTRUCTIONS_LABELS.iter().any(|want| lower == *want)
+                        labels::is_label(&strip_markup(t), &TEAM_INSTRUCTIONS_LABELS)
                     })
                 }))
         })?;
@@ -556,10 +556,9 @@ fn ensure_opposition_open() -> Result<(String, String), ToolError> {
             Ok(shown(json!({"type": "SIText", "limit": 80}))?
                 .into_iter()
                 .find(|el| {
-                    el.text.as_deref().is_some_and(|t| {
-                        let lower = strip_markup(t).to_lowercase();
-                        OPPOSITION_LABELS.iter().any(|want| lower == *want)
-                    })
+                    el.text
+                        .as_deref()
+                        .is_some_and(|t| labels::is_label(&strip_markup(t), &OPPOSITION_LABELS))
                 }))
         })?;
         press(&tab)?;
@@ -806,10 +805,11 @@ pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
                 .into_iter()
                 .find(|el| {
                     el.under("SecondaryTabsList")
-                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                            let l = s.to_lowercase();
-                            SET_PIECES_TABS.iter().any(|k| l == *k)
-                        })
+                        && el
+                            .text
+                            .as_deref()
+                            .map(strip_markup)
+                            .is_some_and(|s| labels::is_label(&s, &SET_PIECES_TABS))
                 }))
         })?;
         press(&tab)?;
@@ -932,9 +932,10 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                     let l = s.to_lowercase();
                     l == q
                         || l.contains(&q)
-                        || (q == "corners" && l == "cantos")
-                        || (q == "free kicks" && l == "livres")
-                        || (q == "throw-ins" && l.contains("lançamentos"))
+                        || (q == "corners" && labels::is_label(&s, &["cantos", "corners"]))
+                        || (q == "free kicks" && labels::is_label(&s, &["livres", "free kicks"]))
+                        || (q == "throw-ins"
+                            && labels::contains_label(&s, &["lançamentos", "throw-ins"]))
                 })
             })
             .ok_or_else(|| {
@@ -1008,11 +1009,13 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                     let l = s.to_lowercase();
                     l == q
                         || l.contains(&q)
-                        || (q == "mixed" && l == "misto")
-                        || (q == "short" && l == "curto")
-                        || (q == "near post" && l.contains("1º poste"))
-                        || (q == "far post" && l.contains("2º poste"))
-                        || (q == "centre" && l == "centro")
+                        || (q == "mixed" && labels::is_label(&s, &["misto", "mixed"]))
+                        || (q == "short" && labels::is_label(&s, &["curto", "short"]))
+                        || (q == "near post"
+                            && labels::contains_label(&s, &["1º poste", "near post"]))
+                        || (q == "far post"
+                            && labels::contains_label(&s, &["2º poste", "far post"]))
+                        || (q == "centre" && labels::is_label(&s, &["centro", "centre"]))
                 })
             })
             .cloned()
@@ -1054,10 +1057,11 @@ fn open_penalties_tool() -> Result<String, ToolError> {
                 .into_iter()
                 .find(|el| {
                     el.under("SecondaryTabsList")
-                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                            let l = s.to_lowercase();
-                            l == "penáltis" || l == "penalties"
-                        })
+                        && el
+                            .text
+                            .as_deref()
+                            .map(strip_markup)
+                            .is_some_and(|s| labels::is_label(&s, &["penáltis", "penalties"]))
                 }))
         })?;
         press(&tab)?;
