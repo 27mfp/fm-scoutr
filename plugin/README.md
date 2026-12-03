@@ -512,7 +512,10 @@ bench at `Index` 11.
 This internal bridge operation sends `FM.UI.SelectSubtabEvent` for one loaded `PanelID`.
 Its arguments match the player's selection of a secondary tab for the current entity.
 The request uses the same `panel` field as `open_tab`. An optional `asset_guid` loads a cold
-panel asynchronously before dispatch. Read the game state to confirm it opened.
+panel asynchronously before dispatch. For a panel bound to an entity, `open_bound_secondary_tab`
+takes the same fields and reads the entity ID from the matching entry in the game's current
+secondary-tab list. It sends an event only when that ID is resolved and unique.
+Read the game state to confirm the panel opened.
 
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
