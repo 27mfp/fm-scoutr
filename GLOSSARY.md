@@ -554,6 +554,15 @@ label as `id:text`, which is how ids are captured.
 _Avoid_: translation key, string id
 _(`crates/fm-mcp/src/game/labels.rs`, ADR 0013)_
 
+**Secondary tab**:
+An entry in a primary screen's tab bar (`SecondaryTabsList`) or in the dropdown one of its tabs
+opens, such as Plantel -> Equipa Principal -> Departamento Médico. Each opens a panel through the
+game's `SelectSubtabEvent`, sent with the panel's `PanelID` and, for most entries, the object the
+row is bound to (the club, the manager). Flows send that event themselves, so the tab is never
+pressed.
+_Avoid_: subtab (except in the game's own event name), submenu
+_(`crates/fm-mcp/src/game/secondary_tabs.rs`)_
+
 **Opposition report**:
 The scouting report on the next opponent, under Tácticas -> Adversário: its overview (the
 opposing manager's formation, mentality, pressing and marking, the notable players, the news) and
