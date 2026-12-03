@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::labels;
+use crate::game::subtabs::open_subtab;
 use crate::game::ui::{
     Element, MENU_TRIES, find, matches_any, nav_entry, not_confirmed, panel_open, plain, poll_for,
     press, shown, wait_for, wait_for_panel,
@@ -25,7 +26,7 @@ const STEP: &str = "youth candidates";
 
 /// Open the youth candidates page and return its root path.
 fn open_candidates() -> Result<String, ToolError> {
-    if !panel_open(CANDIDATES_TOOL)? {
+    if !panel_open(CANDIDATES_TOOL)? && !open_subtab(SQUAD_SCREEN, CANDIDATES_TOOL)? {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(STEP, SQUAD_SCREEN)?;
         let tab = wait_for(STEP, "the Camadas Jovens tab on the squad screen", || {

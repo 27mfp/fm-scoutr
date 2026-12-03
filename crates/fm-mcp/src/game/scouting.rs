@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::labels;
 use crate::game::recruitment::open_player;
+use crate::game::subtabs::open_subtab;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
@@ -36,7 +37,7 @@ const PRIORITIES_ENTRIES: [&str; 2] = ["prioridades do olheiro", "scout prioriti
 
 /// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
 fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? {
+    if !panel_open(target_panel)? && !open_subtab(RECRUITMENT_SCREEN, target_panel)? {
         // Always bring RecruitmentScreen to the front: a player report over it keeps it in
         // open_panels while showing its own tabs instead (live 2026-12-02).
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
@@ -1128,7 +1129,7 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if !panel_open(PLANNER_REPORT)? {
+    if !panel_open(PLANNER_REPORT)? && !open_subtab(RECRUITMENT_SCREEN, PLANNER_REPORT)? {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(PLANNER_REPORT, RECRUITMENT_SCREEN)?;
         pause();
