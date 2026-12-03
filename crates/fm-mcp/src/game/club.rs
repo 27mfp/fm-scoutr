@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::labels::{contains_label, is_label, localized};
-use crate::game::subtabs::open_subtab;
+use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
@@ -37,7 +37,7 @@ fn is_vision_label(label: &str) -> bool {
 /// Ensure `ClubVisionCard` is open, navigating via `ClubScreen` -> "Visão do Clube" ->
 /// "Visão do Clube" (`NavEntry`) when needed.
 fn open_club_vision() -> Result<String, ToolError> {
-    if !panel_open(CLUB_VISION_CARD)? && !open_subtab(CLUB_SCREEN, CLUB_VISION_CARD)? {
+    if !panel_open(CLUB_VISION_CARD)? && !open_by_event(CLUB_SCREEN, CLUB_VISION_CARD)? {
         if !panel_open(CLUB_SCREEN)? {
             bridge::open_tab(Some(CLUB_SCREEN))?;
             wait_for_panel(CLUB_VISION_CARD, CLUB_SCREEN)?;
@@ -170,7 +170,7 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
 
 /// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
 fn open_squad_dynamics() -> Result<String, ToolError> {
-    if !panel_open(SQUAD_ATMOSPHERE_CARD)? && !open_subtab(SQUAD_SCREEN, SQUAD_ATMOSPHERE_CARD)? {
+    if !panel_open(SQUAD_ATMOSPHERE_CARD)? && !open_by_event(SQUAD_SCREEN, SQUAD_ATMOSPHERE_CARD)? {
         if !panel_open(SQUAD_SCREEN)? {
             bridge::open_tab(Some(SQUAD_SCREEN))?;
             wait_for_panel(SQUAD_ATMOSPHERE_CARD, SQUAD_SCREEN)?;
@@ -1950,7 +1950,7 @@ const FACILITIES_LABELS: [&str; 2] = ["infra-estruturas", "facilities"];
 const AFFILIATES_LABELS: [&str; 2] = ["clubes parceiros", "affiliates"];
 
 fn open_club_profile_card(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? && !open_subtab(CLUB_SCREEN, target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(CLUB_SCREEN, target_panel)? {
         bridge::open_tab(Some(CLUB_SCREEN))?;
         wait_for_panel(target_panel, CLUB_SCREEN)?;
         pause();
@@ -2342,7 +2342,7 @@ fn open_squad_first_team_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? && !open_subtab(SQUAD_SCREEN, target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(SQUAD_SCREEN, target_panel)? {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
         let tab = wait_for(SQUAD_SCREEN, "Equipa Principal tab on SquadScreen", || {
@@ -2949,7 +2949,7 @@ pub fn supporters_read(_arguments: &Value) -> ToolResult {
 /// The `game_promises_read` tool: open `SquadPromisesCard` (`SquadScreen` -> `Dinâmica` ->
 /// `Promessas`) and read all active manager promises.
 pub fn promises_read(_arguments: &Value) -> ToolResult {
-    if !panel_open(PROMISES_CARD)? && !open_subtab(SQUAD_SCREEN, PROMISES_CARD)? {
+    if !panel_open(PROMISES_CARD)? && !open_by_event(SQUAD_SCREEN, PROMISES_CARD)? {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(SQUAD_SCREEN, SQUAD_SCREEN)?;
         let tab = wait_for(SQUAD_SCREEN, "Dinâmica tab on SquadScreen", || {
@@ -3252,7 +3252,7 @@ fn open_portal_secondary_entry(
     tab_labels: &[&str],
     entry_labels: &[&str],
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? && !open_subtab(PORTAL_SCREEN, target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(PORTAL_SCREEN, target_panel)? {
         bridge::open_tab(Some(PORTAL_SCREEN))?;
         wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
         let tab = wait_for(PORTAL_SCREEN, "the secondary tab on PortalScreen", || {
@@ -3515,7 +3515,7 @@ fn open_recruitment_transfers_entry(
     entry_labels: &[&str],
     target_panel: &str,
 ) -> Result<String, ToolError> {
-    if !panel_open(target_panel)? && !open_subtab(RECRUITMENT_SCREEN, target_panel)? {
+    if !panel_open(target_panel)? && !open_by_event(RECRUITMENT_SCREEN, target_panel)? {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(RECRUITMENT_SCREEN, RECRUITMENT_SCREEN)?;
         let tab = wait_for(
