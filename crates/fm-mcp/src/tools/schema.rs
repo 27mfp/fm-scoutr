@@ -1755,6 +1755,28 @@ pub fn list() -> Vec<Value> {
                 "tab": {"type": "string", "description": "Report tab title (substring); default the overview. The reply lists them under tabs."}
             }),
         ),
+        tool(
+            "game_set_piece_routine",
+            "On the Bolas Paradas screen (FullScreenTeamSelection), read the routines (Jogada N) \
+             and the instruction each slot of the current routine has: A slots in the box \
+             (Ameaças aéreas, Ameaças na grande área), C creators and D defensive recoverers \
+             outside it, the D slots with a fallback instruction. Optionally choose the set \
+             piece and scenario first (as game_set_pieces_manage does), create a routine from a \
+             template, duplicate or remove the current one, or set one of its slots' \
+             instruction (or, with secondary, its fallback) and confirm it by reading the row \
+             back. A wrong instruction or template returns the options. Edits apply to the \
+             current routine; switching to another one is not supported (the game's routine \
+             toggles answer only a pointer click).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional: Cantos, Livres or Lançamentos, chosen first."},
+                "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
+                "action": {"type": "string", "enum": ["create", "duplicate", "remove"], "description": "Optional: create a new routine from template, duplicate the current one, or remove the current one (its confirmation is accepted; the game allows it only with more than one)."},
+                "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
+                "slot": {"type": "string", "description": "Slot code to change, e.g. A1, C2, D3."},
+                "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
+                "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."}
+            }),
+        ),
         tool_requiring(
             "game_squad_move_player",
             "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
@@ -2612,6 +2634,13 @@ pub fn output(name: &str) -> Value {
             "summary": {"type": ["string", "null"]},
             "radars": {"type": "array", "items": {"type": "object"}},
             "texts": {"type": "array", "items": {"type": "string"}, "description": "For a tab other than the overview."}
+        }),
+        "game_set_piece_routine" => json!({
+            "routines": {"type": "array", "items": {"type": "string"}, "description": "The routines' numbers."},
+            "current_routine": {"type": ["string", "null"]},
+            "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
+            "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
+            "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},

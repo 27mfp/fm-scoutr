@@ -357,7 +357,14 @@ internal static class UiControl
             {
                 // A nested dropdown (a row's ChildDropdown) opens on hover only; ShowDropdown is
                 // what the hover calls, and neither Submit nor a submit event reaches it.
-                if (!dropdown.IsOpen) dropdown.ShowDropdown();
+                // A press on an open dropdown closes it, as a click does; nothing else does
+                // (live 2026-12-03: a second ShowDropdown left the set-piece routine menu open).
+                if (dropdown.IsOpen)
+                {
+                    dropdown.HideDropdown();
+                    return ("SIDropdown.HideDropdown", where);
+                }
+                dropdown.ShowDropdown();
                 return ("SIDropdown.ShowDropdown", where);
             }
             var entry = current.TryCast<CascadingMenu.EntryElement>();

@@ -794,7 +794,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
 
-fn open_set_pieces_tool() -> Result<String, ToolError> {
+pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
     if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
         if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
             crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
