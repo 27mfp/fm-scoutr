@@ -20,6 +20,21 @@ use crate::game::bridge;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
+const MONTH_LABELS: [&str; 12] = [
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+];
+
 /// How long the appearance screen gets to load its 3D avatar, before a preset is pressed and
 /// again before the choice is confirmed. Confirming while the avatar was still loading crashed
 /// the game natively (2026-11-30); the screen reports no load state to wait on instead.
@@ -1143,24 +1158,10 @@ pub(super) fn select_calendar_date(
     pause();
     let list = open_list(step, || press(month_dropdown))?;
     let (rows, names) = list_rows(&list)?;
-    let month_labels = [
-        ["january", "janeiro"],
-        ["february", "fevereiro"],
-        ["march", "março"],
-        ["april", "abril"],
-        ["may", "maio"],
-        ["june", "junho"],
-        ["july", "julho"],
-        ["august", "agosto"],
-        ["september", "setembro"],
-        ["october", "outubro"],
-        ["november", "novembro"],
-        ["december", "dezembro"],
-    ];
-    let candidates = month_labels[month as usize - 1];
+    let candidates = [MONTH_LABELS[month as usize - 1]];
     let row = names
         .iter()
-        .position(|name| candidates.contains(&name.trim().to_lowercase().as_str()))
+        .position(|name| crate::game::labels::is_label(name, &candidates))
         .and_then(|index| rows.get(index))
         .or_else(|| (rows.len() == 12).then(|| &rows[month as usize - 1]))
         .ok_or_else(|| {

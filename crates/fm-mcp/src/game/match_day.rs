@@ -16,6 +16,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::lineup;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
@@ -1272,9 +1273,7 @@ fn confirm_match_tactics(root: &str) -> Result<bool, ToolError> {
         .find(|el| el.under("confirmbutton"))
     {
         press(&btn)?;
-        pause();
-        pause();
-        return Ok(!open_panels()?.iter().any(|p| p == MATCH_TACTICS));
+        return panel_closes(MATCH_TACTICS, MODAL_TRIES);
     }
     Ok(false)
 }
@@ -1416,17 +1415,16 @@ pub fn match_sub(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| {
                 el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                    let l = s.to_lowercase();
-                    l.contains("todos os jogadores") || l.contains("all players")
+                    labels::contains_label(&s, &["todos os jogadores", "all players"])
                 })
             })
         {
             press(&all_btn)?;
-            pause();
-            if let Some(m2) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            {
+            if let Some(m2) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown))
+            })? {
                 sub_pick = shown(json!({ "name": "playertext", "under": m2.path, "limit": 80 }))?
                     .into_iter()
                     .find(|el| {
@@ -1639,11 +1637,14 @@ fn read_press_conference(
         } else if el.under(TALK_STATEMENT) && el.name.as_deref() == Some("text") {
             choices.push((text, el));
         } else if el.under("TitleFrame") && el.name.as_deref() == Some("text") {
-            let l = text.to_lowercase();
-            if l.contains("iniciar conferência")
-                || l.contains("start press conference")
-                || l.contains("attend press conference")
-            {
+            if labels::contains_label(
+                &text,
+                &[
+                    "iniciar conferência",
+                    "start press conference",
+                    "attend press conference",
+                ],
+            ) {
                 start_btn = Some(el);
             }
         } else if el.name.as_deref() == Some("text")
@@ -1711,14 +1712,7 @@ pub fn press_conference(arguments: &Value) -> ToolResult {
             ));
         };
         press(&btn)?;
-        let mut closed = false;
-        for _ in 0..15 {
-            pause();
-            if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
-                closed = true;
-                break;
-            }
-        }
+        let closed = panel_closes(PRESS_CONFERENCE_CARD, 15)?;
         return Ok(json!({
             "finished": closed,
             "left_early": true,
@@ -1749,13 +1743,7 @@ pub fn press_conference(arguments: &Value) -> ToolResult {
             let mut closed = false;
             if let Some(exit_el) = exit_btn {
                 press(&exit_el)?;
-                for _ in 0..15 {
-                    pause();
-                    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
-                        closed = true;
-                        break;
-                    }
-                }
+                closed = panel_closes(PRESS_CONFERENCE_CARD, 15)?;
             }
             return Ok(json!({
                 "finished": closed,
@@ -1938,11 +1926,10 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             let agenda = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
-                    el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                        s.eq_ignore_ascii_case("Agenda")
-                            || s.eq_ignore_ascii_case("Fixtures")
-                            || s.eq_ignore_ascii_case("Schedule")
-                    })
+                    el.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| labels::is_label(&s, &["Agenda", "Fixtures", "Schedule"]))
                 })
                 .ok_or_else(|| {
                     not_confirmed(PORTAL_SCREEN, "Agenda entry not found in Calendário")
@@ -2321,6 +2308,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["HomeTeam".into(), "Container".into()],
+                classes: Vec::new(),
             },
             Element {
                 path: "0/6/0/score".into(),
@@ -2331,6 +2319,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["Container".into()],
+                classes: Vec::new(),
             },
             Element {
                 path: "0/6/0/away".into(),
@@ -2341,6 +2330,7 @@ mod tests {
                 shown: true,
                 children: 0,
                 ancestors: vec!["AwayTeam".into(), "Container".into()],
+                classes: Vec::new(),
             },
         ];
         let (home, away, score) = past_match_report_sides(&report_texts).unwrap();
