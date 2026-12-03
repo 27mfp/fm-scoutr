@@ -1413,10 +1413,9 @@ fn transfer_with_terms(
         Err(error) => return Err(abandon(&before, error)),
     };
     pause();
-    let read = offer_terms::read_all();
-    let offer = parse_offer(&card_texts(root)?);
-    let read = match read {
-        Ok(read) => read,
+    let read = offer_terms::read_all().and_then(|read| Ok((read, card_texts(root)?)));
+    let (read, offer) = match read {
+        Ok((read, texts)) => (read, parse_offer(&texts)),
         Err(error) => return Err(abandon(&before, error)),
     };
     let mut reply = json!({
