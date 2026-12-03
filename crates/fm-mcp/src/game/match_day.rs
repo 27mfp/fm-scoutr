@@ -1272,9 +1272,7 @@ fn confirm_match_tactics(root: &str) -> Result<bool, ToolError> {
         .find(|el| el.under("confirmbutton"))
     {
         press(&btn)?;
-        pause();
-        pause();
-        return Ok(!open_panels()?.iter().any(|p| p == MATCH_TACTICS));
+        return panel_closes(MATCH_TACTICS, MODAL_TRIES);
     }
     Ok(false)
 }

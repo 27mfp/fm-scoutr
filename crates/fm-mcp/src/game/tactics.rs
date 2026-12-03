@@ -218,6 +218,27 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// The team selection's own tab with the pitch slots, which the role and lineup tools read.
+const FORMATION_TAB_LABELS: [&str; 2] = ["esquema táctico", "tactics"];
+
+/// Put the team selection back on its formation tab. With the team instructions tab left open
+/// the game binds no pitch slot, and `game_roles_read`, `game_player_instructions_*` and
+/// `game_lineup_read` all find an empty pitch (live 2026-12-02). Best effort: a missing tab
+/// leaves the screen as it is.
+fn leave_team_instructions() {
+    let Ok(texts) = shown(json!({"type": "SIText", "limit": 100})) else {
+        return;
+    };
+    if let Some(tab) = texts.into_iter().find(|el| {
+        el.text
+            .as_deref()
+            .is_some_and(|t| matches_any(&strip_markup(t), &FORMATION_TAB_LABELS))
+    }) {
+        let _ = press(&tab);
+        pause();
+    }
+}
+
 fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
     let step = "open team instructions";
     if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
@@ -225,7 +246,8 @@ fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
         wait_for_panel(step, TEAM_SELECTION)?;
         pause();
     }
-    if find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
+    // `shown`, not `find`: the block stays in the tree, hidden, once the tab is left.
+    if shown(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
         let btn = wait_for(step, "the Team Instructions button showing", || {
             Ok(shown(json!({"type": "SIText", "limit": 100}))?
                 .into_iter()
@@ -238,7 +260,7 @@ fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
         })?;
         press(&btn)?;
         wait_for(step, "TeamInstructionsBlock appearing", || {
-            Ok(find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+            Ok(shown(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
                 .into_iter()
                 .next())
         })?;
@@ -318,18 +340,23 @@ fn step_team_tile(
         return Ok(None);
     }
     press(btn)?;
-    pause();
-    let after = read_tile_value(block, index)?;
-    if after == before {
-        Ok(None)
-    } else {
-        Ok(Some(after))
-    }
+    let (moved, after) = read_until(
+        STEP_READS,
+        || read_tile_value(block, index),
+        |after| after != before,
+    )?;
+    Ok(moved.then_some(after))
 }
 
 /// The `game_team_instructions_read` tool: open `TeamInstructionsBlock` on
 /// `FullScreenTeamSelection` and read all team instruction tiles for one or both phases.
 pub fn team_instructions_read(arguments: &Value) -> ToolResult {
+    let result = team_instructions_read_in(arguments);
+    leave_team_instructions();
+    result
+}
+
+fn team_instructions_read_in(arguments: &Value) -> ToolResult {
     let phase_arg = arguments
         .get("phase")
         .and_then(Value::as_str)
@@ -387,6 +414,12 @@ pub fn team_instructions_read(arguments: &Value) -> ToolResult {
 /// The `game_team_instructions_set` tool: step one team instruction tile (by `phase` and 0-based
 /// `index` from `game_team_instructions_read`) to `value`, confirming by read-back.
 pub fn team_instructions_set(arguments: &Value) -> ToolResult {
+    let result = team_instructions_set_in(arguments);
+    leave_team_instructions();
+    result
+}
+
+fn team_instructions_set_in(arguments: &Value) -> ToolResult {
     let phase = arguments
         .get("phase")
         .and_then(Value::as_str)
