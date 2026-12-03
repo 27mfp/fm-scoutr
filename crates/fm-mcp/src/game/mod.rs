@@ -4,12 +4,16 @@
 pub(crate) mod advice;
 pub mod bridge;
 pub(crate) mod career;
+pub(crate) mod club;
 pub(crate) mod lineup;
 pub(crate) mod match_day;
 pub(crate) mod profile;
 pub(crate) mod recruitment;
 pub(crate) mod registration;
+pub(crate) mod roles;
 pub(crate) mod save_load;
+pub(crate) mod scouting;
 pub(crate) mod tactics;
 pub(crate) mod team_sheet;
+pub(crate) mod training;
 pub(crate) mod ui;

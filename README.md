@@ -65,7 +65,8 @@ Any ported table name also works as a command: `fm clubs <save> --json` is `fm t
 | `desktop_*` | screenshots and input on the game window, a fallback where no bridge op exists | a Hyprland session (`hyprctl`, `wtype`, `grim`) |
 
 The plugin (`plugin/`) is a BepInEx 6 IL2CPP plugin. Installing it, launching the game and the
-live-test rules are in [`docs/game/README.md`](docs/game/README.md).
+live-test rules are in [`docs/game/README.md`](docs/game/README.md); the full live-verified tool
+checklist (125 MCP tools across all 8 manager areas) is in [`docs/progress.md`](docs/progress.md).
 
 > **Warning:** the plugin injects code into the game process. That is unsupported by Sports
 > Interactive and may break the game's terms of use; use it offline, on careers you can afford to

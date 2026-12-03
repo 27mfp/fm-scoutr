@@ -52,6 +52,8 @@ internal static class UiControl
                 return request["link"] is { } link
                     ? PressLink(Str("path"), Str("expect"), link.GetValue<int>())
                     : Press(Str("path"), Str("expect"), request["submit_event"]?.GetValue<bool>() ?? false);
+            case "ui_hover":
+                return Hover(Str("path"), Str("expect"));
             case "ui_set_value":
                 return SetValue(Str("path"), request["value"]);
             default:
@@ -105,7 +107,7 @@ internal static class UiControl
     {
         try
         {
-            for (var current = element; current != null; current = current.parent)
+            for (var current = element; current != null; current = current.hierarchy.parent)
             {
                 if (current.resolvedStyle.display == DisplayStyle.None) return false;
                 if (current.resolvedStyle.visibility == Visibility.Hidden) return false;
@@ -141,6 +143,7 @@ internal static class UiControl
                 try { roots.Add((documents[d].rootVisualElement, d.ToString())); } catch { }
             }
         }
+        var seen = new HashSet<IntPtr>();
         foreach (var (root, rootPath) in roots)
         {
             if (matches.Count >= limit) break;
@@ -150,6 +153,7 @@ internal static class UiControl
             while (pending.Count > 0 && visited < MaxNodes && matches.Count < limit)
             {
                 var (element, path, depth) = pending.Pop();
+                if (!seen.Add(element.Pointer)) continue;
                 visited++;
                 var elementName = element.name;
                 var elementText = Text(element) ?? FieldValue(element);
@@ -162,8 +166,39 @@ internal static class UiControl
                     matches.Add(Describe(element, path));
                 }
                 if (depth >= MaxDepth) continue;
-                int count;
-                try { count = element.childCount; } catch { continue; }
+                int count = 0;
+                try { count = element.childCount; } catch { count = 0; }
+                HashSet<IntPtr> logicalPtrs = null;
+                int hCount = 0;
+                try { hCount = element.hierarchy.childCount; } catch { hCount = 0; }
+                // Push shadow-DOM hierarchy children first (LIFO) so logical children 0..count-1
+                // are always visited first with unchanged paths, while non-contentContainer
+                // siblings (e.g. QuickChat / TeamTalk response drawers) are still discovered via
+                // h<index> path segments.
+                if (hCount > 0)
+                {
+                    if (count > 0)
+                    {
+                        logicalPtrs = new HashSet<IntPtr>();
+                        for (var i = 0; i < count; i++)
+                        {
+                            try
+                            {
+                                var lc = element.ElementAt(i);
+                                if (lc != null) logicalPtrs.Add(lc.Pointer);
+                            }
+                            catch { }
+                        }
+                    }
+                    for (var j = hCount - 1; j >= 0; j--)
+                    {
+                        VisualElement hChild = null;
+                        try { hChild = element.hierarchy.ElementAt(j); } catch { }
+                        if (hChild == null) continue;
+                        if (logicalPtrs != null && logicalPtrs.Contains(hChild.Pointer)) continue;
+                        pending.Push((hChild, path + "/h" + j, depth + 1));
+                    }
+                }
                 for (var i = count - 1; i >= 0; i--)
                 {
                     VisualElement child = null;
@@ -183,7 +218,7 @@ internal static class UiControl
     private static Dictionary<string, object> Describe(VisualElement element, string path)
     {
         var ancestors = new List<string>();
-        for (var current = element.parent; current != null && ancestors.Count < 12; current = current.parent)
+        for (var current = element.hierarchy.parent; current != null && ancestors.Count < 12; current = current.hierarchy.parent)
         {
             if (!string.IsNullOrEmpty(current.name)) ancestors.Add(current.name);
         }
@@ -217,11 +252,27 @@ internal static class UiControl
         var element = documents[d].rootVisualElement;
         for (var i = 1; i < parts.Length; i++)
         {
-            if (!int.TryParse(parts[i], out var index) || element == null || index < 0 || index >= element.childCount)
+            if (element == null)
             {
                 throw new ArgumentException("path " + path + " no longer resolves at step " + i + "; call ui_find again");
             }
-            element = element.ElementAt(index);
+            var seg = parts[i];
+            if (seg.Length > 1 && seg[0] == 'h')
+            {
+                if (!int.TryParse(seg.Substring(1), out var hIndex) || hIndex < 0 || hIndex >= element.hierarchy.childCount)
+                {
+                    throw new ArgumentException("path " + path + " no longer resolves at step " + i + "; call ui_find again");
+                }
+                element = element.hierarchy.ElementAt(hIndex);
+            }
+            else
+            {
+                if (!int.TryParse(seg, out var index) || index < 0 || index >= element.childCount)
+                {
+                    throw new ArgumentException("path " + path + " no longer resolves at step " + i + "; call ui_find again");
+                }
+                element = element.ElementAt(index);
+            }
         }
         return element ?? throw new ArgumentException("path " + path + " resolves to nothing; call ui_find again");
     }
@@ -249,7 +300,7 @@ internal static class UiControl
     private static (string Via, string Control) PressControl(VisualElement element)
     {
         var depth = 0;
-        for (var current = element; current != null && depth < 16; current = current.parent, depth++)
+        for (var current = element; current != null && depth < 16; current = current.hierarchy.parent, depth++)
         {
             var where = depth == 0 ? "self" : "ancestor";
             var cell = current.TryCast<StreamedTable.SelectionCell>();
@@ -419,6 +470,59 @@ internal static class UiControl
         var reply = Describe(element, path);
         reply["via"] = via;
         reply["control"] = how;
+        return reply;
+    }
+
+    /// <summary>
+    /// Send hover events (<c>PointerEnterEvent</c>, <c>PointerOverEvent</c>,
+    /// <c>MouseEnterEvent</c>) to the element at <paramref name="path"/> and its ancestors up to
+    /// the enclosing <c>ActionEntry</c> / <c>SIButton</c>, to open hover-triggered submenus such
+    /// as "Juntar à Lista Preferencial" and "Fazer Pedido à Direcção" categories.
+    /// </summary>
+    public static object Hover(string path, string expect)
+    {
+        var element = Resolve(path);
+        Expect(element, path, expect);
+        if (element.panel == null)
+        {
+            throw new InvalidOperationException("the element at " + path + " is not on a panel");
+        }
+        var sent = new List<string>();
+        var target = element;
+        for (int depth = 0; target != null && depth < 6; depth++, target = target.parent)
+        {
+            var handler = target.Cast<IEventHandler>();
+            try
+            {
+                var pe = PointerEnterEvent.GetPooled();
+                pe.target = handler;
+                target.SendEvent(pe);
+                if (depth == 0) sent.Add("PointerEnterEvent");
+            }
+            catch { }
+            try
+            {
+                var po = PointerOverEvent.GetPooled();
+                po.target = handler;
+                target.SendEvent(po);
+                if (depth == 0) sent.Add("PointerOverEvent");
+            }
+            catch { }
+            try
+            {
+                var me = MouseEnterEvent.GetPooled();
+                me.target = handler;
+                target.SendEvent(me);
+                if (depth == 0) sent.Add("MouseEnterEvent");
+            }
+            catch { }
+            if (target.name == "ActionEntry" || target.TryCast<SIButton>() != null)
+            {
+                break;
+            }
+        }
+        var reply = Describe(element, path);
+        reply["via"] = string.Join(",", sent);
         return reply;
     }
 

@@ -8,7 +8,9 @@ CACHE = os.path.join(os.environ.get("FM_REA_DIR", "/tmp/fm-rea"), "idx2.pickle")
 if os.path.exists(CACHE):
     R = pickle.load(open(CACHE, "rb"))
 else:
-    R = json.load(open(os.path.join(os.environ.get("FM_REA_DIR", "/tmp/fm-rea"), "il2cpp.evidence")))["records"][0]["normalized_result"]
+    R = json.load(open(os.path.join(os.environ.get("FM_REA_DIR", "/tmp/fm-rea"), "il2cpp.evidence")))
+    # `--format json` writes one evidence object; older runs wrapped it in a `records` list.
+    R = (R["records"][0] if "records" in R else R)["normalized_result"]
     R = {k: R[k] for k in ("types", "methods", "method_addresses", "return_types", "parameters",
                             "parameter_types", "fields", "field_types", "string_literals", "images")}
     pickle.dump(R, open(CACHE, "wb"))

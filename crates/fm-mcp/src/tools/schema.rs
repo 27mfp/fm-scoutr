@@ -57,6 +57,40 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_set_pieces_manage",
+            "Open OnThePitchSetPiecesTool (Bolas Paradas) to read or customize set pieces: \
+             set_piece_type (Cantos/Corners, Livres/Free Kicks, Lançamentos/Throw-ins), scenario \
+             (attacking/defending), delivery (inswinging/outswinging) and aim_for (Misto/Mixed, \
+             Curto/Short, 1º Poste/Near Post, 2º Poste/Far Post, Centro/Centre).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional set piece type (Cantos, Livres, Lançamentos / Corners, Free Kicks, Throw-ins)."},
+                "scenario": {"type": "string", "enum": ["attacking", "defending", "ofensivo", "defensivo"], "description": "Optional scenario (attacking/defending or ofensivo/defensivo)."},
+                "delivery": {"type": "string", "enum": ["inswinging", "outswinging", "in", "out", "dentro", "fora"], "description": "Optional corner delivery (inswinging/outswinging or dentro/fora)."},
+                "aim_for": {"type": "string", "description": "Optional aim target (Misto, Curto, 1º Poste, 2º Poste, Centro / Mixed, Short, Near Post, Far Post, Centre)."}
+            }),
+        ),
+        tool(
+            "game_penalties_manage",
+            "Open OnThePitchPenaltiesTool (Tactics -> Penáltis), read the ranked penalty takers \
+             list, and optionally reorder or remove a taker (`move_up`, `move_down`, `remove`).",
+            json!({
+                "player": {"type": "string", "description": "Optional penalty taker name substring to reorder or remove."},
+                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+            }),
+        ),
+        tool(
+            "game_set_piece_takers_manage",
+            "Open SetPieceTakerPopupCard (from Bolas Paradas -> taker button), optionally switch \
+             `set_piece_type`, read left-foot and right-foot ranked takers, and optionally reorder \
+             or remove a taker (`move_up`, `move_down`, `remove`).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional set piece type (e.g. Cantos, Livres, Lançamentos)."},
+                "side": {"type": "string", "description": "Optional foot list filter: left or right."},
+                "player": {"type": "string", "description": "Optional taker name substring to reorder or remove."},
+                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+            }),
+        ),
+        tool(
             "game_match_play",
             "Play the match due today through the game's own screens, without a click, resuming \
              from whatever match-day stage is on screen: fixtures, tactics, team selection (quick \
@@ -84,6 +118,97 @@ pub fn list() -> Vec<Value> {
                 "until": {
                     "type": "string", "enum": ["result", "team_selection", "team_talk"], "default": "result",
                     "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; team_talk stops on the team talk and lists its choices. Call again to go on."
+                }
+            }),
+        ),
+        tool(
+            "game_team_talk",
+            "Read or deliver a team talk on TeamTalkPanel (pre-match, half-time or full-time). \
+             Omit `statement` to read groups, statements (with assistant_recommended flag) and \
+             current player reactions; pass `statement` (1-based index or substring) and optionally \
+             `group` (e.g. Plantel, Defesas, Médios, Avançados) to deliver the talk, or \
+             `hand_over: true` to hand over to the assistant.",
+            json!({
+                "group": {
+                    "type": "string",
+                    "description": "Optional target group (e.g. Plantel, Defesas, Médios, Avançados, Individual)."
+                },
+                "statement": {
+                    "description": "Optional 1-based statement index (integer) or substring (string) to deliver."
+                },
+                "hand_over": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, hand the team talk over to the assistant (Passar para)."
+                }
+            }),
+        ),
+        tool(
+            "game_match_sub",
+            "During a live match (OverviewPrototype / MatchTactics), read the live lineup and \
+             bench (when `out` and `in` are omitted), or substitute starting player/slot `out` \
+             for bench player `in` and optionally confirm changes (`confirm: true`, default).",
+            json!({
+                "out": {
+                    "type": "string",
+                    "description": "Starting XI player name or slot (e.g. Foster, PL (C)) to take off."
+                },
+                "in": {
+                    "type": "string",
+                    "description": "Bench player name (e.g. Duncan McGuire) to bring on."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "true (default) to press Confirmar Alterações immediately."
+                }
+            }),
+        ),
+        tool(
+            "game_match_tactics",
+            "During a live match (OverviewPrototype / MatchTactics), read the current mentality \
+             (when `mentality` and `tactic_slot` are omitted), or change mentality (e.g. \
+             Equilibrada, Positiva, Atacar, Balanced, Positive, Attacking) and/or switch active \
+             tactic slot (1..=3), and optionally confirm changes (`confirm: true`, default).",
+            json!({
+                "mentality": {
+                    "type": "string",
+                    "description": "Target mentality (Portuguese or English, e.g. Atacar, Positiva, Equilibrada, Cautelosa, Attacking, Positive, Balanced)."
+                },
+                "tactic_slot": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "description": "Optional tactic slot 1..=3 in tactics-picker."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "true (default) to press Confirmar Alterações immediately."
+                }
+            }),
+        ),
+        tool(
+            "game_press_conference",
+            "Attend and answer a live press conference on PressConferenceCard (opened via \
+             game_inbox_open_action with \"Ir à Conferência de Imprensa\"). Omit `choices` and \
+             `auto` to read the current journalist question and all answer options; pass \
+             `choices` (1-based indices or substrings), `auto: true` to answer every question \
+             until the end and leave, or `leave: true` to walk out immediately.",
+            json!({
+                "choices": {
+                    "type": "array",
+                    "description": "Optional ordered list of answers (1-based integer index or substring)."
+                },
+                "auto": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, automatically answer every question with option 1 until the conference finishes."
+                },
+                "leave": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, press Sair da Conferência immediately."
                 }
             }),
         ),
@@ -166,6 +291,116 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_scouting_read",
+            "Read the club's live scouting setup from RecruitmentScreen -> Observação: active \
+             recruitment focuses (section: focuses), active scout assignments and scout roster \
+             (section: assignments), scouting range packages and remaining budget (section: range), \
+             or scout priorities (section: priorities). Read-only.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["focuses", "assignments", "range", "priorities"],
+                    "default": "focuses",
+                    "description": "Which scouting sub-screen to read (default focuses)."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_scouting_focus_manage",
+            "Create a new recruitment focus through RecruitmentFocusDialogStepOne (action: create, \
+             with optional name, positions like [\"ST\", \"AMC\"], and priority: top|standard|ongoing), \
+             or complete/archive an active focus (action: complete, by name or 0-based index).",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "complete"],
+                    "description": "Whether to create a new focus or complete an existing one."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Focus name (for create, max 25 chars; for complete, case-insensitive match)."
+                },
+                "positions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional position slot codes for create (e.g. GK, DC, DL, DR, DMC, MC, AMC, AML, AMR, ST)."
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": ["top", "standard", "ongoing"],
+                    "description": "Optional priority level for create."
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional 0-based active focus index for complete."
+                }
+            }),
+            json!(["action"]),
+        ),
+        tool(
+            "game_shortlist_read",
+            "Open RecruitmentScreen -> Mais -> Listas Preferenciais (RecruitmentShortlistTool) and \
+             read the active shortlist name, count and every player row (name, age, nation, club, \
+             position, role, interest, estimated value, scout recommendation). Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_shortlist_manage",
+            "Add or remove a player from the club's shortlist via PlayerReport -> Transferência -> \
+             Juntar à Lista Preferencial (expanding its ChildDropdown duration submenu) or Retirar \
+             da Lista Preferencial.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Player name as the game shows it (full or short)."
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "remove"],
+                    "default": "add",
+                    "description": "Whether to add the player to or remove them from the shortlist."
+                },
+                "duration": {
+                    "type": "string",
+                    "default": "indefinitely",
+                    "description": "For action=add, shortlist duration (e.g. indefinitely, 1 month, 3 months, 6 months, 1 year, or exact localized label)."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool(
+            "game_squad_planner_read",
+            "Open RecruitmentSquadPlannerReport (RecruitmentScreen -> Planeador -> Planificador do \
+             Plantel), optionally switch season (current/next/following), read every pitch position \
+             and its ability rating, and when `position` is given (e.g. GR, PL (C), M (C)), click \
+             it to read the ranked players list. Read-only.",
+            json!({
+                "season": {
+                    "type": "string",
+                    "enum": ["current", "next", "following"],
+                    "default": "current",
+                    "description": "Which planner season tab to read (default current)."
+                },
+                "position": {
+                    "type": "string",
+                    "description": "Optional position label (e.g. GR, D (C), M (C), PL (C)) to inspect ranked players."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_squad_planner_edit",
+            "Open RecruitmentSquadPlannerReport for `season` and `position`, and reorder \
+             (`move_up`, `move_down`) or `remove` `player` in that position's depth chart.",
+            json!({
+                "season": {"type": "string", "enum": ["current", "next", "following"], "description": "Optional season tab: current (default), next, or following."},
+                "position": {"type": "string", "description": "Position label (e.g. GR, D (C), PL (C))."},
+                "player": {"type": "string", "description": "Player name substring in that position's ranked list."},
+                "action": {"type": "string", "enum": ["move_up", "move_down", "remove"], "description": "Action to perform on the player's row: move_up, move_down, or remove."}
+            }),
+            json!(["position", "player", "action"]),
+        ),
+        tool(
             "game_player_read",
             "Open a player's report by name (an open report, a name link on screen, a scout \
              report row, the player database or the club's first-team squad) and read it: positions, roles, attributes by section, feet, height, \
@@ -193,13 +428,16 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_contract_negotiate",
             "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
-             approached through advice or a player whose transfer was agreed: read the person, \
-             what they ask, the terms and the staff counts; optionally set the wage; then sign \
-             (finalise) or cancel. Sign reports the person's answer and leaves the card; a final \
-             decision may follow in the inbox. A player's agent negotiates in stages, promises \
-             (Finalizar Promessas) before the contract: signing a stage opens the next one and \
-             returns its terms, so call sign again to agree them.",
+             approached through advice, a player whose transfer was agreed, or a contract renewal \
+             opened directly from a player's report by passing player: read the person, what they \
+             ask, the terms and the staff counts; optionally set the wage; then sign (finalise) \
+             or cancel. Sign reports the person's answer and leaves the card; a final decision may \
+             follow in the inbox. A player's agent negotiates in stages, promises (Finalizar \
+             Promessas) before the contract: signing a stage opens the next one and returns its \
+             terms, so call sign again to agree them.",
             json!({
+                "player": {"type": "string", "description": "Optional own player name to open a contract renewal from his report's Contrato menu when no negotiation is already open."},
+                "entry": {"type": "string", "description": "Optional Contrato menu entry label when opening a renewal; defaults to \"Iniciar negociações contratuais\"."},
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
             }),
@@ -276,6 +514,70 @@ pub fn list() -> Vec<Value> {
                 "slot": {"type": "integer", "minimum": 1, "maximum": 3, "description": "The tactic slot to make active."},
                 "name": {"type": "string", "description": "Text the tactic's label contains, as the picker shows it."}
             }),
+        ),
+        tool(
+            "game_team_instructions_read",
+            "Open TeamInstructionsBlock on FullScreenTeamSelection and read every team \
+             instruction tile (passing directness, tempo, width, pressing, defensive line, \
+             counter-press, etc.) for in_possession, out_of_possession, or both phases. Read-only.",
+            json!({
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "Filter to one phase; omit to read both in_possession and out_of_possession."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_team_instructions_set",
+            "Change one team instruction tile on TeamInstructionsBlock (identified by phase and \
+             0-based index from game_team_instructions_read) to value by stepping its arrow \
+             buttons and confirming by read-back. Unknown values restore the original value and \
+             return all observed options for that tile.",
+            json!({
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession or out_of_possession."
+                },
+                "index": {
+                    "type": "integer", "minimum": 0, "maximum": 30,
+                    "description": "0-based tile index from game_team_instructions_read."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target instruction label (for example \"Normal\", \"Mais lento\", \"Mais rápido\", \"Pressão alta\")."
+                }
+            }),
+            json!(["phase", "index", "value"]),
+        ),
+        tool(
+            "game_opposition_instructions_read",
+            "Open OnThePitchOppositionInstructionsTool (FullScreenTeamSelection -> Instruções \
+             sobre Oponentes) and read the opponent players table plus the assistant manager's \
+             advice. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_opposition_instructions_set",
+            "Set one opposition instruction (tight_marking, trigger_press, tackling or \
+             show_onto_foot) for a named opponent player on OnThePitchOppositionInstructionsTool.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Opponent player name as returned by game_opposition_instructions_read."
+                },
+                "instruction": {
+                    "type": "string",
+                    "enum": ["tight_marking", "trigger_press", "tackling", "show_onto_foot"],
+                    "description": "Which opposition instruction column to set."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target dropdown option label (for example \"Sempre\", \"Nunca\", \"-\")."
+                }
+            }),
+            json!(["player", "instruction", "value"]),
         ),
         tool(
             "game_set_pieces_setup",
@@ -464,6 +766,17 @@ pub fn list() -> Vec<Value> {
                 "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of pressing something else."},
                 "submit_event": {"type": "boolean", "default": false, "description": "When the element has no game control, send it the controller's submit event (some menu tiles need this)."},
                 "link": {"type": "integer", "minimum": 0, "description": "Follow the text's <link=\"n\"> tag with this id instead of pressing a control, as a click on a person's or club's name does."}
+            }),
+            json!(["path"]),
+        ),
+        tool_requiring(
+            "game_ui_hover",
+            "Dispatch UI Toolkit hover events (PointerEnterEvent, PointerOverEvent, \
+             MouseEnterEvent) on one live UI element and its enclosing ActionEntry/SIButton to \
+             open hover-triggered submenus such as Shortlist or Board Request categories.",
+            json!({
+                "path": {"type": "string", "description": "The element's path from game_ui_find."},
+                "expect": {"type": "string", "description": "Text the element's text or name must contain, so a stale path fails instead of hovering something else."}
             }),
             json!(["path"]),
         ),
@@ -733,6 +1046,143 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "save_squad_planner_read",
+            "Read the human manager's squad planner from the save: three seasons of 27 numbered \
+             depth slots, with player names, ages, positions and current ability resolved. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "season_offset": {
+                    "type": "integer", "minimum": 0, "maximum": 2,
+                    "description": "Filter to one season: 0 for current, 1 for next, 2 for the season after; omit for all three."
+                }
+            }),
+        ),
+        tool(
+            "save_training_read",
+            "Read the managed club's weekly training calendars and mentoring groups from the save. \
+             Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "team_slot": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Filter to one team slot of the managed club (0 for first team); omit for all teams."
+                }
+            }),
+        ),
+        tool(
+            "save_facilities_read",
+            "Read a club's corporate facilities rating and its affiliate club groups from the save. \
+             Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                }
+            }),
+        ),
+        tool(
+            "save_staff_list",
+            "List a club's staff from the save, grouped by department (coaching, recruitment, \
+             medical, board, other) with ability, job, wage, contract end and attributes. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                },
+                "department": {
+                    "type": "string",
+                    "enum": ["coaching", "recruitment", "medical", "board", "other"],
+                    "description": "Filter to one staff department; omit for all departments."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                    "description": "Maximum number of staff members to return, highest ability first."
+                }
+            }),
+        ),
+        tool(
+            "save_youth_and_loans_list",
+            "List a club's youth and reserve players (non-first-team slots and affiliate B-teams), \
+             players out on loan at other clubs, and players loaned in, from the save. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Club name or FM club UID; the managed club when omitted."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+                    "description": "Maximum number of players returned per section, highest ability first."
+                }
+            }),
+        ),
+        tool(
+            "save_staff_search",
+            "Search staff across the entire save by department, job, minimum current ability, \
+             maximum wage, free-agent status and specific coaching/scouting/medical attributes, \
+             sorted strongest first. Read-only.",
+            json!({
+                "save": {
+                    "type": "string",
+                    "description": "Path to the save to read; the newest save on this machine when omitted."
+                },
+                "department": {
+                    "type": "string",
+                    "enum": ["coaching", "recruitment", "medical", "board", "other"],
+                    "description": "Filter to one staff department."
+                },
+                "job": {
+                    "type": "string",
+                    "description": "Filter by exact staff job label (for example scout, coach, physio, assistant_manager, director_of_football)."
+                },
+                "min_ability": {
+                    "type": "integer", "minimum": 1, "maximum": 200,
+                    "description": "Minimum current ability."
+                },
+                "max_wage": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Maximum weekly wage in euros."
+                },
+                "free_agent": {
+                    "type": "boolean",
+                    "description": "true for staff with no contract, false for staff under contract; omit for both."
+                },
+                "attribute": {
+                    "type": "string",
+                    "description": "Require a specific staff attribute (for example judging_player_ability, physiotherapy, tactical_knowledge, working_with_youngsters)."
+                },
+                "min_attribute": {
+                    "type": "integer", "minimum": 1, "maximum": 100,
+                    "description": "Minimum value (1-100 internal scale, where 5 per displayed point) for the attribute filter (default 1)."
+                },
+                "include_own_club": {
+                    "type": "boolean", "default": false,
+                    "description": "Include staff already at the managed club (default false)."
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": 100, "default": 25,
+                    "description": "Maximum number of staff members to return."
+                }
+            }),
+        ),
         // tactics
         tool(
             "save_tactics_read",
@@ -807,6 +1257,125 @@ pub fn list() -> Vec<Value> {
             json!({}),
         ),
         tool(
+            "game_roles_read",
+            "Read every pitch slot's tactical role in both phases: in_possession (the table's \
+             \"Função CPB\", the game's IPRole) and out_of_possession (\"Função SPB\", OOPRole), \
+             each as {role, value}: the game's enum name (for example InsideFullBack, \
+             OPPressingFullBack) and the raw bit it stores. role is null for a value no known role \
+             uses. Read-only and language-independent; works whichever tactic is active. It does \
+             not say whether a role is the position's or personalised for the player; \
+             game_role_set reports that. Requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection).",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_role_set",
+            "Set one pitch slot's tactical role in one phase, through the role card the team \
+             selection table's role cell opens, and confirm it by reading the roles back. role is \
+             the label the card shows (any language, ignoring case and accents) or the enum name \
+             game_roles_read reports (taken only when the card is in Portuguese). A role the card \
+             does not offer is refused with the card's options. scope position (the default) \
+             sets the role for every player in the slot's position and drops a personalised one; \
+             player personalises it for the slot's player only. The reply has before, after, the \
+             card's options, the scope shown before, and any other slot the change moved \
+             (also_changed). It fails as not_confirmed when the read-back does not show the role, \
+             after putting the original back. The card is closed on every path. Requires the team \
+             selection screen (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for the role with the ball (Função CPB), out_of_possession without it (Função SPB)."
+                },
+                "role": {
+                    "type": "string",
+                    "description": "The role's label as the card shows it (for example Lateral Invertido), or its enum name (InsideFullBack) on a Portuguese card."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player (the card's Personalizado)."
+                }
+            }),
+            json!(["slot", "phase", "role"]),
+        ),
+        tool_requiring(
+            "game_player_instructions_read",
+            "Read a pitch slot's player instructions in one phase, through PlayerInstructionsCard \
+             (\"Instruções de Jogador\" on the role card), then close both cards. Reports every \
+             instruction group (for example AttackingWidth, Shooting, PassingRisk) with its \
+             current value and whether it is editable for the current role. Requires the team \
+             selection screen (game_open_panel FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for instructions with the ball, out_of_possession without it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player."
+                }
+            }),
+            json!(["slot", "phase"]),
+        ),
+        tool_requiring(
+            "game_player_instructions_set",
+            "Set one or more player instructions for a pitch slot in one phase through \
+             PlayerInstructionsCard (\"Instruções de Jogador\" on the role card), stepping each \
+             group to the requested value and confirming by read-back, then close both cards. \
+             Locked groups are refused; unknown values restore the original value and return the \
+             group's available options. Requires the team selection screen (game_open_panel \
+             FullScreenTeamSelection).",
+            json!({
+                "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": "The pitch slot's selection index, 0 the goalkeeper to 10, as game_roles_read numbers it."
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": ["in_possession", "out_of_possession"],
+                    "description": "in_possession for instructions with the ball, out_of_possession without it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["position", "player"],
+                    "default": "position",
+                    "description": "position: every player in the slot's position; player: only the slot's player."
+                },
+                "instructions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "group": {"type": "string"},
+                            "value": {"type": "string"}
+                        },
+                        "required": ["group", "value"]
+                    },
+                    "description": "List of {group, value} instructions to set (for example {\"group\": \"AttackingWidth\", \"value\": \"Normal\"})."
+                }
+            }),
+            json!(["slot", "phase", "instructions"]),
+        ),
+        tool(
             "game_lineup_read",
             "Read the lineup of the tactic bound to the tactics screen. The pitch result reads \
              the screen's position records and gives each slot's name, player identity and empty \
@@ -870,31 +1439,34 @@ pub fn list() -> Vec<Value> {
              (game_open_panel FullScreenTeamSelection).",
             json!({}),
         ),
-        tool_requiring(
+        tool(
             "game_squad_register",
             "Register players for the competition on the open squad registration card (a \
-             signing message's \"Inscrição do Plantel\" action), or take them off it, then send \
-             the list. Each row is found by name, set, and read back. A locked row (a loanee, a \
-             closed window) is refused. The reply gives each player's registration, the \
-             card's quota lines and whether the list was sent. A player left unregistered shows \
-             NIn in the team sheet and cannot be picked.",
+             signing message's \"Inscrição do Plantel\" action or a registration inbox blocker), \
+             or ask the assistant to pick the squad (ask_assistant: true), then send the list. \
+             Each row is found by name, set, and read back. A locked row (a loanee, a closed \
+             window) is refused. The reply gives each player's registration, the card's quota \
+             lines and whether the list was sent. A player left unregistered shows NIn in the \
+             team sheet and cannot be picked.",
             json!({
                 "players": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Player names as the card shows them (full, or initial and last name)."
+                    "description": "Player names as the card shows them (full, or initial and last name). Optional when ask_assistant is true."
                 },
+                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to pick the squad registration (CanAskAssistant) before any explicit players overrides and confirmation (default false)."},
                 "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."},
                 "confirm": {"type": "boolean", "description": "Send the list (default true), also when nothing changed: a new signing arrives ticked, and only sending the list answers his message."}
             }),
-            json!(["players"]),
         ),
-        tool_requiring(
+        tool(
             "game_squad_numbers_set",
             "Give players shirt numbers on the open squad numbers screen (a signing message's \
-             \"Atribuir Numeração\" action), then send the numbers. Each row is found by name, \
-             its number picked from its own list, and read back. A number another player wears \
-             is refused unsent, naming the holder and listing the free numbers.",
+             \"Atribuir Numeração\" action or a squad numbers inbox blocker), or ask the \
+             assistant to auto-assign them (ask_assistant: true), then send the numbers. Each \
+             explicit row is found by name, its number picked from its own list, and read back. \
+             A number another player wears is refused unsent, naming the holder and listing the \
+             free numbers.",
             json!({
                 "numbers": {
                     "type": "array",
@@ -906,11 +1478,11 @@ pub fn list() -> Vec<Value> {
                         },
                         "required": ["name", "number"]
                     },
-                    "description": "The players and the numbers they should wear."
+                    "description": "The players and the numbers they should wear. Optional when ask_assistant is true."
                 },
+                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to auto-assign squad numbers before any explicit overrides and confirmation (default false)."},
                 "confirm": {"type": "boolean", "description": "Send the numbers (default true), also when nothing changed."}
             }),
-            json!(["numbers"]),
         ),
         tool(
             "game_people",
@@ -977,6 +1549,406 @@ pub fn list() -> Vec<Value> {
              Read-only: it opens property channels and never sends an event. Asking the board \
              for a change is a write and is not wired yet.",
             json!({}),
+        ),
+        tool(
+            "game_club_vision_read",
+            "Open ClubVisionCard (ClubScreen -> Visão do Clube) and read the board's overall \
+             grade, board and supporters mood, club culture, current season objectives (with \
+             importance and progress) and recent board highlights/criticisms. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_club_facilities_read",
+            "Open ClubFacilitiesCard (Infra-estruturas) and ClubAffiliatesCard (Clubes Parceiros) \
+             under ClubScreen -> Perfil do clube and read stadium, training, youth facilities and \
+             affiliated clubs live. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_board_request_make",
+            "Open ClubVisionCard -> Fazer Pedido à Direcção to list all available board request \
+             categories and requests (expanding each ChildDropdown submenu), or submit a specific \
+             request (by passing `request`, and optionally `category`) and confirm the resulting \
+             GenericModalDialog.",
+            json!({
+                "request": {
+                    "type": "string",
+                    "description": "Optional request label (case-insensitive exact or substring match) to submit; omit to list all available board requests."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category name filter (e.g. Finanças, Equipa Técnica, Estádio, Rede)."
+                }
+            }),
+        ),
+        tool(
+            "game_budget_adjust",
+            "Open ClubBudgetAdjustmentDialog (ClubScreen -> Orçamento para transferências/salários) \
+             to read the club's transfer and wage budgets, optionally adjust the split via ratio \
+             (0.0 to 1.0 on the slider), and confirm (confirm: true) or cancel (default false).",
+            json!({
+                "ratio": {
+                    "type": "number", "minimum": 0.0, "maximum": 1.0,
+                    "description": "Optional slider position from 0.0 to 1.0; omit to read current budgets only."
+                },
+                "confirm": {
+                    "type": "boolean", "default": false,
+                    "description": "true to confirm the budget adjustment (Entendi), false (default) to cancel."
+                }
+            }),
+        ),
+        tool(
+            "game_staff_responsibilities_read",
+            "Open the Staff Responsibilities menu on ClubScreen (Responsabilidades) and read \
+             every responsibility group, item, current assignee and whether it can be delegated \
+             or taken over. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_staff_advert_place",
+            "Open JobCentreCard (RecruitmentScreen -> Mais -> Recrutamento de Equipa Técnica -> \
+             Anúncios) and list all staff roles available under Colocar Anúncio (grouped by \
+             department), or place a job advert for a matching `role` (and optional `department`).",
+            json!({
+                "role": {
+                    "type": "string",
+                    "description": "Optional role label (case-insensitive exact or substring match) to advertise; omit to list all available roles."
+                },
+                "department": {
+                    "type": "string",
+                    "description": "Optional department filter (e.g. Treino, Observação, Médico)."
+                }
+            }),
+        ),
+        tool_requiring(
+            "game_staff_dismiss",
+            "Open a club staff member's NonPlayerReport via ClubScreen -> Equipa Técnica -> \
+             Todos os Funcionários, trigger Terminar Contrato (mode: terminate) or Rescisão \
+             Amigável (mode: mutual), and confirm (confirm: true) or cancel (confirm: false, \
+             default) the resulting GenericModalDialog.",
+            json!({
+                "staff": {
+                    "type": "string",
+                    "description": "Staff member name (case-insensitive exact or substring match)."
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["terminate", "mutual"],
+                    "default": "terminate",
+                    "description": "Dismissal mode: terminate (Terminar Contrato) or mutual (Rescisão Amigável)."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "true to confirm dismissal (Sim/Confirmar), false (default) to read the dialog and cancel."
+                }
+            }),
+            json!(["staff"]),
+        ),
+        tool_requiring(
+            "game_staff_responsibilities_set",
+            "Toggle a staff responsibility on ClubScreen -> Responsabilidades by pressing its \
+             \"Delegar\" or \"Assumir controlo\" button, confirming by reading the assignee back.",
+            json!({
+                "responsibility": {
+                    "type": "string",
+                    "description": "Responsibility name or unique substring from game_staff_responsibilities_read."
+                }
+            }),
+            json!(["responsibility"]),
+        ),
+        tool_requiring(
+            "game_staff_hire",
+            "Search for a staff member in StaffSearchReport (RecruitmentScreen -> Mais -> \
+             Recrutamento de Equipa Técnica -> Base de dados da equipa técnica), open their \
+             NonPlayerReport -> Contrato -> Abordar Para Assinar, and read or act on the \
+             ContractNegotiationTool (optional action: sign|cancel|suggest and wage).",
+            json!({
+                "staff": {"type": "string", "description": "Staff member name (e.g. from save_staff_search)."},
+                "action": {"type": "string", "enum": ["sign", "cancel", "suggest"], "description": "Optional negotiation action to forward to game_contract_negotiate."},
+                "wage": {"type": "integer", "description": "Optional weekly wage in euros to offer before acting."}
+            }),
+            json!(["staff"]),
+        ),
+        tool(
+            "game_squad_dynamics_read",
+            "Open SquadAtmosphereCard (SquadScreen -> Dinâmica -> Visão Geral) and read player \
+             issues (severity, player, reason, support/oppose, promise), unhappy summary, social \
+             groups and squad happiness. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_player_talk",
+            "Talk to one of your squad players via PlayerReport -> Dados Pessoais -> Interacção -> \
+             QuickChatDynamicCard. Omit `topic` to list all available interaction categories and \
+             topics; pass `topic` without `choices` to start the chat and read the available \
+             statements; pass `choices` (1-based indices or substrings) or `auto: true` to speak \
+             and close the conversation (Terminar conversa).",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Squad player name as shown on SquadScreen."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category filter (e.g. Elogiar, Conselho, Avisar)."
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "Optional interaction topic to start (e.g. Elogiar conduta, Elogiar treinos/evolução)."
+                },
+                "choices": {
+                    "type": "array",
+                    "description": "Optional ordered list of choices (1-based integer index or substring) to speak once QuickChatDynamicCard is open."
+                },
+                "auto": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When true, automatically pick option 1 at each turn until Terminar conversa."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool_requiring(
+            "game_squad_move_player",
+            "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
+             expand squad/affiliate ChildDropdown submenus (Enviar Para Satélite, Disponível Para \
+             ...), and list available move/availability actions (when `action` is omitted) or \
+             execute `action`.",
+            json!({
+                "player": {"type": "string", "description": "Player name."},
+                "team": {"type": "string", "description": "Optional youth/reserve squad tab name (e.g. Houston 2, Dynamo Academy); omit for first team."},
+                "action": {"type": "string", "description": "Optional move/availability action label to execute; omit to list available actions."}
+            }),
+            json!(["player"]),
+        ),
+        tool(
+            "game_match_report_read",
+            "Read the open PastMatchTeamReport, or open a played fixture from PortalScreen -> \
+             Calendário -> Agenda (by `opponent` substring, or the latest played fixture) and \
+             return home/away teams, score, stadium and player ratings. Read-only.",
+            json!({
+                "opponent": {"type": "string", "description": "Optional opponent name substring to open from Agenda; omit to read the open report or latest played match."}
+            }),
+        ),
+        tool(
+            "game_match_stats_read",
+            "Read live in-match stats (clock, score, teams, mentality, shots, shots on target, \
+             xG, possession, passes completed, corners, tackles, fouls, cards and dugout advice) \
+             from OverviewPrototype during a live match. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_match_shout",
+            "Open touchline shouts (Ordens) during a live match, list available team shouts \
+             (when `shout` is omitted), or deliver a shout by 1-based index or label substring.",
+            json!({
+                "shout": {"type": ["integer", "string"], "description": "Optional 1-based shout index or label substring (e.g. 'Dêem o litro', 'Acalmem-se'); omit to list available shouts."}
+            }),
+        ),
+        tool(
+            "game_captains_manage",
+            "Open SquadCaptainsCard (SquadScreen -> Equipa Principal -> Capitães), read the \
+             current club captain, vice-captain and top leadership candidates, and optionally \
+             change `captain`, `vice_captain`, or quick-pick stand-ins.",
+            json!({
+                "captain": {"type": "string", "description": "Optional player name to appoint as club captain."},
+                "vice_captain": {"type": "string", "description": "Optional player name to appoint as vice-captain."},
+                "quick_pick_standins": {"type": "boolean", "description": "When true, click Quick Pick to populate stand-in captains."}
+            }),
+        ),
+        tool(
+            "game_medical_read",
+            "Open MedicalCentreCurrentInjuriesReport (SquadScreen -> Equipa Principal -> \
+             Departamento Médico) and read current injuries, injury risk list, monitored players, \
+             and season injury summary. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_standings_read",
+            "Open CompetitionSite (PortalScreen -> Competições) for the requested competition \
+             (or the club's primary league) and read all league tables (position, team, played, \
+             goal difference, points). Read-only.",
+            json!({
+                "competition": {"type": "string", "description": "Optional competition name substring (e.g. MLS); omit for the first competition listed."}
+            }),
+        ),
+        tool(
+            "game_supporters_read",
+            "Open ClubSupportersCard (ClubScreen -> Adeptos) and read supporter profile \
+             breakdown, board influence, season tickets, social media followers, average \
+             attendance and supporter expectations. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_promises_read",
+            "Open SquadPromisesCard (SquadScreen -> Dinâmica -> Promessas) and read all active \
+             manager promises. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_internationals_read",
+            "Open SquadInternationalsTool (SquadScreen -> Equipa Principal -> Internacionais) \
+             and read called-up international players with nation, squad, caps, goals, \
+             expectations and happiness. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_discipline_read",
+            "Open DisciplineTool (SquadScreen -> Equipa Principal -> Disciplina), optionally \
+             select `tab` (bans, code_of_conduct, history), and read active/potential bans or \
+             code of conduct lines. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Optional tab: bans (default), code_of_conduct, or history."}
+            }),
+        ),
+        tool(
+            "game_holiday_go",
+            "Open GoOnHolidayCard (PortalScreen -> Calendário -> Ir de Férias), configure \
+             holiday duration (`days`), tactics/selection checkboxes, and transfer offer handling, \
+             and start the holiday when `confirm: true` (default false = dry-run).",
+            json!({
+                "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Number of days to go on holiday (default 1)."},
+                "use_current_tactics": {"type": "boolean", "description": "Optional toggle for using current match tactics while on holiday."},
+                "use_current_selection": {"type": "boolean", "description": "Optional toggle for using current team selection when possible."},
+                "transfers": {"type": "string", "description": "Optional transfer offer handling: reject, accept_asking, or accept_all."},
+                "confirm": {"type": "boolean", "default": false, "description": "When true, presses Confirmar férias to start the holiday; false configures the card without starting."}
+            }),
+        ),
+        tool(
+            "game_job_market_read",
+            "Open JobMarketReport (PortalScreen -> Carreira -> Vagas para Treinador) and read \
+             manager job security and available club vacancies. Read-only.",
+            json!({
+                "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
+            }),
+        ),
+        tool(
+            "game_career_manage",
+            "Open MyCareerMyContractCard (PortalScreen -> Carreira -> Contrato) to read the \
+             manager's contract and board/supporter status, or perform `apply_all` (on \
+             JobMarketReport), `resign`, or `retire` with `confirm: false` dry-run by default.",
+            json!({
+                "action": {"type": "string", "description": "Optional action: apply_all, resign, or retire; omit to read contract details."},
+                "confirm": {"type": "boolean", "default": false, "description": "When true, confirms the modal dialog; when false, cancels/dry-runs safely."}
+            }),
+        ),
+        tool(
+            "game_transfer_activity_read",
+            "Open RecruitmentTransferActivityTool (RecruitmentScreen -> Transferências -> \
+             Actividade de Transferências) and read active transfer offers, DoF offers, \
+             transfer/wage budgets and potential budget impact. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_transfer_clauses_read",
+            "Open RecruitmentClausesCard (RecruitmentScreen -> Transferências -> Cláusulas), \
+             optionally filter by `tab` (all, in, out, international_slots) and select `player` \
+             to read detailed sell-on/loan/appearance clause terms. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Optional tab: all (default), in, out, or international_slots."},
+                "player": {"type": "string", "description": "Optional player name substring to click and inspect full clause details."}
+            }),
+        ),
+        tool(
+            "game_transfer_history_read",
+            "Open RecruitmentTransferHistoryReport (RecruitmentScreen -> Transferências -> \
+             Histórico de transferências) and read completed incoming and outgoing transfers for \
+             the current season. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_friendly_arrange",
+            "Open ArrangeFriendlyCard (PortalScreen -> Calendário -> Agenda -> Marcar Amigável), \
+             optionally set `venue` (home/away), list available opponent categories/clubs (when \
+             `opponent` is omitted), or pick `opponent` and confirm the friendly.",
+            json!({
+                "venue": {"type": "string", "description": "Optional venue: home or away."},
+                "category": {"type": "string", "description": "Optional opponent category substring (e.g. Clubes Parceiros, Equipas Próximas)."},
+                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."},
+                "confirm": {"type": "boolean", "default": true, "description": "When true (default), presses Confirmar to arrange the friendly; false selects the opponent without confirming."}
+            }),
+        ),
+        tool(
+            "game_training_intensity_read",
+            "Open TrainingIntensityCard (TrainingScreen -> Intensidade de Treino) and read the \
+             automatic training intensity configured for each physical condition band. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_training_intensity_set",
+            "Change the automatic training intensity for one physical condition band on \
+             TrainingIntensityCard (identified by 0-based index or condition label), and confirm \
+             by reading the dropdown back.",
+            json!({
+                "index": {
+                    "type": "integer", "minimum": 0, "maximum": 4,
+                    "description": "0-based condition band index from game_training_intensity_read (0 = lowest condition, 4 = highest)."
+                },
+                "condition": {
+                    "type": "string",
+                    "description": "Condition band label (or substring) from game_training_intensity_read; alternative to index."
+                },
+                "intensity": {
+                    "type": "string",
+                    "description": "Target intensity option label (for example \"Sem trabalho de campo ou ginásio\", \"Meia Intensidade\", \"Intensidade Normal\", \"Intensidade Dupla\")."
+                }
+            }),
+            json!(["intensity"]),
+        ),
+        tool(
+            "game_training_schedule_set",
+            "Open an editable future week in TrainingSessionSelectCard (TrainingScreen -> \
+             TrainingOverviewCalendar), read editable slots and visible sessions (when `session` \
+             is omitted), or assign `session` (and optional `category` and 0-based `slot_index`) \
+             and confirm by reading the slot back.",
+            json!({
+                "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
+                "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
+                "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
+            }),
+        ),
+        tool(
+            "game_mentoring_manage",
+            "Open MentoringCard (TrainingScreen -> Orientar) to read the club's mentoring groups \
+             and available actions, or pass ask_assistant true to have the assistant assign \
+             mentoring groups.",
+            json!({
+                "ask_assistant": {
+                    "type": "boolean", "default": false,
+                    "description": "Ask the assistant manager to assign mentoring groups automatically (default false)."
+                }
+            }),
+        ),
+        tool(
+            "game_individual_training_read",
+            "Open TeamIndividualTrainingTool (TrainingScreen -> Treino Individual -> Resumo) and \
+             read every player's in-possession role, out-of-possession role, additional focus and \
+             individual training intensity. Read-only.",
+            json!({}),
+        ),
+        tool_requiring(
+            "game_individual_training_set",
+            "Change one player's individual training setting (in_possession_role, \
+             out_of_possession_role, additional_focus or intensity) on TeamIndividualTrainingTool \
+             (Resumo tab) and confirm by reading the row back.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "Player name as returned by game_individual_training_read."
+                },
+                "field": {
+                    "type": "string",
+                    "enum": ["in_possession_role", "out_of_possession_role", "additional_focus", "intensity"],
+                    "default": "additional_focus",
+                    "description": "Which individual training dropdown to change (default additional_focus)."
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target dropdown option label (for example \"Resistência\", \"Finalização\", \"Intensidade Normal\", \"Dupla Intensidade\")."
+                }
+            }),
+            json!(["player", "value"]),
         ),
         tool(
             "save_finances_read",
@@ -1193,6 +2165,32 @@ pub fn output(name: &str) -> Value {
             "slots": {"type": "array", "items": {"type": "integer"}, "description": "The slots the club has a tactic in."},
             "next_step": {"type": "string"}
         }),
+        "game_team_instructions_read" => json!({
+            "in_possession": {"type": "array", "items": {"type": "object"}},
+            "out_of_possession": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_team_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "phase": {"type": "string"},
+            "index": {"type": "integer"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
+        }),
+        "game_opposition_instructions_read" => json!({
+            "advisor": {},
+            "advice": {},
+            "advice_counter": {},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_opposition_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "instruction": {"type": "string"},
+            "value": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}}
+        }),
         "game_tactic_create" => json!({
             "created": {"type": "boolean", "description": "Always true: a wizard still open afterwards is an error."},
             "style": {"type": "string"},
@@ -1225,6 +2223,43 @@ pub fn output(name: &str) -> Value {
             "slot": {"type": "integer"},
             "cleared": {"description": "The person taken out (person, player_index, and now: the selection index the game left him at — -1 for a bench player still bound but out of the selection, null for a pitch player the screen no longer binds, who game_lineup_set therefore cannot put back; use the slot's dropdown or game_quick_pick), or null when the slot was empty."}
         }),
+        "game_roles_read" => json!({
+            "slots": {"type": "array", "items": {"type": "object"}, "description": "Pitch slots in selection order: slot, person, player_index, in_possession {role, value}, out_of_possession {role, value}."},
+            "complete": {"type": "boolean", "description": "Whether all eleven pitch slots were read."}
+        }),
+        "game_role_set" => json!({
+            "confirmed": {"type": "boolean", "description": "Always true: an unconfirmed change is an error."},
+            "changed": {"type": "boolean"},
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "scope_before": {"type": ["string", "null"], "description": "The scope the card showed when it opened."},
+            "label": {"type": "string", "description": "The card's label for the role chosen."},
+            "before": {"type": "object", "description": "{role, value} before the call."},
+            "after": {"type": "object", "description": "{role, value} read back."},
+            "options": {"type": "array", "items": {"type": "object"}, "description": "The card's roles as {label, role}; role is null for a label not in the Portuguese table."},
+            "also_changed": {"type": "array", "items": {"type": "object"}, "description": "Other slots and phases whose role changed: {slot, phase, before, after}."},
+            "header": {"type": ["string", "null"], "description": "The card's phase header."}
+        }),
+        "game_player_instructions_read" => json!({
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "count": {"type": "integer"},
+            "instructions": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_player_instructions_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "slot": {"type": "integer"},
+            "person": {"type": "string"},
+            "phase": {"type": "string"},
+            "scope": {"type": "string"},
+            "applied": {"type": "array", "items": {"type": "object"}},
+            "instructions": {"type": "array", "items": {"type": "object"}}
+        }),
         "game_team_sheet" => json!({
             "pitch": {"type": "array", "items": {"type": "object"}, "description": "Selection indexes 0-10, in order."},
             "bench": {"type": "array", "items": {"type": "object"}},
@@ -1232,6 +2267,7 @@ pub fn output(name: &str) -> Value {
             "complete": {"type": "boolean", "description": "Whether the table showed all eleven."}
         }),
         "game_squad_register" => json!({
+            "asked_assistant": {"description": "The assistant-pick button label pressed, or null."},
             "players": {"type": "array", "items": {"type": "object"}},
             "quotas": {"type": "array", "items": {"type": "string"}},
             "window_closed": {"type": "boolean"},
@@ -1239,6 +2275,7 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_squad_numbers_set" => json!({
+            "asked_assistant": {"description": "The assistant-assign button label pressed, or null."},
             "players": {"type": "array", "items": {"type": "object"}},
             "sent": {"description": "The confirmation dialog's answer, or null when nothing was sent."},
             "next_step": {"type": "string"}
@@ -1258,6 +2295,10 @@ pub fn output(name: &str) -> Value {
             "path": {"type": "string"},
             "via": {"type": "string", "description": "How the game control was pressed."},
             "control": {"type": "string", "description": "self, ancestor, descendant, event, or link when a text's link was followed."}
+        }),
+        "game_ui_hover" => json!({
+            "path": {"type": "string"},
+            "via": {"type": "string", "description": "Which hover events were dispatched."}
         }),
         "game_ui_set_value" => json!({
             "path": {"type": "string"},
@@ -1302,12 +2343,251 @@ pub fn output(name: &str) -> Value {
             "source": {"type": "string", "description": "fixtures, inbox or none."},
             "headline": {"type": ["string", "null"]},
             "match_screen": {"type": "object", "description": "With mode watch: the clock and score on screen. The match runs on live; call again without watch for the instant result."},
-            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], players [{name, reaction}], talk_supported false."}
+            "team_talk": {"type": "object", "description": "With until team_talk: groups [{label, enabled}], statements [{index, text, assistant_recommended}], players [{name, reaction}], talk_supported true."}
+        }),
+        "game_team_talk" => json!({
+            "delivered": {"type": "boolean"},
+            "team_talk": {"type": "object"}
+        }),
+        "game_match_sub" => json!({
+            "substituted": {"type": "boolean"}
+        }),
+        "game_match_tactics" => json!({
+            "changed": {"type": "boolean"}
+        }),
+        "game_press_conference" => json!({
+            "finished": {"type": "boolean"},
+            "transcript": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_set_pieces_manage" => json!({
+            "changed": {"type": "boolean"}
+        }),
+        "game_penalties_manage" => json!({
+            "changed": {"type": "boolean"},
+            "takers": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_set_piece_takers_manage" => json!({
+            "changed": {"type": "boolean"},
+            "left_foot": {"type": "array", "items": {"type": "object"}},
+            "right_foot": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_staff_hire" => json!({
+            "staff": {"type": "string"}
+        }),
+        "game_training_schedule_set" => json!({
+            "confirmed": {"type": "boolean"}
+        }),
+        "game_club_facilities_read" => json!({
+            "facilities_count": {"type": "integer"},
+            "affiliates_count": {"type": "integer"}
+        }),
+        "game_squad_planner_read" => json!({
+            "season": {"type": "string"},
+            "positions_count": {"type": "integer"}
+        }),
+        "game_squad_planner_edit" => json!({
+            "changed": {"type": "boolean"},
+            "ranked_players": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_squad_move_player" => json!({
+            "executed": {"type": "boolean"},
+            "player": {"type": "string"}
+        }),
+        "game_match_report_read" => json!({
+            "home_team": {"type": "string"},
+            "away_team": {"type": "string"},
+            "score": {"type": ["string", "null"]},
+            "ratings_count": {"type": "integer"},
+            "ratings": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_match_stats_read" => json!({
+            "clock": {"type": ["string", "null"]},
+            "home_team": {"type": ["string", "null"]},
+            "away_team": {"type": ["string", "null"]},
+            "score": {"type": ["string", "null"]},
+            "home_stats": {"type": "object"},
+            "away_stats": {"type": "object"}
+        }),
+        "game_match_shout" => json!({
+            "delivered": {"type": "boolean"},
+            "available": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_captains_manage" => json!({
+            "captain": {"type": ["string", "null"]},
+            "vice_captain": {"type": ["string", "null"]},
+            "changed": {"type": "boolean"},
+            "candidates": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_medical_read" => json!({
+            "injuries_count": {"type": "integer"},
+            "injuries": {"type": "array", "items": {"type": "object"}},
+            "risk": {"type": "object"},
+            "monitoring": {"type": "object"},
+            "season_summary": {"type": "object"}
+        }),
+        "game_standings_read" => json!({
+            "competition": {"type": "string"},
+            "tables_count": {"type": "integer"},
+            "tables": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_supporters_read" => json!({
+            "summary": {"type": ["string", "null"]},
+            "profile": {"type": "array", "items": {"type": "object"}},
+            "metrics": {"type": "array", "items": {"type": "object"}},
+            "expectations": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_promises_read" => json!({
+            "empty": {"type": "boolean"},
+            "lines_count": {"type": "integer"},
+            "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_internationals_read" => json!({
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_discipline_read" => json!({
+            "tab": {"type": "string"},
+            "lines_count": {"type": "integer"},
+            "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_holiday_go" => json!({
+            "started": {"type": "boolean"},
+            "days": {"type": "integer"}
+        }),
+        "game_job_market_read" => json!({
+            "summary": {"type": ["string", "null"]},
+            "count": {"type": "integer"},
+            "jobs": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_career_manage" => json!({
+            "action": {"type": ["string", "null"]},
+            "confirmed": {"type": "boolean"}
+        }),
+        "game_transfer_activity_read" => json!({
+            "transfer_budget": {"type": ["string", "null"]},
+            "wage_budget": {"type": ["string", "null"]},
+            "empty": {"type": "boolean"}
+        }),
+        "game_transfer_clauses_read" => json!({
+            "tab": {"type": "string"},
+            "count": {"type": "integer"},
+            "clauses": {"type": "array", "items": {"type": "object"}},
+            "selected": {"type": "object"}
+        }),
+        "game_transfer_history_read" => json!({
+            "season": {"type": ["string", "null"]},
+            "in_count": {"type": "integer"},
+            "in": {"type": "array", "items": {"type": "object"}},
+            "out_count": {"type": "integer"},
+            "out": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_friendly_arrange" => json!({
+            "arranged": {"type": "boolean"},
+            "date": {"type": ["string", "null"]}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
             "pressed": {"type": "boolean", "description": "False when the career was open already."},
             "open_panels": {"type": "array"}
+        }),
+        "game_scouting_read" => json!({
+            "section": {"type": "string"}
+        }),
+        "game_scouting_focus_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "dialog_confirmed": {"type": "boolean"}
+        }),
+        "game_shortlist_read" => json!({
+            "title": {},
+            "shortlist": {},
+            "count_label": {},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_shortlist_manage" => json!({
+            "changed": {"type": "boolean"},
+            "action": {"type": "string"},
+            "player": {"type": "string"}
+        }),
+        "game_club_vision_read" => json!({
+            "board_grade": {},
+            "board_mood": {},
+            "supporters_mood": {},
+            "culture": {"type": "array", "items": {"type": "string"}},
+            "objectives": {"type": "array", "items": {"type": "object"}},
+            "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_board_request_make" => json!({
+            "submitted": {"type": "boolean"}
+        }),
+        "game_budget_adjust" => json!({
+            "confirmed": {"type": "boolean"},
+            "closed_with": {"type": "string"},
+            "before": {"type": "object"},
+            "after": {"type": "object"}
+        }),
+        "game_staff_responsibilities_read" => json!({
+            "count": {"type": "integer"},
+            "responsibilities": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_staff_responsibilities_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "responsibility": {"type": "string"},
+            "pressed": {"type": "string"},
+            "before_person": {},
+            "after": {}
+        }),
+        "game_staff_advert_place" => json!({
+            "placed": {"type": "boolean"}
+        }),
+        "game_staff_dismiss" => json!({
+            "staff": {"type": "string"},
+            "mode": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "dialog_closed": {"type": "boolean"}
+        }),
+        "game_squad_dynamics_read" => json!({
+            "unhappy_summary": {},
+            "squad_size": {},
+            "issues_count": {"type": "integer"},
+            "issues": {"type": "array", "items": {"type": "object"}},
+            "social_groups": {"type": "array", "items": {"type": "object"}},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_player_talk" => json!({
+            "started": {"type": "boolean"},
+            "player": {"type": "string"}
+        }),
+        "game_training_intensity_read" => json!({
+            "count": {"type": "integer"},
+            "bands": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_training_intensity_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "index": {"type": "integer"},
+            "condition": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
+        }),
+        "game_mentoring_manage" => json!({
+            "asked_assistant": {},
+            "has_groups": {"type": "boolean"},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "texts": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_individual_training_read" => json!({
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_individual_training_set" => json!({
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "player": {"type": "string"},
+            "field": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},
@@ -1345,6 +2625,47 @@ pub fn output(name: &str) -> Value {
             "save": {"type": "string"},
             "returned": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_squad_planner_read" => json!({
+            "save": {"type": "string"},
+            "build": {"type": "string"},
+            "slot_count": {"type": "integer"},
+            "non_empty_slots": {"type": "integer"},
+            "slots": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_training_read" => json!({
+            "save": {"type": "string"},
+            "teams_count": {"type": "integer"},
+            "teams": {"type": "array", "items": {"type": "object"}},
+            "mentoring_count": {"type": "integer"},
+            "mentoring_groups": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_facilities_read" => with(json!({
+            "corporate_facilities": {},
+            "corporate_facilities_code": {},
+            "affiliate_groups_count": {"type": "integer"},
+            "affiliate_groups": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_staff_list" => with(json!({
+            "by_department": {"type": "object"},
+            "total": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "staff": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_youth_and_loans_list" => with(json!({
+            "youth_and_reserves_total": {"type": "integer"},
+            "youth_and_reserves": {"type": "array", "items": {"type": "object"}},
+            "loaned_out_total": {"type": "integer"},
+            "loaned_out": {"type": "array", "items": {"type": "object"}},
+            "loaned_in_total": {"type": "integer"},
+            "loaned_in": {"type": "array", "items": {"type": "object"}}
+        })),
+        "save_staff_search" => json!({
+            "save": {"type": "string"},
+            "scanned": {"type": "integer"},
+            "total_matches": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "staff": {"type": "array", "items": {"type": "object"}}
         }),
         _ => json!({}),
     }

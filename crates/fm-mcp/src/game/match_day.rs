@@ -29,11 +29,17 @@ const TEAM_TALK: &str = "TeamTalkPanel";
 /// On the team talk: the groups' buttons, the players' table, a player's name and his reaction.
 const TALK_GROUPS: &str = "GroupsVisible";
 const TALK_TABLE: &str = "PreMatchTable";
+const TALK_STATEMENT: &str = "SpeakToMeetingAnswerActionButton";
+const TALK_RECOMMENDED: &str = "TagVisible";
+const TALK_ADDITIONAL: &str = "AdditionalActions";
 const PLAYER_NAME: &str = "player-name-button-template";
 const TALK_REACTION: &str = "TextColourSetter";
 const TEAM_NEWS: &str = "TeamNewsPanel";
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const MATCH_SCREEN: &str = "OverviewPrototype";
+const MATCH_TACTICS: &str = "MatchTactics";
+const MATCH_HEADER: &str = "OverviewHeader";
+const PRESS_CONFERENCE_CARD: &str = "PressConferenceCard";
 
 /// Element names that anchor the controls.
 const CONTINUE_BUTTON: &str = "continue-button";
@@ -72,6 +78,8 @@ const ROUND_RESULTS: &str = "PostMatchNewsBlock_Fixtures";
 const ROUND_HOME: &str = "HomeTeam";
 const ROUND_AWAY: &str = "AwayTeam";
 const ROUND_SCORE: &str = "ResultLink";
+const PAST_MATCH_REPORT: &str = "PastMatchTeamReport";
+const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
 
 /// Poll budgets, in `pause`s (400 ms outside tests).
 const LOADING_TRIES: u32 = 300;
@@ -557,12 +565,12 @@ fn read_match_screen() -> Result<Value, ToolError> {
 /// `GroupsVisible`, enabled or not) and each player's name with his reaction so far, from the
 /// `PreMatchTable` rows (`primary-text` under `player-name-button-template`, then the reaction
 /// `text` under `TextColourSetter`, in tree order).
-///
-/// Live (2026-12-01, a friendly): only "Plantel" was enabled, and pressing it changed nothing the
-/// bridge could see; the talk's statements and tones never showed. Giving a talk is not composed.
+/// Read `TeamTalkPanel`: the groups, the available statements (from the shadow-DOM `hierarchy`
+/// drawer exposed via `h<idx>` paths), and each player's current reaction.
 fn read_team_talk() -> Result<Value, ToolError> {
-    let groups: Vec<Value> = shown(json!({ "type": "SIText" }))?
-        .into_iter()
+    let all_texts = shown(json!({ "type": "SIText", "limit": 200 }))?;
+    let groups: Vec<Value> = all_texts
+        .iter()
         .filter(|text| text.under(TALK_GROUPS))
         .filter_map(|text| {
             let label = strip_markup(text.text.as_deref()?);
@@ -570,10 +578,7 @@ fn read_team_talk() -> Result<Value, ToolError> {
         })
         .collect();
     let mut players: Vec<Value> = Vec::new();
-    for text in shown(json!({ "type": "SIText" }))?
-        .into_iter()
-        .filter(|text| text.under(TALK_TABLE))
-    {
+    for text in all_texts.iter().filter(|text| text.under(TALK_TABLE)) {
         let Some(value) = text.text.as_deref().map(strip_markup) else {
             continue;
         };
@@ -585,7 +590,40 @@ fn read_team_talk() -> Result<Value, ToolError> {
             }
         }
     }
-    Ok(json!({ "groups": groups, "players": players, "talk_supported": false }))
+    let recommended_prefixes: Vec<String> = all_texts
+        .iter()
+        .filter(|t| t.under(TALK_RECOMMENDED))
+        .map(|t| {
+            // Strip the last 6 segments inside the statement item so we can match its sibling text.
+            let segs: Vec<&str> = t.path.split('/').collect();
+            segs[..segs.len().saturating_sub(6)].join("/")
+        })
+        .collect();
+    let statements: Vec<Value> = all_texts
+        .iter()
+        .filter(|t| t.under(TALK_STATEMENT) && t.name.as_deref() == Some("text"))
+        .filter_map(|t| {
+            let label = strip_markup(t.text.as_deref()?);
+            (!label.is_empty()).then_some((t, label))
+        })
+        .enumerate()
+        .map(|(i, (el, label))| {
+            let rec = recommended_prefixes
+                .iter()
+                .any(|p| !p.is_empty() && el.path.starts_with(p));
+            json!({
+                "index": i + 1,
+                "text": label,
+                "assistant_recommended": rec,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "groups": groups,
+        "statements": statements,
+        "players": players,
+        "talk_supported": true,
+    }))
 }
 
 /// Where the managed club played a fixture, from the list's one-letter venue column.
@@ -625,6 +663,11 @@ pub(crate) struct Played {
     pub(crate) goals: (u32, u32),
     pub(crate) opponent: Option<String>,
     pub(crate) venue: Option<Venue>,
+    /// UI path of the score cell, so a neutral venue can open `PastMatchTeamReport`.
+    pub(crate) score_path: Option<String>,
+    /// When `venue == Some(Venue::Neutral)`, whether the managed club is nominal home (`true`)
+    /// or nominal away (`false`), resolved from `PastMatchTeamReport`.
+    pub(crate) neutral_club_is_home: Option<bool>,
 }
 
 impl Played {
@@ -634,12 +677,18 @@ impl Played {
     }
 
     /// The managed club's goals and the opponent's, when the venue says which side is which. A
-    /// neutral venue keeps the printed order, which is then not known to be the club's.
+    /// neutral venue uses `neutral_club_is_home` once resolved from `PastMatchTeamReport`.
     pub(crate) fn oriented(&self) -> Option<(u32, u32)> {
         match self.venue? {
             Venue::Home => Some(self.goals),
             Venue::Away => Some((self.goals.1, self.goals.0)),
-            Venue::Neutral => None,
+            Venue::Neutral => self.neutral_club_is_home.map(|is_home| {
+                if is_home {
+                    self.goals
+                } else {
+                    (self.goals.1, self.goals.0)
+                }
+            }),
         }
     }
 }
@@ -676,6 +725,8 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
         goals,
         opponent,
         venue,
+        score_path: Some(texts[at].path.clone()),
+        neutral_club_is_home: None,
     })
 }
 
@@ -739,6 +790,8 @@ pub(crate) fn post_match_result(title: &[Element], rows: &[Element]) -> Option<P
             goals,
             opponent: Some(opponent.clone()),
             venue: Some(venue),
+            score_path: None,
+            neutral_club_is_home: None,
         })
     })
 }
@@ -856,7 +909,8 @@ fn read_result(log: &mut Log) -> Result<Value, ToolError> {
             return Ok(result_json(played, "post_match_news"));
         }
     }
-    if let Some(played) = played.or(fallback) {
+    if let Some(mut played) = played.or(fallback) {
+        orient_neutral_via_report(&mut played, log);
         return Ok(result_json(played, "fixtures"));
     }
     let headline = bridge::inbox_list(false, false)
@@ -1056,6 +1110,1195 @@ pub fn play(arguments: &Value) -> ToolResult {
     ))
 }
 
+/// The `game_team_talk` tool: read or deliver a team talk on `TeamTalkPanel` (reached via
+/// `game_match_play` with `until: "team_talk"` or at half-time/full-time).
+pub fn team_talk(arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == TEAM_TALK) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no team talk is open (TeamTalkPanel is not in open_panels)",
+            "Call game_match_play with until: \"team_talk\" first, then call game_team_talk.",
+        ));
+    }
+    let want_group = arguments
+        .get("group")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hand_over = arguments
+        .get("hand_over")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let statement_arg = arguments.get("statement").filter(|v| !v.is_null());
+
+    if let Some(group_q) = want_group {
+        let q = group_q.to_lowercase();
+        let group_el = shown(json!({ "type": "SIText", "limit": 200 }))?
+            .into_iter()
+            .find(|t| {
+                t.under(TALK_GROUPS)
+                    && t.enabled
+                    && t.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| s.to_lowercase() == q || s.to_lowercase().contains(&q))
+            })
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no enabled team talk group matching {group_q:?}"),
+                    "Call game_team_talk with no arguments to see enabled groups.",
+                )
+            })?;
+        press(&group_el)?;
+        pause();
+    }
+
+    if hand_over {
+        let btn = shown(json!({ "type": "SIText", "limit": 200 }))?
+            .into_iter()
+            .find(|t| t.under(TALK_ADDITIONAL) && t.enabled)
+            .ok_or_else(|| {
+                not_confirmed(
+                    TEAM_TALK,
+                    "no hand-over button found under AdditionalActions",
+                )
+            })?;
+        press(&btn)?;
+        pause();
+        return Ok(json!({
+            "delivered": true,
+            "handed_over": true,
+            "team_talk": read_team_talk()?,
+        }));
+    }
+
+    let Some(stmt) = statement_arg else {
+        return Ok(json!({
+            "delivered": false,
+            "team_talk": read_team_talk()?,
+        }));
+    };
+
+    let candidates: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 200 }))?
+        .into_iter()
+        .filter(|t| t.under(TALK_STATEMENT) && t.name.as_deref() == Some("text"))
+        .filter_map(|t| {
+            let label = strip_markup(t.text.as_deref()?);
+            (!label.is_empty()).then_some((label, t))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Err(not_confirmed(
+            TEAM_TALK,
+            "no statements are currently shown on TeamTalkPanel",
+        ));
+    }
+
+    let chosen_idx = if let Some(n) = stmt.as_u64() {
+        let idx = (n as usize).saturating_sub(1);
+        if idx >= candidates.len() {
+            return Err(ToolError::invalid(
+                format!("statement {n} out of range (1..={})", candidates.len()),
+                "Call game_team_talk with no arguments to see the available statements.",
+            ));
+        }
+        idx
+    } else if let Some(s) = stmt.as_str() {
+        let q = s.trim().to_lowercase();
+        candidates
+            .iter()
+            .position(|(label, _)| label.to_lowercase().contains(&q))
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no statement matching {s:?}"),
+                    "Call game_team_talk with no arguments to see the available statements.",
+                )
+            })?
+    } else {
+        return Err(ToolError::invalid(
+            "statement must be a 1-based integer or string",
+            "Pass statement as 1 or a substring of the statement text.",
+        ));
+    };
+
+    let (chosen_text, chosen_el) = candidates[chosen_idx].clone();
+    press(&chosen_el)?;
+    pause();
+    pause();
+
+    Ok(json!({
+        "delivered": true,
+        "index": chosen_idx + 1,
+        "statement": chosen_text,
+        "team_talk": read_team_talk()?,
+    }))
+}
+
+fn ensure_match_tactics_open() -> Result<String, ToolError> {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_TACTICS) {
+        if !panels
+            .iter()
+            .any(|p| p == MATCH_SCREEN || p == MATCH_HEADER)
+        {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "not in a live match (OverviewPrototype / MatchTactics is not open)",
+                "Enter a live match with game_match_play (mode: \"watch\") first.",
+            ));
+        }
+        // Try the normal `tactic` button first; if tactical changes are pending, use the edit
+        // button inside PendingChanges.
+        let open_btn = find(json!({ "name": "tactic", "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.shown && el.enabled)
+            .or_else(|| {
+                find(json!({ "type": "SIButton", "limit": 40 }))
+                    .ok()?
+                    .into_iter()
+                    .find(|el| el.shown && el.enabled && el.under("PendingChanges"))
+            })
+            .ok_or_else(|| {
+                not_confirmed(MATCH_TACTICS, "no Tactics button found on OverviewHeader")
+            })?;
+        press(&open_btn)?;
+        wait_for_panel(MATCH_TACTICS, MATCH_TACTICS)?;
+        pause();
+    }
+    find(json!({ "name": MATCH_TACTICS, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "MatchTactics panel not found in UI tree"))
+}
+
+fn confirm_match_tactics(root: &str) -> Result<bool, ToolError> {
+    if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?
+        .into_iter()
+        .find(|el| el.under("confirmbutton"))
+    {
+        press(&btn)?;
+        pause();
+        pause();
+        return Ok(!open_panels()?.iter().any(|p| p == MATCH_TACTICS));
+    }
+    Ok(false)
+}
+
+fn read_match_tactics_rows(
+    root: &str,
+) -> Result<Vec<(String, String, Option<String>, Option<String>, String)>, ToolError> {
+    let rows = find(json!({ "name": "row-remapper", "under": root, "limit": 30 }))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if !row.shown {
+            continue;
+        }
+        let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 25 }))?;
+        let mut slot = String::new();
+        let mut name = String::new();
+        let mut rating: Option<String> = None;
+        let mut body_lang: Option<String> = None;
+        for t in texts {
+            let Some(val) = t
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if t.name.as_deref() == Some("StartingXI") || t.name.as_deref() == Some("Sub") {
+                slot = val;
+            } else if t.under("PlayerValid") {
+                name = val;
+            } else if t.under("ValidRating") {
+                rating = Some(val);
+            } else if t.under("TextColourSetter") && t.under("DragObject") {
+                body_lang = Some(val);
+            }
+        }
+        if !name.is_empty() {
+            out.push((slot, name, rating, body_lang, row.path));
+        }
+    }
+    Ok(out)
+}
+
+/// The `game_match_sub` tool: inspect the live match lineup/bench in `MatchTactics` (when `out`
+/// and `in` are omitted) or make a live substitution (`out` starter -> `in` bench player) and
+/// optionally confirm changes (`confirm: true`, default).
+pub fn match_sub(arguments: &Value) -> ToolResult {
+    let want_out = arguments
+        .get("out")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_in = arguments
+        .get("in")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    if want_out.is_some() != want_in.is_some() {
+        return Err(ToolError::invalid(
+            "pass both `out` and `in` to make a substitution, or omit both to read the live lineup",
+            "Example: {\"out\": \"Foster\", \"in\": \"Duncan McGuire\"}.",
+        ));
+    }
+
+    let root = ensure_match_tactics_open()?;
+    let rows = read_match_tactics_rows(&root)?;
+
+    let (Some(out_q), Some(in_q)) = (want_out, want_in) else {
+        let players: Vec<Value> = rows
+            .into_iter()
+            .map(|(slot, name, rating, body_lang, _)| {
+                json!({
+                    "slot": slot,
+                    "name": name,
+                    "rating": rating,
+                    "body_language": body_lang,
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "substituted": false,
+            "count": players.len(),
+            "players": players,
+        }));
+    };
+
+    let out_lower = out_q.to_lowercase();
+    let Some((out_slot, out_name, _, _, row_path)) = rows.iter().find(|(slot, name, ..)| {
+        name.to_lowercase() == out_lower
+            || name.to_lowercase().contains(&out_lower)
+            || slot.to_lowercase() == out_lower
+    }) else {
+        return Err(ToolError::invalid(
+            format!("no player or slot matching {out_q:?} in MatchTactics"),
+            "Call game_match_sub with no arguments to see live players and slots.",
+        ));
+    };
+
+    // Each row has role dropdowns first and the player substitution dropdown last.
+    let dd = find(json!({
+        "name": "dropdown-base-no-background",
+        "under": row_path,
+        "limit": 10,
+    }))?
+    .into_iter()
+    .filter(|el| el.shown)
+    .last()
+    .ok_or_else(|| {
+        not_confirmed(
+            MATCH_TACTICS,
+            format!("no substitution dropdown found on row for {out_name}"),
+        )
+    })?;
+    press(&dd)?;
+
+    let menu = wait_for(MATCH_TACTICS, "substitution dropdown opening", || {
+        Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    })?;
+    let in_lower = in_q.to_lowercase();
+    let mut sub_pick = shown(json!({ "name": "playertext", "under": menu.path, "limit": 50 }))?
+        .into_iter()
+        .find(|el| {
+            el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
+            })
+        });
+
+    // If not in the top recommended list, try expanding "Todos os Jogadores" / "All Players".
+    if sub_pick.is_none() {
+        if let Some(all_btn) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 60 }))?
+            .into_iter()
+            .find(|el| {
+                el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l.contains("todos os jogadores") || l.contains("all players")
+                })
+            })
+        {
+            press(&all_btn)?;
+            pause();
+            if let Some(m2) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            {
+                sub_pick = shown(json!({ "name": "playertext", "under": m2.path, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
+                        })
+                    });
+            }
+        }
+    }
+
+    let Some(in_el) = sub_pick else {
+        return Err(ToolError::invalid(
+            format!("no substitute matching {in_q:?} in dropdown for {out_name}"),
+            "Call game_match_sub with no arguments to see available bench players.",
+        ));
+    };
+    let in_name = in_el
+        .text
+        .as_deref()
+        .map(strip_markup)
+        .unwrap_or_else(|| in_q.to_string());
+    press(&in_el)?;
+    pause();
+
+    let confirmed = if confirm {
+        confirm_match_tactics(&root)?
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "substituted": true,
+        "out": out_name,
+        "out_slot": out_slot,
+        "in": in_name,
+        "confirmed": confirmed,
+    }))
+}
+
+fn mentality_matches(label: &str, want: &str) -> bool {
+    let l = label.trim().to_lowercase();
+    let w = want.trim().to_lowercase();
+    if l == w || l.contains(&w) {
+        return true;
+    }
+    match w.as_str() {
+        "very defensive" => l == "muito defensiva",
+        "defensive" => l == "defender" || l == "defensiva",
+        "cautious" => l == "cautelosa",
+        "balanced" => l == "equilibrada",
+        "positive" => l == "positiva",
+        "attacking" => l == "atacar" || l == "atacante",
+        "very attacking" => l == "muito atacante",
+        _ => false,
+    }
+}
+
+/// The `game_match_tactics` tool: read or change live match tactics (`mentality` and/or
+/// `tactic_slot` 1..=3) in `MatchTactics`, and optionally confirm changes (`confirm: true`).
+pub fn match_tactics(arguments: &Value) -> ToolResult {
+    let want_mentality = arguments
+        .get("mentality")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_slot = arguments
+        .get("tactic_slot")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    if let Some(s) = want_slot {
+        if !(1..=3).contains(&s) {
+            return Err(ToolError::invalid(
+                format!("tactic_slot {s} out of range (1..=3)"),
+                "Pass tactic_slot as 1, 2 or 3.",
+            ));
+        }
+    }
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let root = ensure_match_tactics_open()?;
+
+    // Read current mentality from mentality-tweaked-state dropdown.
+    let ment_wrap = find(json!({ "name": "mentality-tweaked-state", "under": root, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "mentality-tweaked-state not found"))?;
+    let current_mentality =
+        shown(json!({ "type": "SIText", "under": ment_wrap.path, "limit": 10 }))?
+            .into_iter()
+            .filter_map(|t| {
+                t.text
+                    .as_deref()
+                    .map(strip_markup)
+                    .filter(|s| !s.is_empty())
+            })
+            .next();
+
+    if want_mentality.is_none() && want_slot.is_none() {
+        return Ok(json!({
+            "changed": false,
+            "mentality": current_mentality,
+        }));
+    }
+
+    let mut applied_slot: Option<usize> = None;
+    if let Some(slot) = want_slot {
+        let picker_btns: Vec<Element> =
+            find(json!({ "type": "SIButton", "under": root, "limit": 20 }))?
+                .into_iter()
+                .filter(|el| el.shown && el.under("tactics-picker"))
+                .collect();
+        if let Some(btn) = picker_btns.get(slot - 1) {
+            press(btn)?;
+            pause();
+            applied_slot = Some(slot);
+        }
+    }
+
+    let mut applied_mentality: Option<String> = None;
+    if let Some(m_want) = want_mentality {
+        let dd = find(json!({
+            "name": "dropdown-base-no-background",
+            "under": ment_wrap.path,
+            "limit": 3,
+        }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(MATCH_TACTICS, "mentality dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(MATCH_TACTICS, "mentality dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let opts: Vec<(String, Element)> =
+            shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+                .into_iter()
+                .filter_map(|t| {
+                    let s = strip_markup(t.text.as_deref()?);
+                    (!s.is_empty()).then_some((s, t))
+                })
+                .collect();
+        let Some((matched_label, opt_el)) = opts
+            .iter()
+            .find(|(label, _)| mentality_matches(label, m_want))
+            .cloned()
+        else {
+            let names = opts
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(ToolError::invalid(
+                format!("unknown mentality {m_want:?}"),
+                format!("Available mentalities: {names}"),
+            ));
+        };
+        press(&opt_el)?;
+        pause();
+        applied_mentality = Some(matched_label);
+    }
+
+    let confirmed = if confirm {
+        confirm_match_tactics(&root)?
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "changed": true,
+        "before_mentality": current_mentality,
+        "mentality": applied_mentality,
+        "tactic_slot": applied_slot,
+        "confirmed": confirmed,
+    }))
+}
+
+fn read_press_conference(
+    root: &str,
+) -> Result<
+    (
+        Vec<String>,
+        Vec<(String, Element)>,
+        Option<Element>,
+        Option<Element>,
+    ),
+    ToolError,
+> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let mut questions: Vec<String> = Vec::new();
+    let mut choices: Vec<(String, Element)> = Vec::new();
+    let mut start_btn: Option<Element> = None;
+    let mut exit_btn: Option<Element> = None;
+
+    for el in texts {
+        let Some(text) = el
+            .text
+            .as_deref()
+            .map(strip_markup)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if el.name.as_deref() == Some("continue-text") {
+            exit_btn = Some(el);
+        } else if el.under(TALK_STATEMENT) && el.name.as_deref() == Some("text") {
+            choices.push((text, el));
+        } else if el.under("TitleFrame") && el.name.as_deref() == Some("text") {
+            let l = text.to_lowercase();
+            if l.contains("iniciar conferência")
+                || l.contains("start press conference")
+                || l.contains("attend press conference")
+            {
+                start_btn = Some(el);
+            }
+        } else if el.name.as_deref() == Some("text")
+            && el.under("unity-content-container")
+            && !el.under("NonPlayerInfo")
+            && !el.under("Info")
+            && !el.under("SubActions")
+            && !el.under("StandardButton")
+            && !el.under("TextColourSetter")
+            && text.len() > 20
+            && !questions.contains(&text)
+        {
+            questions.push(text);
+        }
+    }
+    Ok((questions, choices, start_btn, exit_btn))
+}
+
+/// The `game_press_conference` tool: attend and answer a live press conference on
+/// `PressConferenceCard`. Automatically clicks "Iniciar Conferência de Imprensa" if waiting at
+/// the intro; omits `choices`/`auto` to read the current question and all answer options; passes
+/// `choices` (1-based indices or substrings), `auto: true` (answer all questions with option 1),
+/// or `leave: true` to walk out ("Sair da Conferência").
+pub fn press_conference(arguments: &Value) -> ToolResult {
+    let auto = arguments
+        .get("auto")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let leave = arguments
+        .get("leave")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let choices_arg: Vec<Value> = arguments
+        .get("choices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "no press conference is open (PressConferenceCard is not in open_panels)",
+            "Open the press conference message via game_inbox_open_action (\"Ir à Conferência de Imprensa\"), then call game_press_conference.",
+        ));
+    }
+
+    let root = find(json!({ "name": PRESS_CONFERENCE_CARD, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| {
+            not_confirmed(
+                PRESS_CONFERENCE_CARD,
+                "PressConferenceCard is open but not found in UI tree",
+            )
+        })?;
+
+    if leave {
+        let (_, _, _, exit_btn) = read_press_conference(&root)?;
+        let Some(btn) = exit_btn else {
+            return Err(not_confirmed(
+                PRESS_CONFERENCE_CARD,
+                "no exit button (continue-text) found on PressConferenceCard",
+            ));
+        };
+        press(&btn)?;
+        let mut closed = false;
+        for _ in 0..15 {
+            pause();
+            if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+                closed = true;
+                break;
+            }
+        }
+        return Ok(json!({
+            "finished": closed,
+            "left_early": true,
+            "transcript": [],
+        }));
+    }
+
+    let mut transcript: Vec<Value> = Vec::new();
+    let mut choice_iter = choices_arg.into_iter();
+
+    for _round in 0..30 {
+        if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+            return Ok(json!({
+                "finished": true,
+                "transcript": transcript,
+            }));
+        }
+        let (questions, choices, start_btn, exit_btn) = read_press_conference(&root)?;
+
+        if choices.is_empty() {
+            if let Some(start_el) = start_btn {
+                press(&start_el)?;
+                pause();
+                pause();
+                continue;
+            }
+            // No more questions: press exit button if shown.
+            let mut closed = false;
+            if let Some(exit_el) = exit_btn {
+                press(&exit_el)?;
+                for _ in 0..15 {
+                    pause();
+                    if !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD) {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            return Ok(json!({
+                "finished": closed,
+                "questions": questions,
+                "transcript": transcript,
+            }));
+        }
+
+        let current_question = questions.last().cloned();
+        let next_pick = choice_iter.next();
+        let pick_idx = match next_pick {
+            Some(ref v) => {
+                if let Some(n) = v.as_u64() {
+                    let idx = (n as usize).saturating_sub(1);
+                    if idx >= choices.len() {
+                        return Err(ToolError::invalid(
+                            format!("choice {n} out of range (1..={})", choices.len()),
+                            "Pass a 1-based index or substring of one of the available answers.",
+                        ));
+                    }
+                    Some(idx)
+                } else if let Some(s) = v.as_str() {
+                    let q = s.trim().to_lowercase();
+                    choices
+                        .iter()
+                        .position(|(label, _)| label.to_lowercase().contains(&q))
+                        .ok_or_else(|| {
+                            ToolError::invalid(
+                                format!("no answer matching {s:?}"),
+                                "Call game_press_conference with no arguments to see available answers.",
+                            )
+                        })
+                        .map(Some)?
+                } else {
+                    return Err(ToolError::invalid(
+                        "each choice must be a 1-based integer or string",
+                        "Pass choices as [1] or [\"expectativas\"].",
+                    ));
+                }
+            }
+            None if auto => Some(0),
+            None => None,
+        };
+
+        let Some(idx) = pick_idx else {
+            let option_list: Vec<Value> = choices
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| json!({ "index": i + 1, "text": label }))
+                .collect();
+            return Ok(json!({
+                "finished": false,
+                "question": current_question,
+                "choices": option_list,
+                "transcript": transcript,
+                "note": "PressConferenceCard is open; call game_press_conference with `choices` (1-based index or substring), `auto: true`, or `leave: true`.",
+            }));
+        };
+
+        let (chosen_text, chosen_el) = choices[idx].clone();
+        press(&chosen_el)?;
+        pause();
+        pause();
+        transcript.push(json!({
+            "question": current_question,
+            "index": idx + 1,
+            "said": chosen_text,
+        }));
+    }
+
+    Ok(json!({
+        "finished": !open_panels()?.iter().any(|p| p == PRESS_CONFERENCE_CARD),
+        "transcript": transcript,
+    }))
+}
+
+/// Extract `(home_team, away_team, score)` from the shown `SIText` elements of `PastMatchTeamReport`.
+pub(crate) fn past_match_report_sides(
+    texts: &[Element],
+) -> Option<(String, String, Option<String>)> {
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+    let home = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_HOME))
+        .and_then(plain)?;
+    let away = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubName") && el.under(ROUND_AWAY))
+        .and_then(plain)?;
+    let score = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("IsMatch"))
+        .and_then(plain);
+    Some((home, away, score))
+}
+
+/// When a fixture row is marked neutral (`Venue::Neutral`), open its `PastMatchTeamReport` via
+/// the score cell so we can see which team is nominal home vs away and orient the score.
+fn orient_neutral_via_report(played: &mut Played, log: &mut Log) {
+    if played.venue != Some(Venue::Neutral) || played.neutral_club_is_home.is_some() {
+        return;
+    }
+    let (Some(score_path), Some(opponent)) = (&played.score_path, &played.opponent) else {
+        return;
+    };
+    if bridge::ui_press(score_path, None, false).is_err() {
+        return;
+    }
+    let Ok(report) = wait_tries(
+        "result",
+        "PastMatchTeamReport opening for neutral venue orientation",
+        BIND_TRIES,
+        || {
+            Ok(find(json!({ "name": PAST_MATCH_REPORT, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.name.as_deref() == Some(PAST_MATCH_REPORT)))
+        },
+    ) else {
+        return;
+    };
+    let Ok(texts) = shown(json!({ "type": "SIText", "under": report.path, "limit": 60 })) else {
+        return;
+    };
+    if let Some((home, away, _)) = past_match_report_sides(&texts) {
+        if home.eq_ignore_ascii_case(opponent) {
+            played.neutral_club_is_home = Some(false);
+            log.push(
+                Stage::Finished,
+                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
+            );
+        } else if away.eq_ignore_ascii_case(opponent) {
+            played.neutral_club_is_home = Some(true);
+            log.push(
+                Stage::Finished,
+                format!("oriented neutral venue via PastMatchTeamReport ({home} vs {away})"),
+            );
+        }
+    }
+}
+
+/// The `game_match_report_read` tool: read the open `PastMatchTeamReport` (or open a played
+/// fixture from `PortalScreen` -> `Calendário` -> `Agenda` by `opponent` substring, or the
+/// latest played fixture) and return home/away teams, score, stadium, date, weather, player of
+/// the match, and player ratings.
+pub fn match_report_read(arguments: &Value) -> ToolResult {
+    let want_opponent = arguments
+        .get("opponent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let need_open =
+        want_opponent.is_some() || !open_panels()?.iter().any(|p| p == PAST_MATCH_REPORT);
+
+    if need_open {
+        if !open_panels()?.iter().any(|p| p == CALENDAR_FIXTURES_TAB) {
+            bridge::open_tab(Some(PORTAL_SCREEN))?;
+            wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
+            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under("SecondaryNavigationBarTabs")
+                            && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                                s.eq_ignore_ascii_case("Calendário")
+                                    || s.eq_ignore_ascii_case("Calendar")
+                                    || s.eq_ignore_ascii_case("Schedule")
+                            })
+                    }))
+            })?;
+            press(&cal_tab)?;
+            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let agenda = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                        s.eq_ignore_ascii_case("Agenda")
+                            || s.eq_ignore_ascii_case("Fixtures")
+                            || s.eq_ignore_ascii_case("Schedule")
+                    })
+                })
+                .ok_or_else(|| {
+                    not_confirmed(PORTAL_SCREEN, "Agenda entry not found in Calendário")
+                })?;
+            press(&agenda)?;
+            wait_for_panel(CALENDAR_FIXTURES_TAB, CALENDAR_FIXTURES_TAB)?;
+        }
+
+        let cal = wait_for(
+            CALENDAR_FIXTURES_TAB,
+            "CalendarToolFixturesTab showing",
+            || {
+                Ok(find(json!({ "name": CALENDAR_FIXTURES_TAB, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.name.as_deref() == Some(CALENDAR_FIXTURES_TAB)))
+            },
+        )?;
+        let texts = shown(json!({ "type": "SIText", "under": cal.path, "limit": 200 }))?;
+        let plain = |el: &Element| -> Option<String> {
+            let s = strip_markup(el.text.as_deref()?);
+            (!s.is_empty()).then_some(s)
+        };
+        let mut played_rows: Vec<(String, Option<String>, String, Element)> = Vec::new();
+        for (at, el) in texts.iter().enumerate() {
+            if !el.under(FIXTURE_CELL) {
+                continue;
+            }
+            let Some(score) = plain(el).filter(|s| parse_score(s).is_some()) else {
+                continue;
+            };
+            let club_at = texts[..at].iter().rposition(|t| t.under(CLUB_LINK));
+            let opp = club_at.and_then(|c| plain(&texts[c])).unwrap_or_default();
+            let venue = club_at.and_then(|c| {
+                texts[c + 1..at]
+                    .iter()
+                    .filter(|t| !t.under(CLUB_LINK) && !t.under(FIXTURE_CELL))
+                    .find_map(|t| plain(t).as_deref().and_then(Venue::parse))
+                    .map(|v| v.name().to_string())
+            });
+            played_rows.push((opp, venue, score, el.clone()));
+        }
+
+        let chosen = if let Some(q) = want_opponent {
+            let ql = q.to_lowercase();
+            played_rows
+                .into_iter()
+                .rev()
+                .find(|(opp, ..)| opp.to_lowercase().contains(&ql))
+                .ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("no played fixture matching opponent {q:?}"),
+                        "Pass a substring of a played opponent name, or omit opponent for the latest match.",
+                    )
+                })?
+        } else {
+            played_rows.into_iter().last().ok_or_else(|| {
+                not_confirmed(CALENDAR_FIXTURES_TAB, "no played fixtures found in Agenda")
+            })?
+        };
+        press(&chosen.3)?;
+        wait_for_panel(PAST_MATCH_REPORT, PAST_MATCH_REPORT)?;
+    }
+
+    let report = wait_for(PAST_MATCH_REPORT, "PastMatchTeamReport showing", || {
+        Ok(find(json!({ "name": PAST_MATCH_REPORT, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(PAST_MATCH_REPORT)))
+    })?;
+    let texts = shown(json!({ "type": "SIText", "under": report.path, "limit": 120 }))?;
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+    let (home_team, away_team, score) = past_match_report_sides(&texts).ok_or_else(|| {
+        not_confirmed(
+            PAST_MATCH_REPORT,
+            "could not read HomeTeam/AwayTeam on PastMatchTeamReport",
+        )
+    })?;
+    let goals = score.as_deref().and_then(parse_score);
+    let competition = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubText"))
+        .and_then(plain);
+    let stadium = texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("Stadium"))
+        .and_then(plain);
+
+    let mut ratings: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        if texts[i].name.as_deref() == Some("Name") && texts[i].under("Player") {
+            let player_name = plain(&texts[i]).unwrap_or_default();
+            // Preceding rating + position, following shirt number.
+            let rating = texts[i.saturating_sub(4)..i]
+                .iter()
+                .rev()
+                .find(|el| el.under("Rating"))
+                .and_then(plain);
+            let position = texts[i.saturating_sub(4)..i]
+                .iter()
+                .rev()
+                .find(|el| el.under("PositionContainer"))
+                .and_then(plain);
+            let shirt = texts
+                .get(i + 1)
+                .filter(|el| el.name.as_deref() == Some("fm-tactics-shirt-number"))
+                .and_then(plain);
+            ratings.push(json!({
+                "player": player_name,
+                "position": position,
+                "shirt": shirt,
+                "rating": rating,
+            }));
+        }
+        i += 1;
+    }
+
+    Ok(json!({
+        "competition": competition,
+        "home_team": home_team,
+        "away_team": away_team,
+        "score": score,
+        "goals": goals.map(|(h, a)| json!([h, a])),
+        "stadium": stadium,
+        "ratings_count": ratings.len(),
+        "ratings": ratings,
+    }))
+}
+
+fn read_team_pitch_stats(block_name: &str) -> Result<serde_json::Map<String, Value>, ToolError> {
+    let mut map = serde_json::Map::new();
+    let Some(block) = find(json!({ "name": block_name, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(map);
+    };
+    let texts = find(json!({ "type": "SIText", "under": block.path, "limit": 60 }))?;
+    let stat_keys = [
+        ("Shots", "shots"),
+        ("ShotsOnTarget", "shots_on_target"),
+        ("xG", "xg"),
+        ("DistanceCovered", "distance_covered"),
+        ("PassesCompleted", "passes_completed"),
+        ("Corners", "corners"),
+        ("Tackles", "tackles"),
+        ("Fouls", "fouls"),
+        ("YellowCards", "yellow_cards"),
+        ("RedCards", "red_cards"),
+        ("Possession", "possession"),
+    ];
+    for (ancestor, key) in stat_keys {
+        // Each stat container holds [label, value]; take the last non-empty text under `ancestor`.
+        let vals: Vec<String> = texts
+            .iter()
+            .filter(|el| el.under(ancestor))
+            .filter_map(|el| {
+                let s = strip_markup(el.text.as_deref()?);
+                (!s.is_empty()).then_some(s)
+            })
+            .collect();
+        if vals.len() >= 2 {
+            map.insert(key.to_string(), json!(vals.last().unwrap()));
+        }
+    }
+    Ok(map)
+}
+
+/// The `game_match_stats_read` tool: read live in-match stats (clock, score, teams, mentality,
+/// shots, shots on target, xG, possession, passes, corners, tackles, fouls, cards, dugout advice,
+/// and live player ratings) from `OverviewPrototype` / `OverviewHeader`.
+pub fn match_stats_read(_arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_SCREEN) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the live match screen (OverviewPrototype) is not open",
+            "Start a match with game_match_play (mode: watch) before calling game_match_stats_read.",
+        ));
+    }
+
+    let header_texts = shown(json!({ "type": "SIText", "limit": 80 }))?;
+    let plain = |el: &Element| -> Option<String> {
+        let s = strip_markup(el.text.as_deref()?);
+        (!s.is_empty()).then_some(s)
+    };
+
+    let clock = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some(CLOCK) && el.under(SCORE_BAR))
+        .and_then(plain);
+    let home_team = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubHomeTeamText"))
+        .and_then(plain);
+    let away_team = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("ClubAwayTeamText"))
+        .and_then(plain);
+    let score_parts: Vec<String> = header_texts
+        .iter()
+        .filter(|el| el.under("time-bar") && el.under(SCORE_BAR))
+        .filter_map(plain)
+        .collect();
+    let score = if score_parts.is_empty() {
+        header_texts
+            .iter()
+            .find(|el| el.name.as_deref() == Some(SCORE))
+            .and_then(plain)
+    } else {
+        Some(score_parts.join(" "))
+    };
+    let mentality = header_texts
+        .iter()
+        .find(|el| el.name.as_deref() == Some("StringValueHighlighted"))
+        .and_then(plain);
+    let dugout_advice = header_texts
+        .iter()
+        .find(|el| el.under("NPCBubbleFrame") && el.name.as_deref() == Some("text"))
+        .and_then(plain);
+
+    let home_stats = read_team_pitch_stats("homestats")?;
+    let away_stats = read_team_pitch_stats("awaystats")?;
+
+    let xg_vals: Vec<String> = shown(json!({ "name": "ExpectedGoals", "limit": 4 }))?
+        .into_iter()
+        .filter_map(|el| plain(&el))
+        .collect();
+
+    Ok(json!({
+        "clock": clock,
+        "home_team": home_team,
+        "away_team": away_team,
+        "score": score,
+        "mentality": mentality,
+        "xg": {
+            "home": xg_vals.first(),
+            "away": xg_vals.get(1),
+        },
+        "home_stats": home_stats,
+        "away_stats": away_stats,
+        "dugout_advice": dugout_advice,
+    }))
+}
+
+/// The `game_match_shout` tool: open touchline shouts (`Ordens` / `shouts-label`) during a live
+/// match, list available team shouts (when `shout` is omitted), or deliver a shout by 1-based
+/// index or substring.
+pub fn match_shout(arguments: &Value) -> ToolResult {
+    let panels = open_panels()?;
+    if !panels.iter().any(|p| p == MATCH_SCREEN) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the live match screen (OverviewPrototype) is not open",
+            "Start a match with game_match_play (mode: watch) before calling game_match_shout.",
+        ));
+    }
+
+    let want_shout = arguments.get("shout").filter(|v| !v.is_null());
+
+    // Open shouts popover if not already open.
+    let menu = if let Some(m) = find(json!({ "name": "FloatingElement", "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && el.children > 0)
+    {
+        m
+    } else {
+        let trigger = shown(json!({ "name": "shouts-label", "limit": 3 }))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                not_confirmed(
+                    MATCH_SCREEN,
+                    "shouts-label (Ordens) is not available (may be on cooldown)",
+                )
+            })?;
+        press(&trigger)?;
+        wait_for(MATCH_SCREEN, "shouts menu opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?
+    };
+
+    let shouts: Vec<(String, Element)> =
+        shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+            .into_iter()
+            .filter(|el| el.name.as_deref() == Some("title"))
+            .filter_map(|el| {
+                let s = strip_markup(el.text.as_deref()?);
+                (!s.is_empty()).then_some((s, el))
+            })
+            .collect();
+
+    let available: Vec<String> = shouts.iter().map(|(s, _)| s.clone()).collect();
+
+    let Some(pick) = want_shout else {
+        return Ok(json!({
+            "delivered": false,
+            "available": available,
+            "note": "Pass `shout` (1-based index or label substring) to deliver a touchline shout.",
+        }));
+    };
+
+    let idx = if let Some(n) = pick.as_u64() {
+        let i = (n as usize).saturating_sub(1);
+        if i >= shouts.len() {
+            return Err(ToolError::invalid(
+                format!("shout index {n} out of range (1..={})", shouts.len()),
+                format!("Available shouts: {}", available.join(", ")),
+            ));
+        }
+        i
+    } else if let Some(q) = pick.as_str() {
+        let ql = q.trim().to_lowercase();
+        shouts
+            .iter()
+            .position(|(label, _)| label.to_lowercase().contains(&ql))
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no shout matching {q:?}"),
+                    format!("Available shouts: {}", available.join(", ")),
+                )
+            })?
+    } else {
+        return Err(ToolError::invalid(
+            "shout must be a 1-based integer index or string",
+            format!("Available shouts: {}", available.join(", ")),
+        ));
+    };
+
+    let (chosen_label, chosen_el) = &shouts[idx];
+    press(chosen_el)?;
+    pause();
+
+    Ok(json!({
+        "delivered": true,
+        "shout": chosen_label,
+        "index": idx + 1,
+        "available": available,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,6 +2306,60 @@ mod tests {
 
     fn panels(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_neutral_venue_result_is_oriented_from_past_match_report() {
+        let mut played = Played {
+            score: "0 - 1".into(),
+            goals: (0, 1),
+            opponent: Some("Chigaco Fire".into()),
+            venue: Some(Venue::Neutral),
+            score_path: Some("0/6/0/score".into()),
+            neutral_club_is_home: None,
+        };
+        assert_eq!(played.oriented(), None);
+
+        let report_texts = vec![
+            Element {
+                path: "0/6/0/home".into(),
+                name: Some("ClubName".into()),
+                text: Some("<link=\"0\">Chigaco Fire</link>".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["HomeTeam".into(), "Container".into()],
+            },
+            Element {
+                path: "0/6/0/score".into(),
+                name: Some("IsMatch".into()),
+                text: Some("0 - 1".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["Container".into()],
+            },
+            Element {
+                path: "0/6/0/away".into(),
+                name: Some("ClubName".into()),
+                text: Some("<link=\"0\">Houston</link>".into()),
+                value: None,
+                enabled: true,
+                shown: true,
+                children: 0,
+                ancestors: vec!["AwayTeam".into(), "Container".into()],
+            },
+        ];
+        let (home, away, score) = past_match_report_sides(&report_texts).unwrap();
+        assert_eq!(home, "Chigaco Fire");
+        assert_eq!(away, "Houston");
+        assert_eq!(score.as_deref(), Some("0 - 1"));
+        if home.eq_ignore_ascii_case(played.opponent.as_deref().unwrap()) {
+            played.neutral_club_is_home = Some(false);
+        }
+        assert_eq!(played.oriented(), Some((1, 0)));
     }
 
     #[test]

@@ -65,8 +65,33 @@ reading the selection back: the quick pick by eleven filled pitch slots, a slot 
 showing in it, a clear by nobody holding the slot. `game_people` lists the persons
 the open screens have bound. `game_team_sheet` reads the team selection's player table by name (the
 eleven, the bench, the players left out, with shirt number, positions and status badge such as
-`NIn`, not registered) and joins each selected row to its identity by selection index
-(`crates/fm-mcp/src/game/team_sheet.rs`). A signing's message ("<player> assina pelo Houston") asks
+`NIn`, not registered) and joins each selected pitch row to its identity by the table's position
+order (it sorts the eleven by the slot's `Position`, not by selection index) and each bench row by its
+"S{n}" label (`crates/fm-mcp/src/game/team_sheet.rs`). `game_roles_read` and `game_role_set`
+(`crates/fm-mcp/src/game/roles.rs`, plan 008) read and set a **tactical role** per **selection
+slot** and **phase**, from the team selection screen, whichever tactic is active. The read decodes
+each slot's `IPRole`/`OOPRole` from `squad_read` to the name in the game's `FM.UI.InPossessionRole`
+or `FM.UI.OutOfPossessionRole` flags enum. The constants were read from
+`BepInEx/interop/FM.UI.dll` with `System.Reflection.Metadata` (REA lists the names but not the
+values), so a new build regenerates them the same way. The set presses the slot's "Função CPB" or
+"Função SPB" cell, which opens `PlayerInstructionRoleEditCard`:
+
+- The cells sit deeper than `ui_find`'s depth limit from the root, so they are searched under the
+  table. The table's rows are sorted by position, not by selection index: goalkeeper, defenders,
+  wing-backs and defensive midfielders, midfielders, attacking midfielders, strikers, each band
+  right to left, and within a central position the right-sided one first. The tool sorts the
+  slots' `Position` masks the same way, and refuses when two slots share a position.
+- The card's radios are labelled by an `SIText` named `TacticalRole`. The label is matched
+  ignoring case and accents; the enum name is accepted only when the card's Portuguese label maps
+  to it. Every reply carries the enum name read back.
+- The scope is the card's `PositionButton` ("Posição", everyone in that position) or
+  `PersonalisedButton` ("Personalizado", that player only). After a scope press the radios show
+  the old role for under a second, so the tool closes and reopens the card before choosing.
+- The change goes through no game event, so it is confirmed by reading `squad_read` back, and
+  any other slot that changed is reported under `also_changed` and put back. The card is closed
+  on every path.
+
+A signing's message ("<player> assina pelo Houston") asks
 for **squad registration** and a **squad number**: `game_squad_register` (on the
 `SquadRegistrationCard` its "Inscrição do Plantel" action opens) and `game_squad_numbers_set` (on
 the `SquadNumbersTool`, from "Atribuir Numeração" or the squad screen's "Equipa Principal" menu,
@@ -79,7 +104,7 @@ answers his message. `game_manager_profile_create`, `game_new_career`,
 `game_state` (`main_menu`, `in_game`, `in_match`, `not_ready`, plus the open panels) is the poll between
 launch, load and screens. `lineup_read` reports the players in the tactics screen's pitch
 records under `pitch` and keeps the bound tactic's property-channel results at the top level.
-Each source reports a null filled count when occupancy is unknown. `save_game` (`game_save`)
+Each source reports a null filled count when occupancy is unknown. The plugin publishes no pitch records on the first open of the screen after a tactic change (any tactic), so then `pitch` is built from `squad_read` (`source: "squad_read"`, the plugin's note in `bridge_note`). `save_game` (`game_save`)
 is the game's own save; `event_log_start`,
 `event_log_read` and `event_log_stop` are one MCP surface (`game_event_log`) that starts, drains and
 stops the passive observer of every event the game dispatches.
@@ -302,8 +327,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while training ran on slot 1's
   "4-3-3 MD Com Extremos Positivo - Controlo da Posse de Bola", and the Minnesota report named
   the 4-3-3 MD Com Extremos as a shape that troubles them; choosing "posse" moved the header and
-  the starting XI (11 filled) to slot 1. The tactics screen opens from the menu bar's
-  `ClubTacticsButton`.
+  the starting XI (11 filled) to slot 1. The team selection screen
+  (`FullScreenTeamSelection`) heads its pitch with the same `tactics-picker`, so there the tool
+  presses the slot in place and leaves that screen open (live, 2026-12-02). From a screen with no
+  picker it opens the tactics screen from the menu bar's `ClubTacticsButton` and leaves that open.
+  Either way the choice is confirmed by the picker's header showing the slot and its label.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
   suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
   follows.

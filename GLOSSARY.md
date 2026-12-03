@@ -445,6 +445,18 @@ One of the positions on the team selection screen, numbered by the game's team-s
 tactic.
 _Avoid_: slot (alone), position, lineup slot
 
+**Tactical role**:
+What a **selection slot**'s player is told to do in one **phase**: with the ball ("Função CPB",
+the game's `InPossessionRole`) or without it ("Função SPB", `OutOfPossessionRole`). Each slot has
+one of each, and the roles on offer depend on the slot's position. The game stores each as a single
+bit of its flags enum, which the team selection reads back as `IPRole` and `OOPRole`.
+_Avoid_: function, duty, player role (alone)
+
+**Phase**:
+With the ball (in possession) or without it (out of possession): the two halves of a **tactical
+role**.
+_Avoid_: mode, side
+
 **Team sheet**:
 The team selection screen's player table read by name: the eleven in **selection slot** order, the
 bench ("S1" to "S9", selection index 10 + n) and the players left out, each with shirt number,

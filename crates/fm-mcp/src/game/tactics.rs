@@ -8,7 +8,8 @@
 //! active one: the one the team selection fields and the match is played with. Live (2026-12-01,
 //! Houston career): slot 3 held "5-2-3 MD Com Extremos Cauteloso - Contra-Ataque Directo" while
 //! the training was built on slot 1's 4-3-3; pressing "1" moved the header and the starting XI
-//! to the 4-3-3.
+//! to the 4-3-3. The team selection screen shows the same picker (live, 2026-12-02), so there the
+//! tool presses it in place and leaves that screen open.
 
 use serde_json::{Value, json};
 
@@ -16,6 +17,15 @@ use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
+const TEAM_SELECTION: &str = "FullScreenTeamSelection";
+const TEAM_INSTRUCTIONS_BLOCK: &str = "TeamInstructionsBlock";
+const TEAM_INSTRUCTIONS_PITCH: &str = "TeamInstructionsPitch";
+const OPPOSITION_TOOL: &str = "OnThePitchOppositionInstructionsTool";
+const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
+const OPPOSITION_LABELS: [&str; 2] = ["instruções sobre oponentes", "opposition instructions"];
+const MAX_STEP_CLICKS: usize = 8;
+const OPP_SCROLL_STEP: f64 = 250.0;
+const OPP_MAX_SCROLLS: u32 = 20;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
 const PICKER: &str = "tactics-picker";
@@ -66,8 +76,14 @@ fn read_picker() -> Result<Picker, ToolError> {
     Ok(parse_picker(&shown(json!({ "type": "SIText" }))?))
 }
 
-/// Open the tactics screen with the menu bar's tactics button when it is not open.
+/// Open the tactics screen with the menu bar's tactics button, unless a picker is already on
+/// screen. The team selection screen (`FullScreenTeamSelection`) heads its pitch with the same
+/// picker, so a lineup edit switches tactic without leaving it; the tactics screen is opened only
+/// from screens that show no picker, and stays open.
 fn open_tactics() -> Result<(), ToolError> {
+    if read_picker()?.active.is_some() {
+        return Ok(());
+    }
     if open_panels()?.iter().any(|panel| panel == TACTIC_TOOL) {
         return Ok(());
     }
@@ -204,9 +220,1170 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
     }))
 }
 
+fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
+    let step = "open team instructions";
+    if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+        crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+        wait_for_panel(step, TEAM_SELECTION)?;
+        pause();
+    }
+    if find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
+        let btn = wait_for(step, "the Team Instructions button showing", || {
+            Ok(shown(json!({"type": "SIText", "limit": 100}))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().is_some_and(|t| {
+                        let lower = strip_markup(t).to_lowercase();
+                        TEAM_INSTRUCTIONS_LABELS.iter().any(|want| lower == *want)
+                    })
+                }))
+        })?;
+        press(&btn)?;
+        wait_for(step, "TeamInstructionsBlock appearing", || {
+            Ok(find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+                .into_iter()
+                .next())
+        })?;
+        pause();
+    }
+    let block = find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "TeamInstructionsBlock is missing"))?;
+    let pitch = find(json!({"name": TEAM_INSTRUCTIONS_PITCH, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "TeamInstructionsPitch is missing"))?;
+    Ok((block, pitch))
+}
+
+fn select_team_phase(pitch: &str, phase: &str) -> Result<(), ToolError> {
+    let btn_name = match phase {
+        "in_possession" => "IP",
+        "out_of_possession" => "OOP",
+        other => {
+            return Err(ToolError::invalid(
+                format!("phase {other:?} must be in_possession or out_of_possession"),
+                "Pass phase as in_possession or out_of_possession.",
+            ));
+        }
+    };
+    let btn = find(json!({"name": btn_name, "type": "SIButton", "under": pitch, "limit": 2}))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            not_confirmed(
+                "select phase",
+                format!("TeamInstructionsPitch shows no {btn_name} button"),
+            )
+        })?;
+    press(&btn)?;
+    pause();
+    Ok(())
+}
+
+fn read_team_tiles(
+    block: &str,
+) -> Result<Vec<(String, Option<Element>, Option<Element>)>, ToolError> {
+    let names = shown(json!({"name": "name", "type": "SIText", "under": block, "limit": 40}))?;
+    let lefts = find(json!({"name": "leftarrowbutton", "under": block, "limit": 40}))?;
+    let rights = find(json!({"name": "rightarrowbutton", "under": block, "limit": 40}))?;
+    let mut out = Vec::new();
+    for (idx, name_el) in names.into_iter().enumerate() {
+        let val = strip_markup(name_el.text.as_deref().unwrap_or_default());
+        out.push((val, lefts.get(idx).cloned(), rights.get(idx).cloned()));
+    }
+    Ok(out)
+}
+
+fn read_tile_value(block: &str, index: usize) -> Result<String, ToolError> {
+    let names = shown(json!({"name": "name", "type": "SIText", "under": block, "limit": 40}))?;
+    Ok(names
+        .get(index)
+        .and_then(|el| el.text.as_deref())
+        .map(strip_markup)
+        .unwrap_or_default())
+}
+
+fn step_team_tile(
+    block: &str,
+    index: usize,
+    btn: Option<&Element>,
+    before: &str,
+) -> Result<Option<String>, ToolError> {
+    let Some(btn) = btn else {
+        return Ok(None);
+    };
+    if !btn.enabled {
+        return Ok(None);
+    }
+    press(btn)?;
+    pause();
+    let after = read_tile_value(block, index)?;
+    if after == before {
+        Ok(None)
+    } else {
+        Ok(Some(after))
+    }
+}
+
+/// The `game_team_instructions_read` tool: open `TeamInstructionsBlock` on
+/// `FullScreenTeamSelection` and read all team instruction tiles for one or both phases.
+pub fn team_instructions_read(arguments: &Value) -> ToolResult {
+    let phase_arg = arguments
+        .get("phase")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = phase_arg
+        && !["in_possession", "out_of_possession"].contains(&p)
+    {
+        return Err(ToolError::invalid(
+            format!("phase {p:?} must be in_possession or out_of_possession"),
+            "Pass phase as in_possession or out_of_possession, or omit it to read both.",
+        ));
+    }
+
+    let (block, pitch) = ensure_team_instructions_open()?;
+    let read_one = |phase: &str| -> Result<Vec<Value>, ToolError> {
+        select_team_phase(&pitch, phase)?;
+        let tiles = read_team_tiles(&block)?;
+        Ok(tiles
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, left, right))| {
+                json!({
+                    "index": index,
+                    "value": value,
+                    "editable": left.is_some() || right.is_some(),
+                })
+            })
+            .collect())
+    };
+
+    let mut out = serde_json::Map::new();
+    match phase_arg {
+        Some("in_possession") => {
+            let tiles = read_one("in_possession")?;
+            out.insert("in_possession".into(), json!(tiles));
+        }
+        Some("out_of_possession") => {
+            let tiles = read_one("out_of_possession")?;
+            out.insert("out_of_possession".into(), json!(tiles));
+        }
+        None => {
+            let ip = read_one("in_possession")?;
+            let oop = read_one("out_of_possession")?;
+            // Leave on in_possession by default.
+            let _ = select_team_phase(&pitch, "in_possession");
+            out.insert("in_possession".into(), json!(ip));
+            out.insert("out_of_possession".into(), json!(oop));
+        }
+        Some(_) => unreachable!(),
+    }
+    Ok(Value::Object(out))
+}
+
+/// The `game_team_instructions_set` tool: step one team instruction tile (by `phase` and 0-based
+/// `index` from `game_team_instructions_read`) to `value`, confirming by read-back.
+pub fn team_instructions_set(arguments: &Value) -> ToolResult {
+    let phase = arguments
+        .get("phase")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| ["in_possession", "out_of_possession"].contains(p))
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "phase must be in_possession or out_of_possession",
+                "Pass phase as in_possession or out_of_possession.",
+            )
+        })?;
+    let index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "index must be a non-negative integer",
+                "Call game_team_instructions_read to see each instruction tile's index.",
+            )
+        })?;
+    let want_value = arguments
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "value must be a non-empty instruction label",
+                "Pass value as the target label (for example \"Normal\", \"Mais lento\", \"Mais rápido\").",
+            )
+        })?;
+
+    let (block, pitch) = ensure_team_instructions_open()?;
+    select_team_phase(&pitch, phase)?;
+    let tiles = read_team_tiles(&block)?;
+    let Some((original, left, right)) = tiles.get(index).cloned() else {
+        return Err(ToolError::invalid(
+            format!(
+                "tile index {index} is out of range for {phase} (0..{})",
+                tiles.len()
+            ),
+            "Call game_team_instructions_read to see the valid tile indexes.",
+        ));
+    };
+
+    let want_lower = want_value.to_lowercase();
+    if original.to_lowercase() == want_lower {
+        return Ok(json!({
+            "confirmed": true,
+            "changed": false,
+            "phase": phase,
+            "index": index,
+            "before": original,
+            "after": original,
+        }));
+    }
+
+    let mut seen = vec![original.clone()];
+    let mut current = original.clone();
+
+    for _ in 0..MAX_STEP_CLICKS {
+        let Some(next) = step_team_tile(&block, index, right.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if current.to_lowercase() == want_lower {
+            return Ok(json!({
+                "confirmed": true,
+                "changed": true,
+                "phase": phase,
+                "index": index,
+                "before": original,
+                "after": current,
+            }));
+        }
+    }
+
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        let Some(next) = step_team_tile(&block, index, left.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+        if !seen.contains(&current) {
+            seen.push(current.clone());
+        }
+        if current.to_lowercase() == want_lower {
+            return Ok(json!({
+                "confirmed": true,
+                "changed": true,
+                "phase": phase,
+                "index": index,
+                "before": original,
+                "after": current,
+            }));
+        }
+    }
+
+    // Restore original value on miss.
+    for _ in 0..(MAX_STEP_CLICKS * 2) {
+        if current == original {
+            break;
+        }
+        let Some(next) = step_team_tile(&block, index, right.as_ref(), &current)? else {
+            break;
+        };
+        current = next;
+    }
+
+    Err(ToolError::invalid(
+        format!("{want_value:?} is not an option for {phase} tile {index}"),
+        "Pass one of the listed options.",
+    )
+    .with_details(json!({
+        "phase": phase,
+        "index": index,
+        "options": seen,
+        "restored": current == original,
+    })))
+}
+
+fn ensure_opposition_open() -> Result<(String, String), ToolError> {
+    let step = "open opposition instructions";
+    if !open_panels()?.iter().any(|p| p == OPPOSITION_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(step, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(step, "the Opposition Instructions tab showing", || {
+            Ok(shown(json!({"type": "SIText", "limit": 80}))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().is_some_and(|t| {
+                        let lower = strip_markup(t).to_lowercase();
+                        OPPOSITION_LABELS.iter().any(|want| lower == *want)
+                    })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(step, OPPOSITION_TOOL)?;
+        pause();
+    }
+    let root = find(json!({"name": OPPOSITION_TOOL, "limit": 3}))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(step, "OnThePitchOppositionInstructionsTool is missing"))?;
+    let scroll = wait_for(
+        step,
+        "the opposition instructions table binding rows",
+        || {
+            for dd in shown(json!({"type": "SIDropdown", "under": root, "limit": 20}))? {
+                if let Some(scroll) = scroll_of(&dd)? {
+                    return Ok(Some(scroll));
+                }
+            }
+            Ok(None)
+        },
+    )?;
+    Ok((root, scroll))
+}
+
+fn opposition_field_index(instruction: &str) -> Result<usize, ToolError> {
+    match instruction {
+        "tight_marking" => Ok(0),
+        "trigger_press" => Ok(1),
+        "tackling" => Ok(2),
+        "show_onto_foot" => Ok(3),
+        other => Err(ToolError::invalid(
+            format!("unknown opposition instruction {other:?}"),
+            "Pass instruction as tight_marking, trigger_press, tackling or show_onto_foot.",
+        )),
+    }
+}
+
+/// The `game_opposition_instructions_read` tool: open `OnThePitchOppositionInstructionsTool`
+/// (`FullScreenTeamSelection` -> "Instruções sobre Oponentes") and read every opponent player row
+/// plus the assistant manager's advice.
+pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
+    let (root, scroll) = ensure_opposition_open()?;
+    let advisor = shown(json!({"name": "AdvisorName", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+    let advice = shown(json!({"name": "AdviceFeedbackString", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+    let advice_counter = shown(json!({"name": "AdviceCounter", "under": root, "limit": 2}))?
+        .into_iter()
+        .find_map(|el| el.text.map(|t| strip_markup(&t)));
+
+    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut seen: Vec<String> = Vec::new();
+    let mut players: Vec<Value> = Vec::new();
+    let mut offset = 0.0;
+    for _ in 0..OPP_MAX_SCROLLS {
+        pause();
+        for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
+            let Some(name) = el
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if seen.iter().any(|s| s == &name) {
+                continue;
+            }
+            let Some(row) = crate::game::registration::row_of(&scroll, &el.path) else {
+                continue;
+            };
+            let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
+            if dropdowns.len() < 4 {
+                continue;
+            }
+            let row_texts: Vec<String> =
+                shown(json!({"type": "SIText", "under": row, "limit": 10}))?
+                    .into_iter()
+                    .filter_map(|t| t.text.map(|s| strip_markup(&s)))
+                    .filter(|s| !s.is_empty() && s != &name)
+                    .collect();
+            seen.push(name.clone());
+            players.push(json!({
+                "player": name,
+                "position": row_texts.first().cloned(),
+                "rating": row_texts.get(1).cloned(),
+                "editable": dropdowns.iter().all(|d| d.enabled),
+            }));
+        }
+        if offset >= max {
+            break;
+        }
+        offset = (offset + OPP_SCROLL_STEP).min(max);
+        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+
+    Ok(json!({
+        "advisor": advisor,
+        "advice": advice,
+        "advice_counter": advice_counter,
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
+/// The `game_opposition_instructions_set` tool: find an opponent `player` on
+/// `OnThePitchOppositionInstructionsTool`, open one of his four instruction dropdowns
+/// (`tight_marking`, `trigger_press`, `tackling`, `show_onto_foot`) and select `value`.
+pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
+    let player_arg = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "player must be a non-empty opponent player name",
+                "Call game_opposition_instructions_read to see the opponent players.",
+            )
+        })?;
+    let instruction = arguments
+        .get("instruction")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "instruction must be tight_marking, trigger_press, tackling or show_onto_foot",
+                "Pass instruction as tight_marking, trigger_press, tackling or show_onto_foot.",
+            )
+        })?;
+    let field_idx = opposition_field_index(instruction)?;
+    let value_arg = arguments
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "value must be a non-empty dropdown option label",
+                "Pass value as the option label (for example \"Sempre\", \"Nunca\", \"-\").",
+            )
+        })?;
+
+    let (_root, scroll) = ensure_opposition_open()?;
+    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut found: Option<(String, Element)> = None;
+    let mut offset = 0.0;
+    for _ in 0..OPP_MAX_SCROLLS {
+        pause();
+        for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
+            let Some(name) = el
+                .text
+                .as_deref()
+                .map(strip_markup)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !crate::game::recruitment::same_player(&name, player_arg) {
+                continue;
+            }
+            if let Some(row) = crate::game::registration::row_of(&scroll, &el.path) {
+                let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
+                if let Some(dd) = dropdowns.get(field_idx) {
+                    found = Some((name, dd.clone()));
+                    break;
+                }
+            }
+        }
+        if found.is_some() || offset >= max {
+            break;
+        }
+        offset = (offset + OPP_SCROLL_STEP).min(max);
+        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
+    }
+
+    let Some((shown_name, dropdown)) = found else {
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("no opponent row in OnThePitchOppositionInstructionsTool binds {player_arg:?}"),
+            "Call game_opposition_instructions_read to see the opponent players.",
+        ));
+    };
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {instruction} dropdown for {shown_name} is disabled"),
+            "Check if opposition instructions are delegated to the assistant.",
+        ));
+    }
+
+    press(&dropdown)?;
+    let options = wait_for(
+        OPPOSITION_TOOL,
+        "the opposition instruction dropdown opening",
+        || {
+            let rows = shown(json!({"type": "DropdownRow", "limit": 20}))?;
+            Ok((!rows.is_empty()).then_some(rows))
+        },
+    )?;
+    let option_labels = labels(&options)?;
+    let offered: Vec<String> = option_labels
+        .iter()
+        .flatten()
+        .map(|t| strip_markup(t))
+        .collect();
+    let needle = value_arg.to_lowercase();
+    let matched = options
+        .iter()
+        .zip(&option_labels)
+        .find(|(_, label)| {
+            label.as_deref().is_some_and(|t| {
+                let clean = strip_markup(t).to_lowercase();
+                clean == needle || clean.contains(&needle)
+            })
+        })
+        .map(|(el, label)| (el, label.as_deref().map(strip_markup).unwrap_or_default()));
+
+    let Some((option_el, picked_label)) = matched else {
+        if let Some(first) = options.first() {
+            let _ = press(first);
+        }
+        return Err(ToolError::invalid(
+            format!("{value_arg:?} is not an option for {instruction} on {shown_name}"),
+            "Pass one of the listed options.",
+        )
+        .with_details(json!({ "options": offered })));
+    };
+
+    press(option_el)?;
+    pause();
+
+    Ok(json!({
+        "confirmed": true,
+        "player": shown_name,
+        "instruction": instruction,
+        "value": picked_label,
+        "options": offered,
+    }))
+}
+
+const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
+const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
+
+fn open_set_pieces_tool() -> Result<String, ToolError> {
+    if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(SET_PIECES_TOOL, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(SET_PIECES_TOOL, "Bolas Paradas tab showing", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under("SecondaryTabsList")
+                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            let l = s.to_lowercase();
+                            SET_PIECES_TABS.iter().any(|k| l == *k)
+                        })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(SET_PIECES_TOOL, SET_PIECES_TOOL)?;
+        pause();
+    }
+    find(json!({ "name": SET_PIECES_TOOL, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .map(|el| el.path)
+        .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "OnThePitchSetPiecesTool not found"))
+}
+
+fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?;
+    let mut set_piece_type: Option<String> = None;
+    let mut scenario: Option<String> = None;
+    let mut delivery: Option<String> = None;
+    let mut taker: Option<String> = None;
+    let mut aim_for: Option<String> = None;
+
+    for t in texts {
+        let Some(val) = t
+            .text
+            .as_deref()
+            .map(strip_markup)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if t.under("SelectBar") && t.under("SelectionField") && set_piece_type.is_none() {
+            set_piece_type = Some(val);
+        } else if t.under("SelectBar") && t.under("buttons-segmented-button-row-active-regular") {
+            scenario = Some(val);
+        } else if t.under("deliveryvisible")
+            && t.under("buttons-segmented-button-row-active-regular")
+        {
+            delivery = Some(val);
+        } else if t.under("taker-button") && t.name.as_deref() == Some("label") {
+            taker = Some(val);
+        } else if t.under("aimfor") && t.under("SelectionField") {
+            aim_for = Some(val);
+        }
+    }
+    Ok(json!({
+        "set_piece_type": set_piece_type,
+        "scenario": scenario,
+        "delivery": delivery,
+        "taker": taker,
+        "aim_for": aim_for,
+    }))
+}
+
+/// The `game_set_pieces_manage` tool: open `OnThePitchSetPiecesTool` (Bolas Paradas), read the
+/// active set-piece type, scenario, delivery, taker and aim target, and optionally change
+/// `set_piece_type` (Cantos/Livres/Lançamentos), `scenario` (attacking/defending), `delivery`
+/// (inswinging/outswinging) and/or `aim_for` (Misto, Curto, 1º Poste, 2º Poste, Centro, etc.).
+pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
+    let want_type = arguments
+        .get("set_piece_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_scenario = arguments
+        .get("scenario")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty());
+    let want_delivery = arguments
+        .get("delivery")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty());
+    let want_aim = arguments
+        .get("aim_for")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root = open_set_pieces_tool()?;
+    let before = read_set_pieces_state(&root)?;
+
+    if want_type.is_none()
+        && want_scenario.is_none()
+        && want_delivery.is_none()
+        && want_aim.is_none()
+    {
+        return Ok(json!({
+            "changed": false,
+            "state": before,
+        }));
+    }
+
+    if let Some(sp_type) = want_type {
+        let dd = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
+            .into_iter()
+            .find(|t| t.under("SelectBar") && t.under("SelectionField"))
+            .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "set piece type dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(SET_PIECES_TOOL, "set piece type dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let target_menu = format!("{}/{}", menu.path, menu.children - 1);
+        let q = sp_type.to_lowercase();
+        let opt = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?
+            .into_iter()
+            .find(|t| {
+                t.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l == q
+                        || l.contains(&q)
+                        || (q == "corners" && l == "cantos")
+                        || (q == "free kicks" && l == "livres")
+                        || (q == "throw-ins" && l.contains("lançamentos"))
+                })
+            })
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("unknown set_piece_type {sp_type:?}"),
+                    "Pass Cantos/Corners, Livres/Free Kicks or Lançamentos/Throw-ins.",
+                )
+            })?;
+        press(&opt)?;
+        pause();
+    }
+
+    if let Some(ref scen) = want_scenario {
+        let anchor = match scen.as_str() {
+            "attacking" | "ofensivo" => "attackingbuttonstylesetter",
+            "defending" | "defensivo" => "defendingbuttonstylesetter",
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown scenario {other:?}"),
+                    "Pass scenario as \"attacking\" or \"defending\".",
+                ));
+            }
+        };
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
+            .into_iter()
+            .find(|t| t.under(anchor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    if let Some(ref del) = want_delivery {
+        let anchor = match del.as_str() {
+            "inswinging" | "in" | "dentro" => "leftbuttonstylesetter",
+            "outswinging" | "out" | "fora" => "rightbuttonstylesetter",
+            other => {
+                return Err(ToolError::invalid(
+                    format!("unknown delivery {other:?}"),
+                    "Pass delivery as \"inswinging\" or \"outswinging\".",
+                ));
+            }
+        };
+        if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 100 }))?
+            .into_iter()
+            .find(|t| t.under("deliveryvisible") && t.under(anchor))
+        {
+            press(&btn)?;
+            pause();
+        }
+    }
+
+    if let Some(aim) = want_aim {
+        let dd = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
+            .into_iter()
+            .find(|t| t.under("aimfor") && t.under("SelectionField"))
+            .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "aim_for dropdown not found"))?;
+        press(&dd)?;
+        let menu = wait_for(SET_PIECES_TOOL, "aim_for dropdown opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })?;
+        let target_menu = format!("{}/{}", menu.path, menu.children - 1);
+        let q = aim.to_lowercase();
+        let opts = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?;
+        let opt = opts
+            .iter()
+            .find(|t| {
+                t.text.as_deref().map(strip_markup).is_some_and(|s| {
+                    let l = s.to_lowercase();
+                    l == q
+                        || l.contains(&q)
+                        || (q == "mixed" && l == "misto")
+                        || (q == "short" && l == "curto")
+                        || (q == "near post" && l.contains("1º poste"))
+                        || (q == "far post" && l.contains("2º poste"))
+                        || (q == "centre" && l == "centro")
+                })
+            })
+            .cloned()
+            .ok_or_else(|| {
+                let names = opts
+                    .iter()
+                    .filter_map(|t| t.text.as_deref().map(strip_markup))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ToolError::invalid(
+                    format!("unknown aim_for {aim:?}"),
+                    format!("Available options: {names}"),
+                )
+            })?;
+        press(&opt)?;
+        pause();
+    }
+
+    let after = read_set_pieces_state(&root)?;
+    Ok(json!({
+        "changed": after != before,
+        "before": before,
+        "after": after,
+    }))
+}
+
+const PENALTIES_TOOL: &str = "OnThePitchPenaltiesTool";
+const TAKER_POPUP_CARD: &str = "SetPieceTakerPopupCard";
+
+fn open_penalties_tool() -> Result<String, ToolError> {
+    if !open_panels()?.iter().any(|p| p == PENALTIES_TOOL) {
+        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+            wait_for_panel(PENALTIES_TOOL, TEAM_SELECTION)?;
+            pause();
+        }
+        let tab = wait_for(PENALTIES_TOOL, "Penáltis tab on Tactics screen", || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under("SecondaryTabsList")
+                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                            let l = s.to_lowercase();
+                            l == "penáltis" || l == "penalties"
+                        })
+                }))
+        })?;
+        press(&tab)?;
+        wait_for_panel(PENALTIES_TOOL, PENALTIES_TOOL)?;
+        pause();
+    }
+    let root = wait_for(PENALTIES_TOOL, "OnThePitchPenaltiesTool showing", || {
+        Ok(find(json!({ "name": PENALTIES_TOOL, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(PENALTIES_TOOL)))
+    })?;
+    Ok(root.path)
+}
+
+fn read_penalty_takers(rhs_path: &str) -> Result<Vec<(String, String, String)>, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": rhs_path, "limit": 80 }))?;
+    let mut takers = Vec::new();
+    for (i, el) in texts.iter().enumerate() {
+        if el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template") {
+            let player = strip_markup(el.text.as_deref().unwrap_or_default());
+            let rank = i
+                .checked_sub(1)
+                .and_then(|p| texts.get(p))
+                .and_then(|t| t.text.as_deref())
+                .map(strip_markup)
+                .unwrap_or_default();
+            // The row container is 11 levels above `primary-text` (or find common prefix with rank).
+            let row_prefix = i
+                .checked_sub(1)
+                .and_then(|p| texts.get(p))
+                .map(|r| {
+                    let a: Vec<&str> = r.path.split('/').collect();
+                    let b: Vec<&str> = el.path.split('/').collect();
+                    let common = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+                    a[..common].join("/")
+                })
+                .unwrap_or_default();
+            takers.push((rank, player, row_prefix));
+        }
+    }
+    Ok(takers)
+}
+
+/// The `game_penalties_manage` tool: open `OnThePitchPenaltiesTool` (`Penáltis` tab), read the
+/// ranked penalty takers list, and optionally reorder or remove a taker (`move_up`, `move_down`,
+/// or `remove`).
+pub fn penalties_manage(arguments: &Value) -> ToolResult {
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let root = open_penalties_tool()?;
+    let rhs = wait_for(
+        PENALTIES_TOOL,
+        "RHSPanel on OnThePitchPenaltiesTool",
+        || {
+            Ok(
+                find(json!({ "name": "RHSPanel", "under": root, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown),
+            )
+        },
+    )?;
+
+    let before_rows = read_penalty_takers(&rhs.path)?;
+    let to_json = |rows: &[(String, String, String)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(rank, player, _)| json!({ "rank": rank, "player": player }))
+            .collect()
+    };
+    let before = to_json(&before_rows);
+
+    let (Some(player_q), Some(act)) = (want_player, want_action) else {
+        return Ok(json!({
+            "changed": false,
+            "takers": before,
+            "note": "Pass `player` and `action` (move_up, move_down, remove) to reorder or remove a penalty taker.",
+        }));
+    };
+
+    let ql = player_q.to_lowercase();
+    let Some((_, matched_player, row_path)) = before_rows
+        .iter()
+        .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+        .cloned()
+    else {
+        return Err(ToolError::invalid(
+            format!("no penalty taker matching {player_q:?}"),
+            format!(
+                "Current takers: {}",
+                before_rows
+                    .iter()
+                    .map(|(_, p, _)| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+
+    let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
+    let btn = match act.to_lowercase().as_str() {
+        "move_up" | "up" => row_btns.into_iter().find(|b| b.under("upenabled")),
+        "move_down" | "down" => row_btns.into_iter().find(|b| b.under("downenabled")),
+        "remove" => row_btns
+            .into_iter()
+            .find(|b| !b.under("upenabled") && !b.under("downenabled")),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown penalty taker action {other:?}"),
+                "Pass one of: move_up, move_down, remove.",
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            PENALTIES_TOOL,
+            format!("button for {act} not enabled/found on {matched_player}'s row"),
+        )
+    })?;
+
+    press(&btn)?;
+    pause();
+
+    let after_rows = read_penalty_takers(&rhs.path)?;
+    let after = to_json(&after_rows);
+
+    Ok(json!({
+        "changed": after != before,
+        "player": matched_player,
+        "action": act,
+        "before": before,
+        "takers": after,
+    }))
+}
+
+fn read_set_piece_takers_side(
+    popup_path: &str,
+    side_idx: usize,
+) -> Result<Vec<(String, String, String)>, ToolError> {
+    let rows = find(json!({ "name": "row-remapper", "under": popup_path, "limit": 40 }))?;
+    let mut out = Vec::new();
+    // Each row-remapper path ends with `.../2/<side_idx>/0/0/0/0/1/2/0/0/<row_idx>` (0 = left, 1 = right).
+    let side_marker = format!("/2/{side_idx}/0/0/0/0/1/2/0/0/");
+    for row in rows {
+        if !row.shown || !row.path.contains(&side_marker) {
+            continue;
+        }
+        let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?;
+        let player = texts
+            .iter()
+            .find(|t| t.name.as_deref() == Some("primary-text"))
+            .and_then(|t| t.text.as_deref())
+            .map(strip_markup);
+        let rank = texts
+            .first()
+            .and_then(|t| t.text.as_deref())
+            .map(strip_markup)
+            .unwrap_or_default();
+        if let Some(p) = player {
+            out.push((rank, p, row.path));
+        }
+    }
+    Ok(out)
+}
+
+/// The `game_set_piece_takers_manage` tool: open `SetPieceTakerPopupCard` (from
+/// `OnThePitchSetPiecesTool` -> `taker-button`), optionally switch `set_piece_type`, read left
+/// and right foot takers, and optionally reorder or remove a taker (`move_up`, `move_down`,
+/// `remove`).
+pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
+    let want_type = arguments
+        .get("set_piece_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_side = arguments
+        .get("side")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
+        let sp_root = open_set_pieces_tool()?;
+        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
+            Ok(
+                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
+            )
+        })?;
+        press(&taker_btn)?;
+        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
+        pause();
+    }
+
+    let popup = wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
+        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
+    })?;
+
+    if let Some(sp_type) = want_type {
+        if let Some(dd) =
+            find(json!({ "name": "SetPieceTypeDropdown", "under": popup.path, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+        {
+            press(&dd)?;
+            let menu = wait_for(TAKER_POPUP_CARD, "SetPieceTypeDropdown opening", || {
+                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let ql = sp_type.to_lowercase();
+            if let Some(opt) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 15 }))?
+                .into_iter()
+                .find(|el| {
+                    el.text
+                        .as_deref()
+                        .map(strip_markup)
+                        .is_some_and(|s| s.to_lowercase().contains(&ql))
+                })
+            {
+                press(&opt)?;
+                pause();
+            }
+        }
+    }
+
+    let current_type =
+        shown(json!({ "name": "SetPieceTypeDropdownText", "under": popup.path, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .and_then(|el| el.text.as_deref().map(strip_markup));
+
+    let left_before = read_set_piece_takers_side(&popup.path, 0)?;
+    let right_before = read_set_piece_takers_side(&popup.path, 1)?;
+    let to_json = |rows: &[(String, String, String)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(rank, player, _)| json!({ "rank": rank, "player": player }))
+            .collect()
+    };
+
+    let (Some(player_q), Some(act)) = (want_player, want_action) else {
+        return Ok(json!({
+            "changed": false,
+            "set_piece_type": current_type,
+            "left_foot": to_json(&left_before),
+            "right_foot": to_json(&right_before),
+            "note": "Pass `player` and `action` (move_up, move_down, remove) and optional `side` (left/right) to edit takers.",
+        }));
+    };
+
+    let ql = player_q.to_lowercase();
+    let search_left =
+        want_side.is_none() || want_side.is_some_and(|s| s.eq_ignore_ascii_case("left"));
+    let search_right =
+        want_side.is_none() || want_side.is_some_and(|s| s.eq_ignore_ascii_case("right"));
+
+    let matched = (if search_left {
+        left_before
+            .iter()
+            .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+            .map(|(_, p, path)| ("left", p.clone(), path.clone()))
+    } else {
+        None
+    })
+    .or_else(|| {
+        if search_right {
+            right_before
+                .iter()
+                .find(|(_, p, _)| p.to_lowercase().contains(&ql))
+                .map(|(_, p, path)| ("right", p.clone(), path.clone()))
+        } else {
+            None
+        }
+    });
+
+    let Some((matched_side, matched_player, row_path)) = matched else {
+        return Err(ToolError::invalid(
+            format!("no set piece taker matching {player_q:?}"),
+            "Call game_set_piece_takers_manage without action to list current left/right takers.",
+        ));
+    };
+
+    let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
+    // In each row-remapper: [0] = move up, [1] = move down, [2] = remove.
+    let btn = match act.to_lowercase().as_str() {
+        "move_up" | "up" => row_btns.first().cloned(),
+        "move_down" | "down" => row_btns.get(1).cloned(),
+        "remove" => row_btns.last().cloned(),
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown set piece taker action {other:?}"),
+                "Pass one of: move_up, move_down, remove.",
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            TAKER_POPUP_CARD,
+            format!("button for {act} not found on {matched_player}'s row"),
+        )
+    })?;
+
+    press(&btn)?;
+    pause();
+
+    let left_after = read_set_piece_takers_side(&popup.path, 0)?;
+    let right_after = read_set_piece_takers_side(&popup.path, 1)?;
+
+    Ok(json!({
+        "changed": to_json(&left_after) != to_json(&left_before)
+            || to_json(&right_after) != to_json(&right_before),
+        "set_piece_type": current_type,
+        "side": matched_side,
+        "player": matched_player,
+        "action": act,
+        "left_foot": to_json(&left_after),
+        "right_foot": to_json(&right_after),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
     fn text(name: Option<&str>, content: &str, ancestors: &[&str]) -> Element {
         Element::parse(&json!({
@@ -262,6 +1439,87 @@ mod tests {
         );
         let others: Vec<u8> = picker.others.iter().map(|(slot, _)| *slot).collect();
         assert_eq!(others, vec![1, 2]);
+    }
+
+    /// A game whose picker holds an active slot; pressing another slot's text makes it active.
+    /// `with_picker` is false for a screen with no picker (the Portal).
+    fn game(with_picker: bool, panels: &'static [&'static str]) -> ScriptedServer {
+        let mut active = 1u8;
+        let labels = ["", "4-3-3", "4-4-2", "5-2-3"];
+        let element = |slot: u8, name: Option<&str>, text: &str, ancestors: Value| {
+            json!({"path": format!("p/{slot}/{text}"), "name": name, "text": text, "shown": true,
+                   "ancestors": ancestors})
+        };
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"open_panels": panels}),
+                "ui_find" if with_picker => {
+                    let mut matches = vec![
+                        element(
+                            active,
+                            None,
+                            &active.to_string(),
+                            json!(["number", "active", PICKER]),
+                        ),
+                        element(
+                            active,
+                            Some(ACTIVE_LABEL),
+                            labels[active as usize],
+                            json!([ACTIVE_LABEL_FRAME, "active", PICKER]),
+                        ),
+                    ];
+                    for slot in (1..=3).filter(|slot| *slot != active) {
+                        matches.push(element(
+                            slot,
+                            None,
+                            &slot.to_string(),
+                            json!([PICKER, "Header"]),
+                        ));
+                    }
+                    json!({"matches": matches})
+                }
+                "ui_find" => json!({"matches": []}),
+                "ui_press" => {
+                    let path = request["path"].as_str().unwrap();
+                    active = path.split('/').nth(1).unwrap().parse().unwrap();
+                    json!({"dispatched": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        })
+    }
+
+    #[test]
+    fn a_tactic_is_chosen_in_place_from_the_team_selection_screen() {
+        let server = game(true, &["FullScreenTeamSelection"]);
+        let _env = BridgeEnv::set(server.addr());
+        let reply = tactic_choose(&json!({"slot": 2})).unwrap();
+        assert_eq!(reply["slot"], json!(2));
+        assert_eq!(reply["tactic"], json!("4-4-2"));
+        assert_eq!(reply["changed"], json!(true));
+        assert_eq!(reply["previous"]["slot"], json!(1));
+        let presses: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request["op"] == json!("ui_press"))
+            .collect();
+        assert_eq!(presses.len(), 1, "only the picker's slot is pressed");
+        assert_eq!(presses[0]["path"], json!("p/2/2"));
+    }
+
+    #[test]
+    fn a_screen_with_no_picker_and_no_tactics_button_is_refused() {
+        let server = game(false, &["PortalScreen"]);
+        let _env = BridgeEnv::set(server.addr());
+        let error = tactic_choose(&json!({"slot": 2})).unwrap_err();
+        assert_eq!(error.code, Code::PreconditionFailed);
+        assert!(
+            error.message.contains("no tactics button"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

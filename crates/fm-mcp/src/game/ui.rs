@@ -35,6 +35,7 @@ pub(crate) struct Element {
     pub(crate) value: Option<String>,
     pub(crate) enabled: bool,
     pub(crate) shown: bool,
+    pub(crate) children: usize,
     pub(crate) ancestors: Vec<String>,
 }
 
@@ -48,6 +49,7 @@ impl Element {
             value: text("value"),
             enabled: value["enabled"].as_bool().unwrap_or(true),
             shown: value["shown"].as_bool().unwrap_or(false),
+            children: value["children"].as_u64().unwrap_or(0) as usize,
             ancestors: value["ancestors"]
                 .as_array()
                 .map(|names| {
@@ -264,15 +266,10 @@ pub(crate) fn dismiss_tutorials() -> Result<(), ToolError> {
         if !open_panels()?.iter().any(|panel| panel == TUTORIAL) {
             return Ok(());
         }
-        let buttons: Vec<Element> = shown(json!({ "type": "SIButton" }))?
-            .into_iter()
-            .filter(|button| {
-                button
-                    .ancestors
-                    .iter()
-                    .any(|name| name.to_lowercase().contains("tutorial"))
-            })
-            .collect();
+        let Some(dialog) = shown(json!({ "name": TUTORIAL }))?.into_iter().next() else {
+            return Ok(());
+        };
+        let buttons = shown(json!({ "type": "SIButton", "under": dialog.path }))?;
         let Some(button) = buttons.first() else {
             return Err(not_confirmed(
                 "tutorial",

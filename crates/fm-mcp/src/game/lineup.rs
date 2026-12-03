@@ -139,6 +139,46 @@ pub(crate) fn pitch_filled() -> Result<bool, ToolError> {
     Ok(eleven(&selection()?).is_some())
 }
 
+/// The pitch as `squad_read` reports it, shaped like `lineup_read`'s `pitch` result.
+///
+/// The plugin's pitch source (the `tactic-positions2` bindings branch) is published by the game
+/// only from the second time the team selection screen opens after a tactic change (live,
+/// 2026-12-02), while `squad_read` lists every slot's holder whenever the screen is open. This is
+/// the fallback for the first open. It is `verified` only when every pitch slot has exactly one
+/// holder; otherwise `filled` stays null and `note` says so.
+pub(crate) fn pitch_from_selection() -> Result<Value, ToolError> {
+    let people = selection()?;
+    let slots: Vec<Value> = (0..PITCH_SLOTS)
+        .map(|slot| {
+            let holders: Vec<&Selected> = people
+                .iter()
+                .filter(|person| person.selection_index == Some(slot))
+                .collect();
+            let only = (holders.len() == 1).then(|| holders[0]);
+            json!({
+                "slot": slot.to_string(),
+                "selection_index": slot,
+                "empty": if holders.is_empty() { Value::Null } else { json!(false) },
+                "player": only.map(|person| &person.person),
+                "player_index": only.and_then(|person| person.player_index),
+                "holders": holders.len(),
+            })
+        })
+        .collect();
+    let verified = eleven(&people).is_some();
+    let found = !people.is_empty();
+    Ok(json!({
+        "source": "squad_read",
+        "total": found.then_some(PITCH_SLOTS),
+        "filled": verified.then_some(PITCH_SLOTS),
+        "verified": verified,
+        "slots": if found { slots } else { Vec::new() },
+        "note": (!verified).then_some(
+            "squad_read did not show exactly one person in every pitch slot (selection index 0-10)"
+        ),
+    }))
+}
+
 /// One person the team selection screen has bound.
 #[derive(Clone, Debug, PartialEq)]
 struct Selected {

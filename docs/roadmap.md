@@ -1,5 +1,8 @@
 # Roadmap
 
+The checklist of what the agent surface covers in the live game, and its coverage score, is
+[`progress.md`](progress.md).
+
 1. **Done** — container, save identity, section digests, differential harness.
 2. **Done** — generated layouts, then `players`: record location and 47 of its 54 keys,
    byte-verified against the reference on two saves.
@@ -94,8 +97,31 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     match screen, and reads the score;
     `game_state` reports `in_match` during one. `game_inbox_view` reads a message's attachments
     (match analyses, scouting lists, reports) and its **staff advice**, and `game_advice_apply`
-    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one. **Still open:** giving a team talk (its
-    statements do not show to the bridge), the score's orientation at a neutral venue; the squad numbering and squad registration
-    blockers (`SquadNumbersTool`, `SquadRegistrationCard`), cleared by hand so far;
-    the board writes (#17); asking the board for a change (the BudgetAdjustment
-    events' payloads are unobserved); reading inside the club's DynamicReference projections.
+    takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one; `game_roles_read` and
+    `game_role_set` read and set each slot's tactical role in both phases (plan 008).
+
+21. **Done — Complete live manager surface (125 MCP tools, 100% of `progress.md`).** Every remaining
+    live-game gap from item 20 was closed and proven live on the isolated FM27 session (2026-12-02):
+    - **Plugin primitives (`plugin/`):** added `ui_hover` (`game_ui_hover`) and shadow-DOM
+      `element.hierarchy` traversal (`h<idx>` path segments in `UiControl.cs`), unlocking
+      `QuickChatDynamicCard`, `TeamTalkPanel` and `PressConferenceCard` without breaking existing paths.
+    - **Tactics & set pieces:** `game_team_instructions_read`/`set`, `game_player_instructions_read`/`set`,
+      `game_opposition_instructions_read`/`set`, `game_set_pieces_manage`, `game_penalties_manage`,
+      `game_set_piece_takers_manage`.
+    - **Match day:** `game_team_talk`, `game_match_sub`, `game_match_tactics`, `game_press_conference`,
+      `game_match_report_read` (also orienting neutral-venue results via `PastMatchTeamReport`),
+      `game_match_stats_read`, `game_match_shout`.
+    - **Squad, club, staff, recruitment & training:** `game_squad_register`/`game_squad_numbers_set`
+      (`ask_assistant: true` + `DontCloseOnConfirm` proven live), `game_squad_dynamics_read`,
+      `game_player_talk`, `game_squad_planner_read`/`edit`, `game_squad_move_player`,
+      `game_captains_manage`, `game_medical_read`, `game_promises_read`, `game_internationals_read`,
+      `game_discipline_read`, `game_club_vision_read`, `game_budget_adjust`, `game_board_request_make`,
+      `game_club_facilities_read`, `game_standings_read`, `game_supporters_read`, `game_job_market_read`,
+      `game_career_manage`, `game_holiday_go`, `game_friendly_arrange`, `game_scouting_read`,
+      `game_scouting_focus_manage`, `game_shortlist_read`/`manage`, `game_transfer_activity_read`,
+      `game_transfer_clauses_read`, `game_transfer_history_read`, `game_staff_responsibilities_read`/`set`,
+      `game_staff_advert_place`, `game_staff_hire`, `game_staff_dismiss`,
+      `game_training_intensity_read`/`set`, `game_training_schedule_set`,
+      `game_individual_training_read`/`set`, `game_mentoring_manage`.
+    - **Still open outside the live MCP surface:** variable-length edits in the `.fm` save writer
+      (`fm-core`: names, contracts, transfers between clubs).
