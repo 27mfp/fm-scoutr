@@ -480,10 +480,9 @@ fn decision_list(blockers: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Whether a blocker is a choice the caller makes (and the advance stops on when it is new),
-/// rather than a screen to open.
+/// Whether the caller has an option to act on, including options that open a screen.
 fn is_decision(reason: &str) -> bool {
-    [A_DECISION, AN_OFFER].contains(&reason)
+    [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
 }
 
 /// The tool a blocking screen or message points at, or `None` when the first move is to open the

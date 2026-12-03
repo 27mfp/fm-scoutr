@@ -162,6 +162,24 @@ fn only_the_press_conference_is_answered() {
 }
 
 #[test]
+fn the_inbox_options_use_the_clients_labels() {
+    crate::game::labels::testing::set(&[(12823, "Attend Press Conference"), (23895, "View Offer")]);
+    let conference = [
+        json!({"index": 0, "label": "Attend Press Conference"}),
+        json!({"index": 1, "label": "Send Assistant", "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&conference, true),
+        Plan::Answer {
+            option_index: 1,
+            label: "Send Assistant".into()
+        }
+    );
+    let offer = [json!({"index": 0, "label": "View Offer", "needs_navigation": true})];
+    assert_eq!(plan_answer(&offer, true), Plan::Blocked(AN_OFFER));
+}
+
+#[test]
 fn a_choice_between_silent_options_is_a_decision() {
     // "Héctor Herrera lesionado", live 2026-12-01: both treatments answer silently.
     let injury = vec![
@@ -178,7 +196,8 @@ fn a_choice_between_silent_options_is_a_decision() {
     ];
     assert_eq!(plan_answer(&talk, false), Plan::Blocked(A_DECISION));
     assert!(is_decision(A_DECISION) && is_decision(AN_OFFER));
-    assert!(!is_decision(NEEDS_NAVIGATION) && !is_decision(NO_OPTIONS));
+    assert!(is_decision(NEEDS_NAVIGATION));
+    assert!(!is_decision(NO_OPTIONS));
 }
 
 #[test]
