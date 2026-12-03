@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::game::bridge;
+use crate::game::{bridge, labels};
 use crate::reply::{Backend, Code, ToolError};
 
 /// The first-visit tutorial dialog, as `game_state` lists it in `open_panels`.
@@ -26,6 +26,39 @@ pub(crate) const WAIT_TRIES: u32 = 40;
 /// The UI bridge's own cap on `ui_find` matches.
 pub(crate) const FIND_LIMIT: i64 = 200;
 
+/// How many reads a write gets to show in the game before it counts as not confirmed (about
+/// three seconds).
+pub(crate) const READ_BACK_TRIES: u32 = 8;
+
+/// How many polls a dialog or card gets to close after its confirm press (about four seconds).
+pub(crate) const MODAL_TRIES: u32 = 10;
+
+/// How many polls a dropdown or submenu gets to open after its press (about two seconds).
+pub(crate) const MENU_TRIES: u32 = 5;
+
+/// How many reads a stepper's value gets to change after a press. A value that stays put after
+/// these is the end of its options; one read alone took a slow frame for the end.
+pub(crate) const STEP_READS: u32 = 4;
+
+/// How far one step of [`scan_list`] scrolls a virtualised list, in the scroll view's units.
+pub(crate) const LIST_STEP: f64 = 250.0;
+
+/// How many views [`scan_list`] reads before giving up on a list.
+pub(crate) const LIST_VIEWS: u32 = 20;
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// One element as `ui_find` reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Element {
@@ -37,6 +70,9 @@ pub(crate) struct Element {
     pub(crate) shown: bool,
     pub(crate) children: usize,
     pub(crate) ancestors: Vec<String>,
+    /// The element's USS classes: where the game keeps a state its template names do not show,
+    /// such as which segment of a segmented button is chosen.
+    pub(crate) classes: Vec<String>,
 }
 
 impl Element {
@@ -50,17 +86,17 @@ impl Element {
             enabled: value["enabled"].as_bool().unwrap_or(true),
             shown: value["shown"].as_bool().unwrap_or(false),
             children: value["children"].as_u64().unwrap_or(0) as usize,
-            ancestors: value["ancestors"]
-                .as_array()
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            ancestors: strings(&value["ancestors"]),
+            classes: strings(&value["classes"]),
         }
+    }
+
+    /// Whether this is the chosen segment of a segmented button row. The template's name says
+    /// "active" for one segment whichever is chosen; the class the style setter adds does not.
+    pub(crate) fn is_active_segment(&self) -> bool {
+        self.classes
+            .iter()
+            .any(|class| class.starts_with("buttons-segmented-button-row-active"))
     }
 
     pub(crate) fn under(&self, anchor: &str) -> bool {
@@ -203,6 +239,134 @@ pub(crate) fn press(element: &Element) -> Result<Value, ToolError> {
     bridge::ui_press(&element.path, None, false)
 }
 
+/// Whether `panel` is among the panels the game reports open.
+pub(crate) fn panel_open(panel: &str) -> Result<bool, ToolError> {
+    Ok(open_panels()?.iter().any(|open| open == panel))
+}
+
+/// An element's text without its rich-text tags, or `None` when that leaves nothing.
+pub(crate) fn plain(element: &Element) -> Option<String> {
+    let text = strip_markup(element.text.as_deref()?);
+    (!text.is_empty()).then_some(text)
+}
+
+/// Whether `label` reads as one of `candidates` in the client's language, ignoring case and
+/// surrounding space ([`labels::is_label`]).
+pub(crate) fn matches_any(label: &str, candidates: &[&str]) -> bool {
+    labels::is_label(label, candidates)
+}
+
+/// Read with `read` until `done` holds, pausing before each of up to `tries` reads. Returns
+/// whether it held and the last read, so a caller can report what the game showed instead.
+pub(crate) fn read_until<T: Default>(
+    tries: u32,
+    mut read: impl FnMut() -> Result<T, ToolError>,
+    done: impl Fn(&T) -> bool,
+) -> Result<(bool, T), ToolError> {
+    let mut last = T::default();
+    for _ in 0..tries {
+        pause();
+        last = read()?;
+        if done(&last) {
+            return Ok((true, last));
+        }
+    }
+    Ok((false, last))
+}
+
+/// The screen's secondary navigation bar entry labelled one of `labels`, when the bar shows it.
+/// The bar shows as many entries as the window fits and folds the rest under "Mais"
+/// (`MoreText`): at 1896x1030 the recruitment bar shows "Listas Preferenciais" and
+/// "Recrutamento de Equipa Técnica" itself and keeps "Mais" hidden.
+pub(crate) fn nav_entry(wanted: &[&str]) -> Result<Option<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    for label in &localized {
+        if let Some(entry) = shown(json!({ "text": label, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                el.under("ButtonOrDropdownSwitch")
+                    && plain(el).is_some_and(|text| localized.contains(&labels::norm(&text)))
+            })
+        {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// The shown elements matching `query` whose text reads as one of `wanted` in the client's
+/// language. `query` is a `ui_find` query without `text`; one `ui_find` runs per localized label,
+/// since the bridge filters text by substring and knows no language.
+pub(crate) fn shown_labelled(query: Value, wanted: &[&str]) -> Result<Vec<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    let mut out: Vec<Element> = Vec::new();
+    for label in &localized {
+        let mut query = query.clone();
+        query["text"] = json!(label);
+        for element in shown(query)? {
+            if plain(&element).is_some_and(|text| localized.contains(&labels::norm(&text)))
+                && !out.iter().any(|seen| seen.path == element.path)
+            {
+                out.push(element);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The bar's "Mais" button, when the window is too narrow for every entry.
+pub(crate) fn more_tab() -> Result<Option<Element>, ToolError> {
+    Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+        .into_iter()
+        .next())
+}
+
+/// Read with `read` until two reads in a row agree, up to `tries` reads, and return the last.
+/// For a screen that binds in stages: an element path read before it settles stops resolving.
+pub(crate) fn settled<T: PartialEq>(
+    tries: u32,
+    mut read: impl FnMut() -> Result<T, ToolError>,
+) -> Result<T, ToolError> {
+    let mut last = read()?;
+    for _ in 1..tries {
+        pause();
+        let now = read()?;
+        if now == last {
+            return Ok(now);
+        }
+        last = now;
+    }
+    Ok(last)
+}
+
+/// Walk the virtualised list behind `scroll` from the top, `step` at a time for at most `views`
+/// views. At each offset, once the rows have had a pause to bind, `visit` reads them; the walk
+/// stops at the first `Some` and leaves the list at that offset, so the paths `visit` found stay
+/// good for a press. A list's row paths are valid only at the offset they were read at.
+pub(crate) fn scan_list<T>(
+    scroll: &str,
+    step: f64,
+    views: u32,
+    mut visit: impl FnMut() -> Result<Option<T>, ToolError>,
+) -> Result<Option<T>, ToolError> {
+    let max = bridge::ui_set_value(scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let mut offset = 0.0;
+    for _ in 0..views {
+        pause();
+        if let Some(found) = visit()? {
+            return Ok(Some(found));
+        }
+        if offset >= max {
+            break;
+        }
+        offset = (offset + step).min(max);
+        bridge::ui_set_value(scroll, json!(offset))?;
+    }
+    Ok(None)
+}
+
 pub(crate) fn open_panels() -> Result<Vec<String>, ToolError> {
     let state = bridge::game_state()?;
     Ok(state["open_panels"]
@@ -215,6 +379,21 @@ pub(crate) fn open_panels() -> Result<Vec<String>, ToolError> {
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Pause, then check, up to `tries` times until `check` yields a value. `None` when it never
+/// did: for something optional, or a caller that retries or reports the miss itself.
+pub(crate) fn poll_for<T>(
+    tries: u32,
+    mut check: impl FnMut() -> Result<Option<T>, ToolError>,
+) -> Result<Option<T>, ToolError> {
+    for _ in 0..tries {
+        pause();
+        if let Some(found) = check()? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 /// Poll until `check` yields a value, pausing between tries.
@@ -342,10 +521,33 @@ pub(crate) fn labelled(elements: Vec<Element>) -> Result<(Vec<Element>, Vec<Stri
         .unzip())
 }
 
+/// Pause, then check, up to `tries` times for `panel` to close. True when it did; the caller
+/// decides whether a panel that stayed open is an error.
+pub(crate) fn panel_closes(panel: &str, tries: u32) -> Result<bool, ToolError> {
+    for _ in 0..tries {
+        pause();
+        if !panel_open(panel)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Check, then pause, up to `tries` times for `panel` to open. True when it did.
+pub(crate) fn panel_opens(panel: &str, tries: u32) -> Result<bool, ToolError> {
+    for _ in 0..tries {
+        if panel_open(panel)? {
+            return Ok(true);
+        }
+        pause();
+    }
+    Ok(false)
+}
+
 /// Poll until `panel` is no longer open.
 pub(crate) fn wait_for_panel_closed(step: &str, panel: &str) -> Result<(), ToolError> {
     wait_for(step, &format!("the {panel} screen closing"), || {
-        Ok((!open_panels()?.iter().any(|open| open == panel)).then_some(()))
+        Ok((!panel_open(panel)?).then_some(()))
     })
 }
 
@@ -363,4 +565,169 @@ pub(crate) fn strip_markup(text: &str) -> String {
         }
     }
     plain.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    /// A list whose scroll view reports `max`, recording every offset it is set to.
+    fn list_server(max: f64, offsets: Arc<Mutex<Vec<f64>>>) -> ScriptedServer {
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_set_value" => {
+                    let offset = request["value"].as_f64().unwrap();
+                    offsets.lock().unwrap().push(offset);
+                    json!({"value": offset, "max": max})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        })
+    }
+
+    /// A screen whose only elements are `elements`, answering `ui_find` by the bridge's own
+    /// case-insensitive text filter.
+    fn screen_server(elements: Vec<Value>) -> ScriptedServer {
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(request["op"], "ui_find", "only reads run");
+            let text = request["text"].as_str().unwrap_or("").to_lowercase();
+            let matches: Vec<&Value> = elements
+                .iter()
+                .filter(|el| el["text"].as_str().unwrap().to_lowercase().contains(&text))
+                .collect();
+            json!({"id": id_of(line), "ok": true, "result": {"matches": matches}}).to_string()
+        })
+    }
+
+    fn tab(path: &str, text: &str) -> Value {
+        json!({"path": path, "text": text, "shown": true, "ancestors": ["ButtonOrDropdownSwitch"]})
+    }
+
+    #[test]
+    fn a_tab_is_found_in_a_client_language_the_flow_was_not_written_in() {
+        // The client runs in German: neither the Portuguese nor the English word is on screen.
+        labels::testing::translate("calendário", "Kalender");
+        labels::testing::translate("visão geral", "Übersicht");
+        let server = screen_server(vec![tab("0/1", "Übersicht"), tab("0/2", "Kalender")]);
+        let _env = BridgeEnv::set(server.addr());
+        let entry = nav_entry(&["Calendário", "Calendar"])
+            .unwrap()
+            .expect("the tab is found");
+        assert_eq!(entry.path, "0/2");
+        assert!(nav_entry(&["Mensagens", "Inbox"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn shown_labelled_matches_whole_labels_in_the_clients_language() {
+        labels::testing::translate("calendário", "Kalender");
+        let server = screen_server(vec![tab("0/1", "Kalenderwoche"), tab("0/2", " kalender ")]);
+        let _env = BridgeEnv::set(server.addr());
+        let found = shown_labelled(json!({"limit": 20}), &["Calendário"]).unwrap();
+        assert_eq!(
+            found.iter().map(|el| el.path.as_str()).collect::<Vec<_>>(),
+            ["0/2"]
+        );
+    }
+
+    #[test]
+    fn scan_list_walks_to_the_end_and_stops_there() {
+        let offsets = Arc::new(Mutex::new(Vec::new()));
+        let server = list_server(600.0, offsets.clone());
+        let _env = BridgeEnv::set(server.addr());
+        let mut views = 0;
+        let found: Option<()> = scan_list("list", 250.0, 20, || {
+            views += 1;
+            Ok(None)
+        })
+        .unwrap();
+        assert_eq!(found, None);
+        // From the top, two full steps, then clamped to max; the view at max is read too.
+        assert_eq!(*offsets.lock().unwrap(), vec![0.0, 250.0, 500.0, 600.0]);
+        assert_eq!(views, 4);
+    }
+
+    #[test]
+    fn scan_list_stops_at_the_first_find_and_leaves_the_list_there() {
+        let offsets = Arc::new(Mutex::new(Vec::new()));
+        let server = list_server(10_000.0, offsets.clone());
+        let _env = BridgeEnv::set(server.addr());
+        let mut views = 0;
+        let found = scan_list("list", 250.0, 20, || {
+            views += 1;
+            Ok((views == 2).then_some("row"))
+        })
+        .unwrap();
+        assert_eq!(found, Some("row"));
+        assert_eq!(*offsets.lock().unwrap(), vec![0.0, 250.0]);
+    }
+
+    #[test]
+    fn scan_list_gives_up_after_its_views() {
+        let offsets = Arc::new(Mutex::new(Vec::new()));
+        let server = list_server(10_000.0, offsets.clone());
+        let _env = BridgeEnv::set(server.addr());
+        let found: Option<()> = scan_list("list", 250.0, 3, || Ok(None)).unwrap();
+        assert_eq!(found, None);
+        assert_eq!(*offsets.lock().unwrap(), vec![0.0, 250.0, 500.0, 750.0]);
+    }
+
+    /// `game_state` reports `panel` open for the first `open_for` reads, then closed.
+    fn panel_server(panel: &'static str, open_for: usize) -> ScriptedServer {
+        let mut reads = 0;
+        ScriptedServer::start(move |line| {
+            reads += 1;
+            let panels = if reads <= open_for {
+                vec![panel]
+            } else {
+                vec![]
+            };
+            json!({"id": id_of(line), "ok": true, "result": {"open_panels": panels}}).to_string()
+        })
+    }
+
+    #[test]
+    fn panel_closes_reports_whether_the_panel_went() {
+        let server = panel_server("Card", 2);
+        let _env = BridgeEnv::set(server.addr());
+        assert!(panel_closes("Card", 5).unwrap());
+        drop(_env);
+        let server = panel_server("Card", 10);
+        let _env = BridgeEnv::set(server.addr());
+        assert!(!panel_closes("Card", 3).unwrap());
+    }
+
+    #[test]
+    fn panel_opens_checks_before_it_pauses() {
+        let server = panel_server("Card", 1);
+        let _env = BridgeEnv::set(server.addr());
+        assert!(panel_opens("Card", 1).unwrap());
+        assert!(!panel_opens("Card", 2).unwrap());
+    }
+
+    #[test]
+    fn read_until_returns_the_last_read_when_it_never_holds() {
+        let mut n = 0;
+        let (held, last) = read_until(
+            3,
+            || {
+                n += 1;
+                Ok(n)
+            },
+            |value| *value == 10,
+        )
+        .unwrap();
+        assert!(!held);
+        assert_eq!(last, 3);
+        let (held, last) = read_until(5, || Ok(7), |value| *value == 7).unwrap();
+        assert!(held);
+        assert_eq!(last, 7);
+    }
 }

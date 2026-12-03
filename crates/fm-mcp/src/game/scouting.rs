@@ -10,10 +10,12 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::recruitment::open_player;
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
+    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
+    read_until, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -32,28 +34,13 @@ const ASSIGNMENTS_ENTRIES: [&str; 2] = ["tarefas", "assignments"];
 const RANGE_ENTRIES: [&str; 2] = ["âmbito de observação", "scouting range"];
 const PRIORITIES_ENTRIES: [&str; 2] = ["prioridades do olheiro", "scout priorities"];
 
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
-fn plain(el: &Element) -> Option<String> {
-    let text = strip_markup(el.text.as_deref()?);
-    (!text.is_empty()).then_some(text)
-}
-
-fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
-}
-
 /// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
 fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
     if !panel_open(target_panel)? {
-        if !panel_open(RECRUITMENT_SCREEN)? {
-            bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-            wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
-            pause();
-        }
+        // Always bring RecruitmentScreen to the front: a player report over it keeps it in
+        // open_panels while showing its own tabs instead (live 2026-12-02).
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
         let tab = wait_for(target_panel, "the Scouting tab showing", || {
             Ok(shown(json!({"type": "SIText", "limit": 80}))?
                 .into_iter()
@@ -121,8 +108,7 @@ pub(crate) fn parse_focuses(texts: &[(Option<String>, String)]) -> Value {
         // Focus row pattern: ("text", region), (None, "34 resultados")
         if name.as_deref() == Some("text")
             && let Some((None, results_text)) = texts.get(i + 1)
-            && (results_text.to_lowercase().contains("resultado")
-                || results_text.to_lowercase().contains("result"))
+            && labels::contains_label(results_text, &["resultado", "result"])
         {
             let count = results_text
                 .split_whitespace()
@@ -153,8 +139,7 @@ pub(crate) fn parse_assignments(texts: &[(Option<String>, String)]) -> Value {
     let mut i = 0;
     while i < texts.len() {
         let (name, text) = &texts[i];
-        let lower = text.to_lowercase();
-        if lower.contains("tarefas activas") || lower.contains("active assignments") {
+        if labels::contains_label(text, &["tarefas activas", "active assignments"]) {
             summary = Some(text.clone());
         } else if name.as_deref() == Some("primary-text") && !seen.contains(text) {
             let role = texts
@@ -285,31 +270,39 @@ fn open_shortlist_tool() -> Result<String, ToolError> {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(SHORTLIST_TOOL, RECRUITMENT_SCREEN)?;
         pause();
-        let more_tab = wait_for(SHORTLIST_TOOL, "the More tab on RecruitmentScreen", || {
-            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                .into_iter()
-                .next())
-        })?;
-        press(&more_tab)?;
-        let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
-            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .next()
-            else {
-                return Ok(None);
-            };
-            Ok(
-                shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+        // The bar shows "Listas Preferenciais" itself when the window is wide enough.
+        let (target, folded) =
+            wait_for(SHORTLIST_TOOL, "the Shortlists entry or More tab", || {
+                if let Some(entry) = nav_entry(&SHORTLIST_ENTRIES)? {
+                    return Ok(Some((entry, false)));
+                }
+                Ok(more_tab()?.map(|more| (more, true)))
+            })?;
+        if folded {
+            let more_tab = target;
+            press(&more_tab)?;
+            let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
+                let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
                     .into_iter()
-                    .find(|el| {
-                        el.name.as_deref() == Some("NavEntry")
-                            && plain(el)
-                                .as_deref()
-                                .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
-                    }),
-            )
-        })?;
-        press(&entry)?;
+                    .next()
+                else {
+                    return Ok(None);
+                };
+                Ok(
+                    shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                        .into_iter()
+                        .find(|el| {
+                            el.name.as_deref() == Some("NavEntry")
+                                && plain(el)
+                                    .as_deref()
+                                    .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
+                        }),
+                )
+            })?;
+            press(&entry)?;
+        } else {
+            press(&target)?;
+        }
         wait_for_panel(SHORTLIST_TOOL, SHORTLIST_TOOL)?;
         pause();
     }
@@ -435,11 +428,13 @@ fn duration_matches(label: &str, want: &str) -> bool {
         return true;
     }
     match w.as_str() {
-        "indefinitely" | "indefinite" | "indefinidamente" => l.contains("indefin"),
-        "1 month" | "1m" | "1 mês" | "1 mes" => l == "1 mês" || l == "1 month",
-        "3 months" | "3m" | "3 meses" => l == "3 meses" || l == "3 months",
-        "6 months" | "6m" | "6 meses" => l == "6 meses" || l == "6 months",
-        "1 year" | "1y" | "1 ano" => l == "1 ano" || l == "1 year",
+        "indefinitely" | "indefinite" | "indefinidamente" => {
+            labels::contains_label(label, &["indefin"])
+        }
+        "1 month" | "1m" | "1 mês" | "1 mes" => labels::is_label(label, &["1 mês", "1 month"]),
+        "3 months" | "3m" | "3 meses" => labels::is_label(label, &["3 meses", "3 months"]),
+        "6 months" | "6m" | "6 meses" => labels::is_label(label, &["6 meses", "6 months"]),
+        "1 year" | "1y" | "1 ano" => labels::is_label(label, &["1 ano", "1 year"]),
         _ => false,
     }
 }
@@ -504,11 +499,12 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
                 .into_iter()
                 .filter_map(|el| plain(&el))
                 .any(|s| {
-                    let l = s.to_lowercase();
-                    ADD_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
-                        || REMOVE_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
-                        || l.contains("situação de transferência")
-                        || l.contains("transfer status")
+                    labels::contains_label(&s, &ADD_SHORTLIST_LABELS)
+                        || labels::contains_label(&s, &REMOVE_SHORTLIST_LABELS)
+                        || labels::contains_label(
+                            &s,
+                            &["situação de transferência", "transfer status"],
+                        )
                 });
         Ok(has_transfer_entry.then_some(m))
     })?;
@@ -530,8 +526,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
         let Some(text) = plain(&label_el) else {
             continue;
         };
-        let lower = text.to_lowercase();
-        if ADD_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+        if labels::contains_label(&text, &ADD_SHORTLIST_LABELS) {
             let child_dd = find(json!({
                 "name": CHILD_DROPDOWN,
                 "under": row.path,
@@ -540,7 +535,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.shown);
             add_row = Some((text, label_el, child_dd));
-        } else if REMOVE_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+        } else if labels::contains_label(&text, &REMOVE_SHORTLIST_LABELS) {
             remove_row = Some((text, label_el));
         }
     }
@@ -638,16 +633,9 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             {
                 let modal_texts =
                     shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-                if let Some(confirm_btn) = modal_texts.iter().find(|t| {
-                    plain(t).as_deref().is_some_and(|s| {
-                        ["sim", "yes", "ok", "confirmar", "confirm"]
-                            .iter()
-                            .any(|k| s.eq_ignore_ascii_case(k))
-                    })
-                }) {
-                    press(confirm_btn)?;
-                    pause();
-                    dialog_confirmed = !panel_open("GenericModalDialog")?;
+                if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+                    press(&confirm_btn)?;
+                    dialog_confirmed = panel_closes("GenericModalDialog", MODAL_TRIES)?;
                 }
             }
         }
@@ -667,14 +655,7 @@ const COMPLETE_FOCUS_BTN: &str = "complete-focus-button";
 const IP_TACTICS_PANEL: &str = "ip-TacticsPanel";
 
 fn confirm_modal_if_open() -> Result<bool, ToolError> {
-    let mut modal_open = false;
-    for _ in 0..10 {
-        if panel_open("GenericModalDialog")? {
-            modal_open = true;
-            break;
-        }
-        pause();
-    }
+    let modal_open = panel_opens("GenericModalDialog", 10)?;
     if !modal_open {
         return Ok(false);
     }
@@ -683,14 +664,8 @@ fn confirm_modal_if_open() -> Result<bool, ToolError> {
         .next()
     {
         let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-        if let Some(confirm_btn) = modal_texts.iter().find(|t| {
-            plain(t).as_deref().is_some_and(|s| {
-                ["confirmar", "confirm", "sim", "yes", "ok"]
-                    .iter()
-                    .any(|k| s.eq_ignore_ascii_case(k))
-            })
-        }) {
-            press(confirm_btn)?;
+        if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+            press(&confirm_btn)?;
             for _ in 0..10 {
                 pause();
                 if !panel_open("GenericModalDialog")? {
@@ -1087,8 +1062,15 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
             .find(|(p, _)| p.to_lowercase() == q || p.to_lowercase().contains(&q))
         {
             press(&pos_el)?;
-            pause();
-            let p_texts = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+            // The ranked list binds over a few frames after the position is chosen.
+            let p_texts = poll_for(MENU_TRIES, || {
+                let texts = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+                Ok(texts
+                    .iter()
+                    .any(|el| el.under("DragObject"))
+                    .then_some(texts))
+            })?
+            .unwrap_or_default();
             let names: Vec<String> = p_texts
                 .into_iter()
                 .filter(|el| {
@@ -1230,12 +1212,17 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let after: Vec<String> = read_planner_rows(&root)?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(read_planner_rows(&root)?
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<String>>())
+        },
+        |after| *after != before,
+    )?;
 
     Ok(json!({
         "changed": after != before,

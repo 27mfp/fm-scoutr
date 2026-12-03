@@ -314,10 +314,10 @@ agrees with the verifier: of the save's 80 sections, exactly one differs.
 
 And the game loads it. A save carrying five written attributes for one player — Prestianni's
 acceleration, pace, stamina, strength and agility at 20, where the save it came from holds 16,
-13, 14, 11 and 17 — was loaded in the game's own lab guest, in FM27 build 27.0.0+2493426 at 25
+13, 14, 11 and 17 — was loaded in the game (then running in a QEMU lab, since retired), in FM27 build 27.0.0+2493426 at 25
 July 2028. His profile shows 20 for each of the five, with the attributes beside them untouched
 (`Balance 16`, `Jumping Reach 3`), so the change reached the game as the change and nothing else
-moved. The screenshot is `~/Games/FM27-test/lab/patched-save-loaded-in-game.png` on this machine.
+moved.
 That settles the one question the structural checks could not answer: a rewritten save is not
 merely readable, it is a save the game plays.
 

@@ -78,9 +78,28 @@ internal static class UiControl
         return documents;
     }
 
-    private static string Text(VisualElement element)
+    private static string Text(VisualElement element) => SplitTranslationId(RawText(element)).Text;
+
+    private static string RawText(VisualElement element)
     {
         try { return element.TryCast<TextElement>()?.text; } catch { return null; }
+    }
+
+    /// <summary>
+    /// The translation id the game prefixes to a label (<c>"35664:Visão Geral"</c>) while
+    /// <c>TranslationManager.ShowIDs</c> is on, a capture aid for mapping labels to ids. With it off,
+    /// text is returned unchanged and no id is reported.
+    /// </summary>
+    private static (int? Id, string Text) SplitTranslationId(string text)
+    {
+        if (text == null || !Translations.ShowingIds) return (null, text);
+        var colon = text.IndexOf(':');
+        if (colon <= 0 || colon > 6) return (null, text);
+        for (var i = 0; i < colon; i++)
+        {
+            if (!char.IsDigit(text[i])) return (null, text);
+        }
+        return (int.Parse(text.Substring(0, colon)), text.Substring(colon + 1));
     }
 
     private static string FieldValue(VisualElement element)
@@ -229,12 +248,30 @@ internal static class UiControl
             ["type"] = TypeName(element),
             ["button"] = element.TryCast<SIButton>() != null,
             ["text"] = Text(element),
+            ["tid"] = SplitTranslationId(RawText(element)).Id,
             ["value"] = FieldValue(element),
             ["enabled"] = element.enabledInHierarchy,
             ["shown"] = Shown(element),
             ["children"] = element.childCount,
             ["ancestors"] = ancestors,
+            ["classes"] = Classes(element),
         };
+    }
+
+    /// <summary>
+    /// The element's USS classes. A segmented button's template name stays the same whichever
+    /// segment is chosen; the chosen state lives in a class its style setter adds (live
+    /// 2026-12-02, a corner's delivery).
+    /// </summary>
+    private static List<string> Classes(VisualElement element)
+    {
+        var classes = new List<string>();
+        // By index over the element's own list: casting GetClasses()'s enumerator to drive it
+        // crashed the game natively (live 2026-12-03).
+        var list = element.GetClassesForIteration();
+        if (list == null) return classes;
+        for (var i = 0; i < list.Count && i < 24; i++) classes.Add(list[i]);
+        return classes;
     }
 
     private static VisualElement Resolve(string path)
@@ -293,7 +330,9 @@ internal static class UiControl
     /// Press the game's own control for <paramref name="element"/>, through the control's own API
     /// and never a synthetic pointer event (a synthetic <c>ClickEvent</c> crashed the game natively
     /// on a button). The control is the element or its nearest ancestor that is a table row's
-    /// <c>SelectionCell</c> (the row is selected), an <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c> or a submittable <c>NavigatableVisualElement</c>
+    /// <c>SelectionCell</c> (the row is selected), an <c>SIRadioButton</c>, an <c>SICheckBox</c>, an <c>SIButton</c>,
+    /// an <c>SIDropdown</c>, a context menu's <c>EntryElement</c> (a folder opens, an item runs its action),
+    /// an "Acções" <c>PluginContextMenuBindings</c> (its menu opens) or a submittable <c>NavigatableVisualElement</c>
     /// (dropdown rows, menu tiles); failing that, the element's only <c>SIButton</c> descendant.
     /// Returns how it pressed, or null when there is no such control.
     /// </summary>
@@ -338,8 +377,52 @@ internal static class UiControl
             {
                 // A nested dropdown (a row's ChildDropdown) opens on hover only; ShowDropdown is
                 // what the hover calls, and neither Submit nor a submit event reaches it.
-                if (!dropdown.IsOpen) dropdown.ShowDropdown();
+                // A press on an open dropdown closes it, as a click does; nothing else does
+                // (live 2026-12-03: a second ShowDropdown left the set-piece routine menu open).
+                // IsOpen can stay true after its menu went away (live 2026-12-03, the routine
+                // "+" and the tactics bar's Adversário), so it closes only a menu on screen.
+                if (dropdown.IsOpen && FloatingMenuShown(dropdown))
+                {
+                    dropdown.HideDropdown();
+                    return ("SIDropdown.HideDropdown", where);
+                }
+                if (dropdown.IsOpen) dropdown.HideDropdown();
+                dropdown.ShowDropdown();
                 return ("SIDropdown.ShowDropdown", where);
+            }
+            var entry = current.TryCast<CascadingMenu.EntryElement>();
+            if (entry != null)
+            {
+                // A disabled entry is an action the game does not allow now; running its
+                // HandleInteraction directly would bypass that.
+                if (!entry.enabledInHierarchy)
+                {
+                    throw new InvalidOperationException("the menu entry is disabled");
+                }
+                // A context menu's entry. HandleSelection opens a folder but only highlights an
+                // item (live 2026-12-02), so an item runs its own HandleInteraction, the action
+                // a click would run, and the menu hears of the click so it closes.
+                var menu = entry.m_controller;
+                var data = menu?.Description?.GetEntry(entry.Target);
+                if (data != null && data.FirstChild == null && data.HandleInteraction != null)
+                {
+                    data.HandleInteraction.Invoke();
+                    menu.m_itemClicked?.Invoke();
+                    return ("MenuEntry.HandleInteraction", where);
+                }
+                entry.HandleSelection();
+                return ("EntryElement.HandleSelection", where);
+            }
+            var contextMenu = current.TryCast<FM.UI.PluginContextMenuBindings>();
+            if (contextMenu != null && contextMenu.m_manipulator != null)
+            {
+                // An "Acções" button: a context menu its ContextMenuDescriptionManipulator opens on
+                // a pointer press or a shortcut, and a submit event does not reach. The shortcut
+                // path opens the same menu without a pointer event (live 2026-12-02).
+                var shortcut = NavigationSubmitEvent.GetPooled();
+                shortcut.target = contextMenu.Cast<IEventHandler>();
+                contextMenu.m_manipulator.OpenOnShortcutEvent(shortcut);
+                return ("ContextMenuDescriptionManipulator.OpenOnShortcutEvent", where);
             }
             var navigatable = current.TryCast<NavigatableVisualElement>();
             if (navigatable != null && navigatable.CanSubmit)
@@ -376,6 +459,24 @@ internal static class UiControl
             throw new InvalidOperationException("the element holds more than one button; ui_find a narrower path");
         }
         return found.Count == 1 ? (PressButton(found[0]), "descendant") : (null, null);
+    }
+
+    /// <summary>Whether the shared menu host (<c>FloatingElement</c>) shows a menu now.</summary>
+    private static bool FloatingMenuShown(VisualElement element)
+    {
+        var root = element.panel?.visualTree;
+        if (root == null) return false;
+        var pending = new Stack<VisualElement>();
+        pending.Push(root);
+        var visited = 0;
+        while (pending.Count > 0 && visited < 4000)
+        {
+            var current = pending.Pop();
+            visited++;
+            if (current.name == "FloatingElement") return current.childCount > 0 && Shown(current);
+            for (var i = 0; i < current.hierarchy.childCount; i++) pending.Push(current.hierarchy[i]);
+        }
+        return false;
     }
 
     private static T Ancestor<T>(VisualElement element) where T : VisualElement

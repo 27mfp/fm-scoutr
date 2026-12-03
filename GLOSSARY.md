@@ -520,6 +520,56 @@ stages, the promises before the contract.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
+**Youth intake**:
+The yearly arrival of the club's new youth players. Before the intake day the squad screen's
+"Camadas Jovens" -> "Candidatos da formação" page shows its preview (a verdict and, per position,
+how many prospects come and how good they look); from the intake day it lists the candidates, each
+a player the **player actions menu** can sign or release. `game_youth_candidates_read` reads it.
+_Avoid_: youth candidates (that is the page), newgens
+_(`crates/fm-mcp/src/game/youth.rs`)_
+
+**Player actions menu**:
+The player report's "Acções" button: a cascading context menu of every action the game offers on
+that player at that moment, in folders (Plantel, Tempo de Jogo Acordado, Transferência, Contrato,
+Treino, Interacção, Vários…). What it offers depends on the player, the club and the date: an MLS
+player out of the transfer window offers release at the end of his contract
+("Dispensar no final do contracto") but no immediate termination. `game_player_action` reads it
+and runs one action by its **menu path**.
+_Avoid_: context menu (in tool names), right-click menu
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
+**Menu path**:
+The labels from a **player actions menu**'s first level to one action, e.g.
+`["Contrato", "Dispensar no final do contracto"]`.
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
+**Label id**:
+A label's id in the game's string table (`TranslationManager.Translate`). The same id draws the
+same label in every client language, so a flow that names a label by its Portuguese text matches
+it in any language through the ids generated for that text. The game's ShowIDs switch draws each
+label as `id:text`, which is how ids are captured.
+_Avoid_: translation key, string id
+_(`crates/fm-mcp/src/game/labels.rs`, ADR 0013)_
+
+**Opposition report**:
+The scouting report on the next opponent, under Tácticas -> Adversário: its overview (the
+opposing manager's formation, mentality, pressing and marking, the notable players, the news) and
+five more tabs. Read, never written.
+_(`crates/fm-mcp/src/game/opposition.rs`)_
+
+**Data Hub**:
+The game's match and squad analytics, under Tácticas -> Central de Dados: key conclusions with
+radars and per-player highlight cards, then tabs for the last match (xG), team, players,
+formation, goals and set pieces. Read, never written.
+_(`crates/fm-mcp/src/game/opposition.rs`)_
+
+**Set-piece routine**:
+One numbered routine on the set-piece screen ("Jogada N"): the instruction it gives each slot,
+A1-A4 in the box, C1-C2 creators and D1-D3 defensive recoverers (each with a fallback). Distinct
+from the set-piece takers (`game_set_pieces_manage`), who take the kick.
+_Avoid_: set-piece plan
+_(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
+
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the
 loan list ("Disponível para empréstimo"), and his asking price, set on the player report's
@@ -552,6 +602,19 @@ _(`desktop/vptr.c`)_
 An external tool that edits the running game's memory (Touchline27, fm-editor); Scoutr's contrast
 case, since it edits saves and never attaches.
 _Avoid_: cheat tool, editor
+
+**Fog of war**:
+What the manager may know in the game: scouts' knowledge, attribute ranges, no hidden attributes
+and no current or potential ability. With the fog **on**, an analysis uses only that; with it
+**off**, it also uses the save's full truth. The user chooses each time an analysis starts.
+_Avoid_: scouting mode, knowledge level, realism mode
+_(`FULL_TRUTH_TOOLS`, `crates/fm-mcp/src/instructions.rs`; the `fm-scoutr-analysis` skill)_
+
+**Locator**:
+What a flow uses to find a game control: a binding path, an event id, an element's name, type,
+USS class or panel, or an index inside a named container. Never the control's display text.
+_Avoid_: selector, label match, finder
+_(ADR 0012)_
 
 ## Process
 

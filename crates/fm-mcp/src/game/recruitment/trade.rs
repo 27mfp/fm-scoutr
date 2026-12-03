@@ -28,13 +28,12 @@ const ITEM_KIND: &str = "primary-text";
 /// The "Adicionar" dropdowns and the "Confirmar" button inside the sections.
 const SECTION_CONTROL: &str = "label";
 /// The message action that opens the offer ("Ver Prop.").
-const VIEW_ACTION: &str = "Ver Prop";
+const VIEW_ACTION: &[&str] = &["Ver Prop.", "Ver Proposta"];
 /// The card's answers, by the start of their label.
-const ANSWERS: [(&str, &str); 3] = [
-    ("accept", "Aceitar"),
-    ("reject", "Rejeitar"),
-    ("advice", "Pedir opinião"),
-];
+const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
+const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
+const ADVICE: &[&str] = &["Pedir opinião"];
+const ANSWERS: [(&str, &[&str]); 3] = [("accept", ACCEPT), ("reject", REJECT), ("advice", ADVICE)];
 /// Reads after an answer while the card closes or a confirmation opens.
 const ANSWER_READS: u32 = 15;
 
@@ -158,8 +157,15 @@ pub(crate) fn is_incoming(actions: &[String]) -> bool {
     actions.iter().any(|action| {
         ANSWERS[..2]
             .iter()
-            .any(|(_, label)| action.starts_with(label))
+            .any(|(_, labels)| action_starts_with(action, labels))
     })
+}
+
+fn action_starts_with(text: &str, labels: &[&str]) -> bool {
+    let text = crate::game::labels::norm(text);
+    crate::game::labels::localized(labels)
+        .iter()
+        .any(|label| text.starts_with(label.as_str()))
 }
 
 fn panel_root(panel: &str) -> Result<Option<String>, ToolError> {
@@ -194,7 +200,9 @@ fn open_trade(index: i64) -> Result<(Card, String), ToolError> {
     let labels: Vec<String> = actions.iter().filter_map(plain).collect();
     let view = actions
         .iter()
-        .find(|action| plain(action).is_some_and(|label| label.starts_with(VIEW_ACTION)))
+        .find(|action| {
+            plain(action).is_some_and(|label| action_starts_with(&label, VIEW_ACTION))
+        })
         .ok_or_else(|| {
             let mut error = ToolError::invalid(
                 format!(
@@ -248,7 +256,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         }
     };
     let before = card.parse(&card_texts(&root)?);
-    let Some(label) = answer else {
+    let Some(labels) = answer else {
         let mut reply = before;
         reply["next_step"] = json!(match card {
             Card::Trade => {
@@ -264,10 +272,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     let texts = card_texts(&root)?;
     let button = action_texts(&texts)
         .into_iter()
-        .find(|text| plain(text).is_some_and(|shown| shown.starts_with(label)))
+        .find(|text| plain(text).is_some_and(|shown| action_starts_with(&shown, labels)))
         .ok_or_else(|| {
             let mut error = ToolError::invalid(
-                format!("the offer shows no {label:?} action"),
+                format!("the offer shows no {action:?} action"),
                 "Read the offer and pick one of its actions.",
             );
             error.details = Some(Box::new(json!({ "actions": before["actions"] })));

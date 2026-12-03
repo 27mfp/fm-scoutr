@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
+use crate::game::labels;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -44,6 +45,8 @@ const OFFER_TOOL: &str = "TransferOfferTool";
 const CONTRACT_TOOL: &str = "ContractNegotiationTool";
 const CONFIRM_DIALOG: &str = "GenericModalDialog";
 const PLAYER_DATABASE: &str = "PlayerSearchReport";
+const GLOBAL_SEARCH_CARD: &str = "GlobalSearchCard";
+const GLOBAL_SEARCH_BUTTON: &str = "dashboard-hud-search-button";
 const SEARCH_CARD: &str = "PlayerSearchConditionFiltersCard";
 
 const TILE_LABEL: &str = "action-name-large-text";
@@ -147,29 +150,51 @@ const DATABASE_TRIES: u32 = 10;
 /// Polls for a submitted offer or contract to show its answer.
 const ANSWER_TRIES: u32 = 30;
 
-/// A money text as euros: "1,9M €", "275m €", "2 900 € p/s"; `m` is thousands and `M` millions.
+/// A money text in the club's currency, in any client language: "1,9M €", "275m €",
+/// "2 900 € p/s" in Portuguese (`m` is thousands), "€1.9M", "€275K", "€2,900 p/w" in English.
+/// The last separator is the decimal point unless exactly three digits follow it and no scale
+/// does; every other separator groups thousands.
 pub(crate) fn parse_money(text: &str) -> Option<i64> {
     let text = strip_markup(text);
     let start = text.find(|c: char| c.is_ascii_digit())?;
-    let mut digits = String::new();
-    let mut rest = "";
-    for (at, c) in text[start..].char_indices() {
+    let mut number = String::new();
+    // The letter right after the last digit, if one touches it: a scale ("275m", "€23.5K"), not
+    // the next word ("€500 bonus").
+    let mut suffix = None;
+    let mut spaced = false;
+    for c in text[start..].chars() {
         match c {
-            '0'..='9' => digits.push(c),
-            ',' => digits.push('.'),
-            ' ' | '\u{a0}' | '\u{202f}' | '.' => {}
+            '0'..='9' | ',' | '.' => {
+                number.push(c);
+                spaced = false;
+            }
+            ' ' | '\u{a0}' | '\u{202f}' => spaced = true,
             _ => {
-                rest = &text[start + at..];
+                suffix = (!spaced).then_some(c);
                 break;
             }
         }
     }
-    let number: f64 = digits.parse().ok()?;
-    let scale = match rest.chars().next() {
-        Some('m') => 1e3,
+    let number = number.trim_end_matches([',', '.']);
+    let scale = match suffix {
+        Some('m' | 'K' | 'k') => 1e3,
         Some('M') => 1e6,
+        Some('B' | 'b') => 1e9,
         _ => 1.0,
     };
+    let decimal = number.rfind([',', '.']).filter(|&at| {
+        let after = number.len() - at - 1;
+        after != 3 || scale != 1.0
+    });
+    let digits: String = number
+        .char_indices()
+        .filter_map(|(at, c)| match c {
+            '0'..='9' => Some(c),
+            _ if Some(at) == decimal => Some('.'),
+            _ => None,
+        })
+        .collect();
+    let number: f64 = digits.parse().ok()?;
     Some((number * scale).round() as i64)
 }
 
@@ -182,14 +207,6 @@ pub(crate) fn parse_money_range(text: &str) -> Option<(i64, i64)> {
     }
 }
 
-fn plain(element: &Element) -> Option<String> {
-    element
-        .text
-        .as_deref()
-        .map(strip_markup)
-        .filter(|text| !text.is_empty())
-}
-
 fn named(element: &Element, name: &str) -> bool {
     element.name.as_deref() == Some(name)
 }
@@ -199,6 +216,13 @@ fn first_named(texts: &[Element], name: &str) -> Option<String> {
         .iter()
         .filter(|text| named(text, name))
         .find_map(plain)
+}
+
+/// Where the menu entry `wanted` (a label as the game reads in any language) sits among `options`.
+fn entry_position(options: &[String], wanted: &str) -> Option<usize> {
+    options
+        .iter()
+        .position(|option| labels::is_label(option, &[wanted]))
 }
 
 fn under_prefix(element: &Element, prefix: &str) -> bool {
@@ -340,10 +364,6 @@ fn element_named(name: &str) -> Result<Option<Element>, ToolError> {
         .find(|element| named(element, name) && element.shown))
 }
 
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
 fn open_recruitment() -> Result<Element, ToolError> {
     if !panel_open(RECRUITMENT)? {
         bridge::open_tab(Some(RECRUITMENT))?;
@@ -469,9 +489,64 @@ fn report_player() -> Result<Option<String>, ToolError> {
         .find_map(plain))
 }
 
-/// Open `name`'s player report: it is open already, a link with that name is on screen, the scout
-/// reports or the player database list the player, or the player is in the club's own squad (which
-/// the database leaves out). Returns the name as the report shows it.
+/// What a list of name links that all match a wanted name comes to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pick {
+    /// No link matches.
+    None,
+    /// One player: the only one, or the only one whose whole name is the name asked for.
+    One(Element),
+    /// Several distinct players, each `(name, link id)`, and nothing to choose between them.
+    Ambiguous(Vec<(String, u64)>),
+}
+
+/// Choose between `matches`, links that each pass `same_player` for `name`. Links to the same
+/// person (one id) count once. A whole-name match wins over the abbreviated ones ("Jorge Silva"
+/// over "J. Silva"'s other readings), but two players behind one name are never guessed between:
+/// a write tool acting on the wrong one cannot be taken back.
+pub(crate) fn pick_player(matches: Vec<Element>, name: &str) -> Pick {
+    let mut distinct: Vec<(String, u64, Element)> = Vec::new();
+    for link in matches {
+        let Some(label) = plain(&link) else {
+            continue;
+        };
+        let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
+        let seen = distinct.iter().any(|(other, other_id, _)| {
+            if id != 0 && *other_id != 0 {
+                *other_id == id
+            } else {
+                words(other) == words(&label)
+            }
+        });
+        if !seen {
+            distinct.push((label, id, link));
+        }
+    }
+    let whole: Vec<usize> = (0..distinct.len())
+        .filter(|&at| words(&distinct[at].0) == words(name))
+        .collect();
+    let chosen = match (distinct.len(), whole.as_slice()) {
+        (0, _) => return Pick::None,
+        (1, _) => 0,
+        (_, [only]) => *only,
+        _ => {
+            return Pick::Ambiguous(
+                distinct
+                    .into_iter()
+                    .map(|(label, id, _)| (label, id))
+                    .collect(),
+            );
+        }
+    };
+    Pick::One(distinct.swap_remove(chosen).2)
+}
+
+/// Open `name`'s player report: it is open already, a link with that name is on screen, the
+/// game's global search finds one player by it, the scout reports or the player database list the
+/// player, or the player is in the club's own squad (which the database leaves out). Returns the
+/// name as the report shows it. When the screen or the global search shows several players by
+/// the name, the narrower lists are tried with the club's own squad first; if none of them knows
+/// the player either, the candidates come back in an error instead of a guess.
 pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
     if let Some(shown_name) = report_player()?
         && same_player(&shown_name, name)
@@ -479,38 +554,140 @@ pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
         return Ok(shown_name);
     }
     let last = words(name).pop().unwrap_or_default();
-    let on_screen = shown(json!({ "type": "SIText", "text": last }))?
+    let on_screen: Vec<Element> = shown(json!({ "type": "SIText", "text": last }))?
         .into_iter()
-        .find(|text| {
+        .filter(|text| {
             text.text
                 .as_deref()
                 .is_some_and(|raw| raw.contains("<link="))
                 && plain(text).is_some_and(|label| same_player(&label, name))
-        });
-    let link = match on_screen {
+        })
+        .collect();
+    let mut candidates: Vec<(String, u64)> = Vec::new();
+    let mut found = match pick_player(on_screen, name) {
+        Pick::One(link) => Some(link),
+        Pick::Ambiguous(seen) => {
+            candidates.extend(seen);
+            None
+        }
+        Pick::None => None,
+    };
+    if found.is_none() && candidates.is_empty() {
+        found = match global_search(name)? {
+            Pick::One(link) => Some(link),
+            Pick::Ambiguous(seen) => {
+                candidates.extend(seen);
+                None
+            }
+            Pick::None => None,
+        };
+    }
+    if found.is_none() && !candidates.is_empty() {
+        // Several players by this name: the club's own squad is the likeliest one a manager means.
+        found = squad_link(name)?;
+    }
+    if found.is_none() {
+        found = read_scout_reports(Some(name))?.1;
+    }
+    if found.is_none() {
+        found = search_database(name)?;
+    }
+    if found.is_none() && candidates.is_empty() {
+        found = squad_link(name)?;
+    }
+    let link = match found {
         Some(link) => link,
-        None => match read_scout_reports(Some(name))?.1 {
-            Some(link) => link,
-            None => match search_database(name)? {
-                Some(link) => link,
-                None => squad_link(name)?.ok_or_else(|| {
-                    ToolError::new(
-                        Code::NotFound,
-                        Backend::GameBridge,
-                        format!(
-                            "no player named {name:?} is on screen, in the scout reports, in the player database or in the first-team squad"
-                        ),
-                        "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
-                    )
-                })?,
-            },
-        },
+        None if !candidates.is_empty() => {
+            return Err(ToolError::new(
+                Code::InvalidArgument,
+                Backend::GameBridge,
+                format!("{} players match {name:?}", candidates.len()),
+                "Pass the player's full name as the game shows it; when two players share it, pick one through a screen that lists only one of them (the squad, the scout reports, a shortlist).",
+            )
+            .with_details(json!({
+                "candidates": candidates
+                    .iter()
+                    .map(|(name, id)| json!({ "name": name, "link": id }))
+                    .collect::<Vec<_>>(),
+            })));
+        }
+        None => {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!(
+                    "no player named {name:?} is on screen, in the global search, in the scout reports, in the player database or in the first-team squad"
+                ),
+                "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
+            ));
+        }
     };
     let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
     bridge::ui_follow_link(&link.path, None, id)?;
     wait_for("player", &format!("{name}'s player report opening"), || {
         Ok(report_player()?.filter(|shown_name| same_player(shown_name, name)))
     })
+}
+
+/// The title bar's global search ("Pesquisar"): any person in the game by name, with none of the
+/// player database's filters. The database keeps the game's default "Interesse de jogadores"
+/// filter (players persuadable to join), so a star elsewhere is not in it (live 2026-12-02).
+/// Every player result that matches is read, once the list has stopped growing, so that two
+/// players by one name are told apart rather than the first taken.
+fn global_search(name: &str) -> Result<Pick, ToolError> {
+    let Some(button) = shown(json!({ "name": GLOBAL_SEARCH_BUTTON, "limit": 3 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Pick::None);
+    };
+    if !panel_open(GLOBAL_SEARCH_CARD)? {
+        press(&button)?;
+        wait_for_panel("search", GLOBAL_SEARCH_CARD)?;
+    }
+    // Look under the card only: the screen behind it can hold hundreds of `primary-text`
+    // elements (a squad table), past the bridge's match cap.
+    let card = wait_for("search", "the global search card binding", || {
+        Ok(find(json!({ "name": GLOBAL_SEARCH_CARD, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path))
+    })?;
+    let field = wait_for("search", "the global search field", || {
+        Ok(
+            shown(json!({ "type": "TextField", "under": card, "limit": 10 }))?
+                .into_iter()
+                .find(|field| field.under("SearchInputPanel")),
+        )
+    })?;
+    // The card keeps the last query; the same text again is no change and lists nothing, so the
+    // field is cleared first.
+    bridge::ui_set_value(&field.path, json!(""))?;
+    bridge::ui_set_value(&field.path, json!(search_text(name)))?;
+    let matches = || -> Result<Vec<Element>, ToolError> {
+        Ok(
+            shown(json!({ "name": "primary-text", "under": card, "limit": 60 }))?
+                .into_iter()
+                .filter(|text| {
+                    text.under("PlayerResult")
+                        && text
+                            .text
+                            .as_deref()
+                            .is_some_and(|raw| raw.contains("<link="))
+                        && plain(text).is_some_and(|label| same_player(&label, name))
+                })
+                .collect(),
+        )
+    };
+    if poll_for(READ_BACK_TRIES, || {
+        Ok(Some(matches()?).filter(|found| !found.is_empty()))
+    })?
+    .is_none()
+    {
+        return Ok(Pick::None);
+    }
+    // The results bind in stages: read until two reads agree, so a second namesake is not missed.
+    Ok(pick_player(settled(READ_BACK_TRIES, matches)?, name))
 }
 
 /// The squad screen's name link that is `name`, for the club's own first-team players.
@@ -529,7 +706,7 @@ pub(crate) fn condition_field<'a>(
 ) -> Option<&'a Element> {
     let label = labels
         .iter()
-        .find(|label| plain(label).is_some_and(|text| text.eq_ignore_ascii_case(condition)))?;
+        .find(|label| plain(label).is_some_and(|text| labels::is_label(&text, &[condition])))?;
     let shared = |field: &Element| {
         common_prefix([label.path.as_str(), field.path.as_str()].into_iter())
             .split('/')
@@ -570,9 +747,9 @@ fn name_condition_field() -> Result<Element, ToolError> {
         let Some(menu) = element_named(MENU)? else {
             return Ok(None);
         };
-        Ok(texts_under(&menu.path)?
-            .into_iter()
-            .find(|text| plain(text).as_deref() == Some(NAME_CONDITION)))
+        Ok(texts_under(&menu.path)?.into_iter().find(|text| {
+            plain(text).is_some_and(|label| labels::is_label(&label, &[NAME_CONDITION]))
+        }))
     })?;
     press(&entry)?;
     wait_for("search", "the name condition showing", field)
@@ -585,11 +762,11 @@ fn name_condition_field() -> Result<Element, ToolError> {
 fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
     if !panel_open(PLAYER_DATABASE)? {
         let database_tab = || -> Result<Option<Element>, ToolError> {
-            Ok(shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
-                .into_iter()
-                .find(|text| {
-                    text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB)
-                }))
+            Ok(
+                shown_labelled(json!({ "type": "SIText" }), &[DATABASE_TAB])?
+                    .into_iter()
+                    .find(|text| text.under(SECONDARY_TABS)),
+            )
         };
         open_recruitment()?;
         // A player report over the recruitment screen shows its own tabs: the recruitment tab
@@ -1072,9 +1249,9 @@ fn close_menu(panel: &str) -> Result<(), ToolError> {
 /// menu entry pressed.
 fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
     open_player(name)?;
-    let tab = shown(json!({ "type": "SIText", "text": TRANSFER_TAB }))?
+    let tab = shown_labelled(json!({ "type": "SIText" }), &[TRANSFER_TAB])?
         .into_iter()
-        .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(TRANSFER_TAB))
+        .find(|text| text.under(SECONDARY_TABS))
         .ok_or_else(|| not_confirmed("offer", "the player report shows no transfer tab"))?;
     press(&tab)?;
     let entries = wait_for("offer", "the transfer menu opening", || {
@@ -1095,7 +1272,7 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
         Some(want) => position(&labels, want),
         None => OFFER_ENTRIES
             .iter()
-            .find_map(|wanted| position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
         close_menu("offer")?;
@@ -1268,11 +1445,7 @@ fn open_contract_renewal(
         .into_iter()
         .find(|text| {
             text.under(SECONDARY_TABS)
-                && plain(text).as_deref().is_some_and(|label| {
-                    CONTRACT_TABS
-                        .iter()
-                        .any(|tab| label.eq_ignore_ascii_case(tab))
-                })
+                && plain(text).is_some_and(|label| labels::is_label(&label, &CONTRACT_TABS))
         })
         .ok_or_else(|| not_confirmed(CONTRACT_TOOL, "the player report shows no contract tab"))?;
     press(&tab)?;
@@ -1294,7 +1467,7 @@ fn open_contract_renewal(
         Some(want) => position(&labels, want),
         None => RENEWAL_ENTRIES
             .iter()
-            .find_map(|wanted| position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
         close_menu(CONTRACT_TOOL)?;

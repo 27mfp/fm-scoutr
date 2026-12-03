@@ -183,6 +183,11 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_staff_hire",
             "game_squad_dynamics_read",
             "game_player_talk",
+            "game_player_action",
+            "game_youth_candidates_read",
+            "game_opposition_report_read",
+            "game_data_hub_read",
+            "game_set_piece_routine",
             "game_squad_move_player",
             "game_match_report_read",
             "game_match_stats_read",
@@ -313,6 +318,8 @@ fn every_tool_carries_a_title_and_read_only_hints() {
             "game_save",
             "game_load_save",
             "game_staff_dismiss",
+            "game_player_action",
+            "game_set_piece_routine",
             "game_career_manage",
         ]
         .contains(&name);
