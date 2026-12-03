@@ -283,7 +283,7 @@ fn scout_priorities(root: &str, scout: Option<&str>) -> ToolResult {
             )?;
         }
     }
-    let read = || shown(json!({"type": "SIText", "under": root, "limit": 200}));
+    let read = || priority_texts(root);
     let texts = if changed_filter {
         // The dropdown label updates before the virtual table rebinds its rows. Give a genuinely
         // empty filter a bounded settling period too, without turning an empty list into an error.
@@ -329,6 +329,55 @@ fn scout_priorities(root: &str, scout: Option<&str>) -> ToolResult {
     )
 }
 
+/// The texts of every shown priority row under `root`. One `ui_find` stops at 200 matches, about
+/// 15 rows of this table, so each row is read on its own.
+fn priority_texts(root: &str) -> Result<Vec<Element>, ToolError> {
+    let templates =
+        shown(json!({"name": "player-name-button-template", "under": root, "limit": 200}))?;
+    let paths: Vec<&str> = templates.iter().map(|el| el.path.as_str()).collect();
+    let rows = row_paths(&paths);
+    if rows.len() < 2 {
+        return shown(json!({"type": "SIText", "under": root, "limit": 200}));
+    }
+    let mut texts = Vec::new();
+    for row in rows {
+        texts.extend(shown(
+            json!({"type": "SIText", "under": row, "limit": 200}),
+        )?);
+    }
+    Ok(texts)
+}
+
+/// The row of each of `paths`, elements at the same place in sibling rows: their longest common
+/// path prefix and the one segment after it. Empty for fewer than two paths.
+fn row_paths(paths: &[&str]) -> Vec<String> {
+    let split: Vec<Vec<&str>> = paths.iter().map(|path| path.split('/').collect()).collect();
+    let [first, rest @ ..] = split.as_slice() else {
+        return Vec::new();
+    };
+    if rest.is_empty() {
+        return Vec::new();
+    }
+    let common = rest.iter().fold(first.len(), |common, other| {
+        first
+            .iter()
+            .zip(other)
+            .take(common)
+            .take_while(|(a, b)| a == b)
+            .count()
+    });
+    let mut rows: Vec<String> = Vec::new();
+    for segments in &split {
+        if let Some(row) = segments.get(..=common) {
+            let row = row.join("/");
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
 /// The `game_scouting_read` tool: read live recruitment focuses, scout assignments, scouting range
 /// packages, or scout priorities from `RecruitmentScreen` -> "Observação".
 pub fn scouting_read(arguments: &Value) -> ToolResult {
@@ -355,7 +404,7 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
         }
         "range" => {
             let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRIES)?;
-            Ok(parse_range(&read_texts(&root)?))
+            read_range(&root)
         }
         "priorities" => {
             let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRIES)?;
@@ -364,6 +413,303 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
         other => Err(ToolError::invalid(
             format!("unknown scouting section {other:?}"),
             "Pass section as focuses, assignments, range or priorities.",
+        )),
+    }
+}
+
+/// The scouting range read with each package's `index` and whether it is the `selected` one,
+/// from the card's radio buttons (one per package, in the packages' order).
+fn read_range(root: &str) -> ToolResult {
+    let mut range = parse_range(&read_texts(root)?);
+    let radios = range_radios(root)?;
+    let packages = range["packages"].as_array_mut();
+    let Some(packages) = packages.filter(|packages| packages.len() == radios.len()) else {
+        return Err(not_confirmed(
+            RANGE_CARD,
+            "the range packages and their radio buttons do not line up",
+        ));
+    };
+    for (index, (package, radio)) in packages.iter_mut().zip(&radios).enumerate() {
+        package["index"] = json!(index);
+        package["selected"] = json!(radio.value.as_deref() == Some("true"));
+    }
+    range["selected"] = json!(selected_radio(&radios));
+    Ok(range)
+}
+
+fn range_radios(root: &str) -> Result<Vec<Element>, ToolError> {
+    shown(json!({"type": "SIRadioButton", "under": root, "limit": 20}))
+}
+
+fn selected_radio(radios: &[Element]) -> Option<usize> {
+    radios
+        .iter()
+        .position(|radio| radio.value.as_deref() == Some("true"))
+}
+
+/// Choose the scouting range package at `index`. The game asks to confirm the new cost;
+/// `confirm: false` answers No, and the selection is read back unchanged.
+fn manage_range(arguments: &Value) -> ToolResult {
+    let index = arguments["index"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "section range requires a package index",
+                "Use a package index from game_scouting_read section range.",
+            )
+        })?;
+    let confirm = arguments["confirm"].as_bool().unwrap_or(true);
+    let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRIES)?;
+    let before = read_range(&root)?;
+    let packages = before["packages"].as_array().cloned().unwrap_or_default();
+    let name = |at: Option<usize>| {
+        at.and_then(|at| packages.get(at))
+            .map(|p| p["name"].clone())
+    };
+    let Some(target) = packages.get(index) else {
+        return Err(ToolError::invalid(
+            "no range package at that index",
+            "Use a package index from game_scouting_read section range.",
+        )
+        .with_details(json!({"packages": packages})));
+    };
+    let current = before["selected"].as_u64().map(|at| at as usize);
+    if current == Some(index) {
+        return Ok(
+            json!({"section": "range", "selected": target["name"], "index": index,
+            "changed": false, "confirmed": confirm}),
+        );
+    }
+    let radios = range_radios(&root)?;
+    let radio = radios
+        .get(index)
+        .filter(|radio| radio.enabled)
+        .ok_or_else(|| not_confirmed(RANGE_CARD, "the package's radio button is unavailable"))?;
+    press(radio)?;
+    let dialog = crate::game::career::answer_dialog(confirm)?;
+    let want = if confirm { Some(index) } else { current };
+    let after = wait_for(RANGE_CARD, "the range selection after the answer", || {
+        let after = read_range(&root)?;
+        Ok((after["selected"].as_u64().map(|at| at as usize) == want).then_some(after))
+    })?;
+    Ok(
+        json!({"section": "range", "before": name(current), "selected": name(want),
+        "index": want, "changed": confirm, "confirmed": confirm, "dialog": dialog,
+        "budget_remaining": after["budget_remaining"]}),
+    )
+}
+
+/// Each shown priority row: the player's name and the row's path.
+fn priority_rows(root: &str) -> Result<Vec<(String, String)>, ToolError> {
+    let names =
+        shown(json!({"name": "primary-text", "type": "SIText", "under": root, "limit": 200}))?;
+    let names: Vec<Element> = names
+        .into_iter()
+        .filter(|el| el.under("player-name-button-template"))
+        .collect();
+    let paths: Vec<&str> = names.iter().map(|el| el.path.as_str()).collect();
+    let mut rows = row_paths(&paths);
+    if rows.is_empty() {
+        // One row: the name sits at row/3/0/0/0/0/1/0/0/0 (live 2026-12-03).
+        rows = paths
+            .iter()
+            .filter_map(|path| path.rsplitn(10, '/').nth(9).map(str::to_string))
+            .collect();
+    }
+    Ok(names
+        .iter()
+        .zip(rows)
+        .filter_map(|(el, row)| plain(el).map(|name| (name, row)))
+        .collect())
+}
+
+/// Put the priorities' scout filter back on its first option (every scout), so a write acts on
+/// the whole list the ranks are counted in.
+fn reset_priority_filter(root: &str) -> Result<(), ToolError> {
+    let Some(current) = find_priority_scout(root)? else {
+        return Ok(());
+    };
+    press(&current)?;
+    let menu = wait_for(PRIORITIES_CARD, "the scout menu opening", || {
+        Ok(shown(json!({"name": MENU, "limit": 8}))?
+            .into_iter()
+            .find(|el| el.children > 0))
+    })?;
+    let options = super::club::dropdown_rows_under(&format!("{}/0", menu.path))?;
+    let (label, row, _) = options
+        .first()
+        .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the scout filter has no options"))?;
+    press(row)?;
+    wait_for(PRIORITIES_CARD, "the scout filter on every scout", || {
+        Ok((plain(&priority_scout(root)?).as_deref() == Some(label.as_str())).then_some(()))
+    })?;
+    // The label changes before the table rebinds its rows.
+    pause();
+    Ok(())
+}
+
+const PRIORITISE_BUTTON: &str = "PrioritiseAssignmentButton";
+/// The game's own name, misspelt.
+const CANCEL_BUTTON: &str = "CancelAssigmentButton";
+const ARROW_UP: &str = "ui-concepts-chevron-top_small";
+const ARROW_DOWN: &str = "ui-concepts-chevron-down_small";
+
+/// Reorder, prioritise or cancel one player in the scout priorities (every scout's list).
+/// `move_up`/`move_down` press the row's arrow, `prioritise` puts the player first, `cancel`
+/// takes the player off scouting. None asks to confirm; `confirm: false` checks the action and
+/// sends no game event (it only puts the scout filter back on every scout).
+fn manage_priorities(arguments: &Value) -> ToolResult {
+    let action = arguments["action"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or_default();
+    if !["move_up", "move_down", "prioritise", "cancel"].contains(&action) {
+        return Err(ToolError::invalid(
+            format!("unknown priorities action {action:?}"),
+            "Pass action as move_up, move_down, prioritise or cancel.",
+        ));
+    }
+    let player = arguments["player"]
+        .as_str()
+        .map(str::trim)
+        .filter(|player| !player.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "section priorities requires a player",
+                "Pass a player name from game_scouting_read section priorities.",
+            )
+        })?;
+    let confirm = arguments["confirm"].as_bool().unwrap_or(true);
+    let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRIES)?;
+    reset_priority_filter(&root)?;
+    let before = scout_priorities(&root, None)?;
+    let names: Vec<String> = before["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["player"].as_str().map(str::to_string))
+        .collect();
+    let at = names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(player))
+        .ok_or_else(|| {
+            ToolError::invalid(
+                format!("no player {player:?} in the scout priorities"),
+                "Pass a player name from game_scouting_read section priorities.",
+            )
+            .with_details(json!({"players": names}))
+        })?;
+    let player = names[at].clone();
+    let rows = priority_rows(&root)?;
+    let row = rows
+        .iter()
+        .find(|(name, _)| *name == player)
+        .map(|(_, row)| row.clone())
+        .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the player's row is not rendered"))?;
+    let (control, want): (Element, Option<usize>) = match action {
+        "move_up" | "move_down" => {
+            let icon = if action == "move_up" {
+                ARROW_UP
+            } else {
+                ARROW_DOWN
+            };
+            let button = find(json!({"under": format!("{row}/2"), "limit": 40}))?
+                .into_iter()
+                .find(|el| el.classes.iter().any(|class| class == icon))
+                .and_then(|icon| {
+                    icon.path
+                        .rsplit_once('/')
+                        .map(|(parent, _)| parent.to_string())
+                })
+                .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the row has no arrow"))?;
+            let button =
+                find(json!({"type": "SIButton", "under": format!("{row}/2"), "limit": 4}))?
+                    .into_iter()
+                    .find(|el| el.path == button)
+                    .ok_or_else(|| not_confirmed(PRIORITIES_CARD, "the row has no arrow button"))?;
+            if !button.enabled {
+                return Err(ToolError::invalid(
+                    format!(
+                        "{player} cannot move {}",
+                        if action == "move_up" { "up" } else { "down" }
+                    ),
+                    "The player is already at that end of the list.",
+                ));
+            }
+            let to = if action == "move_up" { at - 1 } else { at + 1 };
+            (button, Some(to))
+        }
+        _ => {
+            let name = if action == "prioritise" {
+                PRIORITISE_BUTTON
+            } else {
+                CANCEL_BUTTON
+            };
+            let button = shown(json!({"name": name, "under": root, "limit": 2}))?
+                .into_iter()
+                .next()
+                .ok_or_else(|| not_confirmed(PRIORITIES_CARD, format!("no {name}")))?;
+            (button, (action == "prioritise").then_some(0))
+        }
+    };
+    if !confirm {
+        return Ok(
+            json!({"section": "priorities", "action": action, "player": player,
+            "rank": at + 1, "would_be_rank": want.map(|to| to + 1),
+            "changed": false, "confirmed": false}),
+        );
+    }
+    if matches!(action, "prioritise" | "cancel") {
+        // The buttons act on the selected rows: select this one (a click on the row) first.
+        bridge::ui_press(&format!("{row}/0"), None, false)?;
+        wait_for(
+            PRIORITIES_CARD,
+            "the action enabled by the row's selection",
+            || {
+                Ok(
+                    shown(json!({"name": control.name, "under": root, "limit": 2}))?
+                        .into_iter()
+                        .find(|el| el.enabled)
+                        .map(|_| ()),
+                )
+            },
+        )?;
+    }
+    press(&control)?;
+    let after = wait_for(PRIORITIES_CARD, "the priorities showing the change", || {
+        let after = scout_priorities(&root, None)?;
+        let names: Vec<&str> = after["players"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["player"].as_str())
+            .collect();
+        let now = names.iter().position(|name| *name == player);
+        let done = match want {
+            Some(to) => now == Some(to),
+            None => {
+                now.is_none() && names.len() + 1 == before["count"].as_u64().unwrap_or(0) as usize
+            }
+        };
+        Ok(done.then_some(after))
+    })?;
+    Ok(
+        json!({"section": "priorities", "action": action, "player": player,
+        "before_rank": at + 1, "rank": want.map(|to| to + 1),
+        "count": after["count"], "changed": true, "confirmed": true}),
+    )
+}
+
+/// The `game_scouting_manage` tool: choose the scouting range package, or reorder, prioritise or
+/// cancel a player in the scout priorities.
+pub fn scouting_manage(arguments: &Value) -> ToolResult {
+    match arguments["section"].as_str().map(str::trim) {
+        Some("range") => manage_range(arguments),
+        Some("priorities") => manage_priorities(arguments),
+        _ => Err(ToolError::invalid(
+            "section must be range or priorities",
+            "Pass section: range (with index) or priorities (with action and player).",
         )),
     }
 }
@@ -889,6 +1235,371 @@ fn edit_focus(arguments: &Value) -> ToolResult {
     )
 }
 
+/// The trailing-icon button that opens the scout picker (the analyst one is `…-label-1`).
+const SCOUT_EDIT: &str = "button-base-trailing-icon-label-0";
+const SCOUT_PICKER: &str = "RecruitmentFocusAssignScoutAnalystDialog";
+const PICKER_CONFIRM: &str = "buttons-button-primary-default";
+const PICKER_CANCEL: &str = "buttons-button-secondary-default";
+/// The `ui_press` reply of a row toggled into or out of a multi-selection. An older plugin
+/// ignores `toggle` and replaces the selection instead, which would unassign every other scout.
+const TOGGLED: &str = "VirtualisationController.UpdateSelection(toggle)";
+
+/// The active focus a scout action names: `name` (case-insensitive) or the 0-based `index` from
+/// `game_scouting_read`. Resolved to the focus name once, because saving a focus moves it to the
+/// end of the active list.
+/// Whether more than one active focus has `name` (case-insensitive), so a write by that name, or
+/// by an index that resolves to it, could reach the wrong focus once saving reorders the list.
+fn is_ambiguous(names: &[&str], name: &str) -> bool {
+    names
+        .iter()
+        .filter(|other| other.eq_ignore_ascii_case(name))
+        .count()
+        > 1
+}
+
+fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let active = parse_focuses(&read_texts(&root)?);
+    let names: Vec<&str> = active["focuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    let found = match (
+        arguments["name"].as_str().map(str::trim),
+        arguments["index"].as_u64(),
+    ) {
+        (Some(name), _) if !name.is_empty() => {
+            names.iter().find(|focus| focus.eq_ignore_ascii_case(name))
+        }
+        (_, Some(index)) => usize::try_from(index)
+            .ok()
+            .and_then(|index| names.get(index)),
+        _ => {
+            return Err(ToolError::invalid(
+                format!("{action} requires a focus name or index"),
+                "Pass name or the zero-based index from game_scouting_read.",
+            ));
+        }
+    };
+    if let Some(name) = found
+        && is_ambiguous(&names, name)
+    {
+        return Err(ToolError::invalid(
+            format!("more than one active focus is called {name:?}"),
+            "Rename one with action edit first; a scout change must reach one focus.",
+        ));
+    }
+    found.map(|name| (*name).to_string()).ok_or_else(|| {
+        ToolError::invalid(
+            "no such active focus",
+            "Pass a focus name or index from game_scouting_read.",
+        )
+        .with_details(json!({"focuses": names}))
+    })
+}
+
+/// Open the editor of the active focus named `focus` on its second step, where its scouts are.
+fn open_focus_editor(focus: &str) -> Result<Element, ToolError> {
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let active = parse_focuses(&read_texts(&root)?);
+    let index = active["focuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .position(|row| row["name"] == focus)
+        .ok_or_else(|| not_confirmed(FOCUS_TOOL, format!("the focus {focus:?} is not active")))?;
+    let button = shown(json!({"type": "SIButton", "under": root, "limit": 150}))?
+        .into_iter()
+        .filter(|button| button.under("edit-focus-item"))
+        .nth(index)
+        .filter(|button| button.enabled)
+        .ok_or_else(|| not_confirmed(FOCUS_TOOL, "the focus edit button is unavailable"))?;
+    press(&button)?;
+    let dialog = wait_for(FOCUS_DIALOG, "the focus editor opening", || {
+        Ok(shown(json!({"name": FOCUS_DIALOG, "limit": 5}))?
+            .into_iter()
+            .next())
+    })?;
+    let next = wait_for(FOCUS_DIALOG, "the Next button", || {
+        Ok(
+            shown(json!({"type": "SIButton", "under": dialog.path, "limit": 80}))?
+                .into_iter()
+                .find(|button| button.enabled && button.under("NextButton")),
+        )
+    })?;
+    press(&next)?;
+    wait_for(FOCUS_DIALOG, "the focus editor's scouts", || {
+        Ok(
+            shown(json!({"name": SCOUT_EDIT, "under": dialog.path, "limit": 2}))?
+                .into_iter()
+                .next(),
+        )
+    })?;
+    Ok(dialog)
+}
+
+/// A scout's name in the picker: the text that links to the person (the role beside it does not).
+fn person_name(texts: &[Element]) -> Option<String> {
+    texts
+        .iter()
+        .find(|text| {
+            text.text
+                .as_deref()
+                .is_some_and(|raw| raw.contains("<link"))
+        })
+        .and_then(plain)
+}
+
+/// One scout row of the picker: name, whether it is selected, and the row's selection cell.
+#[derive(Debug, Clone, PartialEq)]
+struct PickerRow {
+    name: String,
+    selected: bool,
+    cell: String,
+}
+
+/// The picker's rows, from each row's selection toggle (`ExpandedToggle`, at `row/0/0/0`) and its
+/// name (the person link in `row/1`).
+fn picker_rows(picker: &Element) -> Result<Vec<PickerRow>, ToolError> {
+    let toggles = shown(json!({"type": "ExpandedToggle", "under": picker.path, "limit": 200}))?;
+    let paths: Vec<&str> = toggles.iter().map(|toggle| toggle.path.as_str()).collect();
+    let mut rows = row_paths(&paths);
+    if rows.is_empty() {
+        rows = paths
+            .iter()
+            .filter_map(|path| path.rsplitn(4, '/').nth(3).map(str::to_string))
+            .collect();
+    }
+    let mut out = Vec::new();
+    for (row, toggle) in rows.iter().zip(&toggles) {
+        let texts = shown(json!({"type": "SIText", "under": format!("{row}/1"), "limit": 4}))?;
+        if let Some(name) = person_name(&texts) {
+            out.push(PickerRow {
+                name,
+                selected: toggle.value.as_deref() == Some("true"),
+                cell: format!("{row}/0"),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn selected_names(rows: &[PickerRow]) -> Vec<String> {
+    let mut names: Vec<String> = rows
+        .iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+fn sorted(names: &[String]) -> Vec<String> {
+    let mut names = names.to_vec();
+    names.sort();
+    names
+}
+
+/// The picker's footer, holding its Cancel and Confirm buttons (the rows hold many more buttons).
+const PICKER_ACTIONS: &str = "notifications-modal-dialog-actions-default-unpacked";
+
+/// Press the footer button carrying `class` under `root`.
+fn press_class(root: &str, class: &str, step: &str) -> Result<(), ToolError> {
+    let actions = shown(json!({"name": PICKER_ACTIONS, "under": root, "limit": 2}))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed(step, "the dialog shows no action buttons"))?;
+    let button = shown(json!({"type": "SIButton", "under": actions.path, "limit": 10}))?
+        .into_iter()
+        .find(|button| button.enabled && button.classes.iter().any(|c| c == class))
+        .ok_or_else(|| not_confirmed(step, format!("no {class} button")))?;
+    press(&button)?;
+    Ok(())
+}
+
+/// Leave the focus editor without saving: cancel the picker if it is open, cancel the editor and
+/// confirm the discard. Every failure between opening the editor and committing comes here.
+fn discard_focus_editor() -> Result<(), ToolError> {
+    if let Some(picker) = shown(json!({"name": SCOUT_PICKER, "limit": 2}))?
+        .into_iter()
+        .next()
+    {
+        press_class(&picker.path, PICKER_CANCEL, SCOUT_PICKER)?;
+        panel_closes(SCOUT_PICKER, MODAL_TRIES)?;
+    }
+    let Some(dialog) = shown(json!({"name": FOCUS_DIALOG, "limit": 2}))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    let cancel = shown(json!({"type": "SIButton", "under": dialog.path, "limit": 200}))?
+        .into_iter()
+        .find(|button| button.enabled && button.under("CancelButton"))
+        .ok_or_else(|| not_confirmed(FOCUS_DIALOG, "the focus editor has no Cancel button"))?;
+    press(&cancel)?;
+    crate::game::career::answer_dialog(true)?;
+    if !panel_closes(FOCUS_DIALOG, MODAL_TRIES)? {
+        return Err(not_confirmed(FOCUS_DIALOG, "the focus editor stayed open"));
+    }
+    Ok(())
+}
+
+/// Run `step` on the open focus editor, discarding the editor when it fails.
+fn or_discard<T>(step: impl FnOnce() -> Result<T, ToolError>) -> Result<T, ToolError> {
+    step().inspect_err(|_| {
+        let _ = discard_focus_editor();
+    })
+}
+
+/// Open the scout picker from the open focus editor and read its rows. The editor's scout chips
+/// are virtualised (only those in view render), so the picker's selection is what the focus's
+/// scouts are read from.
+fn open_picker(dialog: &Element) -> Result<(Element, Vec<PickerRow>), ToolError> {
+    let edit = shown(json!({"type": "SIButton", "under": dialog.path, "limit": 200}))?
+        .into_iter()
+        .find(|button| button.enabled && button.under(SCOUT_EDIT))
+        .ok_or_else(|| not_confirmed(FOCUS_DIALOG, "the scouts' Edit button is unavailable"))?;
+    press(&edit)?;
+    let picker = wait_for(SCOUT_PICKER, "the scout picker opening", || {
+        Ok(shown(json!({"name": SCOUT_PICKER, "limit": 2}))?
+            .into_iter()
+            .next())
+    })?;
+    let rows = wait_for(SCOUT_PICKER, "the scout picker's rows", || {
+        let rows = picker_rows(&picker)?;
+        Ok((!rows.is_empty()).then_some(rows))
+    })?;
+    Ok((picker, rows))
+}
+
+/// The scouts saved on the active focus named `focus`: open its editor and picker, read the
+/// selection, and leave both unchanged.
+fn saved_scouts(focus: &str) -> Result<Vec<String>, ToolError> {
+    let dialog = open_focus_editor(focus)?;
+    let (_, rows) = or_discard(|| open_picker(&dialog))?;
+    discard_focus_editor()?;
+    Ok(selected_names(&rows))
+}
+
+/// `assign_scout` / `unassign_scout`: add a scout to, or take one off, the active focus named by
+/// `name` or `index`. The scout picker is a multi-selection; one row is toggled, as a Ctrl+click does, so
+/// the focus keeps its other scouts. `confirm: false` makes the change in the editor, reports it
+/// as `would_be` and discards it.
+fn assign_scout(arguments: &Value, assign: bool) -> ToolResult {
+    let action = if assign {
+        "assign_scout"
+    } else {
+        "unassign_scout"
+    };
+    let scout = arguments["scout"]
+        .as_str()
+        .map(str::trim)
+        .filter(|scout| !scout.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                format!("{action} requires a scout"),
+                "Pass the scout's name as the game shows it.",
+            )
+        })?;
+    let confirm = arguments["confirm"].as_bool().unwrap_or(true);
+    let focus = focus_target(arguments, action)?;
+    let dialog = open_focus_editor(&focus)?;
+    let (picker, rows) = or_discard(|| open_picker(&dialog))?;
+    let before = selected_names(&rows);
+    let Some(row) = rows.iter().find(|row| row.name.eq_ignore_ascii_case(scout)) else {
+        discard_focus_editor()?;
+        return Err(ToolError::invalid(
+            format!("no scout {scout:?} in the picker"),
+            "Pass a scout name from the listed scouts.",
+        )
+        .with_details(json!({"scouts": rows.iter().map(|row| &row.name).collect::<Vec<_>>()})));
+    };
+    if row.selected == assign {
+        discard_focus_editor()?;
+        return Ok(json!({"action": action, "focus": focus, "scout": row.name,
+            "scouts": before, "changed": false, "confirmed": confirm}));
+    }
+    let after = or_discard(|| toggle_scout(&picker, &before, row, assign))?;
+    if !confirm {
+        discard_focus_editor()?;
+        let kept = saved_scouts(&focus)?;
+        if kept != before {
+            return Err(not_confirmed(
+                FOCUS_DIALOG,
+                "discarding the editor did not keep the focus's scouts",
+            )
+            .with_details(json!({"before": before, "after": kept})));
+        }
+        return Ok(json!({"action": action, "focus": focus, "scout": row.name,
+            "scouts": kept, "would_be": after, "changed": false, "confirmed": false}));
+    }
+    or_discard(|| {
+        let save = shown(json!({"type": "SIButton", "under": dialog.path, "limit": 200}))?
+            .into_iter()
+            .find(|button| button.enabled && button.under("ConfirmButtonVisible"))
+            .ok_or_else(|| not_confirmed(FOCUS_DIALOG, "the focus editor has no Confirm button"))?;
+        press(&save)?;
+        crate::game::career::answer_dialog(true)?;
+        if panel_closes(FOCUS_DIALOG, MODAL_TRIES)? {
+            Ok(())
+        } else {
+            Err(not_confirmed(
+                FOCUS_DIALOG,
+                "the focus editor stayed open after Confirm",
+            ))
+        }
+    })?;
+    let saved = saved_scouts(&focus)?;
+    if saved != after {
+        return Err(
+            not_confirmed(FOCUS_DIALOG, "the saved focus does not show the change")
+                .with_details(json!({"expected": after, "saved": saved})),
+        );
+    }
+    Ok(
+        json!({"action": action, "focus": focus, "scout": row.name, "before": before,
+        "scouts": saved, "changed": true, "confirmed": true}),
+    )
+}
+
+/// Toggle `row` in the open picker, check the selection is `before` plus or minus that scout,
+/// and confirm the picker. Returns the selection.
+fn toggle_scout(
+    picker: &Element,
+    before: &[String],
+    row: &PickerRow,
+    assign: bool,
+) -> Result<Vec<String>, ToolError> {
+    let reply = bridge::ui_toggle_row(&row.cell, None)?;
+    if reply["via"].as_str() != Some(TOGGLED) {
+        return Err(not_confirmed(
+            SCOUT_PICKER,
+            "the plugin did not toggle the row; install the current FmAgent.dll (fm-mcp setup)",
+        )
+        .with_details(json!({"via": reply["via"]})));
+    }
+    let mut expected = before.to_vec();
+    if assign {
+        expected.push(row.name.clone());
+    } else {
+        expected.retain(|name| name != &row.name);
+    }
+    let expected = sorted(&expected);
+    wait_for(
+        SCOUT_PICKER,
+        "the toggled row in the picker's selection",
+        || Ok((selected_names(&picker_rows(picker)?) == expected).then_some(())),
+    )?;
+    press_class(&picker.path, PICKER_CONFIRM, SCOUT_PICKER)?;
+    if !panel_closes(SCOUT_PICKER, MODAL_TRIES)? {
+        return Err(not_confirmed(SCOUT_PICKER, "the scout picker stayed open"));
+    }
+    Ok(expected)
+}
+
 /// The `game_scouting_focus_manage` tool: create a new recruitment focus via
 /// `RecruitmentFocusTool` -> `RecruitmentFocusDialogStepOne` (position, name, priority, confirm),
 /// or complete/archive an existing focus by `name` or `index`.
@@ -901,16 +1612,19 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         .ok_or_else(|| {
             ToolError::invalid(
                 "action is required",
-                "Pass action as \"create\" or \"complete\".",
+                "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
             )
         })?;
     if action == "edit" {
         return edit_focus(arguments);
     }
+    if action == "assign_scout" || action == "unassign_scout" {
+        return assign_scout(arguments, action == "assign_scout");
+    }
     if action != "create" && action != "complete" {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
-            "Pass action as \"create\" or \"complete\".",
+            "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
         ));
     }
 
@@ -1552,6 +2266,30 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focus_name_shared_by_two_focuses_is_ambiguous() {
+        let names = ["Portugal", "Europa", "portugal"];
+        assert!(is_ambiguous(&names, "Portugal"));
+        assert!(is_ambiguous(&names, "PORTUGAL"));
+        assert!(!is_ambiguous(&names, "Europa"));
+        assert!(!is_ambiguous(&names, "Espanha"));
+    }
+
+    #[test]
+    fn row_paths_are_the_common_prefix_and_one_segment() {
+        let paths = [
+            "0/6/0/2/0/0/0/3/0/0/0",
+            "0/6/0/2/0/0/1/3/0/0/0",
+            "0/6/0/2/0/0/15/3/0/0/0",
+        ];
+        assert_eq!(
+            row_paths(&paths),
+            vec!["0/6/0/2/0/0/0", "0/6/0/2/0/0/1", "0/6/0/2/0/0/15"]
+        );
+        assert!(row_paths(&["0/6/0/2/0/0/0/3"]).is_empty());
+        assert!(row_paths(&[]).is_empty());
+    }
 
     #[test]
     fn parses_recruitment_focuses() {
