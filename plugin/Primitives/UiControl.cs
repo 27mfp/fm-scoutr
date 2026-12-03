@@ -78,9 +78,28 @@ internal static class UiControl
         return documents;
     }
 
-    private static string Text(VisualElement element)
+    private static string Text(VisualElement element) => SplitTranslationId(RawText(element)).Text;
+
+    private static string RawText(VisualElement element)
     {
         try { return element.TryCast<TextElement>()?.text; } catch { return null; }
+    }
+
+    /// <summary>
+    /// The translation id the game prefixes to a label (<c>"35664:Visão Geral"</c>) while
+    /// <c>TranslationManager.ShowIDs</c> is on, a capture aid for mapping labels to ids. With it off,
+    /// text is returned unchanged and no id is reported.
+    /// </summary>
+    private static (int? Id, string Text) SplitTranslationId(string text)
+    {
+        if (text == null || !Translations.ShowingIds) return (null, text);
+        var colon = text.IndexOf(':');
+        if (colon <= 0 || colon > 6) return (null, text);
+        for (var i = 0; i < colon; i++)
+        {
+            if (!char.IsDigit(text[i])) return (null, text);
+        }
+        return (int.Parse(text.Substring(0, colon)), text.Substring(colon + 1));
     }
 
     private static string FieldValue(VisualElement element)
@@ -229,6 +248,7 @@ internal static class UiControl
             ["type"] = TypeName(element),
             ["button"] = element.TryCast<SIButton>() != null,
             ["text"] = Text(element),
+            ["tid"] = SplitTranslationId(RawText(element)).Id,
             ["value"] = FieldValue(element),
             ["enabled"] = element.enabledInHierarchy,
             ["shown"] = Shown(element),
