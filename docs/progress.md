@@ -4,7 +4,7 @@ How much of managing a Football Manager career the agent surface (`fm-mcp`) cove
 thing a manager does. `roadmap.md` tells the story of what was built; this file is the checklist.
 Work in flight lives in GitHub issues; link a row to its issue when one exists.
 
-Last updated 2026-12-02 (after #35-#39). Checked against the code and, where the game allowed,
+Last updated 2026-12-02 (after #35-#39, and #48's player actions menu). Checked against the code and, where the game allowed,
 live on the isolated test game the same day.
 
 ## How it is scored
@@ -23,13 +23,13 @@ live on the isolated test game the same day.
 |---|---|---|---|---|
 | Career and navigation | 10% | 11 | 11 | 100% |
 | Tactics | 20% | 10 | 10 | 100% |
-| Recruitment | 15% | 10 | 10 | 100% |
-| Squad | 15% | 16 | 16 | 100% |
+| Recruitment | 15% | 11 | 10.5 | 95% |
+| Squad | 15% | 18 | 17.5 | 97% |
 | Match day | 15% | 9 | 9 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 5 | 5 | 100% |
 | Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 73 | 73 | **100%** |
+| **Total (weighted)** | 100% | 76 | 75 | **99%** |
 
 ## Career and navigation
 
@@ -76,6 +76,7 @@ live on the isolated test game the same day.
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
 | Transfer activity, clauses and history | done | `game_transfer_activity_read` reads `RecruitmentTransferActivityTool` (active offers, DoF offers, budget impact), `game_transfer_clauses_read` reads `RecruitmentClausesCard` (all/in/out/international slots and selected clause details), and `game_transfer_history_read` reads `RecruitmentTransferHistoryReport` (season ins and outs; all three proven live 2026-12-02) |
+| Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
 
 ## Squad
 
@@ -97,6 +98,8 @@ live on the isolated test game the same day.
 | Manager promises | done | `game_promises_read` opens `SquadPromisesCard` (`SquadScreen` → `Dinâmica` → `Promessas`) and reads active manager promises (proven live 2026-12-02) |
 | International call-ups | done | `game_internationals_read` opens `SquadInternationalsTool` (`SquadScreen` → `Equipa Principal` → `Internacionais`) and reads called-up internationals with nation, squad level, caps, goals, expectations and happiness (proven live 2026-12-02) |
 | Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (`SquadScreen` → `Equipa Principal` → `Disciplina`), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) |
+| Every action on a player's report | done | `game_player_action` reads the report's Acções menu (folders and actions, by hover) and runs one by its menu path with `confirm: true`, accepting its dialog; proven live 2026-12-02 by changing a player's agreed playing time and setting it back |
+| Release a player | partial | `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02); immediate termination is not offered for an MLS player outside the transfer window, so it is unverified |
 
 ## Match day
 
