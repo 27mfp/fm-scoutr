@@ -9,8 +9,6 @@
 //! "Writing a slot"): `DynamicReference{ptvl: 2, qvJ6: DynamicReference{plyr, pIdy, TSix}}` sent as
 //! `EventFmxTeamSelectionPickPlayer` with the bound team tactic.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use crate::game::bridge;
@@ -54,10 +52,6 @@ const PITCH_SLOTS: i64 = 11;
 
 /// How often, and how long apart, a write is read back before it counts as not confirmed.
 const READ_BACK_TRIES: u32 = 8;
-#[cfg(not(test))]
-const READ_BACK_PAUSE: Duration = Duration::from_millis(400);
-#[cfg(test)]
-const READ_BACK_PAUSE: Duration = Duration::from_millis(1);
 
 const OPEN_SELECTION: &str = "Open FullScreenTeamSelection with game_open_panel, then retry.";
 
@@ -238,15 +232,9 @@ fn eleven(people: &[Selected]) -> Option<Vec<&Selected>> {
 
 /// Read the selection until `done` holds, or give up after `READ_BACK_TRIES`.
 fn read_back(done: impl Fn(&[Selected]) -> bool) -> Result<(bool, Vec<Selected>), ToolError> {
-    let mut last = Vec::new();
-    for _ in 0..READ_BACK_TRIES {
-        std::thread::sleep(READ_BACK_PAUSE);
-        last = selection()?;
-        if done(&last) {
-            return Ok((true, last));
-        }
-    }
-    Ok((false, last))
+    crate::game::ui::read_until(READ_BACK_TRIES, selection, |slots: &Vec<Selected>| {
+        done(slots)
+    })
 }
 
 fn by_index(people: &[Selected], player_index: i64) -> Option<&Selected> {
