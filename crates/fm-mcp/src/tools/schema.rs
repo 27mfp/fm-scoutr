@@ -1724,7 +1724,7 @@ pub fn list() -> Vec<Value> {
                 "path": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Menu labels from the first level to the action, e.g. [\"Contrato\", \"Dispensar no final do contracto\"] or [\"Transferência\", \"Oferecer a Cubes Fora da MLS\"]. Omit to read the menu."
+                    "description": "Whole menu labels, exactly as a read of the menu returned them (case aside), from the first level to the action; a partial label is refused with the labels it could mean. E.g. [\"Contrato\", \"Dispensar no final do contracto\"] or [\"Transferência\", \"Oferecer a Cubes Fora da MLS\"]. Omit to read the menu."
                 },
                 "confirm": {
                     "type": "boolean",
@@ -2618,6 +2618,7 @@ pub fn output(name: &str) -> Value {
             "player": {"type": "string"},
             "actions": {"type": "array", "items": {"type": "object"}, "description": "Without path: the menu, each entry with action, enabled and, for folders, children."},
             "path": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
             "offered": {"type": "boolean"},
             "ran": {"type": "boolean"},
             "dialog_title": {"type": ["string", "null"]},

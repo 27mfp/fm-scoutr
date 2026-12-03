@@ -373,6 +373,12 @@ internal static class UiControl
             var entry = current.TryCast<CascadingMenu.EntryElement>();
             if (entry != null)
             {
+                // A disabled entry is an action the game does not allow now; running its
+                // HandleInteraction directly would bypass that.
+                if (!entry.enabledInHierarchy)
+                {
+                    throw new InvalidOperationException("the menu entry is disabled");
+                }
                 // A context menu's entry. HandleSelection opens a folder but only highlights an
                 // item (live 2026-12-02), so an item runs its own HandleInteraction, the action
                 // a click would run, and the menu hears of the click so it closes.
