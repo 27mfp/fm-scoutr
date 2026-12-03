@@ -21,3 +21,4 @@ ADR is the decision and `design.md` is the evidence.
 | [0010](0010-probe-every-save-location.md) | Probe every save location, with an override | accepted |
 | [0011](0011-thin-bridge-logic-in-rust.md) | The plugin is a thin bridge of primitives; the logic lives in Rust | accepted |
 | [0012](0012-locate-game-controls-by-identity.md) | Find game controls by identity, never by display text | accepted |
+| [0013](0013-labels-through-the-games-string-table.md) | Game flows match labels through the game's string table, not one language | accepted |

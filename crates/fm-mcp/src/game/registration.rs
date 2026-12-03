@@ -17,6 +17,7 @@
 use serde_json::{Value, json};
 
 use crate::game::career::answer_dialog;
+use crate::game::labels::localized;
 use crate::game::recruitment::same_player;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, labels, not_confirmed, panel_open,
@@ -145,9 +146,9 @@ fn ask_assistant_numbers(screen: &str) -> Result<String, ToolError> {
         .into_iter()
         .find(|text| {
             let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
-            ASSISTANT_NUMBERS_LABELS
+            localized(&ASSISTANT_NUMBERS_LABELS)
                 .iter()
-                .any(|prefix| label.starts_with(prefix))
+                .any(|prefix| label.starts_with(prefix.as_str()))
                 || text.under(CAN_ASK_ASSISTANT)
         })
         .ok_or_else(|| {
@@ -174,9 +175,12 @@ fn not_found(name: &str, panel: &str) -> ToolError {
 /// The quota lines of the registration card, as it shows them ("26/30 Máx.").
 fn quotas(card: &str) -> Result<Vec<String>, ToolError> {
     let mut lines = Vec::new();
-    for mark in QUOTA_MARKS {
+    for mark in localized(&QUOTA_MARKS) {
         for text in shown(json!({ "type": "SIText", "under": card, "text": mark }))? {
-            lines.push(strip_markup(text.text.as_deref().unwrap_or_default()));
+            let line = strip_markup(text.text.as_deref().unwrap_or_default());
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
         }
     }
     Ok(lines)
@@ -258,9 +262,13 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
     )?;
     let scroll = scroll_of(&checkbox)?
         .ok_or_else(|| not_confirmed(REGISTRATION, "the registration table has no scroll view"))?;
-    let closed =
-        !shown(json!({ "type": "SIText", "under": card.path, "text": REGISTRATION_CLOSED }))?
-            .is_empty();
+    let mut closed = false;
+    for notice in localized(&[REGISTRATION_CLOSED]) {
+        if !shown(json!({ "type": "SIText", "under": card.path, "text": notice }))?.is_empty() {
+            closed = true;
+            break;
+        }
+    }
 
     let asked = if ask_assistant {
         Some(ask_assistant_registration(&card.path)?)
@@ -300,11 +308,21 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
 
 /// Press the screen's confirm button, answer its dialog, and wait for the screen to close.
 fn send_list(screen: &str, panel: &str) -> Result<Value, ToolError> {
-    let button = shown(json!({ "type": "SIText", "under": screen, "text": "Confirmar" }))?
+    let confirm_labels = localized(&[CONFIRM_LABEL]);
+    let mut candidates = Vec::new();
+    for label in &confirm_labels {
+        candidates.extend(shown(
+            json!({ "type": "SIText", "under": screen, "text": label }),
+        )?);
+    }
+    let button = candidates
         .into_iter()
         .find(|text| {
             let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
-            label.starts_with(CONFIRM_LABEL) && (panel != REGISTRATION || text.under(CAN_CONFIRM))
+            confirm_labels
+                .iter()
+                .any(|want| label.starts_with(want.as_str()))
+                && (panel != REGISTRATION || text.under(CAN_CONFIRM))
         })
         .ok_or_else(|| {
             not_confirmed(panel, format!("the {panel} screen shows no confirm button"))

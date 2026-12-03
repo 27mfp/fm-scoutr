@@ -7,6 +7,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::game::labels;
 use crate::game::ui::{
     Element, MENU_TRIES, READ_BACK_TRIES, find, matches_any, nav_entry, not_confirmed, panel_open,
     plain, poll_for, press, settled, shown, wait_for, wait_for_panel,
@@ -23,17 +24,27 @@ const DATA_HUB: &str = "Data Hub";
 const DATA_HUB_LABELS: [&str; 2] = ["central de dados", "data hub"];
 const STEP: &str = "opposition report";
 
-/// The opposing manager's labels on the overview; each is followed by its value, unless the
-/// value is not text (the reputation's stars).
-const MANAGER_LABELS: [&str; 7] = [
-    "Reputação",
-    "Dias no comando",
-    "% vitórias",
-    "Formação pref.",
-    "Mentalidade de Jogo",
-    "Tipo de Pressão",
-    "Tipo de Marcação",
+/// The opposing manager's labels on the overview, each with the fixed key its value is reported
+/// under; each label is followed by its value, unless the value is not text (the reputation's
+/// stars). The key never depends on the client's language. A label that is none of these is not
+/// read as a manager entry at all.
+const MANAGER_LABELS: [(&str, &str); 7] = [
+    ("reputation", "Reputação"),
+    ("days_in_charge", "Dias no comando"),
+    ("win_percentage", "% vitórias"),
+    ("preferred_formation", "Formação pref."),
+    ("mentality", "Mentalidade de Jogo"),
+    ("pressing", "Tipo de Pressão"),
+    ("marking", "Tipo de Marcação"),
 ];
+
+/// The fixed key of a manager label as the game shows it in any language.
+fn manager_key(text: &str) -> Option<&'static str> {
+    MANAGER_LABELS
+        .iter()
+        .find(|(_, label)| labels::is_label(text, &[label]))
+        .map(|(key, _)| *key)
+}
 
 /// Show the tactics bar (Adversário, Central de Dados…) and return its entry labelled one of
 /// `labels`. The team selection screen shows that bar itself, with no main menu above it;
@@ -49,8 +60,8 @@ fn tactics_bar_entry(labels: &[&str]) -> Result<Element, ToolError> {
         wait_for_panel(STEP, "PortalScreen")?;
     }
     let tactics = wait_for(STEP, "the TÁCTICAS menu tab", || {
-        for label in TACTICS_MENU_LABELS {
-            if let Some(tab) = shown(json!({ "type": "SIText", "text": label, "limit": 20 }))?
+        for label in labels::localized(&TACTICS_MENU_LABELS) {
+            if let Some(tab) = shown(json!({ "type": "SIText", "text": &label, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
                     el.under("NavigationTabPortalBindingVariables")
@@ -126,7 +137,7 @@ pub(crate) fn parse_overview(texts: &[Element]) -> Value {
         .iter()
         .filter_map(|el| plain(el).map(|t| (t, el)))
         .collect();
-    let is_manager_label = |text: &str| MANAGER_LABELS.iter().any(|l| l.eq_ignore_ascii_case(text));
+    let is_manager_label = |text: &str| manager_key(text).is_some();
 
     let mut manager = Map::new();
     let mut manager_name = None;
@@ -143,9 +154,12 @@ pub(crate) fn parse_overview(texts: &[Element]) -> Value {
     for (i, (text, el)) in plain_texts.iter().enumerate() {
         let next = plain_texts.get(i + 1).map(|(t, _)| t.as_str());
         let name = el.name.as_deref();
-        if is_manager_label(text) {
-            let value = next.filter(|v| !is_manager_label(v) && *v != "Jogadores notáveis");
-            manager.insert(text.clone(), json!(value));
+        if let Some(key) = manager_key(text) {
+            let value = next.filter(|v| {
+                !is_manager_label(v)
+                    && !labels::is_label(v, &["Jogadores notáveis", "Notable Players"])
+            });
+            manager.insert(key.into(), json!(value));
         } else if manager_name.is_none()
             && name == Some("primary-text")
             && el.ancestors.iter().any(|a| a.contains("type-player"))
@@ -165,12 +179,12 @@ pub(crate) fn parse_overview(texts: &[Element]) -> Value {
             next_match.entry(key).or_insert(json!(text));
         } else if el.under("NewsRow") {
             news.push(text.clone());
-        } else if el.under("MatchSummaryFrame") && text != "Resumo" {
+        } else if el.under("MatchSummaryFrame") && !labels::is_label(text, &["Resumo", "Summary"]) {
             summary = Some(text.clone());
         } else if el.under("MatchInfoFrame") || el.under("DateTimeContent") {
-            for label in ["Competição", "Local"] {
-                if text == label {
-                    next_match.insert(label.to_lowercase(), json!(next));
+            for (key, label) in [("competition", "Competição"), ("venue", "Local")] {
+                if labels::is_label(text, &[label]) {
+                    next_match.insert(key.into(), json!(next));
                 }
             }
             if el.under("DateTimeContent") && text.chars().next().is_some_and(char::is_numeric) {
@@ -318,7 +332,7 @@ pub(crate) fn parse_conclusions(texts: &[Element]) -> Value {
         .collect();
     for (i, (text, el)) in plain_texts.iter().enumerate() {
         let name = el.name.as_deref();
-        if text == "Sumário" || text == "Summary" {
+        if labels::is_label(text, &["Sumário", "Summary"]) {
             summary = plain_texts.get(i + 1).map(|(t, _)| t.clone());
         } else if name == Some("Label") && el.under("HasPerformanceValue") {
             verdict = Some(text.clone());
@@ -446,13 +460,13 @@ mod tests {
         ];
         let reply = parse_overview(&texts);
         assert_eq!(reply["manager"]["name"], json!("Steve Ralston"));
-        assert_eq!(reply["manager"]["Reputação"], json!(null));
+        assert_eq!(reply["manager"]["reputation"], json!(null));
         assert_eq!(
-            reply["manager"]["Dias no comando"],
+            reply["manager"]["days_in_charge"],
             json!("Sem dados disponíveis")
         );
         assert_eq!(
-            reply["manager"]["Formação pref."],
+            reply["manager"]["preferred_formation"],
             json!("4-2-3-1 MD MO Com Extremos")
         );
         assert_eq!(
@@ -461,7 +475,7 @@ mod tests {
         );
         assert_eq!(reply["next_match"]["opponent"], json!("San Jose"));
         assert_eq!(reply["next_match"]["standing"], json!("15º na MLS"));
-        assert_eq!(reply["next_match"]["competição"], json!("MLS"));
+        assert_eq!(reply["next_match"]["competition"], json!("MLS"));
         assert_eq!(reply["next_match"]["date"], json!("7 Nov 2026"));
         assert_eq!(reply["next_match"]["time"], json!("18:00"));
         assert_eq!(reply["news"], json!(["Eduard Löwen inelegível"]));

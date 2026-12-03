@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::game::bridge;
+use crate::game::{bridge, labels};
 use crate::reply::{Backend, Code, ToolError};
 
 /// The first-visit tutorial dialog, as `game_state` lists it in `open_panels`.
@@ -250,10 +250,10 @@ pub(crate) fn plain(element: &Element) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Whether `label`, trimmed and lowercased, is one of `candidates` (already lowercase).
+/// Whether `label` reads as one of `candidates` in the client's language, ignoring case and
+/// surrounding space ([`labels::is_label`]).
 pub(crate) fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
+    labels::is_label(label, candidates)
 }
 
 /// Read with `read` until `done` holds, pausing before each of up to `tries` reads. Returns
@@ -278,19 +278,40 @@ pub(crate) fn read_until<T: Default>(
 /// The bar shows as many entries as the window fits and folds the rest under "Mais"
 /// (`MoreText`): at 1896x1030 the recruitment bar shows "Listas Preferenciais" and
 /// "Recrutamento de Equipa Técnica" itself and keeps "Mais" hidden.
-pub(crate) fn nav_entry(labels: &[&str]) -> Result<Option<Element>, ToolError> {
-    for label in labels {
+pub(crate) fn nav_entry(wanted: &[&str]) -> Result<Option<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    for label in &localized {
         if let Some(entry) = shown(json!({ "text": label, "limit": 20 }))?
             .into_iter()
             .find(|el| {
                 el.under("ButtonOrDropdownSwitch")
-                    && plain(el).is_some_and(|text| matches_any(&text, labels))
+                    && plain(el).is_some_and(|text| localized.contains(&labels::norm(&text)))
             })
         {
             return Ok(Some(entry));
         }
     }
     Ok(None)
+}
+
+/// The shown elements matching `query` whose text reads as one of `wanted` in the client's
+/// language. `query` is a `ui_find` query without `text`; one `ui_find` runs per localized label,
+/// since the bridge filters text by substring and knows no language.
+pub(crate) fn shown_labelled(query: Value, wanted: &[&str]) -> Result<Vec<Element>, ToolError> {
+    let localized = labels::localized(wanted);
+    let mut out: Vec<Element> = Vec::new();
+    for label in &localized {
+        let mut query = query.clone();
+        query["text"] = json!(label);
+        for element in shown(query)? {
+            if plain(&element).is_some_and(|text| localized.contains(&labels::norm(&text)))
+                && !out.iter().any(|seen| seen.path == element.path)
+            {
+                out.push(element);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The bar's "Mais" button, when the window is too narrow for every entry.
@@ -569,6 +590,51 @@ mod tests {
             };
             json!({"id": id_of(line), "ok": true, "result": result}).to_string()
         })
+    }
+
+    /// A screen whose only elements are `elements`, answering `ui_find` by the bridge's own
+    /// case-insensitive text filter.
+    fn screen_server(elements: Vec<Value>) -> ScriptedServer {
+        ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(request["op"], "ui_find", "only reads run");
+            let text = request["text"].as_str().unwrap_or("").to_lowercase();
+            let matches: Vec<&Value> = elements
+                .iter()
+                .filter(|el| el["text"].as_str().unwrap().to_lowercase().contains(&text))
+                .collect();
+            json!({"id": id_of(line), "ok": true, "result": {"matches": matches}}).to_string()
+        })
+    }
+
+    fn tab(path: &str, text: &str) -> Value {
+        json!({"path": path, "text": text, "shown": true, "ancestors": ["ButtonOrDropdownSwitch"]})
+    }
+
+    #[test]
+    fn a_tab_is_found_in_a_client_language_the_flow_was_not_written_in() {
+        // The client runs in German: neither the Portuguese nor the English word is on screen.
+        labels::testing::translate("calendário", "Kalender");
+        labels::testing::translate("visão geral", "Übersicht");
+        let server = screen_server(vec![tab("0/1", "Übersicht"), tab("0/2", "Kalender")]);
+        let _env = BridgeEnv::set(server.addr());
+        let entry = nav_entry(&["Calendário", "Calendar"])
+            .unwrap()
+            .expect("the tab is found");
+        assert_eq!(entry.path, "0/2");
+        assert!(nav_entry(&["Mensagens", "Inbox"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn shown_labelled_matches_whole_labels_in_the_clients_language() {
+        labels::testing::translate("calendário", "Kalender");
+        let server = screen_server(vec![tab("0/1", "Kalenderwoche"), tab("0/2", " kalender ")]);
+        let _env = BridgeEnv::set(server.addr());
+        let found = shown_labelled(json!({"limit": 20}), &["Calendário"]).unwrap();
+        assert_eq!(
+            found.iter().map(|el| el.path.as_str()).collect::<Vec<_>>(),
+            ["0/2"]
+        );
     }
 
     #[test]

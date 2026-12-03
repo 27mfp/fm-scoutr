@@ -5,6 +5,8 @@ pub(crate) mod advice;
 pub mod bridge;
 pub(crate) mod career;
 pub(crate) mod club;
+mod label_ids;
+pub(crate) mod labels;
 pub(crate) mod lineup;
 pub(crate) mod match_day;
 pub(crate) mod opposition;

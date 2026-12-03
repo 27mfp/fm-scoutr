@@ -118,9 +118,15 @@ fn trade_root() -> Result<Option<String>, ToolError> {
 fn open_trade(index: i64) -> Result<String, ToolError> {
     let (message, actions) = open_message(Some(index))?;
     let labels: Vec<String> = actions.iter().filter_map(plain).collect();
+    let view_labels = crate::game::labels::localized(&[VIEW_ACTION]);
     let view = actions
         .iter()
-        .find(|action| plain(action).is_some_and(|label| label.starts_with(VIEW_ACTION)))
+        .find(|action| {
+            plain(action).is_some_and(|label| {
+                let label = crate::game::labels::norm(&label);
+                view_labels.iter().any(|view| label.starts_with(view.as_str()))
+            })
+        })
         .ok_or_else(|| {
             let mut error = ToolError::invalid(
                 format!(

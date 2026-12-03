@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::recruitment::open_player;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
@@ -107,8 +108,7 @@ pub(crate) fn parse_focuses(texts: &[(Option<String>, String)]) -> Value {
         // Focus row pattern: ("text", region), (None, "34 resultados")
         if name.as_deref() == Some("text")
             && let Some((None, results_text)) = texts.get(i + 1)
-            && (results_text.to_lowercase().contains("resultado")
-                || results_text.to_lowercase().contains("result"))
+            && labels::contains_label(results_text, &["resultado", "result"])
         {
             let count = results_text
                 .split_whitespace()
@@ -139,8 +139,7 @@ pub(crate) fn parse_assignments(texts: &[(Option<String>, String)]) -> Value {
     let mut i = 0;
     while i < texts.len() {
         let (name, text) = &texts[i];
-        let lower = text.to_lowercase();
-        if lower.contains("tarefas activas") || lower.contains("active assignments") {
+        if labels::contains_label(text, &["tarefas activas", "active assignments"]) {
             summary = Some(text.clone());
         } else if name.as_deref() == Some("primary-text") && !seen.contains(text) {
             let role = texts
@@ -429,11 +428,13 @@ fn duration_matches(label: &str, want: &str) -> bool {
         return true;
     }
     match w.as_str() {
-        "indefinitely" | "indefinite" | "indefinidamente" => l.contains("indefin"),
-        "1 month" | "1m" | "1 mês" | "1 mes" => l == "1 mês" || l == "1 month",
-        "3 months" | "3m" | "3 meses" => l == "3 meses" || l == "3 months",
-        "6 months" | "6m" | "6 meses" => l == "6 meses" || l == "6 months",
-        "1 year" | "1y" | "1 ano" => l == "1 ano" || l == "1 year",
+        "indefinitely" | "indefinite" | "indefinidamente" => {
+            labels::contains_label(label, &["indefin"])
+        }
+        "1 month" | "1m" | "1 mês" | "1 mes" => labels::is_label(label, &["1 mês", "1 month"]),
+        "3 months" | "3m" | "3 meses" => labels::is_label(label, &["3 meses", "3 months"]),
+        "6 months" | "6m" | "6 meses" => labels::is_label(label, &["6 meses", "6 months"]),
+        "1 year" | "1y" | "1 ano" => labels::is_label(label, &["1 ano", "1 year"]),
         _ => false,
     }
 }
@@ -498,11 +499,12 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
                 .into_iter()
                 .filter_map(|el| plain(&el))
                 .any(|s| {
-                    let l = s.to_lowercase();
-                    ADD_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
-                        || REMOVE_SHORTLIST_LABELS.iter().any(|k| l.contains(k))
-                        || l.contains("situação de transferência")
-                        || l.contains("transfer status")
+                    labels::contains_label(&s, &ADD_SHORTLIST_LABELS)
+                        || labels::contains_label(&s, &REMOVE_SHORTLIST_LABELS)
+                        || labels::contains_label(
+                            &s,
+                            &["situação de transferência", "transfer status"],
+                        )
                 });
         Ok(has_transfer_entry.then_some(m))
     })?;
@@ -524,8 +526,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
         let Some(text) = plain(&label_el) else {
             continue;
         };
-        let lower = text.to_lowercase();
-        if ADD_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+        if labels::contains_label(&text, &ADD_SHORTLIST_LABELS) {
             let child_dd = find(json!({
                 "name": CHILD_DROPDOWN,
                 "under": row.path,
@@ -534,7 +535,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.shown);
             add_row = Some((text, label_el, child_dd));
-        } else if REMOVE_SHORTLIST_LABELS.iter().any(|k| lower.contains(k)) {
+        } else if labels::contains_label(&text, &REMOVE_SHORTLIST_LABELS) {
             remove_row = Some((text, label_el));
         }
     }
@@ -632,14 +633,8 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             {
                 let modal_texts =
                     shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-                if let Some(confirm_btn) = modal_texts.iter().find(|t| {
-                    plain(t).as_deref().is_some_and(|s| {
-                        ["sim", "yes", "ok", "confirmar", "confirm"]
-                            .iter()
-                            .any(|k| s.eq_ignore_ascii_case(k))
-                    })
-                }) {
-                    press(confirm_btn)?;
+                if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+                    press(&confirm_btn)?;
                     dialog_confirmed = panel_closes("GenericModalDialog", MODAL_TRIES)?;
                 }
             }
@@ -669,14 +664,8 @@ fn confirm_modal_if_open() -> Result<bool, ToolError> {
         .next()
     {
         let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
-        if let Some(confirm_btn) = modal_texts.iter().find(|t| {
-            plain(t).as_deref().is_some_and(|s| {
-                ["confirmar", "confirm", "sim", "yes", "ok"]
-                    .iter()
-                    .any(|k| s.eq_ignore_ascii_case(k))
-            })
-        }) {
-            press(confirm_btn)?;
+        if let Some(confirm_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+            press(&confirm_btn)?;
             for _ in 0..10 {
                 pause();
                 if !panel_open("GenericModalDialog")? {

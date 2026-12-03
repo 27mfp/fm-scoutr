@@ -18,8 +18,8 @@ use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, not_confirmed, open_panels, parent,
-    pause, press, read_until, scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel,
-    wait_tries,
+    pause, press, read_until, scan_list, scroll_of, shown, shown_labelled, strip_markup, wait_for,
+    wait_for_panel, wait_tries,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use crate::save::saves;
@@ -134,9 +134,9 @@ fn press_menu_entry(entry: &str) -> Result<(), ToolError> {
         .ok_or_else(|| not_confirmed("menu", "the FM menu is not on screen"))?;
     press(&menu)?;
     let row = wait_for("menu", &format!("the FM menu showing {entry:?}"), || {
-        Ok(shown(json!({ "type": "SIText", "text": entry }))?
+        Ok(shown_labelled(json!({ "type": "SIText" }), &[entry])?
             .into_iter()
-            .find(|element| element.under(MENU_ROW) && same_label(element, entry)))
+            .find(|element| element.under(MENU_ROW)))
     })?;
     press(&row)?;
     Ok(())
@@ -153,9 +153,9 @@ fn panel_root(panel: &str) -> Result<Option<String>, ToolError> {
 /// The SIText labelled `label` in the bar `bar` of the panel at `root`.
 fn bar_button(root: &str, bar: &str, label: &str) -> Result<Option<Element>, ToolError> {
     Ok(
-        shown(json!({ "type": "SIText", "under": root, "text": label }))?
+        shown_labelled(json!({ "type": "SIText", "under": root }), &[label])?
             .into_iter()
-            .find(|element| element.under(bar) && same_label(element, label)),
+            .find(|element| element.under(bar)),
     )
 }
 
