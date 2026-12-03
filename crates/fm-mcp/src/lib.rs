@@ -18,8 +18,10 @@ pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
 mod desktop;
 pub mod game;
+pub mod instructions;
 mod reply;
 mod save;
+pub mod setup;
 mod tools;
 mod validate;
 
@@ -134,6 +136,7 @@ fn initialize_result(params: Option<&Value>) -> Value {
         "protocolVersion": version,
         "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"tools": {}},
+        "instructions": instructions::INSTRUCTIONS,
     })
 }
 
