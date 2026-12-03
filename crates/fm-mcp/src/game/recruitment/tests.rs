@@ -957,3 +957,14 @@ fn a_loan_offer_refuses_fees_and_clauses_before_touching_the_game() {
     assert_eq!(error.code, Code::InvalidArgument);
     assert!(error.message.contains("transfer offer only"));
 }
+
+#[test]
+fn offer_terms_a_card_is_editable_while_either_add_menu_lists_a_type() {
+    let open = json!({"fees": ["Prestações"], "clauses": []});
+    assert!(offer_terms::editable(&open));
+    let clauses_only = json!({"fees": [], "clauses": ["Vender jogador primeiro"]});
+    assert!(offer_terms::editable(&clauses_only));
+    let locked = json!({"fees": [], "clauses": []});
+    assert!(!offer_terms::editable(&locked));
+    assert!(!offer_terms::editable(&json!({})));
+}

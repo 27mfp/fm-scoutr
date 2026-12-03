@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::labels;
+use crate::game::player_actions;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -1276,6 +1277,10 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
     };
     let Some(chosen) = chosen else {
         close_menu("offer")?;
+        // While an offer is out the menu lists withdrawing it in place of making one.
+        let offer_out = labels
+            .iter()
+            .any(|label| crate::game::labels::is_label(label, &player_actions::WITHDRAW_ENTRY));
         return Err(ToolError::new(
             Code::NotFound,
             Backend::GameBridge,
@@ -1283,7 +1288,11 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
                 "the transfer menu holds no {:?}",
                 entry.unwrap_or("offer entry")
             ),
-            "Pass entry with one of the menu's entries.",
+            if offer_out {
+                "An offer for this player is already out: read it with game_transfer_activity_read, or withdraw it with game_transfer_offer_withdraw before making another."
+            } else {
+                "Pass entry with one of the menu's entries."
+            },
         )
         .with_details(json!({ "entries": labels })));
     };
@@ -1407,6 +1416,16 @@ fn transfer_with_terms(
     if let Err(error) = offer_terms::validate(requests, &types) {
         leave_card(OFFER_TOOL)?;
         return Err(error);
+    }
+    if submit && !offer_terms::editable(&types) {
+        // Its only action leaves the card; pressing it would report an offer that was never made.
+        leave_card(OFFER_TOOL)?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the offer card cannot be edited, so no offer was sent",
+            "Read the card with submit false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
+        ));
     }
     let shaped = match shape_transfer(root, fee, suggestion, requests) {
         Ok(shaped) => shaped,
