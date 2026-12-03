@@ -72,6 +72,7 @@ public class Plugin : BasePlugin
             Inbox.Tick();
             Continue.Tick();
             LoadCareer.Tick();
+            OpenTab.Tick();
         }
         catch (Exception ex)
         {

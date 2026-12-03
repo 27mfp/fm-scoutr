@@ -20,6 +20,7 @@ wait_card() {
         fi
         sleep 1
     done
+    "$call" game_state >&2
     echo "The holiday card did not reach open=$expected" >&2
     return 1
 }
@@ -42,8 +43,9 @@ stop_log() {
 
 "$call" game_state | jq -e '.phase == "in_game" and .is_processing == false'
 "$call" game_open_panel '{"panel":"PortalScreen"}' | jq -e '.dispatched == true'
-"$here/bridge.py" '{"op":"open_secondary_tab","panel":"GoOnHolidayCard"}' |
-    jq -e '.ok and .result.dispatched and .result.event == "FM.UI.SelectSubtabEvent"'
+"$here/bridge.py" '{"op":"open_secondary_tab","panel":"GoOnHolidayCard","asset_guid":"7ee51df42b0a89646a12ba40c2446ee5"}' |
+    jq -e 'if .ok and .result.dispatched and .result.event == "FM.UI.SelectSubtabEvent"
+        then .result else error(tostring) end'
 wait_card true
 cancel_card
 
