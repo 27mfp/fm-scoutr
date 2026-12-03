@@ -6,7 +6,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import signal
 import subprocess
@@ -182,7 +182,7 @@ def run_experiment(args, state):
     if preferences.parent.name != "Preferences" or not preferences.name.startswith("version "):
         raise ValueError("Choose the active Preferences/version N directory")
     last_save = preference_value(preferences / "last_saved_game.xml").get("value")
-    if last_save.startswith("scoutr-experiment-"):
+    if PureWindowsPath(last_save).stem.startswith("scoutr-experiment-"):
         raise ValueError("The most recent save already names an experiment. Restore its preferences first")
     preference_value(preferences / "last_save_method.xml")
     if processes():
@@ -243,7 +243,8 @@ def run_experiment(args, state):
                      lambda game: game.get("phase") == "in_game" and game.get("is_processing") is False,
                      180, "the experiment save")
             wait_for(lambda: preference_value(preferences / "last_saved_game.xml").get("value"),
-                     lambda name: name == copy.stem, 20, "the game to confirm the loaded save")
+                     lambda name: PureWindowsPath(name).name == copy.name,
+                     20, "the game to confirm the loaded save path")
             print(f"Loaded experiment save {copy.name}", flush=True)
             return subprocess.run(args.command, env=nested, check=False).returncode
         finally:
