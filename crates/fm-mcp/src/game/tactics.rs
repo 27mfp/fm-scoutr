@@ -24,8 +24,6 @@ const OPPOSITION_TOOL: &str = "OnThePitchOppositionInstructionsTool";
 const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
 const OPPOSITION_LABELS: [&str; 2] = ["instruções sobre oponentes", "opposition instructions"];
 const MAX_STEP_CLICKS: usize = 8;
-const OPP_SCROLL_STEP: f64 = 250.0;
-const OPP_MAX_SCROLLS: u32 = 20;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
 const PICKER: &str = "tactics-picker";
@@ -583,14 +581,9 @@ pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
         .into_iter()
         .find_map(|el| el.text.map(|t| strip_markup(&t)));
 
-    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
     let mut seen: Vec<String> = Vec::new();
     let mut players: Vec<Value> = Vec::new();
-    let mut offset = 0.0;
-    for _ in 0..OPP_MAX_SCROLLS {
-        pause();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
             let Some(name) = el
                 .text
@@ -624,12 +617,8 @@ pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
                 "editable": dropdowns.iter().all(|d| d.enabled),
             }));
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + OPP_SCROLL_STEP).min(max);
-        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None::<()>)
+    })?;
 
     Ok(json!({
         "advisor": advisor,
@@ -679,13 +668,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
         })?;
 
     let (_root, scroll) = ensure_opposition_open()?;
-    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut found: Option<(String, Element)> = None;
-    let mut offset = 0.0;
-    for _ in 0..OPP_MAX_SCROLLS {
-        pause();
+    let found = scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
             let Some(name) = el
                 .text
@@ -701,17 +684,12 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
             if let Some(row) = crate::game::registration::row_of(&scroll, &el.path) {
                 let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
                 if let Some(dd) = dropdowns.get(field_idx) {
-                    found = Some((name, dd.clone()));
-                    break;
+                    return Ok(Some((name, dd.clone())));
                 }
             }
         }
-        if found.is_some() || offset >= max {
-            break;
-        }
-        offset = (offset + OPP_SCROLL_STEP).min(max);
-        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None)
+    })?;
 
     let Some((shown_name, dropdown)) = found else {
         return Err(ToolError::new(

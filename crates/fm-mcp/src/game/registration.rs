@@ -16,12 +16,11 @@
 
 use serde_json::{Value, json};
 
-use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::recruitment::same_player;
 use crate::game::ui::{
-    Element, find, labels, not_confirmed, open_panels, pause, press, scroll_of, shown,
-    strip_markup, wait_for, wait_for_panel_closed,
+    Element, LIST_STEP, LIST_VIEWS, find, labels, not_confirmed, panel_open, pause, press,
+    scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel_closed,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -46,14 +45,6 @@ const NUMBER_VALUE: &str = "value";
 const QUOTA_MARKS: [&str; 2] = ["Máx.", "Mín."];
 /// The registration card's notice when the window is shut ("Inscrição fechada").
 const REGISTRATION_CLOSED: &str = "Inscrição fechada";
-
-/// How far one scroll step moves a table, and how many steps a search takes at most.
-const SCROLL_STEP: f64 = 250.0;
-const SCROLLS: u32 = 20;
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
 
 fn require_panel(panel: &str, action: &str) -> Result<Element, ToolError> {
     if !panel_open(panel)? {
@@ -96,25 +87,11 @@ fn named_rows(scroll: &str) -> Result<Vec<(String, String)>, ToolError> {
 /// Scroll the table from the top until a row binds `want`; the table stays at that offset so the
 /// row's path is good for the write that follows.
 fn locate(scroll: &str, want: &str) -> Result<Option<(String, String)>, ToolError> {
-    let max = bridge::ui_set_value(scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
-        if let Some(found) = named_rows(scroll)?
+    scan_list(scroll, LIST_STEP, LIST_VIEWS, || {
+        Ok(named_rows(scroll)?
             .into_iter()
-            .find(|(_, name)| same_player(name, want))
-        {
-            return Ok(Some(found));
-        }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(scroll, json!(offset))?;
-    }
-    Ok(None)
+            .find(|(_, name)| same_player(name, want)))
+    })
 }
 
 /// The name the row binds now, to check a write landed on the player it was meant for.
@@ -367,13 +344,8 @@ fn row_number(row: &str) -> Result<Option<String>, ToolError> {
 
 /// Every player on the numbers table with the number he wears, the table read from the top.
 fn worn_numbers(scroll: &str) -> Result<Vec<(String, Option<u32>)>, ToolError> {
-    let max = bridge::ui_set_value(scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
     let mut worn: Vec<(String, Option<u32>)> = Vec::new();
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
+    scan_list(scroll, LIST_STEP, LIST_VIEWS, || {
         let values = shown(json!({ "name": NUMBER_VALUE, "under": scroll }))?;
         for (row, name) in named_rows(scroll)? {
             if worn.iter().any(|(seen, _)| *seen == name) {
@@ -386,12 +358,8 @@ fn worn_numbers(scroll: &str) -> Result<Vec<(String, Option<u32>)>, ToolError> {
                 .and_then(shown_number);
             worn.push((name, number));
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(scroll, json!(offset))?;
-    }
+        Ok(None::<()>)
+    })?;
     Ok(worn)
 }
 
@@ -405,30 +373,22 @@ fn pick_option(wanted: impl Fn(&str) -> bool) -> Result<bool, ToolError> {
     let Some(list) = scroll_of(&first)? else {
         return Ok(false);
     };
-    let max = bridge::ui_set_value(&list, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
+    let option = scan_list(&list, LIST_STEP, LIST_VIEWS, || {
         let options = shown(json!({ "type": "DropdownRow", "under": list }))?;
         let labels = labels(&options)?;
-        if let Some(option) = options
-            .iter()
-            .zip(&labels)
+        Ok(options
+            .into_iter()
+            .zip(labels)
             .find(|(option, label)| option.enabled && label.as_deref().is_some_and(&wanted))
-            .map(|(option, _)| option)
-        {
-            press(option)?;
-            return Ok(true);
+            .map(|(option, _)| option))
+    })?;
+    match option {
+        Some(option) => {
+            press(&option)?;
+            Ok(true)
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&list, json!(offset))?;
+        None => Ok(false),
     }
-    Ok(false)
 }
 
 fn free_option(number: u32) -> impl Fn(&str) -> bool {

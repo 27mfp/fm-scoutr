@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::roles;
-use crate::game::ui::{find, not_confirmed, open_panels, pause, shown, strip_markup};
+use crate::game::ui::{
+    LIST_STEP, LIST_VIEWS, find, not_confirmed, open_panels, scan_list, shown, strip_markup,
+};
 use crate::reply::{ToolError, ToolResult};
 
 const TEAM_SELECTION: &str = "FullScreenTeamSelection";
@@ -32,9 +34,6 @@ const ASSISTS: &str = "OverallAssists";
 const RATING: &str = "text";
 /// Pitch slots: selection indexes 0 to 10; the bench's "S{n}" is selection index 10 + n.
 const PITCH_SLOTS: i64 = 11;
-
-const SCROLL_STEP: f64 = 250.0;
-const SCROLLS: u32 = 20;
 
 /// One row of the team sheet, as the table shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,24 +203,15 @@ pub fn team_sheet(_: &Value) -> ToolResult {
         ));
     }
     let scroll = table_scroll()?;
-    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
     let mut rows: Vec<SheetRow> = Vec::new();
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for row in rows_at(&scroll)? {
             if !rows.iter().any(|seen| seen == &row) {
                 rows.push(row);
             }
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None::<()>)
+    })?;
     bridge::ui_set_value(&scroll, json!(0))?;
     // The table's own order: the eleven, the bench by slot, then the rest.
     rows.sort_by_key(|row| match row.place {

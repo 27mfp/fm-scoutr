@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, parent, pause, press, scroll_of, shown,
-    strip_markup, wait_for, wait_for_panel, wait_tries,
+    Element, LIST_STEP, LIST_VIEWS, find, not_confirmed, open_panels, parent, pause, press,
+    scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel, wait_tries,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use crate::save::saves;
@@ -46,9 +46,6 @@ const CONFIRM_DIALOG: &str = "GenericModalDialog";
 
 /// Characters a Windows file name cannot hold; the game writes the name as the file's stem.
 const FORBIDDEN: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
-/// Scroll steps through the load list, and how far each one moves.
-const SCROLLS: u32 = 20;
-const SCROLL_STEP: f64 = 250.0;
 /// Reads while the game writes a save (about a minute; a 80 MB save took a few seconds).
 const SAVE_READS: u32 = 150;
 /// Reads while a save loads (about two minutes; it took about ten seconds live).
@@ -256,22 +253,7 @@ fn find_row(root: &str, name: &str) -> Result<Option<Element>, ToolError> {
     let Some(list) = scroll_of(&first)? else {
         return Ok(None);
     };
-    let max = bridge::ui_set_value(&list, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
-        if let Some(cell) = row_cell(root, name)? {
-            return Ok(Some(cell));
-        }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&list, json!(offset))?;
-    }
-    Ok(None)
+    scan_list(&list, LIST_STEP, LIST_VIEWS, || row_cell(root, name))
 }
 
 /// The name the load browser's details pane shows for the selected row.
