@@ -448,7 +448,7 @@ pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
 
 /// Check every edit against the card before the first one runs: each label names one row, each
 /// value fits its row, each type is listed and not yet on the card.
-fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
+pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
     let rows = rows(root)?;
     let labels: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
     let mut menus: Vec<(AddMenu, Vec<(String, bool)>)> = Vec::new();
@@ -621,6 +621,16 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
     }
 }
 
+/// Whether a dropdown menu shows entries: a shown `FloatingElement` alone may be another panel.
+fn menu_open() -> Result<bool, ToolError> {
+    Ok(match element_named(MENU)? {
+        Some(menu) => texts_under(&menu.path)?
+            .iter()
+            .any(|text| named(text, VALUE_TEXT)),
+        None => false,
+    })
+}
+
 /// Labels as a multiset: how many rows bear each.
 fn counts(rows: &[Row]) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -690,7 +700,7 @@ fn add(
     let row = match added {
         Ok(row) => row,
         Err(error) => {
-            let open = element_named(MENU)?.is_some();
+            let open = menu_open()?;
             if open {
                 close_dropdown(menu.key(), &opener)?;
             }
@@ -747,10 +757,10 @@ fn remove(root: &str, term: &str) -> Result<Value, ToolError> {
     Ok(json!({ "term": term, "removed": true }))
 }
 
-/// Run the edits after checking them all, and return what each did. An edit that fails after
-/// others ran says, in `details.done`, which ones changed the card: it has no Undo, so they stay.
+/// Run the edits, checked first with [`validate`], and return what each did. An edit that fails
+/// after others ran says, in `details.done`, which ones changed the card: it has no Undo, so they
+/// stay.
 pub(crate) fn apply(root: &str, edits: &[Edit]) -> Result<Vec<Value>, ToolError> {
-    validate(root, edits)?;
     let mut done = Vec::new();
     for edit in edits {
         let result = match edit {

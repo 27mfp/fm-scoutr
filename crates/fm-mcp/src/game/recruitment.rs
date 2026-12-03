@@ -1726,6 +1726,10 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         }
     }
     let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
+    // Every edit is checked before the first one, the wage included, since the card has no Undo.
+    if !edits.is_empty() {
+        contract_terms::validate(&root, &edits)?;
+    }
     let wage_set = match wage {
         Some(wage) => Some(set_money(&root, wage).map_err(|error| {
             error.next(
@@ -1737,12 +1741,23 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     let terms_set = if edits.is_empty() {
         None
     } else {
-        Some(contract_terms::apply(&root, &edits)?)
+        Some(contract_terms::apply(&root, &edits).map_err(|error| {
+            let mut details = error
+                .details
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            details["wage"] = json!(wage_set);
+            error.with_details(details)
+        })?)
     };
     pause();
     let before = parse_contract(&card_texts(&root)?);
-    // Read in full (options and add types) only when nothing else happens on this call.
-    let rows = contract_terms::read(&root, action == "read")?;
+    // Read in full (options and add types) only on a plain read. The rows are a reading beside the
+    // action: one that fails is reported and does not stop a sign or a cancel.
+    let full = action == "read" && edits.is_empty() && wage.is_none();
+    let rows = contract_terms::read(&root, full)
+        .unwrap_or_else(|error| json!({ "rows": null, "error": error.message }));
     let mut reply = json!({
         "person": before["speaker"],
         "job": before["role"],
@@ -1752,6 +1767,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         "staff": before["staff"],
         "wage": wage_set,
         "term_rows": rows["rows"],
+        "term_rows_error": rows.get("error"),
         "terms_set": terms_set,
         "opened_entry": opened_entry,
         "open_dialog": open_dialog,
