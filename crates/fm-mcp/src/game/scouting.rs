@@ -558,7 +558,7 @@ const ARROW_DOWN: &str = "ui-concepts-chevron-down_small";
 /// Reorder, prioritise or cancel one player in the scout priorities (every scout's list).
 /// `move_up`/`move_down` press the row's arrow, `prioritise` puts the player first, `cancel`
 /// takes the player off scouting. None asks to confirm; `confirm: false` checks the action and
-/// presses nothing.
+/// sends no game event (it only puts the scout filter back on every scout).
 fn manage_priorities(arguments: &Value) -> ToolResult {
     let action = arguments["action"]
         .as_str()
@@ -1273,6 +1273,18 @@ fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
             ));
         }
     };
+    if let Some(name) = found
+        && names
+            .iter()
+            .filter(|other| other.eq_ignore_ascii_case(name))
+            .count()
+            > 1
+    {
+        return Err(ToolError::invalid(
+            format!("more than one active focus is called {name:?}"),
+            "Rename one with action edit first; a scout change must reach one focus.",
+        ));
+    }
     found.map(|name| (*name).to_string()).ok_or_else(|| {
         ToolError::invalid(
             "no such active focus",
