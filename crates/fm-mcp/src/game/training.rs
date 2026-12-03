@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
 use crate::game::ui::{
@@ -252,6 +253,17 @@ pub fn training_intensity_set(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Whether `text` is the mentoring card's "ask the assistant" button in the client's language: it
+/// starts with one of the prefixes (a whole word) and names the mentoring.
+fn is_ask_assistant(text: &str) -> bool {
+    let lower = labels::norm(text);
+    labels::localized(&ASK_ASSISTANT_PREFIXES).iter().any(|p| {
+        lower
+            .strip_prefix(p.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    }) && labels::contains_label(&lower, &ASK_ASSISTANT_KEYWORDS)
+}
+
 /// The `game_mentoring_read` tool: open `MentoringCard` (`TrainingScreen` -> "Orientar") and read
 /// the current mentoring groups and available actions (or optionally ask the assistant to assign
 /// mentoring groups with `ask_assistant: true`).
@@ -266,13 +278,7 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
     if ask_assistant {
         let btn = shown(json!({"type": "SIText", "under": card, "limit": 80}))?
             .into_iter()
-            .find(|el| {
-                plain(el).is_some_and(|text| {
-                    let lower = text.to_lowercase();
-                    ASK_ASSISTANT_PREFIXES.iter().any(|p| lower.starts_with(p))
-                        && ASK_ASSISTANT_KEYWORDS.iter().any(|k| lower.contains(k))
-                })
-            })
+            .find(|el| plain(el).is_some_and(|text| is_ask_assistant(&text)))
             .ok_or_else(|| {
                 not_confirmed(
                     MENTORING_CARD,
@@ -289,17 +295,13 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
     let raw = shown(json!({"type": "SIText", "under": card, "limit": 120}))?;
     let texts: Vec<String> = raw.into_iter().filter_map(|el| plain(&el)).collect();
     let empty_notice = texts.iter().any(|t| {
-        let l = t.to_lowercase();
-        l.contains("não tens grupos de mentoria") || l.contains("no mentoring groups")
+        labels::contains_label(t, &["não tens grupos de mentoria", "no mentoring groups"])
     });
     let actions: Vec<String> = texts
         .iter()
         .filter(|t| {
-            let l = t.to_lowercase();
-            l.contains("criar novo grupo")
-                || l.contains("create new mentoring")
-                || (ASK_ASSISTANT_PREFIXES.iter().any(|p| l.starts_with(p))
-                    && ASK_ASSISTANT_KEYWORDS.iter().any(|k| l.contains(k)))
+            labels::contains_label(t, &["criar novo grupo", "create new mentoring"])
+                || is_ask_assistant(t)
         })
         .cloned()
         .collect();

@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
+use crate::game::labels;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -149,29 +150,51 @@ const DATABASE_TRIES: u32 = 10;
 /// Polls for a submitted offer or contract to show its answer.
 const ANSWER_TRIES: u32 = 30;
 
-/// A money text as euros: "1,9M €", "275m €", "2 900 € p/s"; `m` is thousands and `M` millions.
+/// A money text in the club's currency, in any client language: "1,9M €", "275m €",
+/// "2 900 € p/s" in Portuguese (`m` is thousands), "€1.9M", "€275K", "€2,900 p/w" in English.
+/// The last separator is the decimal point unless exactly three digits follow it and no scale
+/// does; every other separator groups thousands.
 pub(crate) fn parse_money(text: &str) -> Option<i64> {
     let text = strip_markup(text);
     let start = text.find(|c: char| c.is_ascii_digit())?;
-    let mut digits = String::new();
-    let mut rest = "";
-    for (at, c) in text[start..].char_indices() {
+    let mut number = String::new();
+    // The letter right after the last digit, if one touches it: a scale ("275m", "€23.5K"), not
+    // the next word ("€500 bonus").
+    let mut suffix = None;
+    let mut spaced = false;
+    for c in text[start..].chars() {
         match c {
-            '0'..='9' => digits.push(c),
-            ',' => digits.push('.'),
-            ' ' | '\u{a0}' | '\u{202f}' | '.' => {}
+            '0'..='9' | ',' | '.' => {
+                number.push(c);
+                spaced = false;
+            }
+            ' ' | '\u{a0}' | '\u{202f}' => spaced = true,
             _ => {
-                rest = &text[start + at..];
+                suffix = (!spaced).then_some(c);
                 break;
             }
         }
     }
-    let number: f64 = digits.parse().ok()?;
-    let scale = match rest.chars().next() {
-        Some('m') => 1e3,
+    let number = number.trim_end_matches([',', '.']);
+    let scale = match suffix {
+        Some('m' | 'K' | 'k') => 1e3,
         Some('M') => 1e6,
+        Some('B' | 'b') => 1e9,
         _ => 1.0,
     };
+    let decimal = number.rfind([',', '.']).filter(|&at| {
+        let after = number.len() - at - 1;
+        after != 3 || scale != 1.0
+    });
+    let digits: String = number
+        .char_indices()
+        .filter_map(|(at, c)| match c {
+            '0'..='9' => Some(c),
+            _ if Some(at) == decimal => Some('.'),
+            _ => None,
+        })
+        .collect();
+    let number: f64 = digits.parse().ok()?;
     Some((number * scale).round() as i64)
 }
 
@@ -193,6 +216,13 @@ fn first_named(texts: &[Element], name: &str) -> Option<String> {
         .iter()
         .filter(|text| named(text, name))
         .find_map(plain)
+}
+
+/// Where the menu entry `wanted` (a label as the game reads in any language) sits among `options`.
+fn entry_position(options: &[String], wanted: &str) -> Option<usize> {
+    options
+        .iter()
+        .position(|option| labels::is_label(option, &[wanted]))
 }
 
 fn under_prefix(element: &Element, prefix: &str) -> bool {
@@ -676,7 +706,7 @@ pub(crate) fn condition_field<'a>(
 ) -> Option<&'a Element> {
     let label = labels
         .iter()
-        .find(|label| plain(label).is_some_and(|text| text.eq_ignore_ascii_case(condition)))?;
+        .find(|label| plain(label).is_some_and(|text| labels::is_label(&text, &[condition])))?;
     let shared = |field: &Element| {
         common_prefix([label.path.as_str(), field.path.as_str()].into_iter())
             .split('/')
@@ -717,9 +747,9 @@ fn name_condition_field() -> Result<Element, ToolError> {
         let Some(menu) = element_named(MENU)? else {
             return Ok(None);
         };
-        Ok(texts_under(&menu.path)?
-            .into_iter()
-            .find(|text| plain(text).as_deref() == Some(NAME_CONDITION)))
+        Ok(texts_under(&menu.path)?.into_iter().find(|text| {
+            plain(text).is_some_and(|label| labels::is_label(&label, &[NAME_CONDITION]))
+        }))
     })?;
     press(&entry)?;
     wait_for("search", "the name condition showing", field)
@@ -732,11 +762,11 @@ fn name_condition_field() -> Result<Element, ToolError> {
 fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
     if !panel_open(PLAYER_DATABASE)? {
         let database_tab = || -> Result<Option<Element>, ToolError> {
-            Ok(shown(json!({ "type": "SIText", "text": DATABASE_TAB }))?
-                .into_iter()
-                .find(|text| {
-                    text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(DATABASE_TAB)
-                }))
+            Ok(
+                shown_labelled(json!({ "type": "SIText" }), &[DATABASE_TAB])?
+                    .into_iter()
+                    .find(|text| text.under(SECONDARY_TABS)),
+            )
         };
         open_recruitment()?;
         // A player report over the recruitment screen shows its own tabs: the recruitment tab
@@ -1219,9 +1249,9 @@ fn close_menu(panel: &str) -> Result<(), ToolError> {
 /// menu entry pressed.
 fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
     open_player(name)?;
-    let tab = shown(json!({ "type": "SIText", "text": TRANSFER_TAB }))?
+    let tab = shown_labelled(json!({ "type": "SIText" }), &[TRANSFER_TAB])?
         .into_iter()
-        .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(TRANSFER_TAB))
+        .find(|text| text.under(SECONDARY_TABS))
         .ok_or_else(|| not_confirmed("offer", "the player report shows no transfer tab"))?;
     press(&tab)?;
     let entries = wait_for("offer", "the transfer menu opening", || {
@@ -1242,7 +1272,7 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
         Some(want) => position(&labels, want),
         None => OFFER_ENTRIES
             .iter()
-            .find_map(|wanted| position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
         close_menu("offer")?;
@@ -1415,11 +1445,7 @@ fn open_contract_renewal(
         .into_iter()
         .find(|text| {
             text.under(SECONDARY_TABS)
-                && plain(text).as_deref().is_some_and(|label| {
-                    CONTRACT_TABS
-                        .iter()
-                        .any(|tab| label.eq_ignore_ascii_case(tab))
-                })
+                && plain(text).is_some_and(|label| labels::is_label(&label, &CONTRACT_TABS))
         })
         .ok_or_else(|| not_confirmed(CONTRACT_TOOL, "the player report shows no contract tab"))?;
     press(&tab)?;
@@ -1441,7 +1467,7 @@ fn open_contract_renewal(
         Some(want) => position(&labels, want),
         None => RENEWAL_ENTRIES
             .iter()
-            .find_map(|wanted| position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
         close_menu(CONTRACT_TOOL)?;

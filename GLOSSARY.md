@@ -541,6 +541,14 @@ The labels from a **player actions menu**'s first level to one action, e.g.
 `["Contrato", "Dispensar no final do contracto"]`.
 _(`crates/fm-mcp/src/game/player_actions.rs`)_
 
+**Label id**:
+A label's id in the game's string table (`TranslationManager.Translate`). The same id draws the
+same label in every client language, so a flow that names a label by its Portuguese text matches
+it in any language through the ids generated for that text. The game's ShowIDs switch draws each
+label as `id:text`, which is how ids are captured.
+_Avoid_: translation key, string id
+_(`crates/fm-mcp/src/game/labels.rs`, ADR 0013)_
+
 **Opposition report**:
 The scouting report on the next opponent, under Tácticas -> Adversário: its overview (the
 opposing manager's formation, mentality, pressing and marking, the notable players, the news) and

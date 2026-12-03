@@ -16,7 +16,11 @@ for dp, _, fs in os.walk(os.path.join(root, 'crates/fm-mcp/src/game')):
                 continue
             for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', line):
                 t = m.group(1)
-                if not t or len(t) > 60 or '{' in t or '\\' in t or '_' in t or '/' in t or '<' in t:
+                if not t or len(t) > 60 or '{' in t or '\\' in t or '_' in t or '<' in t:
+                    continue
+                # A slash between words is a label ("Orçamento para transferências/salários");
+                # anything else with one is an element path.
+                if '/' in t and not re.fullmatch(r"[^/]*[A-Za-zÀ-ú]/[A-Za-zÀ-ú][^/]*", t):
                     continue
                 if not re.search(r'[a-zà-ú]', t):
                     continue
