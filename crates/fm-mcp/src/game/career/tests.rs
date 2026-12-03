@@ -140,22 +140,64 @@ fn the_message_to_open_is_the_one_asked_for_or_the_first_waiting() {
 }
 
 #[test]
-fn the_first_silent_option_is_answered() {
-    let options = vec![
-        json!({"index": 0, "label": "Abrir", "dispatchable": false, "needs_navigation": true}),
-        json!({"index": 1, "label": "Cancelada", "dispatchable": true, "disabled": true}),
-        json!({"index": 2, "label": "Rejeitar", "dispatchable": true, "disabled": false}),
-        json!({"index": 3, "label": "Aceitar", "dispatchable": true}),
+fn only_the_press_conference_is_answered() {
+    let conference = vec![
+        json!({"index": 0, "label": "Ir à Conferência", "dispatchable": false, "needs_navigation": true}),
+        json!({"index": 1, "label": "Enviar Adjunto", "dispatchable": true, "disabled": false}),
     ];
     assert_eq!(
-        plan_answer(&options),
+        plan_answer(&conference, true),
         Plan::Answer {
-            option_index: 2,
-            label: "Rejeitar".into()
+            option_index: 1,
+            label: "Enviar Adjunto".into()
         }
     );
-    assert_eq!(plan_answer(&options[..1]), Plan::Blocked(NEEDS_NAVIGATION));
-    assert_eq!(plan_answer(&[]), Plan::Blocked(NO_OPTIONS));
+    // The same silent option on any other message is the manager's to choose.
+    assert_eq!(plan_answer(&conference, false), Plan::Blocked(A_DECISION));
+    assert_eq!(
+        plan_answer(&conference[..1], true),
+        Plan::Blocked(NEEDS_NAVIGATION)
+    );
+    assert_eq!(plan_answer(&[], true), Plan::Blocked(NO_OPTIONS));
+}
+
+#[test]
+fn the_inbox_options_use_the_clients_labels() {
+    crate::game::labels::testing::set(&[(12823, "Attend Press Conference"), (23895, "View Offer")]);
+    let conference = [
+        json!({"index": 0, "label": "Attend Press Conference"}),
+        json!({"index": 1, "label": "Send Assistant", "dispatchable": true}),
+    ];
+    assert_eq!(
+        plan_answer(&conference, true),
+        Plan::Answer {
+            option_index: 1,
+            label: "Send Assistant".into()
+        }
+    );
+    let offer = [json!({"index": 0, "label": "View Offer", "needs_navigation": true})];
+    assert_eq!(plan_answer(&offer, true), Plan::Blocked(AN_OFFER));
+}
+
+#[test]
+fn a_choice_between_silent_options_is_a_decision() {
+    // "Héctor Herrera lesionado", live 2026-12-01: both treatments answer silently.
+    let injury = vec![
+        json!({"index": 0, "label": "Deixar para fisioterapeuta (gratuito)", "dispatchable": true}),
+        json!({"index": 1, "label": "Cancelada", "dispatchable": true, "disabled": true}),
+        json!({"index": 2, "label": "Dar injecção (600 €)", "dispatchable": true}),
+    ];
+    assert_eq!(plan_answer(&injury, false), Plan::Blocked(A_DECISION));
+    assert_eq!(plan_answer(&injury, true), Plan::Blocked(A_DECISION));
+    // "Holmes pede para discutir assuntos pessoais": its one silent option is a refusal.
+    let talk = vec![
+        json!({"index": 0, "label": "Discutir Problema com Holmes", "dispatchable": false, "needs_navigation": true}),
+        json!({"index": 1, "label": "Rejeitar", "dispatchable": true}),
+    ];
+    assert_eq!(plan_answer(&talk, false), Plan::Blocked(A_DECISION));
+    assert!(is_decision(A_DECISION) && is_decision(AN_OFFER));
+    assert!(is_decision(NEEDS_NAVIGATION));
+    assert!(!is_decision(NO_OPTIONS));
 }
 
 #[test]
@@ -166,7 +208,7 @@ fn an_offer_is_never_answered_silently() {
         json!({"index": 1, "label": "Rejeitar", "dispatchable": true}),
         json!({"index": 2, "label": "Aceitar", "dispatchable": true}),
     ];
-    assert_eq!(plan_answer(&options), Plan::Blocked(AN_OFFER));
+    assert_eq!(plan_answer(&options, true), Plan::Blocked(AN_OFFER));
     assert_eq!(
         tool_for(
             &[],
@@ -1130,6 +1172,10 @@ fn game_server(script: Script) -> ScriptedServer {
             "inbox_options" => json!({"options": options}),
             "inbox_respond" => {
                 messages[0]["responded"] = json!(true);
+                // Sending the assistant ends the conference's hold, as live.
+                if state == "PressConference" {
+                    state = "CanContinue";
+                }
                 json!({"dispatched": true, "verified": true})
             }
             "ui_find" => find_in(&elements, &request),
@@ -1155,42 +1201,143 @@ fn ops(requests: &[Value]) -> Vec<&str> {
 }
 
 #[test]
-fn advance_answers_silently_clears_the_inbox_and_stops_at_its_limit() {
+fn advance_stops_on_a_new_decision_without_answering_it() {
     let server = game_server(Script {
         state: "CanContinue",
         continues: vec!["Messages", "CanContinue"],
         messages: vec![json!({
-            "index": 3, "id": "a:7", "title": "Oferta", "read": false,
-            "can_respond": true, "responded": false,
+            "index": 3, "id": "a:7", "title": "Holmes pede para discutir assuntos pessoais",
+            "read": false, "can_respond": true, "responded": false,
         })],
         options: json!([
-            {"index": 0, "label": "Abrir", "dispatchable": false, "needs_navigation": true},
+            {"index": 0, "label": "Discutir Problema com Holmes", "dispatchable": false, "needs_navigation": true},
             {"index": 1, "label": "Rejeitar", "dispatchable": true},
         ]),
         marks_clear: true,
     });
     let _env = BridgeEnv::set(server.addr());
     let reply = advance(&json!({"days_or_times": 2})).unwrap();
-    assert_eq!(reply["stopped"], json!("max_continues"));
-    assert_eq!(reply["continues"], json!(2));
-    assert_eq!(reply["flow_state"], json!("CanContinue"));
-    assert_eq!(reply["blocker"], Value::Null);
+    assert_eq!(reply["stopped"], json!("blocked"));
+    assert_eq!(reply["continues"], json!(1));
+    assert_eq!(reply["blocker"]["index"], json!(3));
+    assert_eq!(reply["blocker"]["reason"], json!(A_DECISION));
+    assert_eq!(reply["blocker"]["options"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["blocker"]["decisions"][0]["index"], json!(3));
+    assert_eq!(reply["blocker"].get("new"), None);
+    let next_step = reply["next_step"].as_str().unwrap();
+    assert!(next_step.contains("game_inbox_respond"), "{next_step}");
     let actions: Vec<&str> = reply["log"]
         .as_array()
         .unwrap()
         .iter()
         .map(|step| step["action"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, ["continue", "answer", "mark_all_read", "continue"]);
-    assert_eq!(reply["log"][1]["option"], json!("Rejeitar"));
+    assert_eq!(actions, ["continue", "left_unanswered"]);
+    let retry = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(retry["stopped"], json!("blocked"));
+    assert_eq!(retry["continues"], json!(0));
+    assert_eq!(retry["blocker"]["index"], json!(3));
+    assert!(!ops(&server.requests()).contains(&"ui_press"));
+    assert!(!ops(&server.requests()).contains(&"inbox_respond"));
+}
+
+#[test]
+fn advance_sends_the_assistant_to_the_press_conference() {
+    let server = game_server(Script {
+        state: "PressConference",
+        continues: vec!["CanContinue"],
+        messages: vec![json!({
+            "index": 0, "id": "a:1", "title": "Conferência de imprensa pós-jogo", "read": true,
+            "priority": true, "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Ir à Conferência", "dispatchable": false, "needs_navigation": true},
+            {"index": 1, "label": "Enviar Adjunto", "dispatchable": true},
+        ]),
+        marks_clear: false,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 1})).unwrap();
+    assert_eq!(reply["blocker"], Value::Null);
+    assert_eq!(reply["log"][0]["action"], json!("answer"));
+    assert_eq!(reply["log"][0]["option"], json!("Enviar Adjunto"));
     let requests = server.requests();
     let respond = requests
         .iter()
         .find(|request| request["op"] == json!("inbox_respond"))
         .unwrap();
-    assert_eq!(respond["index"], json!(3));
     assert_eq!(respond["option_index"], json!(1));
-    assert_eq!(respond["confirm"], json!(true));
+}
+
+#[test]
+fn advance_answers_the_pre_match_conference_in_the_messages_state() {
+    // "Conferência de imprensa de antevisão do jogo prestes a ter início", live 2026-12-01: it
+    // came in `Messages`, not `PressConference`, with the same two options.
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 0, "id": "a:2", "title": "Conferência de imprensa de antevisão do jogo prestes a ter início",
+            "read": false, "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Enviar Adjunto", "dispatchable": true, "disabled": false},
+            {"index": 1, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true},
+        ]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(reply["stopped"], json!("max_continues"));
+    assert_eq!(reply["blocker"], Value::Null);
+    assert_eq!(reply["log"][1]["action"], json!("answer"));
+    assert_eq!(reply["log"][1]["option"], json!("Enviar Adjunto"));
+}
+
+#[test]
+fn advance_with_answer_none_leaves_the_conference_too() {
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 0, "id": "a:2", "title": "Conferência de imprensa de antevisão do jogo prestes a ter início",
+            "read": false, "can_respond": true, "responded": false,
+        })],
+        options: json!([
+            {"index": 0, "label": "Enviar Adjunto", "dispatchable": true},
+            {"index": 1, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true},
+        ]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2, "answer": "none"})).unwrap();
+    assert_eq!(reply["stopped"], json!("blocked"));
+    assert!(!ops(&server.requests()).contains(&"inbox_respond"));
+}
+
+#[test]
+fn answer_first_silent_is_refused() {
+    let error = advance(&json!({"answer": "first_silent"})).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+}
+
+#[test]
+fn advance_goes_past_a_decision_already_read() {
+    let server = game_server(Script {
+        state: "CanContinue",
+        continues: vec!["Messages", "CanContinue"],
+        messages: vec![json!({
+            "index": 3, "id": "a:7", "title": "Holmes pede para discutir assuntos pessoais",
+            "read": true, "can_respond": true, "responded": false,
+        })],
+        options: json!([{"index": 1, "label": "Rejeitar", "dispatchable": true}]),
+        marks_clear: true,
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let reply = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(reply["stopped"], json!("max_continues"));
+    assert_eq!(reply["blocker"], Value::Null);
+    assert!(!ops(&server.requests()).contains(&"inbox_respond"));
 }
 
 #[test]
@@ -1224,7 +1371,7 @@ fn advance_stops_on_a_message_that_needs_a_screen_and_names_the_tool() {
 }
 
 #[test]
-fn advance_with_answer_none_marks_read_and_reports_what_still_waits() {
+fn advance_with_answer_none_still_lists_the_options_of_what_waits() {
     let server = game_server(Script {
         state: "NeedAction",
         continues: vec![],
@@ -1238,11 +1385,14 @@ fn advance_with_answer_none_marks_read_and_reports_what_still_waits() {
     let _env = BridgeEnv::set(server.addr());
     let reply = advance(&json!({"answer": "none"})).unwrap();
     assert_eq!(reply["stopped"], json!("blocked"));
-    assert_eq!(reply["log"], json!([{"action": "mark_all_read"}]));
+    assert_eq!(reply["log"][0]["action"], json!("left_unanswered"));
     assert_eq!(reply["blocker"]["index"], json!(2));
+    // The options are read even when nothing is answered: the caller decides from them.
+    assert_eq!(reply["blocker"]["options"][0]["label"], json!("Rejeitar"));
     let requests = server.requests();
     assert!(!ops(&requests).contains(&"inbox_respond"));
-    assert!(!ops(&requests).contains(&"inbox_options"));
+    assert!(ops(&requests).contains(&"inbox_options"));
+    assert!(!ops(&requests).contains(&"ui_press"));
 }
 
 #[test]
@@ -1449,6 +1599,68 @@ fn a_confirmation_dialog_reads_its_question_and_its_two_buttons() {
     assert_eq!(dialog.no.and_then(|no| no.text).as_deref(), Some("Não"));
     // Before its buttons bind, there is nothing to answer.
     assert_eq!(parse_dialog(&texts[..2]), None);
+}
+
+#[test]
+fn a_blocker_follows_its_message_when_a_new_one_shifts_the_inbox() {
+    let injury = Message {
+        id: Some("injury".into()),
+        ..message(0, true, true, false)
+    };
+    let found = blocker(&injury, "no silent answer", &[], &[]);
+    let cancelled = Message {
+        id: Some("cancelled".into()),
+        ..message(0, false, false, false)
+    };
+    let shifted = Message {
+        index: 1,
+        ..injury.clone()
+    };
+    let found = reindexed(found, &[cancelled, shifted], &[]);
+    assert_eq!(found["index"], json!(1));
+    assert!(found.get("id").is_none());
+    assert!(found["next_step"].as_str().unwrap().contains("index 1"));
+}
+
+#[test]
+fn every_decision_follows_its_message_and_the_next_step_names_the_others() {
+    let injury = Message {
+        id: Some("injury".into()),
+        ..message(0, true, true, false)
+    };
+    let talk = Message {
+        id: Some("talk".into()),
+        ..message(1, true, true, false)
+    };
+    let options = [json!({"index": 0, "label": "Rejeitar", "dispatchable": true})];
+    let blockers = vec![
+        blocker(&injury, A_DECISION, &options, &[]),
+        blocker(&talk, A_DECISION, &options, &[]),
+    ];
+    let found = decision_blocker(&blockers, 0);
+    let arrived = Message {
+        id: Some("new".into()),
+        ..message(0, false, false, false)
+    };
+    let now = [
+        arrived,
+        Message {
+            index: 1,
+            ..injury.clone()
+        },
+        Message {
+            index: 2,
+            ..talk.clone()
+        },
+    ];
+    let found = reindexed(found, &now, &[]);
+    assert_eq!(found["index"], json!(1));
+    assert_eq!(found["decisions"][0]["index"], json!(1));
+    assert_eq!(found["decisions"][1]["index"], json!(2));
+    assert!(found["decisions"][0].get("id").is_none());
+    let next_step = found["next_step"].as_str().unwrap();
+    assert!(next_step.contains("message 1 "), "{next_step}");
+    assert!(next_step.contains("messages 2,"), "{next_step}");
 }
 
 #[test]
