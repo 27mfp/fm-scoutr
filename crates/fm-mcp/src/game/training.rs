@@ -8,6 +8,7 @@ use crate::game::bridge;
 use crate::game::labels;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
+use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, labels,
     matches_any, not_confirmed, panel_closes, panel_open, pause, plain, poll_for, press,
@@ -30,7 +31,7 @@ const ASK_ASSISTANT_KEYWORDS: [&str; 2] = ["mentoria", "mentoring"];
 /// Open a child card from `TrainingScreen`'s secondary tabs (`TrainingIntensityCard` or
 /// `MentoringCard`).
 fn open_training_card(card_panel: &str, tab_labels: &[&str]) -> Result<String, ToolError> {
-    if !panel_open(card_panel)? {
+    if !panel_open(card_panel)? && !open_by_event(TRAINING_SCREEN, card_panel)? {
         if !panel_open(TRAINING_SCREEN)? {
             bridge::open_tab(Some(TRAINING_SCREEN))?;
             wait_for_panel(card_panel, TRAINING_SCREEN)?;

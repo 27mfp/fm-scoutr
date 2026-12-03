@@ -8,7 +8,7 @@
 //! `PanelID` yet, so the plugin loads it by that GUID before dispatching.
 
 use crate::game::bridge;
-use crate::game::ui::{panel_open, pause, wait_for_panel};
+use crate::game::ui::{WAIT_TRIES, panel_open, pause, wait_for_panel};
 use crate::reply::ToolError;
 
 /// A secondary-tab panel: its `PanelID` name, its addressable GUID, and whether the event carries
@@ -27,12 +27,16 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
     }
 }
 
-/// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad and Recruitment
-/// entries carry the club's id; the Portal's Career entries carry the manager's.
-const ROWS: [SecondaryTab; 15] = [
+/// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad, Recruitment and
+/// Training entries carry the club's id; the Portal's Career entries carry the manager's. A tab
+/// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar) sends the parameterless
+/// `OpenSubtabEvent` when pressed, but the same bound `SelectSubtabEvent` opens it.
+const ROWS: [SecondaryTab; 26] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
+    bound("ClubAffiliatesCard", "08c2d1212edd2e4479a4e725a4d6bc85"),
+    bound("ClubSupportersCard", "0bc05f9601b07db468b6ec7078a417db"),
     // SquadScreen
     bound("SquadAtmosphereCard", "7d9c93953e66d3d468a7acd301e08618"),
     bound("SquadPromisesCard", "259b7b1ce5adce94187449760f6964d4"),
@@ -45,11 +49,26 @@ const ROWS: [SecondaryTab; 15] = [
         "65540f95134655b48b0857786150bf3b",
     ),
     bound("DisciplineTool", "1d20cdf2399f034488de49b4c6762090"),
+    bound("SquadCaptainsCard", "f60867965de3a7f4fbe75b641bee20af"),
     bound(
         "YouthReportSiteYouthCandidatesTool",
         "e88d1df476224bc4aa5751e7ff122497",
     ),
     // RecruitmentScreen
+    bound("RecruitmentClausesCard", "13766ffa5c7373840b9107ebea20da52"),
+    bound(
+        "RecruitmentScoutAssignmentsCard",
+        "5ccd19d87218c4a40b10dd2f612884da",
+    ),
+    bound("ScoutingRangeCard", "9005a99750b539947b692133937d8220"),
+    bound(
+        "RecruitmentScoutPrioritiesCard",
+        "6bc226ccaa1b5cd46bdd9d7d05d503a2",
+    ),
+    bound(
+        "RecruitmentShortlistTool",
+        "6eb3e66627a5fe7469f9d179885acaa9",
+    ),
     bound(
         "RecruitmentTransferActivityTool",
         "ab4d79ab8c8ef994d967c50b148bacb6",
@@ -63,6 +82,13 @@ const ROWS: [SecondaryTab; 15] = [
         "RecruitmentSquadPlannerReport",
         "32b8aab26a73bd84c90f1a32d9dff682",
     ),
+    // TrainingScreen
+    bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
+    bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
+    bound(
+        "TeamIndividualTrainingTool",
+        "41012275212b88b46957d71fc17c5876",
+    ),
     // PortalScreen
     SecondaryTab {
         panel: "GoOnHolidayCard",
@@ -73,9 +99,10 @@ const ROWS: [SecondaryTab; 15] = [
     bound("MyCareerMyContractCard", "00f51e1cd2f1bfd46806c90cabb6da7f"),
 ];
 
-/// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means no event was sent:
-/// the panel has no recorded row, the bridge predates the operation, or the tab list has no
-/// unique row for it. The caller then falls back to its own navigation.
+/// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means the event path did not
+/// open it: the panel has no recorded row, the bridge predates the operation, the tab list has no
+/// unique row for it, or the event was sent and the panel never opened. The caller then falls back
+/// to its own navigation.
 pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError> {
     if panel_open(panel)? {
         return Ok(true);
@@ -91,9 +118,24 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     if !bridge::open_secondary_tab(tab.panel, tab.asset_guid, tab.bound)? {
         return Ok(false);
     }
+    // A dispatched event the game ignores (a tab disabled for this club, say) leaves the screen
+    // as it was; the label path may still reach the panel, so it is not an error yet.
+    if !poll_panel(panel)? {
+        return Ok(false);
+    }
     wait_for_panel(panel, panel)?;
     pause();
     Ok(true)
+}
+
+fn poll_panel(panel: &str) -> Result<bool, ToolError> {
+    for _ in 0..WAIT_TRIES {
+        if panel_open(panel)? {
+            return Ok(true);
+        }
+        pause();
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
