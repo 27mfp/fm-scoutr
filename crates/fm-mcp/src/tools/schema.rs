@@ -358,14 +358,15 @@ pub fn list() -> Vec<Value> {
              the scouting range package at index (from game_scouting_read section range); the \
              game asks to confirm the cost, and confirm: false answers No, leaving the range as \
              it was. section priorities: move_up, move_down, prioritise (first in the list) or \
-             cancel (stop scouting) one player, by name, in the every-scout list; confirm: false \
-             checks the action and presses nothing. Each write is read back.",
+             cancel (stop scouting) one player, by name, in the every-scout list (the scout filter \
+             is reset to every scout first); confirm: false checks the action and sends no game \
+             event. Each write is read back.",
             json!({
                 "section": {"type": "string", "enum": ["range", "priorities"], "description": "range: the scouting range package; priorities: the scout priorities list."},
                 "index": {"type": "integer", "minimum": 0, "description": "Range package index, for section range."},
                 "action": {"type": "string", "enum": ["move_up", "move_down", "prioritise", "cancel"], "description": "For section priorities."},
                 "player": {"type": "string", "description": "Player name from the priorities read, for section priorities (case-insensitive)."},
-                "confirm": {"type": "boolean", "default": true, "description": "false: range answers the game's question with No; priorities press nothing."}
+                "confirm": {"type": "boolean", "default": true, "description": "false: range answers the game's question with No; priorities send no game event (only the filter view resets)."}
             }),
             json!(["section"]),
         ),
