@@ -184,12 +184,9 @@ pub struct Replaced {
 
 /// Put `backup` back over `target`.
 ///
-/// Refuses a backup that does not open, a target that holds another career, and a target the
-/// game has played past the backup; the last of these is what `force` overrides.
-///
-/// The save being replaced is copied into `root` first, so a restore can always be undone to
-/// the state it overwrote. A target that is not a save is not copied, because there is nothing
-/// there to lose.
+/// Refuses an invalid backup, an existing target that cannot be opened as a save, and a
+/// target that holds another career. Restoring to an older in-game date requires `force`.
+/// The save being replaced is copied into `root` first so the restore can be undone.
 pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result<Replaced> {
     // A backup that does not open is not a save, and copying it back would replace a working
     // save with nothing.
@@ -229,14 +226,11 @@ pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result
                 });
             }
         }
-        Err(_) if target.exists() && !force => {
-            return Err(Error::Backup(format!(
-                "{} is not a save, so restoring onto it would replace something that was \
-                 never a save; pass --force to do it anyway",
-                target.display()
-            )));
-        }
-        Err(_) => {}
+        Err(error) => match fs::symlink_metadata(target) {
+            Err(metadata) if metadata.kind() == std::io::ErrorKind::NotFound => {}
+            Err(metadata) => return Err(metadata.into()),
+            Ok(_) => return Err(error),
+        },
     }
     // The copy is staged beside the target, so publishing it is one rename. It is owned by this
     // call and removed when dropped, so a failure below leaves nothing behind and the target

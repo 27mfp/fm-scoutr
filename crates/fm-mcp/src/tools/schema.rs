@@ -2070,9 +2070,9 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "save_backup_restore",
-            "Restore a verified backup to the named save. Force permits restoring an older in-game date.",
+            "Restore a verified backup to a new path or replace a save of the same career. Force permits restoring an older in-game date.",
             json!({
-                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
+                "save": {"description": "Destination path for the restored save.", "type": "string", "minLength": 1},
                 "backup": {"description": "Path of the backup to restore.", "type": "string", "minLength": 1},
                 "force": {"description": "Allow restoring an older in-game date.", "type": "boolean", "default": false}
             }),
