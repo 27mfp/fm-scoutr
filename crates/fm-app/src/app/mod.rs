@@ -227,6 +227,9 @@ pub struct FmScoutr {
     show_more_filters: bool,
     /// The Players filter that keeps only the human manager's club.
     my_club_filter: bool,
+    /// When managing a club whose gender is known (`0` = men's, `1` = women's), hide players at
+    /// opposite-gender clubs while keeping free agents.
+    same_gender_filter: bool,
     /// The reader's starred players per career, its file, and the last failure to write it.
     shortlist: crate::shortlist::Shortlist,
     shortlist_path: PathBuf,
@@ -392,6 +395,7 @@ impl FmScoutr {
             show_ability_filters: false,
             show_more_filters: false,
             my_club_filter: false,
+            same_gender_filter: true,
             shortlist,
             shortlist_path,
             shortlist_error: None,

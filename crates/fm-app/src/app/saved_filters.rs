@@ -11,12 +11,13 @@ impl FmScoutr {
         if name.is_empty() {
             return;
         }
-        let filter = SavedFilter::new(
+        let mut filter = SavedFilter::new(
             &name,
             &self.inputs.texts(cx),
             self.my_club_filter,
             self.shortlist_filter,
         );
+        filter.same_gender = self.same_gender_filter;
         self.saved_filters.save(filter);
         self.write_saved_filters();
         self.saved_filter_name
@@ -44,6 +45,7 @@ impl FmScoutr {
         self.show_more_filters |= texts[7..13].iter().any(|text| !text.is_empty());
         self.my_club_filter = filter.my_club;
         self.shortlist_filter = filter.shortlist;
+        self.same_gender_filter = filter.same_gender;
         self.refilter(cx);
     }
 

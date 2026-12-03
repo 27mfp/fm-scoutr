@@ -675,7 +675,7 @@ impl FmScoutr {
                                     .tooltip("Move this save to the system Trash")
                                     .disabled(
                                         self.remove_running.is_some()
-                                            || self.import.is_some()
+                                            || self.import_running()
                                             || self.saves_pane.backup_action().running()
                                             || self.saves_pane.restore_action().running(),
                                     )
@@ -871,7 +871,7 @@ impl FmScoutr {
 
     pub(crate) fn render_import_action(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let imported = self.selected_snapshot_id();
-        let importing = self.import.is_some();
+        let importing = self.import_running();
         let readable = self
             .selected_entry()
             .is_some_and(|entry| entry.info.is_some());
