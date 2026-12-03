@@ -42,16 +42,32 @@ impl Level {
             .collect()
     }
 
+    /// The entry labelled exactly `want`, ignoring case and surrounding space. Never a partial
+    /// match: two entries can share words ("Dispensar" and "Dispensar no final do contracto") and
+    /// differ in what they do, so the caller names one of the labels a read of the menu returned.
     fn find(&self, want: &str) -> Option<&(String, Element)> {
         let want = want.trim().to_lowercase();
         self.entries
             .iter()
-            .find(|(label, _)| label.to_lowercase() == want)
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .find(|(label, _)| label.to_lowercase().contains(&want))
+            .find(|(label, _)| label.trim().to_lowercase() == want)
+    }
+
+    /// The labels that contain `want` or that `want` contains, to point a caller at the one it
+    /// meant when `find` has no exact match.
+    fn similar(&self, want: &str) -> Vec<String> {
+        let want = want.trim().to_lowercase();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .map(|(label, _)| label)
+            .filter(|label| {
+                let label = label.trim().to_lowercase();
+                label.contains(&want) || want.contains(&label)
             })
+            .cloned()
+            .collect()
     }
 }
 
@@ -219,14 +235,15 @@ pub fn player_action(arguments: &Value) -> ToolResult {
     for (depth, step) in path.iter().enumerate() {
         let Some((label, entry)) = current.find(step).cloned() else {
             let offered = current.labels();
+            let similar = current.similar(step);
             close_menu()?;
             return Err(ToolError::new(
                 Code::NotFound,
                 Backend::GameBridge,
-                format!("no action {step:?} under {walked:?} for {shown_name}"),
-                "Call game_player_action without path to read the menu.",
+                format!("no action labelled exactly {step:?} under {walked:?} for {shown_name}"),
+                "Each path step must be a whole label as the menu shows it; call game_player_action without path to read the menu.",
             )
-            .with_details(json!({ "offered": offered })));
+            .with_details(json!({ "offered": offered, "similar": similar })));
         };
         walked.push(label.clone());
         let last = depth + 1 == path.len();
@@ -304,4 +321,54 @@ pub fn player_action(arguments: &Value) -> ToolResult {
         }));
     }
     Err(not_confirmed(STEP, "the path ended without an action"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(label: &str) -> (String, Element) {
+        let element = Element::parse(&json!({ "path": format!("m/{label}"), "shown": true }));
+        (label.to_string(), element)
+    }
+
+    fn contract() -> Level {
+        Level {
+            entries: vec![
+                entry("Dispensar"),
+                entry("Dispensar no final do contracto"),
+                entry("Oferecer Novo Contrato"),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_step_matches_a_whole_label_ignoring_case_and_space() {
+        let level = contract();
+        let (label, _) = level.find("  dispensar NO FINAL do contracto ").unwrap();
+        assert_eq!(label, "Dispensar no final do contracto");
+        let (label, _) = level.find("dispensar").unwrap();
+        assert_eq!(label, "Dispensar");
+    }
+
+    #[test]
+    fn a_partial_label_runs_nothing_and_names_the_labels_it_could_mean() {
+        let level = Level {
+            entries: vec![
+                entry("Dispensar no final do contracto"),
+                entry("Dispensar por mútuo acordo"),
+                entry("Oferecer Novo Contrato"),
+            ],
+        };
+        assert!(level.find("Dispensar").is_none());
+        assert!(level.find("final do contracto").is_none());
+        assert_eq!(
+            level.similar("dispensar"),
+            vec![
+                "Dispensar no final do contracto",
+                "Dispensar por mútuo acordo"
+            ]
+        );
+        assert!(level.similar("Transferir").is_empty());
+    }
 }
