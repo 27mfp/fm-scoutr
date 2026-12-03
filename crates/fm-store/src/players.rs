@@ -18,6 +18,9 @@ pub struct PlayerRow {
     pub name: String,
     pub club_uid: Option<i64>,
     pub club: Option<String>,
+    /// The player's club gender code (`0` = men's, `1` = women's), or `None` for free agents
+    /// and clubs whose gender is unknown.
+    pub club_gender: Option<i64>,
     pub nation_id: Option<i64>,
     pub age: Option<i64>,
     pub current_ability: i64,
@@ -97,10 +100,10 @@ impl Catalog {
             |row| row.get(0),
         )?;
         let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
-        // The club names come from one scan of the snapshot's clubs, not a correlated subquery:
-        // SQLite answers that subquery from the clubs primary key and rescans every club for
-        // every player, which measured 81 s over this snapshot instead of 0.6 s.
-        let clubs = self.club_names(save_id)?;
+        // The club names and genders come from one scan of the snapshot's clubs, not a correlated
+        // subquery: SQLite answers that subquery from the clubs primary key and rescans every
+        // club for every player, which measured 81 s over this snapshot instead of 0.6 s.
+        let clubs = self.club_info(save_id)?;
         let mut statement = self.connection.prepare(
             "SELECT uid, unique_id, name, age, current_ability, potential_ability, club_uid,
                     nation_id, transfer_value, payload, payload_bytes
@@ -130,12 +133,17 @@ impl Catalog {
                 Error::WrongCatalog(format!("players: decoded row is not UTF-8: {error}"))
             })?;
             let (wage, contract_end) = archived_contract(json);
+            let (club, club_gender) = club_uid
+                .and_then(|uid| clubs.get(&uid))
+                .map(|(club, gender)| (club.clone(), *gender))
+                .unwrap_or((None, None));
             players.push(PlayerRow {
                 uid,
                 unique_id,
                 name: name.unwrap_or_default(),
                 club_uid,
-                club: club_uid.and_then(|uid| clubs.get(&uid).cloned()),
+                club,
+                club_gender,
                 nation_id,
                 age,
                 current_ability,
@@ -150,7 +158,63 @@ impl Catalog {
         Ok(players)
     }
 
-    /// The snapshot's club names by uid, the join the player table needs.
+    /// The snapshot's club names and genders by uid, the join the player table needs.
+    ///
+    /// Snapshots imported before `clubs.gender_code` was projected still carry `"gender_code"`
+    /// inside their archived JSON payload, so a null column falls back to decoding it once per
+    /// club without requiring a re-import.
+    fn club_info(
+        &self,
+        save_id: i64,
+    ) -> Result<std::collections::HashMap<i64, (Option<String>, Option<i64>)>> {
+        let has_gender: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clubs') WHERE name = 'gender_code')",
+            [],
+            |row| row.get(0),
+        )?;
+        let sql = if has_gender {
+            "SELECT uid, name, gender_code, payload, payload_bytes FROM clubs WHERE save_id = ?1"
+        } else {
+            "SELECT uid, name, NULL, payload, payload_bytes FROM clubs WHERE save_id = ?1"
+        };
+        let mut statement = self.connection.prepare(sql)?;
+        let mut rows = statement.query([save_id])?;
+        let mut decoder: Option<Option<zstd::bulk::Decompressor<'static>>> = None;
+        let mut clubs = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
+            let name: Option<String> = row.get(1)?;
+            let mut gender_code: Option<i64> = row.get(2)?;
+            if gender_code.is_none() {
+                let size: i64 = row.get(4)?;
+                if (1..=crate::MAX_ROW_BYTES as i64).contains(&size) {
+                    let decompressor = decoder.get_or_insert_with(|| {
+                        self.connection
+                            .query_row(
+                                "SELECT dictionary FROM imported_tables
+                                 WHERE save_id = ?1 AND name = 'clubs'",
+                                [save_id],
+                                |row| row.get::<_, Vec<u8>>(0),
+                            )
+                            .ok()
+                            .and_then(|dict| zstd::bulk::Decompressor::with_dictionary(&dict).ok())
+                    });
+                    if let Some(decompressor) = decompressor.as_mut()
+                        && let Ok(compressed) = row.get_ref(3)?.as_blob()
+                        && let Ok(bytes) = decompressor.decompress(compressed, size as usize)
+                        && let Ok(json) = std::str::from_utf8(&bytes)
+                    {
+                        gender_code = archived_gender_code(json);
+                    }
+                }
+            }
+            let gender = gender_code.filter(|code| matches!(code, 0 | 1));
+            clubs.insert(uid, (name, gender));
+        }
+        Ok(clubs)
+    }
+
+    /// The snapshot's club names by uid, the join the staff table needs.
     pub(crate) fn club_names(
         &self,
         save_id: i64,
@@ -299,6 +363,16 @@ fn archived_contract(json: &str) -> (Option<i64>, Option<String>) {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     (wage, end)
+}
+
+/// Top-level `"gender_code"` out of an archived club row, or `None` when absent or null.
+fn archived_gender_code(json: &str) -> Option<i64> {
+    const KEY: &str = "\"gender_code\":";
+    let rest = json[json.find(KEY)? + KEY.len()..].trim_start();
+    let end = rest
+        .find(|character: char| !character.is_ascii_digit() && character != '-')
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// The familiarity rating of every position the archived object rates within 1..=20.
@@ -572,5 +646,60 @@ mod tests {
         assert!(archived_position_ratings(r#"{"positions":[1,2]}"#).is_empty());
         assert!(archived_position_ratings(r#"{"positions":{"dc":"high"}}"#).is_empty());
         assert!(archived_position_ratings(r#"{"positions":{"dc":18"#).is_empty());
+    }
+
+    #[test]
+    fn players_carry_club_gender_from_column_or_archive() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut connection).unwrap();
+        let mut catalog = Catalog { connection };
+        let transaction = catalog.connection.transaction().unwrap();
+        let save: i64 = transaction
+            .execute(
+                "INSERT INTO snapshots(source, save_name, game, build, size_bytes)
+                 VALUES ('synthetic.fm', 'Sample', 'FM27', 'test', 1)",
+                [],
+            )
+            .map(|_| transaction.last_insert_rowid())
+            .unwrap();
+        let clubs = [
+            String::from(r#"{"uid":10,"name":"SL Benfica","gender":"men","gender_code":0}"#),
+            String::from(
+                r#"{"uid":20,"name":"SL Benfica Women","gender":"women","gender_code":1}"#,
+            ),
+        ];
+        insert_table(&transaction, schema::table("clubs").unwrap(), save, &clubs).unwrap();
+        let players = [
+            String::from(r#"{"uid":1,"name":"João","club_uid":10,"ability":{"current":150}}"#),
+            String::from(r#"{"uid":2,"name":"Kika","club_uid":20,"ability":{"current":150}}"#),
+            String::from(r#"{"uid":3,"name":"Livre","club_uid":null,"ability":{"current":120}}"#),
+        ];
+        insert_table(
+            &transaction,
+            schema::table("players").unwrap(),
+            save,
+            &players,
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+
+        let rows = catalog.players(save).unwrap();
+        assert_eq!(rows[0].club_gender, Some(0));
+        assert_eq!(rows[1].club_gender, Some(1));
+        assert_eq!(rows[2].club_gender, None);
+
+        // Simulate a snapshot imported before `clubs.gender_code` was projected: the value is
+        // still recovered from the archived club payload.
+        catalog
+            .connection
+            .execute(
+                "UPDATE clubs SET gender_code = NULL WHERE save_id = ?1",
+                [save],
+            )
+            .unwrap();
+        let rows = catalog.players(save).unwrap();
+        assert_eq!(rows[0].club_gender, Some(0));
+        assert_eq!(rows[1].club_gender, Some(1));
+        assert_eq!(rows[2].club_gender, None);
     }
 }

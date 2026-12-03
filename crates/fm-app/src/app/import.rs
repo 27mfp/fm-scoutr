@@ -43,7 +43,7 @@ impl FmScoutr {
     /// failed import does not loop until the file is written again.
     pub(super) fn maybe_auto_import(&mut self, cx: &mut Context<Self>) {
         if !self.display_preferences.auto_import
-            || self.import.is_some()
+            || self.import_running()
             || self.remove_running.is_some()
         {
             return;

@@ -293,6 +293,12 @@ The person the save records as the player, by a stored selector (person id + 1);
 ever read.
 _Avoid_: user, gaffer, manager (alone)
 
+**Club gender**:
+Whether a club plays men's or women's football: the club record's `gender_code`, `0` men's and
+`1` women's. A free agent has none. Players hides the other gender's clubs by default.
+_Avoid_: sex, women's flag
+_(`clubs.gender_code`, **Men only** / **Women only** toggle)_
+
 **Managed club**:
 The club the **human manager** runs, read from the `managed-clubs` table by its FM club UID and
 matched to players by UID rather than by name.

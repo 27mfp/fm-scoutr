@@ -547,6 +547,9 @@ impl FmScoutr {
                         }
                     };
                     self.update_my_club_highlight(cx);
+                    if matches!(self.players_state, LoadState::Ready) {
+                        self.refilter(cx);
+                    }
                 }
                 Worker::CatalogRows {
                     view,
