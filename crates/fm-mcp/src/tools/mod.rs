@@ -241,6 +241,14 @@ pub const TOOLS: &[Tool] = &[
         run: recruitment::transfer_offer,
     },
     Tool {
+        name: "game_transfer_offer_withdraw",
+        title: "Withdraw an outgoing transfer offer",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::transfer_offer_withdraw,
+    },
+    Tool {
         name: "game_contract_negotiate",
         title: "Negotiate the open contract",
         backend: Backend::GameBridge,

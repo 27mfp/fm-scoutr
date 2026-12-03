@@ -131,6 +131,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_squad_planner_edit",
             "game_player_read",
             "game_transfer_offer",
+            "game_transfer_offer_withdraw",
             "game_contract_negotiate",
             "game_transfer_status",
             "game_trade_offer",
@@ -326,6 +327,7 @@ fn every_tool_carries_a_title_and_read_only_hints() {
         let destructive = [
             "game_inbox_respond",
             "game_transfer_offer",
+            "game_transfer_offer_withdraw",
             "game_contract_negotiate",
             "game_trade_offer",
             "game_squad_register",

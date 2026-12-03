@@ -440,6 +440,12 @@ session between visits), `game_contract_negotiate` (read, set the wage, sign or 
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`) and `game_trade_offer` (read, accept or reject an incoming offer for an
 own player, in `recruitment/trade.rs`).
+`game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
+player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
+lists only while an offer is out, in place of the top-level "Fazer Proposta". The game asks before
+withdrawing (`GenericModalDialog`), and the tool reads the menu back until the entry is gone. The
+activity tab's `withdraw-button` withdraws a selected row with no question asked; the tool does not
+use it.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.

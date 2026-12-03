@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::club::wait_for_modal_and_handle;
+use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
 use crate::game::ui::{
     Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown,
@@ -28,6 +29,16 @@ const BACK_BUTTON: &str = "BackButton";
 const STEP: &str = "player action";
 /// How the plugin reports running a menu item's action (`UiControl.PressControl`).
 const RUN_VIA: &str = "MenuEntry.HandleInteraction";
+/// The menu folder holding a player's transfer actions.
+const TRANSFER_FOLDER: [&str; 2] = ["Transferência", "Transfer"];
+/// The transfer folder's entry that withdraws the club's offer for the player. It is listed only
+/// while an offer is out. No label id is generated for it yet (ADR 0013): it matches by its
+/// Portuguese and English text.
+pub(crate) const WITHDRAW_ENTRY: [&str; 2] = [
+    "Cancelar Proposta de Transferência",
+    "Withdraw Transfer Offer",
+];
+const WITHDRAW_STEP: &str = "withdraw transfer offer";
 
 /// One open level of the menu: its entries, each with its label.
 struct Level {
@@ -316,6 +327,187 @@ pub fn player_action(arguments: &Value) -> ToolResult {
     Err(not_confirmed(STEP, "the path ended without an action"))
 }
 
+/// The entry of the transfer folder that withdraws an offer, if the folder lists one.
+fn withdraw_entry(folder: &Level) -> Option<&(String, Element)> {
+    folder
+        .entries
+        .iter()
+        .find(|(label, _)| labels::is_label(label, &WITHDRAW_ENTRY))
+}
+
+/// Open `player`'s menu and its transfer folder, and return the folder. The menu is left open on
+/// success and closed on error.
+fn open_transfer_folder(player: &str) -> Result<Level, ToolError> {
+    let top = open_actions(player)?;
+    let Some((_, folder)) = top
+        .entries
+        .iter()
+        .find(|(label, _)| labels::is_label(label, &TRANSFER_FOLDER))
+    else {
+        let offered = top.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("the actions menu of {player} has no transfer folder"),
+            "Read the menu with game_player_action to see what it offers.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    let Some(folder) = open_folder(0, folder, player)? else {
+        close_menu()?;
+        return Err(not_confirmed(
+            WITHDRAW_STEP,
+            format!("hovering the transfer folder of {player}'s menu opened nothing"),
+        ));
+    };
+    Ok(folder)
+}
+
+/// How many times the menu is read after a withdrawal before the offer counts as still out.
+const READ_BACK_TRIES: usize = 3;
+
+/// Whether `player`'s transfer menu still lists the withdraw entry, read up to
+/// [`READ_BACK_TRIES`] times until it is gone. Each read opens the report and its menu afresh and
+/// closes the menu after.
+fn still_out(player: &str) -> Result<bool, ToolError> {
+    for _ in 0..READ_BACK_TRIES {
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        let shown_name = open_player(player)?;
+        let folder = open_transfer_folder(&shown_name)?;
+        close_menu()?;
+        if withdraw_entry(&folder).is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The `game_transfer_offer_withdraw` tool: withdraw the club's outgoing offer for a player
+/// through his report's transfer menu. `confirm: false` (the default) only checks an offer is out
+/// and can be withdrawn, pressing nothing; `confirm: true` runs the entry, accepts the game's
+/// question, and reads the menu again until the entry is gone.
+pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
+    let name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "name is required",
+                "Pass the player's name, for example from game_transfer_activity_read.",
+            )
+        })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let shown_name = open_player(name)?;
+    let folder = open_transfer_folder(&shown_name)?;
+    let Some((label, entry)) = withdraw_entry(&folder).cloned() else {
+        let offered = folder.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the transfer menu of {shown_name} lists no withdraw entry it recognises, so no offer for him is out or its entry reads in another language"
+            ),
+            "Check the offers with game_transfer_activity_read; the entry is matched by its Portuguese or English label.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "The game does not allow withdrawing this offer now.",
+        ));
+    }
+    if !confirm {
+        close_menu()?;
+        return Ok(json!({
+            "player": shown_name,
+            "entry": label,
+            "offer_out": true,
+            "withdrawn": false,
+            "note": "Dry run: an offer is out and can be withdrawn. Call again with confirm: true to withdraw it.",
+        }));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            WITHDRAW_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    // From here the entry was run: every failure says so, with what the game asked.
+    let pressed = |message: String, dialog: &(Option<String>, Option<String>, bool)| {
+        ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            message,
+            "The entry was pressed. Check whether the offer is out with game_transfer_activity_read before trying again.",
+        )
+        .with_details(json!({
+            "step": WITHDRAW_STEP,
+            "pressed": label,
+            "dialog_title": dialog.0,
+            "dialog_message": dialog.1,
+            "dialog_confirmed": dialog.2,
+        }))
+    };
+    let dialog = wait_for_modal_and_handle(true).map_err(|error| {
+        pressed(
+            format!("answering the game's question failed: {}", error.message),
+            &(None, None, false),
+        )
+    })?;
+    if dialog.0.is_some() && !dialog.2 {
+        return Err(pressed(
+            "the game's question did not close after it was accepted".into(),
+            &dialog,
+        ));
+    }
+    match still_out(&shown_name) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(pressed(
+                format!(
+                    "after {label:?} the transfer menu of {shown_name} still lists it, so the offer is still out"
+                ),
+                &dialog,
+            ));
+        }
+        Err(error) => {
+            return Err(pressed(
+                format!("reading the transfer menu back failed: {}", error.message),
+                &dialog,
+            ));
+        }
+    }
+    Ok(json!({
+        "player": shown_name,
+        "entry": label,
+        "offer_out": false,
+        "withdrawn": true,
+        "dialog_title": dialog.0,
+        "dialog_message": dialog.1,
+        "dialog_confirmed": dialog.2,
+        "next_step": "Check the remaining offers with game_transfer_activity_read.",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +525,32 @@ mod tests {
                 entry("Oferecer Novo Contrato"),
             ],
         }
+    }
+
+    #[test]
+    fn the_withdraw_entry_is_found_by_its_label_in_either_language() {
+        let portuguese = Level {
+            entries: vec![
+                entry("Fazer Proposta de Transferência"),
+                entry(" cancelar proposta de  Transferência "),
+            ],
+        };
+        let (label, _) = withdraw_entry(&portuguese).unwrap();
+        assert_eq!(label, " cancelar proposta de  Transferência ");
+        let english = Level {
+            entries: vec![
+                entry("Make Transfer Offer"),
+                entry("Withdraw Transfer Offer"),
+            ],
+        };
+        assert_eq!(
+            withdraw_entry(&english).unwrap().0,
+            "Withdraw Transfer Offer"
+        );
+        let none_out = Level {
+            entries: vec![entry("Fazer Proposta de Transferência"), entry("Cancelar")],
+        };
+        assert!(withdraw_entry(&none_out).is_none());
     }
 
     #[test]

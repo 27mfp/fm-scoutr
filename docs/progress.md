@@ -36,13 +36,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
 | Tactics | 20% | 15 | 11.5 | 77% |
-| Recruitment | 15% | 23 | 14.5 | 63% |
+| Recruitment | 15% | 23 | 15.5 | 67% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 108 | 86 | **82%** |
+| **Total (weighted)** | 100% | 108 | 87 | **82%** |
 
 ## Career and navigation
 
@@ -104,7 +104,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Set transfer clauses and instalments | done | `game_transfer_offer` takes `fees` and `clauses` on a transfer: each type is added from the section's add dropdown (or its row updated), its amount set and its options chosen by index, then read back; the reply lists `fee_types` and `clause_types`. With `submit: false` on a transfer every edit, the fee and the suggestion included, is undone with the card's Undo until it reads as before, and an error undoes them too. After a submit, `game_transfer_activity_read` returns the sent offer's terms as the game words them. Proven live in Portuguese and English on 2026-12-03 (preview, error and real submit). Loans refuse `fees`/`clauses`, and a loan preview still leaves the suggestion on the card. |
 | Set loan terms | missing | Set fees, wage share, duration and purchase conditions. |
 | Make a counteroffer | missing | Incoming offers support accepting, rejecting and asking for advice. |
-| Withdraw an outgoing offer | missing | The transfer activity tool reads active offers. |
+| Withdraw an outgoing offer | done | `game_transfer_offer_withdraw` runs the transfer folder's "Cancelar Proposta de Transferência" / "Withdraw Transfer Offer" entry of the player's actions menu, listed only while an offer is out. `confirm: false` presses nothing; `confirm: true` accepts the game's question and reads the menu again until the entry is gone. Proven in Portuguese and English on 2026-12-03: the activity went from one offer to none. The entry has no label id yet, so it matches only in those two languages; loan offers were not tried. While an offer is out, `game_transfer_offer` points at this tool. After a withdrawal the selling club can refuse to deal, and the offer card then opens locked: `game_transfer_offer` reads it with empty `fee_types`, refuses terms, and does not send. |
 | Act on transfer clauses | missing | The clause tool reads them. |
 | Offer players via TransferRoom | missing | No dedicated tool. |
 | Recall or end a loan | missing | No dedicated tool for eligible active loans. |
