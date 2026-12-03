@@ -814,3 +814,146 @@ fn the_whole_name_wins_over_an_abbreviated_reading() {
         Pick::One(link) if link.path == "s/1"
     ));
 }
+
+#[test]
+fn offer_terms_requests_read_fees_and_clauses() {
+    use offer_terms::{Section, TermRequest, parse_requests};
+    let requests = parse_requests(&json!({
+        "fees": [{"type": " Prestações (a cada 12 meses) ", "amount": 6_000_000, "option": 2}],
+        "clauses": [
+            {"type": "Percentagem do lucro de venda futura", "options": [1, null]},
+            {"type": "Preço de recompra", "amount": 90_000_000}
+        ]
+    }));
+    let requests = requests.unwrap();
+    assert_eq!(
+        requests,
+        vec![
+            TermRequest {
+                section: Section::Fees,
+                kind: "Prestações (a cada 12 meses)".into(),
+                amount: Some(6_000_000),
+                options: vec![Some(2)],
+            },
+            TermRequest {
+                section: Section::Clauses,
+                kind: "Percentagem do lucro de venda futura".into(),
+                amount: None,
+                options: vec![Some(1), None],
+            },
+            TermRequest {
+                section: Section::Clauses,
+                kind: "Preço de recompra".into(),
+                amount: Some(90_000_000),
+                options: Vec::new(),
+            },
+        ]
+    );
+    assert!(parse_requests(&json!({})).unwrap().is_empty());
+    assert!(parse_requests(&json!({"fees": null})).unwrap().is_empty());
+}
+
+#[test]
+fn offer_terms_requests_refuse_what_cannot_be_set() {
+    use offer_terms::parse_requests;
+    for bad in [
+        json!({"fees": {"type": "x"}}),
+        json!({"fees": [{"amount": 1}]}),
+        json!({"fees": [{"type": "  "}]}),
+        json!({"fees": [{"type": "A"}, {"type": " a "}]}),
+        json!({"fees": [{"type": "A", "amount": -1}]}),
+        json!({"fees": [{"type": "A", "amount": 1.5}]}),
+        json!({"fees": [{"type": "A", "option": 1, "options": [1]}]}),
+        json!({"fees": [{"type": "A", "option": -1}]}),
+        json!({"clauses": [{"type": "A", "options": 1}]}),
+        json!({"clauses": [{"type": "A", "options": ["1"]}]}),
+    ] {
+        let error = parse_requests(&bad).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument, "{bad}");
+    }
+    // The same type may sit in both sections; each section keeps its own rows.
+    assert_eq!(
+        parse_requests(&json!({"fees": [{"type": "A"}], "clauses": [{"type": "A"}]}))
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn offer_terms_type_position_ignores_case_and_space() {
+    let types = vec![
+        "Preço de recompra".to_string(),
+        "Vender jogador primeiro".to_string(),
+    ];
+    assert_eq!(
+        offer_terms::type_position(&types, " vender JOGADOR primeiro "),
+        Some(1)
+    );
+    assert_eq!(offer_terms::type_position(&types, "Marcar Amigável"), None);
+}
+
+#[test]
+fn offer_terms_row_reads_type_chosen_options_and_amount() {
+    let mut amount = text("r/2", None, "6M €", &["frames-contract-terms"]);
+    amount.classes = vec!["si-combobox__preview-element".into()];
+    let row = vec![
+        text(
+            "r/0",
+            Some("primary-text"),
+            "Prestações (a cada 12 meses)",
+            &["primary-text-visible", "frames-contract-terms"],
+        ),
+        text(
+            "r/1",
+            Some("fixed-text"),
+            "3 prestações (2M € cada)",
+            &["value-list-visible", "frames-contract-terms"],
+        ),
+        amount,
+        // A primary text outside the type frame and a fixed text outside an option frame
+        // are not the row's.
+        text(
+            "r/3",
+            Some("primary-text"),
+            "Moreirense",
+            &["frames-contract-terms"],
+        ),
+        text(
+            "r/4",
+            Some("fixed-text"),
+            "Extra",
+            &["frames-contract-terms"],
+        ),
+        text(
+            "r/5",
+            Some("fixed-text"),
+            "20 jogos",
+            &["secondary-value-list-visible", "frames-contract-terms"],
+        ),
+    ];
+    assert_eq!(
+        offer_terms::parse_row(&row),
+        json!({
+            "type": "Prestações (a cada 12 meses)",
+            "chosen": ["3 prestações (2M € cada)", "20 jogos"],
+            "amount": {"euros": 6_000_000, "text": "6M €"}
+        })
+    );
+    assert_eq!(
+        offer_terms::parse_row(&[]),
+        json!({"type": null, "chosen": [], "amount": null})
+    );
+}
+
+#[test]
+fn a_loan_offer_refuses_fees_and_clauses_before_touching_the_game() {
+    let error = transfer_offer(&json!({
+        "name": "Salis Abdul Samed",
+        "kind": "loan",
+        "clauses": [{"type": "Preço de recompra", "amount": 1_000_000}]
+    }))
+    .unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(error.message.contains("transfer offer only"));
+}

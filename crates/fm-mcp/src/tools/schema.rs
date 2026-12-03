@@ -449,14 +449,29 @@ pub fn list() -> Vec<Value> {
              it: a fee, or the director of football's suggested terms, as a transfer or a loan. \
              Returns the director's advice, the terms, the costs, the budgets, the player's \
              transfer status and the answer to the submission. With submit false the card is \
-             read and left without sending.",
+             read and left without sending. A transfer can also carry additional fees \
+             (instalments, appearance and goal bonuses) and clauses (sell-on percentages, \
+             buy-back price and others); each is added or updated, set and read back, and with \
+             submit false every edit is undone before the card is left.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it."},
                 "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},
                 "use_suggestion": {"type": "boolean", "description": "Take the director of football's suggested terms; excludes fee."},
                 "kind": {"type": "string", "enum": ["transfer", "loan"], "description": "A permanent transfer (default) or a loan."},
                 "submit": {"type": "boolean", "description": "Send the offer (default true); false reads it and leaves without sending."},
-                "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."}
+                "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."},
+                "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from a submit false call)."},
+                    "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
+                    "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
+                }}, "description": "Additional fees to add or update, one per type; transfers only."},
+                "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from a submit false call)."},
+                    "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
+                    "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
+                }}, "description": "Additional clauses to add or update, one per type; transfers only."}
             }),
         ),
         tool(
@@ -1971,7 +1986,8 @@ pub fn list() -> Vec<Value> {
             "game_transfer_activity_read",
             "Open RecruitmentTransferActivityTool (RecruitmentScreen -> Transferências -> \
              Actividade de Transferências) and read active transfer offers, DoF offers, \
-             transfer/wage budgets and potential budget impact. Read-only.",
+             transfer/wage budgets and potential budget impact, and the selected player's \
+             offers with the fees and clauses each carries. Read-only.",
             json!({}),
         ),
         tool(
@@ -2399,6 +2415,12 @@ pub fn output(name: &str) -> Value {
             "transfer_status": {"type": ["string", "null"]},
             "player_info": {"type": "array", "items": {"type": "object"}},
             "considerations": {"type": "array", "items": {"type": "string"}},
+            "fees": {"type": "array", "items": {"type": "object"}, "description": "Additional fee rows as the card shows them: {type, chosen, options, amount {euros, text}}."},
+            "clauses": {"type": "array", "items": {"type": "object"}, "description": "Additional clause rows, as fees."},
+            "fee_types": {"type": "array", "items": {"type": "string"}, "description": "Fee types the add menu offers."},
+            "clause_types": {"type": "array", "items": {"type": "string"}, "description": "Clause types the add menu offers."},
+            "terms_set": {"type": "array", "items": {"type": "object"}, "description": "Each requested fee or clause as read back after it was set, with section and added."},
+            "undone": {"type": "integer", "description": "With submit false: edits undone before leaving the card."},
             "submitted": {"type": "boolean"},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
@@ -2778,7 +2800,9 @@ pub fn output(name: &str) -> Value {
         "game_transfer_activity_read" => json!({
             "transfer_budget": {"type": ["string", "null"]},
             "wage_budget": {"type": ["string", "null"]},
-            "empty": {"type": "boolean"}
+            "empty": {"type": "boolean"},
+            "selected_player": {"type": ["string", "null"], "description": "The player whose offers the tool shows."},
+            "offers": {"type": "array", "items": {"type": "object"}, "description": "The selected player's offers: {club, kind, terms, status, amount}, where terms are the fees and clauses as the game words them and amount is \"fee (total)\"."}
         }),
         "game_transfer_clauses_read" => json!({
             "tab": {"type": "string"},
