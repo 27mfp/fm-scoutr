@@ -200,7 +200,7 @@ pub fn backup_create(args: &Value) -> ToolResult {
 
 pub fn backup_restore(args: &Value) -> ToolResult {
     let target = path(args, "save");
-    let report = backup::restore(
+    let report = backup::restore_to_save(
         path(args, "backup"),
         target,
         &backup::root(),
@@ -318,4 +318,22 @@ pub fn patch_undo(args: &Value) -> ToolResult {
     Ok(json!({"output": report.path, "bytes": report.bytes,
         "restored": report.restored.into_iter().map(|row| json!({"uid": row.uid,
             "field": row.field, "value": field_value(row.value)})).collect::<Vec<_>>()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_page_offers_an_offset_only_when_more_rows_exist() {
+        let rows = ["{\"id\":1}", "{\"id\":2}", "{\"id\":3}"];
+        let args = json!({"snapshot": 7});
+        let first = page(rows.map(String::from), "clubs", 0, 2, args.clone()).unwrap();
+        assert_eq!(first["rows"], json!([{"id": 1}, {"id": 2}]));
+        assert_eq!(first["next_offset"], json!(2));
+        assert_eq!(first["snapshot"], json!(7));
+        let last = page([rows[2].to_owned()], "clubs", 2, 2, args).unwrap();
+        assert_eq!(last["rows"], json!([{"id": 3}]));
+        assert!(last["next_offset"].is_null());
+    }
 }

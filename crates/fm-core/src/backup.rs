@@ -184,10 +184,26 @@ pub struct Replaced {
 
 /// Put `backup` back over `target`.
 ///
-/// Refuses an invalid backup, an existing target that cannot be opened as a save, and a
-/// target that holds another career. Restoring to an older in-game date requires `force`.
+/// Refuses an invalid backup or a target that holds another career. With `force`, it can
+/// replace a more recent save or a destination that cannot be opened as a save.
 /// The save being replaced is copied into `root` first so the restore can be undone.
 pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result<Replaced> {
+    restore_with_policy(backup, target, root, force, force)
+}
+
+/// Restore a backup to a new path or replace a save of the same career.
+/// `force` permits restoring to an older in-game date.
+pub fn restore_to_save(backup: &Path, target: &Path, root: &Path, force: bool) -> Result<Replaced> {
+    restore_with_policy(backup, target, root, force, false)
+}
+
+fn restore_with_policy(
+    backup: &Path,
+    target: &Path,
+    root: &Path,
+    force: bool,
+    replace_non_save: bool,
+) -> Result<Replaced> {
     // A backup that does not open is not a save, and copying it back would replace a working
     // save with nothing.
     let source = Container::open(backup)?;
@@ -226,9 +242,16 @@ pub fn restore(backup: &Path, target: &Path, root: &Path, force: bool) -> Result
                 });
             }
         }
+        Err(_) if replace_non_save => {}
         Err(error) => match fs::symlink_metadata(target) {
             Err(metadata) if metadata.kind() == std::io::ErrorKind::NotFound => {}
             Err(metadata) => return Err(metadata.into()),
+            Ok(_) if target.exists() && !force => {
+                return Err(Error::Backup(format!(
+                    "{} is not a save, so restoring onto it would replace an existing file",
+                    target.display()
+                )));
+            }
             Ok(_) => return Err(error),
         },
     }
