@@ -224,17 +224,24 @@ fn priorities_without_scouts(root: &str, scout: Option<&str>) -> ToolResult {
             "the scout filter is unavailable",
         ));
     }
+    let lines: Vec<String> = texts
+        .iter()
+        .filter(|el| el.name.is_none())
+        .filter_map(plain)
+        .collect();
+    // An empty card says so ("no pending assignments"); one with no text at all has not loaded.
+    if lines.is_empty() {
+        return Err(not_confirmed(
+            PRIORITIES_CARD,
+            "the card shows neither a scout filter nor its empty-state message",
+        ));
+    }
     if let Some(name) = scout {
         return Err(ToolError::invalid(
             format!("no scout has priorities to filter by {name:?}"),
             "The card lists no scout assignments; give a scout an assignment first.",
         ));
     }
-    let lines: Vec<String> = texts
-        .iter()
-        .filter(|el| el.name.is_none())
-        .filter_map(plain)
-        .collect();
     Ok(
         json!({"section": "priorities", "scout": null, "count": 0, "players": [],
         "empty": true, "lines": lines}),
