@@ -24,7 +24,9 @@ corresponding `FM_SCOUTR_` name.
 | `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
 | `FM_UI_DRIVER` | path to `desktop/linux_ui.py` | the checkout's copy |
 | `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
-| `FM_GAME_DIR` | the game install, for the plugin build | the Steam `common` folder |
+| `FM_GAME_DIR` | the game install, for the plugin build and `fm-mcp setup`/`doctor` | the folder Steam's app manifest names |
+| `FM_STEAM_APP_ID` | the Steam app `fm-mcp setup`/`doctor` and the live scripts look for | `4530370` |
+| `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak |
 
 `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `HOME` are honoured as usual: data goes to
 `fm-scoutr/` under the first, settings to `fm-scoutr/` under the second.

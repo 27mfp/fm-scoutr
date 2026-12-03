@@ -86,30 +86,8 @@ pub fn roots_from(
             }
         }
     }
-    let mut steam = Vec::new();
-    if let Some(xdg) = xdg {
-        steam.push(xdg.join("Steam"));
-    }
-    if let Some(home) = home {
-        // `~/.local/share` always, even where `$XDG_DATA_HOME` already names it: the two are the
-        // same folder on most desktops and different on some, and the list is deduplicated below.
-        steam.push(home.join(".local/share/Steam"));
-        steam.push(home.join(".steam/steam"));
-        // Flatpak Steam keeps its own library inside the sandbox's app folder.
-        steam.push(home.join(".var/app/com.valvesoftware.Steam"));
-    }
-    // `STEAM_DIR` names a Steam root when the usual places do not.
-    if let Some(steam_dir) = steam_dir {
-        steam.push(steam_dir.to_path_buf());
-    }
-    // Two names for one library — `~/.steam/steam` is a symlink to it on a Steam install — are
-    // listed once, so a library's `compatdata` is read once.
-    let mut libraries: HashSet<PathBuf> = HashSet::new();
-    for library in steam {
-        let key = library.canonicalize().unwrap_or_else(|_| library.clone());
-        if libraries.insert(key) {
-            roots.extend(proton_games(&library));
-        }
+    for library in steam_roots_from(home, xdg, steam_dir) {
+        roots.extend(proton_games(&library));
     }
 
     if let Some(home) = home {
@@ -134,6 +112,45 @@ pub fn roots_from(
         seen.insert(key)
     });
     roots
+}
+
+/// The Steam roots of this machine, resolved from its environment.
+pub fn steam_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let steam = std::env::var_os("STEAM_DIR").map(PathBuf::from);
+    steam_roots_from(home.as_deref(), xdg.as_deref(), steam.as_deref())
+}
+
+/// The places a Linux Steam install keeps its root, each listed once.
+///
+/// Two names for one root — `~/.steam/steam` is a symlink to it on a Steam install — are listed
+/// once, so a root's `compatdata` is read once. The candidates are not probed: a caller reading a
+/// file below one learns it is missing by the read.
+pub fn steam_roots_from(
+    home: Option<&Path>,
+    xdg: Option<&Path>,
+    steam_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut steam = Vec::new();
+    if let Some(xdg) = xdg {
+        steam.push(xdg.join("Steam"));
+    }
+    if let Some(home) = home {
+        // `~/.local/share` always, even where `$XDG_DATA_HOME` already names it: the two are the
+        // same folder on most desktops and different on some, and the list is deduplicated below.
+        steam.push(home.join(".local/share/Steam"));
+        steam.push(home.join(".steam/steam"));
+        // Flatpak Steam keeps its own library inside the sandbox's app folder.
+        steam.push(home.join(".var/app/com.valvesoftware.Steam"));
+    }
+    // `STEAM_DIR` names a Steam root when the usual places do not.
+    if let Some(steam_dir) = steam_dir {
+        steam.push(steam_dir.to_path_buf());
+    }
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    steam.retain(|root| seen.insert(root.canonicalize().unwrap_or_else(|_| root.clone())));
+    steam
 }
 
 /// Keep `path` where it is a folder that is there.
