@@ -1691,6 +1691,13 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         ));
     }
     let wage = arguments.get("wage").and_then(Value::as_i64);
+    let edits = contract_terms::parse_edits(arguments)?;
+    if action == "cancel" && !edits.is_empty() {
+        return Err(ToolError::invalid(
+            "cancel takes no term edits",
+            "Leave bonuses, clauses, set_terms and remove_terms out to cancel, or pass action read or sign.",
+        ));
+    }
     let player = arguments
         .get("player")
         .and_then(Value::as_str)
@@ -1727,8 +1734,15 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         })?),
         None => None,
     };
+    let terms_set = if edits.is_empty() {
+        None
+    } else {
+        Some(contract_terms::apply(&root, &edits)?)
+    };
     pause();
     let before = parse_contract(&card_texts(&root)?);
+    // Read in full (options and add types) only when nothing else happens on this call.
+    let rows = contract_terms::read(&root, action == "read")?;
     let mut reply = json!({
         "person": before["speaker"],
         "job": before["role"],
@@ -1737,9 +1751,16 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         "terms": before["terms"],
         "staff": before["staff"],
         "wage": wage_set,
+        "term_rows": rows["rows"],
+        "terms_set": terms_set,
         "opened_entry": opened_entry,
         "open_dialog": open_dialog,
     });
+    for key in ["bonus_types", "clause_types"] {
+        if let Some(types) = rows.get(key) {
+            reply[key] = types.clone();
+        }
+    }
     match action {
         "sign" => {
             let pressed = press_action(&root, 0)?;
@@ -1799,13 +1820,14 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         }
         _ => {
             reply["next_step"] = json!(
-                "Call again with action sign to agree these terms or cancel to walk away; wage changes the offered wage first."
+                "Call again with action sign to agree these terms or cancel to walk away; first, wage changes the wage, set_terms a row's amount or option, bonuses and clauses add rows from bonus_types and clause_types, and remove_terms drops removable rows."
             );
         }
     }
     Ok(reply)
 }
 
+mod contract_terms;
 mod offer_terms;
 mod selling;
 mod trade;
