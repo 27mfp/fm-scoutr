@@ -17,6 +17,7 @@ Every document in the repository, by the job it does. Start at the root
 |---|---|
 | [`verification.md`](verification.md) | How the readers are checked against the reference, table by table |
 | [`developing.md`](developing.md) | Building, testing, every environment variable, where saves live, the plugin build |
+| [`install.md`](install.md) | From a fresh machine to an MCP client driving the game: `fm-mcp setup`, `fm-mcp doctor`, the skill |
 
 ## Decide and name things
 

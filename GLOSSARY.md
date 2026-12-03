@@ -599,6 +599,19 @@ An external tool that edits the running game's memory (Touchline27, fm-editor); 
 case, since it edits saves and never attaches.
 _Avoid_: cheat tool, editor
 
+**Fog of war**:
+What the manager may know in the game: scouts' knowledge, attribute ranges, no hidden attributes
+and no current or potential ability. With the fog **on**, an analysis uses only that; with it
+**off**, it also uses the save's full truth. The user chooses each time an analysis starts.
+_Avoid_: scouting mode, knowledge level, realism mode
+_(`FULL_TRUTH_TOOLS`, `crates/fm-mcp/src/instructions.rs`; the `fm-scoutr-analysis` skill)_
+
+**Locator**:
+What a flow uses to find a game control: a binding path, an event id, an element's name, type,
+USS class or panel, or an index inside a named container. Never the control's display text.
+_Avoid_: selector, label match, finder
+_(ADR 0012)_
+
 ## Process
 
 **Gate** (overloaded):
