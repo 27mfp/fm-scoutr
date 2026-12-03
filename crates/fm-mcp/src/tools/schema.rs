@@ -232,7 +232,7 @@ pub fn list() -> Vec<Value> {
                 },
                 "answer": {
                     "type": "string", "enum": ["press_conference", "none"], "default": "press_conference",
-                    "description": "press_conference sends the assistant to each press conference, before or after a match (its one silent option, \"Enviar Adjunto\"), and answers nothing else; none answers nothing and only marks messages read."
+                    "description": "press_conference sends the assistant to each press conference, before or after a match (its one silent option, \"Enviar Adjunto\"), and answers nothing else; none sends nobody to a press conference, so those stop the run as a blocker too; with either value a message with options is a decision that stops the run, and the rest are only marked read."
                 }
             }),
         ),

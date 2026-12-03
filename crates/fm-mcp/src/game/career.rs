@@ -845,12 +845,6 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
             }
         }
     }
-    if answered > 0 && !Flow::read()?.in_state(&MESSAGE_STATES) {
-        return Ok(Outcome::Moved);
-    }
-    // A message with no silent answer holds the calendar only sometimes: match reports and staff
-    // recommendations list no options yet clear when read (live 2026-12-01). Mark everything read
-    // first; a message counts as the blocker only when the game is still held after that.
     for found in &blockers {
         run.log.push(json!({
             "action": "left_unanswered",
@@ -860,23 +854,24 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         }));
     }
 
+    // Leave new decisions unread so an immediate retry still sees them.
+    if let Some(at) = blockers.iter().position(|found| {
+        found["new"] == json!(true) && is_decision(found["reason"].as_str().unwrap_or_default())
+    }) {
+        return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
+    }
+    if answered > 0 && !Flow::read()?.in_state(&MESSAGE_STATES) {
+        return Ok(Outcome::Moved);
+    }
+
+    // Reports and staff recommendations without options can clear when read.
     open_inbox_with_button("messages")?;
     let button = wait_for("messages", "the mark-all-read control appearing", || {
         first_named(MARK_ALL_READ)
     })?;
-    // Disabled once every message is read: then the flow is held by an answer, not by unread mail.
-    // A new decision stops the run even when the game would go on without it: left unanswered it
-    // expires to the game's own default. Once read it no longer stops a later run, unless the game
-    // is held on it.
-    let new_decision = blockers.iter().position(|found| {
-        found["new"] == json!(true) && is_decision(found["reason"].as_str().unwrap_or_default())
-    });
     if button.enabled {
         press(&button)?;
         run.log.push(json!({ "action": "mark_all_read" }));
-        if let Some(at) = new_decision {
-            return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
-        }
         for _ in 0..MARK_READ_TRIES {
             pause();
             if Flow::read()?.state.as_deref() != Some(state.as_str()) {
@@ -885,9 +880,6 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         }
     } else {
         run.log.push(json!({ "action": "all_read_already" }));
-        if let Some(at) = new_decision {
-            return Ok(Outcome::Blocked(decision_blocker(&blockers, at)));
-        }
     }
     // Still held back: a message that needs a screen is the blocker, else what is left to answer.
     order_blockers(&mut blockers, &pending);

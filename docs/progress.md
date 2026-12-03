@@ -4,7 +4,7 @@ How much of managing a Football Manager career the agent surface (`fm-mcp`) cove
 thing a manager does. `roadmap.md` tells the story of what was built; this file is the checklist.
 Work in flight lives in GitHub issues; link a row to its issue when one exists.
 
-Last updated 2026-12-02 (after #35-#39). Checked against the code and, where the game allowed,
+Last updated 2026-12-03 (after #35-#39 and #34). Checked against the code and, where the game allowed,
 live on the isolated test game the same day.
 
 ## How it is scored
@@ -39,10 +39,10 @@ live on the isolated test game the same day.
 | Load a career or a named save | done | `game_load_career`, `game_load_save` |
 | Save, and save under a new name | done | `game_save`, `game_save_as` |
 | Start a new career (profile, club, begin) | done | `game_manager_profile_create`, `game_new_career`, `game_new_career_club`, `game_new_career_begin` |
-| Advance time to match day or an inbox blocker | done | `game_advance`, `game_continue` |
+| Advance time to match day or an inbox blocker | done | `game_advance`, `game_continue`; it stops at every new decision (a message with options) and leaves it unread for both `answer` values, and a blocker follows its message when the inbox shifts (index re-listed by id) |
 | Open a game screen | done | `game_open_panel` |
 | Read and answer the inbox, take staff advice | done | `game_inbox_list`, `game_inbox_read`, `game_inbox_view`, `game_inbox_options`, `game_inbox_respond`, `game_inbox_open_action`, `game_advice_apply` |
-| Play a season with no hand at the keyboard | done | `game_advance` routes all blockers (`game_squad_register`, `game_squad_numbers_set`, `game_team_talk`, `game_press_conference`, `game_meeting`, `game_advice_apply`, `game_inbox_open_action`, `game_match_play`); every blocker tool and hands-free advance through deadline day proven live 2026-12-02 |
+| Play a season with no hand at the keyboard | done | `game_advance` routes all blockers (`game_squad_register`, `game_squad_numbers_set`, `game_team_talk`, `game_press_conference`, `game_meeting`, `game_advice_apply`, `game_inbox_open_action`, `game_match_play`); every blocker tool and hands-free advance through deadline day proven live 2026-12-02; `answer` is `press_conference` or `none` (`first_silent` is refused: it answered decisions on its own), decisions are left to `game_inbox_respond` and `game_trade_offer` |
 | Go on holiday | done | `game_holiday_go` opens `GoOnHolidayCard` (`PortalScreen` → `Calendário` → `Ir de Férias`), configures days, tactics/selection checkboxes and transfer offer handling, supports dry-run (`confirm: false`) and runs the holiday (`confirm: true`, proven live 2026-12-02) |
 | Manager career, job security and contract | done | `game_job_market_read` reads `JobMarketReport` (available/insecure manager jobs) and `game_career_manage` reads `MyCareerMyContractCard` (contract details, board grade) and supports `apply_all`, `resign`, and `retire` with safe `confirm: false` dry-run (proven live 2026-12-02) |
 | Arrange friendlies | done | `game_friendly_arrange` opens `ArrangeFriendlyCard` (`PortalScreen` → `Calendário` → `Agenda` → `Marcar Amigável`), sets optional `venue`, expands opponent categories via `ChildDropdown`, selects `opponent`, and confirms the friendly (proven live 2026-12-02: Houston 2 on 30/3/2026) |
@@ -71,7 +71,7 @@ live on the isolated test game the same day.
 | Read a player's report | done | `game_player_read` |
 | Make a transfer offer | done | `game_transfer_offer` |
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
-| Answer an offer for one of your players | done | `game_trade_offer` |
+| Answer an offer for one of your players | done | `game_trade_offer`; reads a cash offer (`TransferOfferTool`, `kind: transfer`: club, player, fee, total, instalments, add-ons, notes) as well as a trade, and answers it (accept/reject proven live) |
 | Bring a player in on loan | done | `game_transfer_offer` with `kind: loan` opens a loan offer, reads loan terms/wage share/duration and submits it in an open transfer window (proven live 2026-12-02 on Oliver Larraz) |
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
@@ -104,7 +104,7 @@ live on the isolated test game the same day.
 |---|---|---|
 | See the next fixture | done | `save_next_match` |
 | Play the match | done | `game_match_play`, by the instant result |
-| Read the result | done | `game_match_play` reads the score from `PostMatchNewsPanel` or `FixtureSchedule`, orienting neutral-venue fixtures by opening `PastMatchTeamReport`; `game_match_report_read` reads any played fixture's `PastMatchTeamReport` (home/away teams, score, stadium and player ratings; proven live 2026-12-02 on neutral-venue Chigaco Fire 0 - 1 Houston) |
+| Read the result | done | `game_match_play` reads the score from `PostMatchNewsPanel` or `FixtureSchedule`, orienting neutral-venue fixtures by opening `PastMatchTeamReport`; `game_match_report_read` reads any played fixture's `PastMatchTeamReport` (home/away teams, score, stadium and player ratings; proven live 2026-12-02 on neutral-venue Chigaco Fire 0 - 1 Houston); the portal fixtures tile (`ResultContainer`) is read too |
 | Team talks | done | `game_team_talk` reads groups, statements (`SpeakToMeetingAnswerActionButton` via shadow-DOM `h<idx>`) and player reactions on `TeamTalkPanel` and delivers a chosen statement or hands over to the assistant (proven live 2026-12-02 vs St. Louis CITY) |
 | Substitutions during the match | done | `game_match_sub` opens `MatchTactics` during a live match, reads the live XI/bench with ratings and body language, substitutes `out` → `in` and confirms changes (proven live 2026-12-02: L. Foster → Duncan McGuire) |
 | Tactical changes during the match | done | `game_match_tactics` opens `MatchTactics` during a live match, reads/sets mentality (Portuguese or English) and/or tactic slot 1..=3 and confirms changes (proven live 2026-12-02: Positiva → Atacar) |
