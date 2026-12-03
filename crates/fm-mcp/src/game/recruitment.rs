@@ -1424,7 +1424,7 @@ fn transfer_with_terms(
             Code::PreconditionFailed,
             Backend::GameBridge,
             "the offer card cannot be edited, so no offer was sent",
-            "Read the card with submit false and game_transfer_activity_read: an offer may already be out for this player.",
+            "Read the card with submit false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
         ));
     }
     let shaped = match shape_transfer(root, fee, suggestion, requests) {

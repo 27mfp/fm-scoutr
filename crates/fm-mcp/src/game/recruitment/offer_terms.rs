@@ -393,7 +393,7 @@ fn locked(section: Section) -> ToolError {
             "the offer card's {} add dropdown is disabled, so no term can be added",
             section.key()
         ),
-        "Read the card with submit false: it may show an offer already made, with leaving as its only action.",
+        "Read the card with submit false: it may show a previous offer, with leaving as its only action; it opened this way after an offer for the player was withdrawn.",
     )
 }
 

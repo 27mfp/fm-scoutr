@@ -546,7 +546,8 @@ _(`crates/fm-mcp/src/game/recruitment.rs`)_
 Take back a **transfer offer** that is out, before the other club accepts it. The game's player menu
 lists the action under Transferência ("Cancelar Proposta de Transferência", "Withdraw Transfer
 Offer") only while an offer is out, and asks before it runs; `game_transfer_offer_withdraw` runs it.
-A withdrawn offer cannot be restored, and the other club may then refuse to deal.
+A withdrawn offer cannot be restored, and in every run so far the offer card for that player then
+opened locked, taking no new offer.
 _Avoid_: cancel (the game's Portuguese word, which elsewhere means leaving a card unsent), retract
 _(`crates/fm-mcp/src/game/player_actions.rs`)_
 
