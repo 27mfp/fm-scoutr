@@ -1,0 +1,57 @@
+#!/bin/sh
+# Start the isolated desktop for live tests: a nested Hyprland and, inside it, Steam with the
+# BepInEx override and the test bridge port. See docs/game/README.md#isolated-desktop-for-live-tests.
+#
+#   tools/live/isolated-session.sh
+#
+# Writes the session's variables to $FM_LIVE_DIR/session/mcp-env.sh and names that folder in
+# /tmp/fm-scoutr-isolated-current, which is where mcp-call.sh looks for them.
+set -eu
+dir=${FM_LIVE_DIR:-"${XDG_STATE_HOME:-$HOME/.local/state}/fm-scoutr/live"}
+port=${FM_BRIDGE_PORT:-27128}
+
+if pgrep -f steamrt64/steam >/dev/null; then
+    echo "Steam is already running (on the host or in an earlier session); quit it first with steam -shutdown." >&2
+    exit 1
+fi
+
+mkdir -p "$dir/session"
+rm -f "$dir/session/mcp-env.sh"
+
+# Runs inside the nested session: records its display variables once Xwayland is up.
+cat >"$dir/write-env.sh" <<ENV
+#!/bin/sh
+for _ in \$(seq 1 20); do [ -n "\${DISPLAY-}" ] && break; sleep 0.5; done
+cat >"$dir/session/mcp-env.sh" <<VARS
+export WAYLAND_DISPLAY=\$WAYLAND_DISPLAY
+export DISPLAY=\${DISPLAY-:1}
+export HYPRLAND_INSTANCE_SIGNATURE=\$HYPRLAND_INSTANCE_SIGNATURE
+export FM_BRIDGE_ADDR=127.0.0.1:$port
+export FM_BRIDGE_PORT=$port
+VARS
+echo "$dir/session" >/tmp/fm-scoutr-isolated-current
+ENV
+chmod +x "$dir/write-env.sh"
+
+cat >"$dir/hyprland.conf" <<CONF
+monitor = , 1920x1080, auto, 1
+xwayland {
+    enabled = true
+}
+misc {
+    disable_hyprland_logo = true
+    disable_splash_rendering = true
+}
+exec-once = $dir/write-env.sh
+CONF
+
+env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" >"$dir/hyprland.log" 2>&1 &
+for _ in $(seq 1 60); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.5; done
+[ -f "$dir/session/mcp-env.sh" ] || { echo "the nested session did not start; see $dir/hyprland.log" >&2; exit 1; }
+. "$dir/session/mcp-env.sh"
+
+# Steam runs inside the nested session so the game opens there and inherits FM_BRIDGE_PORT;
+# WINEDLLOVERRIDES loads BepInEx (the winhttp proxy) only for this Steam, not the host's.
+WINEDLLOVERRIDES="winhttp=n,b" setsid steam >"$dir/steam.log" 2>&1 &
+echo "isolated session ready ($dir/session/mcp-env.sh):"
+cat "$dir/session/mcp-env.sh"
