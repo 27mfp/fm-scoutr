@@ -255,6 +255,36 @@ fn version_two_catalogs_gain_the_competition_name_column() {
 }
 
 #[test]
+fn older_catalogs_gain_every_declared_projected_column() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize(&mut connection).unwrap();
+    connection
+        .execute_batch("ALTER TABLE staff DROP COLUMN unique_id;")
+        .unwrap();
+
+    schema::initialize(&mut connection).unwrap();
+
+    let mut catalog = Catalog { connection };
+    let transaction = catalog.connection.transaction().unwrap();
+    let save = snapshot(&transaction);
+    let staff = [String::from(
+        r#"{"uid":10,"unique_id":200,"name":"Rui Costa","club_uid":1}"#,
+    )];
+    insert_table(&transaction, schema::table("staff").unwrap(), save, &staff).unwrap();
+    transaction.commit().unwrap();
+
+    let unique_id: Option<i64> = catalog
+        .connection
+        .query_row(
+            "SELECT unique_id FROM staff WHERE save_id = ?1 AND uid = 10",
+            [save],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unique_id, Some(200));
+}
+
+#[test]
 fn a_table_declares_no_index_beyond_its_primary_key() {
     let catalog = catalog();
     for table in schema::TABLES {

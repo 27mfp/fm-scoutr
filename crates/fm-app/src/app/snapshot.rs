@@ -379,7 +379,7 @@ impl FmScoutr {
             value_max,
             familiarity_min,
         ] = self.inputs.texts(cx);
-        let filter = match PlayerFilter::parse(FilterFields {
+        let mut filter = match PlayerFilter::parse(FilterFields {
             search: &search,
             club: &club,
             position: &position,
@@ -402,6 +402,10 @@ impl FmScoutr {
                 return;
             }
         };
+        filter.club_gender = self
+            .same_gender_filter
+            .then(|| self.managed_club_gender())
+            .flatten();
         self.filter = filter;
         self.filter_error = None;
         let search = self.filter.search.clone();

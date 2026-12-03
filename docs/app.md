@@ -321,6 +321,11 @@ saved)` rather than borrowing the active count's `· 1`. The toggles wrap togeth
 `Ability filters` holds CA and PA bounds; `More filters` holds age, maximum wage, contract end date, maximum transfer
 value and minimum position familiarity, which applies with the position filter. `My club only`
 uses the same managed-club UID as the row highlight, so youth teams come with the senior squad.
+When the **managed club**'s **club gender** is known, `Men only` (or `Women only`) hides players at
+clubs of the other gender and keeps free agents. It is on by default, so a men's career does not
+list women's football; click it to see everyone. The gender is the club record's `gender_code`
+(`0` men's, `1` women's), projected into `clubs.gender_code` at import and read from the archived
+club JSON for a snapshot imported before the column existed.
 The values are read from the archived player JSON at import time (`wage`, `contract.end`,
 `positions`) and from the existing projection (`nation_id`, `transfer_value`), so no schema
 migration is involved. Invalid text refuses the filter and leaves the previous row set in place;
@@ -343,7 +348,7 @@ Nothing about it is written into a save or the catalog.
 
 **Saved filters.** The `Saved filters` toggle opens a row with a name field, **Save filter** (or
 Enter) and one chip per saved filter. Saving keeps the text of every filter input that holds some,
-plus `My club only` and `Shortlist only`, under that name; a name already used is replaced where it
+plus `My club only`, `Shortlist only` and the same-gender toggle, under that name; a name already used is replaced where it
 stands. A chip's name applies the filter — inputs it does not hold are cleared, and the groups
 holding its values open — and its bin deletes it. Saved filters are not tied to a career. They are
 written to `~/.config/fm-scoutr/saved-filters.json` (or under `$XDG_CONFIG_HOME`) through a

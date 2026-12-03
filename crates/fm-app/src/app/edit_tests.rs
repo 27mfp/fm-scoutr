@@ -283,6 +283,7 @@ fn a_player_edit_is_refused_before_the_worker_until_every_check_passes(cx: &mut 
                 name: "Synthetic Player".into(),
                 club_uid: None,
                 club: None,
+                club_gender: None,
                 age: Some(23),
                 current_ability: 130,
                 potential_ability: Some(152),

@@ -85,6 +85,9 @@ pub struct PlayerFilter {
     pub value_max: Option<i64>,
     pub familiarity_min: Option<u8>,
     pub my_club: bool,
+    /// When set (`0` = men's, `1` = women's), hide players belonging to clubs of the opposite
+    /// gender while keeping free agents (whose club gender is `None`).
+    pub club_gender: Option<i64>,
 }
 
 impl PlayerFilter {
@@ -117,6 +120,7 @@ impl PlayerFilter {
             value_max,
             familiarity_min,
             my_club: fields.my_club,
+            club_gender: None,
         })
     }
 
@@ -145,6 +149,11 @@ impl PlayerFilter {
                 continue;
             }
             if self.my_club && player.row.club_uid != my_club_uid {
+                continue;
+            }
+            if let (Some(wanted), Some(actual)) = (self.club_gender, player.row.club_gender)
+                && actual != wanted
+            {
                 continue;
             }
             if !position.is_empty()
@@ -363,6 +372,7 @@ mod tests {
             } else {
                 Some(club.into())
             },
+            club_gender: None,
             nation_id: None,
             age: Some(24),
             current_ability: ca,
@@ -702,6 +712,7 @@ mod tests {
             uid: 7,
             name: String::from("Silva, João"),
             club: Some(String::from("Be Quick '28")),
+            club_gender: None,
             nation_id: None,
             age: None,
             current_ability: 120,
@@ -720,5 +731,34 @@ mod tests {
         assert_eq!(slug("Carlos Silva - Benfica"), "carlos-silva-benfica");
         assert_eq!(slug("  ***  "), "save");
         assert_eq!(slug("Ação 2026"), "a-o-2026");
+    }
+
+    #[test]
+    fn club_gender_filter_hides_opposite_gender_clubs_and_keeps_free_agents() {
+        let mut man = row(1, "João", "Benfica", 150, Some(165), &["MC"]);
+        man.club_gender = Some(0);
+        let mut woman = row(2, "Kika", "Benfica Women", 150, Some(165), &["AMC"]);
+        woman.club_gender = Some(1);
+        let free_agent = row(3, "Sem Clube", "", 120, Some(130), &["ST"]);
+        let players = vec![
+            PlayerView::new(man),
+            PlayerView::new(woman),
+            PlayerView::new(free_agent),
+        ];
+
+        let men_only = PlayerFilter {
+            club_gender: Some(0),
+            ..PlayerFilter::default()
+        };
+        assert_eq!(men_only.apply(&players, None, None), vec![0, 2]);
+
+        let women_only = PlayerFilter {
+            club_gender: Some(1),
+            ..PlayerFilter::default()
+        };
+        assert_eq!(women_only.apply(&players, None, None), vec![1, 2]);
+
+        let all = PlayerFilter::default();
+        assert_eq!(all.apply(&players, None, None), vec![0, 1, 2]);
     }
 }

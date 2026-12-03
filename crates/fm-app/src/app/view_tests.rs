@@ -199,6 +199,7 @@ pub(super) fn with_players(view: &gpui::Entity<super::FmScoutr>, cx: &mut gpui::
                         name: format!("Synthetic Player {uid}"),
                         club_uid: Some(1487),
                         club: Some("SL Benfica".into()),
+                        club_gender: None,
                         nation_id: None,
                         age: Some(23),
                         current_ability: 130,

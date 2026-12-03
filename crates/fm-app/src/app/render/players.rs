@@ -211,6 +211,8 @@ impl FmScoutr {
         let show_more = self.show_more_filters;
         let show_saved = self.show_saved_filters;
         let my_club_filter = self.my_club_filter;
+        let same_gender_filter = self.same_gender_filter;
+        let managed_club_gender = self.managed_club_gender();
         let shortlist_filter = self.shortlist_filter;
         let has_managed_club = self.managed_club.is_some();
         let mut bar = v_flex().gap_2().child(
@@ -250,6 +252,39 @@ impl FmScoutr {
                                                 this.my_club_filter = !this.my_club_filter;
                                                 this.refilter(cx);
                                             }))
+                                    }),
+                            )
+                        })
+                        .when_some(managed_club_gender, |row, gender| {
+                            let (label, tooltip) = if gender == 1 {
+                                (
+                                    "Women only",
+                                    "Hide players at men's clubs (free agents stay visible)",
+                                )
+                            } else {
+                                (
+                                    "Men only",
+                                    "Hide players at women's clubs (free agents stay visible)",
+                                )
+                            };
+                            row.child(
+                                div()
+                                    .debug_selector(|| String::from("gender-filter"))
+                                    .child({
+                                        let button = Button::new("toggle-gender-filter")
+                                            .small()
+                                            .label(label);
+                                        let button = if same_gender_filter {
+                                            button.primary()
+                                        } else {
+                                            button.outline()
+                                        };
+                                        button.tooltip(tooltip).on_click(cx.listener(
+                                            |this, _: &ClickEvent, _, cx| {
+                                                this.same_gender_filter = !this.same_gender_filter;
+                                                this.refilter(cx);
+                                            },
+                                        ))
                                     }),
                             )
                         })
