@@ -509,6 +509,8 @@ internal static class Ops
                 return GameState.Capture();
             case "open_tab":
                 return OpenTab.Run(request.Panel);
+            case "open_secondary_tab":
+                return OpenTab.Run(request.Panel, secondary: true);
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "event_log_start":
