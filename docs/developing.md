@@ -100,11 +100,15 @@ scripts for live tests through MCP and `tools/rea/` the queries over the game's 
 Host state, not part of the build and not expected to be true elsewhere:
 
 - **Steam app 4530370**, "Football Manager 27".
-- The install folder is a **stub** (584 KB: `shared/data/database/db/2700/lnc` and
-  `baselib_orig.dll`). The game itself runs inside the QEMU lab at
-  `~/Games/FM27-test/lab/game-root.ext4`.
+- The game is installed by Steam in `~/.local/share/Steam/steamapps/common/Football Manager 27`
+  and runs under Proton, with BepInEx 6.0.0-be.793 (IL2CPP) unpacked into that folder and the
+  plugin in `BepInEx/plugins/FmAgent/`. Live tests run it in the isolated session that
+  `tools/live/isolated-session.sh` starts.
+- The game client must be in Portuguese with the euro as currency: several tools match its
+  Portuguese labels and parse amounts such as `1,9M €`.
 - Player data, graphics and editor data:
   `~/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/`
-- Saves found here: two in the Proton prefix `games/`, five in `~/Games/FM27-test/saves/`, the
-  live save at `~/Games/FM27-test/scout/state/current.fm`, and the game's own
+- Saves: the careers in the Proton prefix's Steam Cloud folder
+  (`AppData/Local/Sports Interactive/Football Manager 27/cloud/games`), test copies in
+  `~/Games/FM27-test/saves/`, the live save at `~/Games/FM27-test/scout/state/current.fm`, and the game's own
   `last save overwrite backup.fm`.

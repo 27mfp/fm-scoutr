@@ -579,11 +579,13 @@ affected slots.
    `desktop_capture`, `vptr` and `wtype` through the nested socket. If isolation is unavailable,
    pause the live test and continue any checks that can run without the game.
 
-To start a new nested instance, run `Hyprland -c <test-config>` from the host Wayland
-session with the host's `WAYLAND_DISPLAY` and unset `DISPLAY` and
-`HYPRLAND_INSTANCE_SIGNATURE` in the launcher. Use a separate config with Xwayland enabled.
-An `exec-once` command in that config can write the three new display variables to a private
-session file for later MCP invocations.
+`tools/live/isolated-session.sh` does all of this: it refuses while the host's Steam is running,
+starts `Hyprland` with a generated config (Xwayland on, an `exec-once` that writes the session's
+variables to `$FM_LIVE_DIR/session/mcp-env.sh`, default `~/.local/state/fm-scoutr/live`), then
+starts Steam inside it with `FM_BRIDGE_PORT=27128` and `WINEDLLOVERRIDES="winhttp=n,b"`. The
+override lives only in that Steam's environment, so the host's Steam launches the game without
+BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
+`/tmp/fm-scoutr-isolated-current`.
 
 Focus inside the nested session is asked for twice — `hyprctl dispatch focuswindow address:…`
 (what a plain `.conf` nested session answers) and `hyprctl eval 'hl.dispatch(hl.dsp.focus(…))'`
