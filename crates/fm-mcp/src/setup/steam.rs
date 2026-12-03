@@ -4,7 +4,7 @@
 //! `userdata/<user>/config/localconfig.vdf`). Nothing here writes into Steam's folders: Steam
 //! rewrites `localconfig.vdf` from memory while it runs, so an edit there would be lost or worse.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::vdf;
 
@@ -61,6 +61,14 @@ pub fn game_dir(libraries: &[PathBuf], app_id: &str) -> Option<PathBuf> {
         let text = std::fs::read_to_string(manifest).ok()?;
         let document = vdf::parse(&text).ok()?;
         let installdir = document.at(&["AppState", "installdir"])?.text()?;
+        // The manifest is data: a folder name only, never a path out of `common`.
+        let plain = !installdir.is_empty()
+            && Path::new(installdir)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !plain {
+            return None;
+        }
         let dir = library.join("steamapps/common").join(installdir);
         dir.is_dir().then_some(dir)
     })
