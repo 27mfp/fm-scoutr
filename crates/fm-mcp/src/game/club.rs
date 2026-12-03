@@ -1681,7 +1681,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
     let mut transcript: Vec<Value> = Vec::new();
     let mut choice_iter = choices_arg.into_iter();
 
-    loop {
+    for _round in 0..QUICK_CHAT_ROUNDS {
         let (body_language, bubbles, choices, exit_btn) = read_quick_chat_state(&card_path)?;
         if choices.is_empty() {
             let mut closed = false;
@@ -1781,7 +1781,18 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             }));
         }
     }
+    Err(not_confirmed(
+        QUICK_CHAT_CARD,
+        format!(
+            "the conversation was still open after {QUICK_CHAT_ROUNDS} answers; \
+             a press may not have advanced it"
+        ),
+    ))
 }
+
+/// How many answers one conversation may take before the tool gives up. A conversation ends in
+/// a handful; this only stops `auto: true` pressing forever when a press does not advance it.
+const QUICK_CHAT_ROUNDS: usize = 30;
 
 const STAFF_SEARCH_REPORT: &str = "StaffSearchReport";
 const STAFF_DB_LABELS: [&str; 2] = ["base de dados da equipa técnica", "staff search"];
