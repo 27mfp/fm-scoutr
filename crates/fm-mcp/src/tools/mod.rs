@@ -692,7 +692,8 @@ pub const TOOLS: &[Tool] = &[
         title: "Read or edit a set-piece routine",
         backend: Backend::GameBridge,
         read_only: false,
-        destructive: false,
+        // `remove` deletes a routine and accepts the game's confirmation.
+        destructive: true,
         run: set_piece_routines::set_piece_routine,
     },
     Tool {
