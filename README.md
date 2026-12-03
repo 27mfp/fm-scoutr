@@ -122,7 +122,8 @@ release includes `LICENSE.lucide` for the embedded UI icons.
 
 `fm-mcp` is the stdio MCP server: point an MCP client at it and it exposes the same readers, the
 game bridge and the desktop fallback as tools. See [`docs/architecture.md`](docs/architecture.md)
-for which backend answers which call.
+for which backend answers which call, and [`docs/install.md`](docs/install.md) for
+`fm-mcp setup` and `fm-mcp doctor`, which install and check the game side.
 
 ### From source
 

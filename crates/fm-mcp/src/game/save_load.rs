@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, parent, pause, press, scroll_of, shown,
-    strip_markup, wait_for, wait_for_panel, wait_tries,
+    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, not_confirmed, open_panels, parent,
+    pause, press, read_until, scan_list, scroll_of, shown, shown_labelled, strip_markup, wait_for,
+    wait_for_panel, wait_tries,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use crate::save::saves;
@@ -46,9 +47,6 @@ const CONFIRM_DIALOG: &str = "GenericModalDialog";
 
 /// Characters a Windows file name cannot hold; the game writes the name as the file's stem.
 const FORBIDDEN: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
-/// Scroll steps through the load list, and how far each one moves.
-const SCROLLS: u32 = 20;
-const SCROLL_STEP: f64 = 250.0;
 /// Reads while the game writes a save (about a minute; a 80 MB save took a few seconds).
 const SAVE_READS: u32 = 150;
 /// Reads while a save loads (about two minutes; it took about ten seconds live).
@@ -136,9 +134,9 @@ fn press_menu_entry(entry: &str) -> Result<(), ToolError> {
         .ok_or_else(|| not_confirmed("menu", "the FM menu is not on screen"))?;
     press(&menu)?;
     let row = wait_for("menu", &format!("the FM menu showing {entry:?}"), || {
-        Ok(shown(json!({ "type": "SIText", "text": entry }))?
+        Ok(shown_labelled(json!({ "type": "SIText" }), &[entry])?
             .into_iter()
-            .find(|element| element.under(MENU_ROW) && same_label(element, entry)))
+            .find(|element| element.under(MENU_ROW)))
     })?;
     press(&row)?;
     Ok(())
@@ -155,9 +153,9 @@ fn panel_root(panel: &str) -> Result<Option<String>, ToolError> {
 /// The SIText labelled `label` in the bar `bar` of the panel at `root`.
 fn bar_button(root: &str, bar: &str, label: &str) -> Result<Option<Element>, ToolError> {
     Ok(
-        shown(json!({ "type": "SIText", "under": root, "text": label }))?
+        shown_labelled(json!({ "type": "SIText", "under": root }), &[label])?
             .into_iter()
-            .find(|element| element.under(bar) && same_label(element, label)),
+            .find(|element| element.under(bar)),
     )
 }
 
@@ -187,11 +185,16 @@ pub fn save_as(arguments: &Value) -> ToolResult {
             .next())
     })?;
     bridge::ui_set_value(&field.path, json!(name))?;
-    pause();
-    let typed = find(json!({ "type": "TextField", "under": root }))?
-        .into_iter()
-        .find(|element| element.path == field.path)
-        .and_then(|element| element.value);
+    let (_, typed) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(find(json!({ "type": "TextField", "under": root }))?
+                .into_iter()
+                .find(|element| element.path == field.path)
+                .and_then(|element| element.value))
+        },
+        |typed| typed.as_deref() == Some(name.as_str()),
+    )?;
     if typed.as_deref() != Some(name.as_str()) {
         return Err(not_confirmed(
             "save as",
@@ -256,22 +259,7 @@ fn find_row(root: &str, name: &str) -> Result<Option<Element>, ToolError> {
     let Some(list) = scroll_of(&first)? else {
         return Ok(None);
     };
-    let max = bridge::ui_set_value(&list, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut offset = 0.0;
-    for _ in 0..SCROLLS {
-        pause();
-        if let Some(cell) = row_cell(root, name)? {
-            return Ok(Some(cell));
-        }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + SCROLL_STEP).min(max);
-        bridge::ui_set_value(&list, json!(offset))?;
-    }
-    Ok(None)
+    scan_list(&list, LIST_STEP, LIST_VIEWS, || row_cell(root, name))
 }
 
 /// The name the load browser's details pane shows for the selected row.

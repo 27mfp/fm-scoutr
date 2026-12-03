@@ -13,15 +13,19 @@ use crate::game::career;
 use crate::game::club as game_club;
 use crate::game::lineup;
 use crate::game::match_day;
+use crate::game::opposition;
+use crate::game::player_actions;
 use crate::game::profile;
 use crate::game::recruitment;
 use crate::game::registration;
 use crate::game::roles;
 use crate::game::save_load;
 use crate::game::scouting;
+use crate::game::set_piece_routines;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::game::training;
+use crate::game::youth;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
 
@@ -650,6 +654,47 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: game_club::player_talk,
+    },
+    Tool {
+        name: "game_player_action",
+        title: "Read or run a player's actions menu",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::player_action,
+    },
+    Tool {
+        name: "game_youth_candidates_read",
+        title: "Read the youth intake",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: youth::youth_candidates_read,
+    },
+    Tool {
+        name: "game_opposition_report_read",
+        title: "Read the opposition report",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: opposition::opposition_report_read,
+    },
+    Tool {
+        name: "game_data_hub_read",
+        title: "Read the Data Hub",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: opposition::data_hub_read,
+    },
+    Tool {
+        name: "game_set_piece_routine",
+        title: "Read or edit a set-piece routine",
+        backend: Backend::GameBridge,
+        read_only: false,
+        // `remove` deletes a routine and accepts the game's confirmation.
+        destructive: true,
+        run: set_piece_routines::set_piece_routine,
     },
     Tool {
         name: "game_squad_move_player",

@@ -12,6 +12,7 @@ fn text(path: &str, name: Option<&str>, text: &str, ancestors: &[&str]) -> Eleme
         shown: true,
         children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
+        classes: Vec::new(),
     }
 }
 
@@ -23,11 +24,25 @@ fn money_reads_thousands_millions_and_wages() {
     assert_eq!(parse_money("23,5m € p/s"), Some(23_500));
     assert_eq!(parse_money("<b>1,03M €</b>"), Some(1_030_000));
     assert_eq!(parse_money("Transferência"), None);
+    assert_eq!(parse_money("€1.9M"), Some(1_900_000));
+    assert_eq!(parse_money("€275K"), Some(275_000));
+    assert_eq!(parse_money("€23.5K p/w"), Some(23_500));
+    assert_eq!(parse_money("€2,900 p/w"), Some(2_900));
+    assert_eq!(parse_money("2.900 € p.W."), Some(2_900));
+    assert_eq!(parse_money("€1,250,000"), Some(1_250_000));
+    assert_eq!(parse_money("1,03M €."), Some(1_030_000));
+    assert_eq!(parse_money("€500 bonus"), Some(500));
+    assert_eq!(parse_money("€2,000 Min fee"), Some(2_000));
+    assert_eq!(parse_money("€1.5bn"), Some(1_500_000_000));
     assert_eq!(
         parse_money_range("160m € - 1,6M €"),
         Some((160_000, 1_600_000))
     );
     assert_eq!(parse_money_range("90m €"), Some((90_000, 90_000)));
+    assert_eq!(
+        parse_money_range("€160K - €1.6M"),
+        Some((160_000, 1_600_000))
+    );
 }
 
 #[test]
@@ -740,4 +755,62 @@ fn a_disabled_loan_button_is_refused_with_the_cards_reason() {
     let details = error.details.as_deref().unwrap();
     assert_eq!(details["considerations"], json!([reason]));
     assert_eq!(details["player"], json!("Harry Milne"));
+}
+
+fn result(path: &str, id: u64, name: &str) -> Element {
+    text(
+        path,
+        Some("primary-text"),
+        &format!("<link=\"{id}\">{name}</link>"),
+        &["PlayerResult"],
+    )
+}
+
+#[test]
+fn one_player_by_the_name_is_picked() {
+    let found = vec![result("s/0", 7, "Erling Haaland")];
+    assert!(matches!(
+        pick_player(found, "Erling Haaland"),
+        Pick::One(link) if link.path == "s/0"
+    ));
+    assert_eq!(pick_player(Vec::new(), "Erling Haaland"), Pick::None);
+}
+
+#[test]
+fn two_links_to_one_player_are_one_player() {
+    let found = vec![
+        result("s/0", 7, "Erling Haaland"),
+        result("s/3", 7, "E. Haaland"),
+    ];
+    assert!(matches!(pick_player(found, "E. Haaland"), Pick::One(_)));
+}
+
+#[test]
+fn namesakes_are_never_guessed_between() {
+    let found = vec![
+        result("s/0", 11, "João Silva"),
+        result("s/1", 12, "João Silva"),
+    ];
+    assert_eq!(
+        pick_player(found, "João Silva"),
+        Pick::Ambiguous(vec![("João Silva".into(), 11), ("João Silva".into(), 12)])
+    );
+    // An initial reads as several players: none is chosen.
+    let found = vec![
+        result("s/0", 11, "João Silva"),
+        result("s/1", 13, "Jorge Silva"),
+    ];
+    assert!(matches!(pick_player(found, "J. Silva"), Pick::Ambiguous(seen) if seen.len() == 2));
+}
+
+#[test]
+fn the_whole_name_wins_over_an_abbreviated_reading() {
+    let found = vec![
+        result("s/0", 13, "J. Silva"),
+        result("s/1", 11, "Jorge Silva"),
+    ];
+    assert!(matches!(
+        pick_player(found, "Jorge Silva"),
+        Pick::One(link) if link.path == "s/1"
+    ));
 }

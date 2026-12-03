@@ -4,9 +4,11 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::labels::{contains_label, is_label, localized};
 use crate::game::ui::{
-    Element, find, not_confirmed, open_panels, pause, press, shown, strip_markup, wait_for,
-    wait_for_panel,
+    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
+    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
+    read_until, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -26,20 +28,9 @@ const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
 const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 const MODAL_DIALOG: &str = "GenericModalDialog";
-const MODAL_CONFIRM_LABELS: [&str; 6] = ["ok", "confirmar", "confirm", "sim", "yes", "continuar"];
-
-fn panel_open(panel: &str) -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|open| open == panel))
-}
-
-fn plain(el: &Element) -> Option<String> {
-    let text = strip_markup(el.text.as_deref()?);
-    (!text.is_empty()).then_some(text)
-}
 
 fn is_vision_label(label: &str) -> bool {
-    let lower = label.trim().to_lowercase();
-    VISION_LABELS.iter().any(|want| lower == *want)
+    is_label(label, &VISION_LABELS)
 }
 
 /// Ensure `ClubVisionCard` is open, navigating via `ClubScreen` -> "Visão do Clube" ->
@@ -101,16 +92,16 @@ pub(crate) fn parse_club_vision(texts: &[(Option<String>, String)]) -> Value {
     let mut i = 0;
     while i < texts.len() {
         let (name, text) = &texts[i];
-        let lower = text.to_lowercase();
-        if lower.contains("maiores destaques") || lower.contains("highlights") {
+        if contains_label(text, &["maiores destaques", "highlights"]) {
             in_highlights = true;
             i += 1;
             continue;
         }
         if in_highlights
-            && (lower.contains("plano para 5 anos")
-                || lower.contains("five year plan")
-                || lower.contains("fazer pedido"))
+            && contains_label(
+                text,
+                &["plano para 5 anos", "five year plan", "fazer pedido"],
+            )
         {
             in_highlights = false;
         }
@@ -176,11 +167,6 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
     Ok(parse_club_vision(&texts))
 }
 
-fn matches_any(label: &str, candidates: &[&str]) -> bool {
-    let lower = label.trim().to_lowercase();
-    candidates.iter().any(|want| lower == *want)
-}
-
 /// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
 fn open_squad_dynamics() -> Result<String, ToolError> {
     if !panel_open(SQUAD_ATMOSPHERE_CARD)? {
@@ -243,7 +229,6 @@ pub(crate) fn parse_squad_dynamics(texts: &[(Option<String>, String)]) -> Value 
     let mut i = 0;
     while i < texts.len() {
         let (name, text) = &texts[i];
-        let lower = text.to_lowercase();
 
         // Issue row pattern: (None, severity), (Some("primary-text"), player), (None, reason),
         // (None, support), (None, oppose), (None, promise).
@@ -266,12 +251,21 @@ pub(crate) fn parse_squad_dynamics(texts: &[(Option<String>, String)]) -> Value 
             continue;
         }
 
-        if lower.contains("descontentes") || lower.contains("unhappy") {
+        // "0 jogadores descontentes" / "2 unhappy players": a count, unlike a player's happiness
+        // ("Descontente"), which the table's singular would also match.
+        if text.chars().any(|c| c.is_ascii_digit())
+            && contains_label(text, &["descontentes", "unhappy"])
+        {
             unhappy_summary = Some(text.clone());
             i += 1;
             continue;
         }
-        if lower.starts_with("jogadores da equipa") || lower.starts_with("squad players") {
+        // "Jogadores da equipa 23" in Portuguese, "23 squad players" in English: the number moves,
+        // so the text is matched anywhere. The sibling "Senior Squad Players (23)" heading has no
+        // element name; this one is named `text`.
+        if name.as_deref() == Some("text")
+            && contains_label(text, &["jogadores da equipa", "squad players"])
+        {
             squad_size = Some(text.clone());
             i += 1;
             continue;
@@ -388,12 +382,11 @@ fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
     let mut transfer_budget = None;
     let mut current_spend = None;
     for (i, (name, text)) in texts.iter().enumerate() {
-        let lower = text.to_lowercase();
-        if (lower == "salários" || lower == "wage budget")
+        if is_label(text, &["salários", "wage budget"])
             && let Some((_, next)) = texts.get(i + 1)
         {
             wage_budget = Some(next.clone());
-        } else if (lower == "transferências" || lower == "transfer budget")
+        } else if is_label(text, &["transferências", "transfer budget"])
             && let Some((_, next)) = texts.get(i + 1)
         {
             transfer_budget = Some(next.clone());
@@ -532,15 +525,8 @@ pub(crate) fn parse_responsibilities(texts: &[(Option<String>, String)]) -> Vec<
                         Some("RespDescription") => description = Some(texts[j].1.clone()),
                         Some("PersonName") => person = Some(texts[j].1.clone()),
                         Some("PersonJob") => job = Some(texts[j].1.clone()),
-                        Some("text") => {
-                            let l = texts[j].1.to_lowercase();
-                            if l == "delegar"
-                                || l == "delegate"
-                                || l.contains("assumir controlo")
-                                || l.contains("take control")
-                            {
-                                action = Some(texts[j].1.clone());
-                            }
+                        Some("text") if is_delegate_action(&texts[j].1) => {
+                            action = Some(texts[j].1.clone());
                         }
                         _ => {}
                     }
@@ -636,16 +622,10 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
         }
         if el.name.as_deref() == Some("text")
             && let Some(t) = plain(el)
+            && is_delegate_action(&t)
         {
-            let l = t.to_lowercase();
-            if l == "delegar"
-                || l == "delegate"
-                || l.contains("assumir controlo")
-                || l.contains("take control")
-            {
-                action_el = Some(el.clone());
-                break;
-            }
+            action_el = Some(el.clone());
+            break;
         }
     }
     let Some(btn) = action_el else {
@@ -656,20 +636,37 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
     };
     let pressed_action = plain(&btn).unwrap_or_default();
     press(&btn)?;
-    pause();
 
-    // Read back the updated row.
-    let after_raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
-    let after_texts: Vec<(Option<String>, String)> = after_raw
-        .into_iter()
-        .filter_map(|el| {
-            let text = plain(&el)?;
-            Some((el.name, text))
-        })
-        .collect();
-    let after_item = parse_responsibilities(&after_texts)
-        .into_iter()
-        .find(|row| row["responsibility"] == json!(matched_name));
+    // Read the row back until its action flips: Delegar becomes Assumir controlo and back.
+    let (confirmed, after_item) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let after_texts: Vec<(Option<String>, String)> =
+                shown(json!({"type": "SIText", "under": menu, "limit": 120}))?
+                    .into_iter()
+                    .filter_map(|el| {
+                        let text = plain(&el)?;
+                        Some((el.name, text))
+                    })
+                    .collect();
+            Ok(parse_responsibilities(&after_texts)
+                .into_iter()
+                .find(|row| row["responsibility"] == json!(matched_name)))
+        },
+        |row: &Option<Value>| {
+            row.as_ref()
+                .and_then(|row| row["action"].as_str())
+                .is_some_and(|action| action != pressed_action)
+        },
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            "set responsibility",
+            format!(
+                "pressed {pressed_action:?} for {matched_name:?} but the row still reads {after_item:?}"
+            ),
+        ));
+    }
 
     Ok(json!({
         "confirmed": true,
@@ -912,16 +909,9 @@ pub fn board_request_make(arguments: &Value) -> ToolResult {
                     _ => {}
                 }
             }
-            if let Some(ok_btn) = modal_texts.iter().find(|t| {
-                plain(t).as_deref().is_some_and(|s| {
-                    MODAL_CONFIRM_LABELS
-                        .iter()
-                        .any(|k| s.eq_ignore_ascii_case(k))
-                })
-            }) {
-                press(ok_btn)?;
-                pause();
-                dialog_confirmed = !panel_open(MODAL_DIALOG)?;
+            if let Some(ok_btn) = crate::game::career::dialog_button(&modal_texts, true) {
+                press(&ok_btn)?;
+                dialog_confirmed = panel_closes(MODAL_DIALOG, MODAL_TRIES)?;
             }
         }
     }
@@ -947,28 +937,30 @@ const ALL_STAFF_TAB_LABELS: [&str; 2] = ["todos os funcionários", "all staff"];
 const CONTRACT_TAB_LABELS: [&str; 2] = ["contrato", "contract"];
 const TERMINATE_LABELS: [&str; 2] = ["terminar contrato", "terminate contract"];
 const MUTUAL_LABELS: [&str; 2] = ["rescisão amigável", "mutual termination"];
-const MODAL_CANCEL_LABELS: [&str; 4] = ["não", "no", "cancelar", "cancel"];
 
-fn matches_any_label(text: &str, labels: &[&str]) -> bool {
-    let lower = text.trim().to_lowercase();
-    labels.iter().any(|l| {
-        let ll = l.to_lowercase();
-        lower == ll || lower.contains(&ll)
-    })
+/// Whether `text` is the responsibility row's delegate or take-control button.
+fn is_delegate_action(text: &str) -> bool {
+    is_label(text, &["delegar", "delegate"])
+        || contains_label(text, &["assumir controlo", "take control"])
 }
 
-fn open_job_centre() -> Result<String, ToolError> {
-    if !panel_open(JOB_CENTRE_CARD)? {
-        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
-        wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
-        pause();
-        let more_tab = wait_for(JOB_CENTRE_CARD, "More tab on RecruitmentScreen", || {
-            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                .into_iter()
-                .next())
-        })?;
-        press(&more_tab)?;
-        let menu = wait_for(JOB_CENTRE_CARD, "More menu opening", || {
+fn matches_any_label(text: &str, labels: &[&str]) -> bool {
+    crate::game::labels::contains_label(text, labels)
+}
+
+/// Open RecruitmentScreen's "Recrutamento de Equipa Técnica" menu and return the path of the
+/// menu level that lists its entries. A wide window shows it on the bar as a dropdown; a narrow
+/// one folds it under "Mais", where it is a submenu.
+fn staff_recruitment_menu(step: &str) -> Result<String, ToolError> {
+    let (target, folded) = wait_for(step, "Staff Recruitment or the More tab", || {
+        if let Some(entry) = nav_entry(&STAFF_RECRUITMENT_LABELS)? {
+            return Ok(Some((entry, false)));
+        }
+        Ok(more_tab()?.map(|more| (more, true)))
+    })?;
+    press(&target)?;
+    if folded {
+        let menu = wait_for(step, "More menu opening", || {
             Ok(find(json!({ "name": MENU, "limit": 3 }))?
                 .into_iter()
                 .find(|el| el.shown && el.children > 0))
@@ -979,24 +971,28 @@ fn open_job_centre() -> Result<String, ToolError> {
             .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
         else {
             return Err(not_confirmed(
-                JOB_CENTRE_CARD,
+                step,
                 "Staff Recruitment submenu not found under RecruitmentScreen -> More",
             ));
         };
         press(&child_dd)?;
-        let sub_menu = wait_for(JOB_CENTRE_CARD, "Staff Recruitment submenu opening", || {
-            let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            else {
-                return Ok(None);
-            };
-            if m.children >= 2 {
-                Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-            } else {
-                Ok(None)
-            }
-        })?;
+    }
+    // Folded, the submenu opens as the menu's second level; on the bar, as its only one.
+    let levels = if folded { 2 } else { 1 };
+    wait_for(step, "Staff Recruitment menu opening", || {
+        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children >= levels)
+            .map(|m| format!("{}/{}", m.path, m.children - 1)))
+    })
+}
+
+fn open_job_centre() -> Result<String, ToolError> {
+    if !panel_open(JOB_CENTRE_CARD)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
+        pause();
+        let sub_menu = staff_recruitment_menu(JOB_CENTRE_CARD)?;
         let advert_entry = dropdown_rows_under(&sub_menu)?
             .into_iter()
             .find(|(label, _, _)| matches_any_label(label, &JOB_ADVERTS_LABELS))
@@ -1018,17 +1014,10 @@ fn open_job_centre() -> Result<String, ToolError> {
         .ok_or_else(|| not_confirmed(JOB_CENTRE_CARD, "JobCentreCard not found in UI tree"))
 }
 
-fn wait_for_modal_and_handle(
+pub(crate) fn wait_for_modal_and_handle(
     confirm: bool,
 ) -> Result<(Option<String>, Option<String>, bool), ToolError> {
-    let mut modal_open = false;
-    for _ in 0..10 {
-        if panel_open(MODAL_DIALOG)? {
-            modal_open = true;
-            break;
-        }
-        pause();
-    }
+    let modal_open = panel_opens(MODAL_DIALOG, 10)?;
     if !modal_open {
         return Ok((None, None, false));
     }
@@ -1048,25 +1037,10 @@ fn wait_for_modal_and_handle(
             _ => {}
         }
     }
-    let labels: &[&str] = if confirm {
-        &MODAL_CONFIRM_LABELS
-    } else {
-        &MODAL_CANCEL_LABELS
-    };
     let mut closed = false;
-    if let Some(btn) = modal_texts.iter().find(|t| {
-        plain(t)
-            .as_deref()
-            .is_some_and(|s| labels.iter().any(|k| s.eq_ignore_ascii_case(k)))
-    }) {
-        press(btn)?;
-        for _ in 0..10 {
-            pause();
-            if !panel_open(MODAL_DIALOG)? {
-                closed = true;
-                break;
-            }
-        }
+    if let Some(btn) = crate::game::career::dialog_button(&modal_texts, confirm) {
+        press(&btn)?;
+        closed = panel_closes(MODAL_DIALOG, 10)?;
     }
     Ok((title, message, closed))
 }
@@ -1469,9 +1443,7 @@ fn read_quick_chat_state(
             choices.push((text, el));
         } else if el.under("StandardButton")
             && el.name.as_deref() == Some("text")
-            && QUICK_CHAT_EXIT_LABELS
-                .iter()
-                .any(|k| text.eq_ignore_ascii_case(k))
+            && is_label(&text, &QUICK_CHAT_EXIT_LABELS)
         {
             exit_btn = Some(el);
         } else if (el.under("NPCBubbleFrame")
@@ -1709,7 +1681,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
     let mut transcript: Vec<Value> = Vec::new();
     let mut choice_iter = choices_arg.into_iter();
 
-    loop {
+    for _round in 0..QUICK_CHAT_ROUNDS {
         let (body_language, bubbles, choices, exit_btn) = read_quick_chat_state(&card_path)?;
         if choices.is_empty() {
             let mut closed = false;
@@ -1809,7 +1781,18 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
             }));
         }
     }
+    Err(not_confirmed(
+        QUICK_CHAT_CARD,
+        format!(
+            "the conversation was still open after {QUICK_CHAT_ROUNDS} answers; \
+             a press may not have advanced it"
+        ),
+    ))
 }
+
+/// How many answers one conversation may take before the tool gives up. A conversation ends in
+/// a handful; this only stops `auto: true` pressing forever when a press does not advance it.
+const QUICK_CHAT_ROUNDS: usize = 30;
 
 const STAFF_SEARCH_REPORT: &str = "StaffSearchReport";
 const STAFF_DB_LABELS: [&str; 2] = ["base de dados da equipa técnica", "staff search"];
@@ -1853,45 +1836,7 @@ pub fn staff_hire(arguments: &Value) -> ToolResult {
             }
         }
         if !panel_open(STAFF_SEARCH_REPORT)? {
-            let more_tab = wait_for(STAFF_SEARCH_REPORT, "More tab on RecruitmentScreen", || {
-                Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                    .into_iter()
-                    .next())
-            })?;
-            press(&more_tab)?;
-            let menu = wait_for(STAFF_SEARCH_REPORT, "More menu opening", || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
-            let Some((_, _, Some(child_dd))) = top_rows
-                .into_iter()
-                .find(|(label, _, _)| matches_any_label(label, &STAFF_RECRUITMENT_LABELS))
-            else {
-                return Err(not_confirmed(
-                    STAFF_SEARCH_REPORT,
-                    "Staff Recruitment submenu not found under RecruitmentScreen -> More",
-                ));
-            };
-            press(&child_dd)?;
-            let sub_menu = wait_for(
-                STAFF_SEARCH_REPORT,
-                "Staff Recruitment submenu opening",
-                || {
-                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                        .into_iter()
-                        .find(|el| el.shown)
-                    else {
-                        return Ok(None);
-                    };
-                    if m.children >= 2 {
-                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )?;
+            let sub_menu = staff_recruitment_menu(STAFF_SEARCH_REPORT)?;
             let db_entry = dropdown_rows_under(&sub_menu)?
                 .into_iter()
                 .find(|(label, _, _)| matches_any_label(label, &STAFF_DB_LABELS))
@@ -2270,11 +2215,11 @@ pub fn squad_move_player(arguments: &Value) -> ToolResult {
                     not_confirmed(PLAYER_REPORT, format!("submenu {cat_label} disappeared"))
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
@@ -2650,24 +2595,21 @@ pub fn medical_read(_arguments: &Value) -> ToolResult {
             i += 1;
             continue;
         };
-        let lower = txt.to_lowercase();
-
-        if lower.contains("em risco") || lower.contains("at risk") {
+        if contains_label(&txt, &["em risco", "at risk"]) {
             risk_summary = Some(txt);
             section = "risk";
             i += 1;
             continue;
         }
         if el.name.as_deref() == Some("monitoring-text")
-            || lower.contains("monitorização")
-            || lower.contains("monitoring")
+            || contains_label(&txt, &["monitorização", "monitoring"])
         {
             monitoring_summary = Some(txt);
             section = "monitoring";
             i += 1;
             continue;
         }
-        if lower.contains("lesões desde") || lower.contains("injuries since") {
+        if contains_label(&txt, &["lesões desde", "injuries since"]) {
             season_injuries = Some(txt);
             section = "season";
             i += 1;
@@ -2692,11 +2634,9 @@ pub fn medical_read(_arguments: &Value) -> ToolResult {
                             j += 1;
                             continue;
                         };
-                        let nl = nt.to_lowercase();
                         if (next.name.as_deref() == Some("primary-text")
                             && next.under("player-name-button-template"))
-                            || nl.contains("em risco")
-                            || nl.contains("at risk")
+                            || contains_label(&nt, &["em risco", "at risk"])
                         {
                             break;
                         }
@@ -2721,11 +2661,7 @@ pub fn medical_read(_arguments: &Value) -> ToolResult {
                     section = "post_risk";
                 } else if el.name.as_deref() == Some("primary-text") {
                     at_risk.push(txt);
-                } else if lower.contains("exausto")
-                    || lower.contains("jaded")
-                    || lower.contains("recorrente")
-                    || lower.contains("recurring")
-                {
+                } else if contains_label(&txt, &["exausto", "jaded", "recorrente", "recurring"]) {
                     risk_detail = Some(txt);
                 }
             }
@@ -2795,7 +2731,7 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
             .into_iter()
             .filter_map(|el| {
                 let s = plain(&el)?;
-                if s.eq_ignore_ascii_case("Visão Geral") || s.eq_ignore_ascii_case("Overview") {
+                if is_label(&s, &["Visão Geral", "Overview"]) {
                     return None;
                 }
                 Some((s, el))
@@ -3053,10 +2989,10 @@ pub fn promises_read(_arguments: &Value) -> ToolResult {
         .filter_map(|el| plain(&el))
         .collect();
     let empty = texts.iter().any(|t| {
-        let l = t.to_lowercase();
-        l.contains("não tem promessas")
-            || l.contains("no active promises")
-            || l.contains("no promises")
+        contains_label(
+            t,
+            &["não tem promessas", "no active promises", "no promises"],
+        )
     });
     Ok(json!({
         "empty": empty,
@@ -3461,10 +3397,9 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
                 j += 1;
             }
             let is_available = manager.as_deref() == Some("-")
-                || security.as_deref().is_some_and(|s| {
-                    let l = s.to_lowercase();
-                    l.contains("disponível") || l.contains("available")
-                });
+                || security
+                    .as_deref()
+                    .is_some_and(|s| contains_label(s, &["disponível", "available"]));
             if !available_only || is_available {
                 jobs.push(json!({
                     "club": club,
@@ -3513,10 +3448,9 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| {
                 el.under("GenericActionButtonDataWidget")
-                    && plain(el).as_deref().is_some_and(|s| {
-                        let l = s.to_lowercase();
-                        l.contains("candidatar-se") || l.contains("apply")
-                    })
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|s| contains_label(s, &["candidatar-se", "apply"]))
             })
             .ok_or_else(|| {
                 not_confirmed(JOB_MARKET_REPORT, "Apply for all jobs button not found")
@@ -3819,6 +3753,13 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
     let mut transfers_in: Vec<Value> = Vec::new();
     let mut transfers_out: Vec<Value> = Vec::new();
     let mut direction = "in";
+    let out_heads = localized(&["saídas (", "out ("]);
+    let starts_out = |text: &str| {
+        let lower = text.to_lowercase();
+        out_heads
+            .iter()
+            .any(|head| lower.starts_with(head.as_str()))
+    };
     let mut i = 0;
     while i < texts.len() {
         let el = &texts[i];
@@ -3826,8 +3767,7 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
             i += 1;
             continue;
         };
-        let lower = txt.to_lowercase();
-        if lower.starts_with("saídas (") || lower.starts_with("out (") {
+        if starts_out(&txt) {
             direction = "out";
             i += 1;
             continue;
@@ -3847,18 +3787,14 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
                     break;
                 }
                 if let Some(ft) = plain(cur) {
-                    let fl = ft.to_lowercase();
-                    if fl.starts_with("saídas (") || fl.starts_with("out (") {
+                    if starts_out(&ft) {
                         break;
                     }
                     if cur.under("Loaned")
                         || ft.contains('€')
                         || ft.contains('£')
                         || ft.contains('$')
-                        || fl.contains("emprest")
-                        || fl.contains("livre")
-                        || fl.contains("free")
-                        || fl.contains("loan")
+                        || contains_label(&ft, &["emprest", "livre", "free", "loan"])
                     {
                         fee = Some(ft);
                         j += 1;
@@ -4042,11 +3978,11 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
                     )
                 })?;
             press(&fresh_dd)?;
-            pause();
-            if let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children >= 2)
-            {
+            if let Some(m) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children >= 2))
+            })? {
                 return Ok(format!("{}/{}", m.path, m.children - 1));
             }
         }
@@ -4141,14 +4077,7 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
     press(&confirm_btn)?;
     let (dialog_title, dialog_message, dialog_handled) = wait_for_modal_and_handle(true)?;
 
-    let mut closed = false;
-    for _ in 0..15 {
-        pause();
-        if !panel_open(ARRANGE_FRIENDLY_CARD)? {
-            closed = true;
-            break;
-        }
-    }
+    let closed = panel_closes(ARRANGE_FRIENDLY_CARD, 15)?;
 
     Ok(json!({
         "arranged": closed || dialog_handled,

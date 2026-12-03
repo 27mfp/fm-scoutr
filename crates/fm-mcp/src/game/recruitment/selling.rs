@@ -99,9 +99,9 @@ fn open_status(name: &str) -> Result<String, ToolError> {
         return Ok(root);
     }
     open_player(name)?;
-    let tab = shown(json!({ "type": "SIText", "text": TRANSFER_TAB }))?
+    let tab = shown_labelled(json!({ "type": "SIText" }), &[TRANSFER_TAB])?
         .into_iter()
-        .find(|text| text.under(SECONDARY_TABS) && plain(text).as_deref() == Some(TRANSFER_TAB))
+        .find(|text| text.under(SECONDARY_TABS))
         .ok_or_else(|| not_confirmed("status", "the player report shows no transfer tab"))?;
     press(&tab)?;
     let entry = wait_for("status", "the transfer menu opening", || {
