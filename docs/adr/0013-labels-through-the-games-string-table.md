@@ -32,7 +32,10 @@ headlines. The game builds these from game data.
 
 ## Decision
 
-A flow keeps naming a label by its Portuguese (and, where present, English) literal.
+A flow keeps naming a label by its Portuguese (and, where present, English) literal. The literal
+is a key into the label ids, not a locator: it is the **label id** that ADR 0012 (item 3) accepts
+as identity when name, type, USS class or panel cannot tell controls apart. Moving a flow further
+up ADR 0012's order, to events, bindings and structure, is #50.
 
 `tools/lang/label_ids.py` generates `crates/fm-mcp/src/game/label_ids.rs`, which maps each literal
 to the ids that are safe to use for it:
@@ -58,6 +61,8 @@ The remaining word-matched sites are listed in `docs/game/README.md` ("Labels in
 
 ## Consequences
 
+- A literal that is not a key into `label_ids.rs` stays a defect under ADR 0012. `label_ids.py`
+  reports the keys without a safe id, and those sites are the first to migrate.
 - A new tool can be written against the Portuguese client. The table is regenerated after the
   capture (`tools/lang/README.md`), and the tool then works in any language whose ids were
   captured.
