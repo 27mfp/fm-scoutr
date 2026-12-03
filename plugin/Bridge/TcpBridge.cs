@@ -513,6 +513,9 @@ internal static class Ops
                 return OpenTab.Run(request.Panel);
             case "open_secondary_tab":
                 return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid);
+            case "open_bound_secondary_tab":
+                return OpenTab.Run(request.Panel, secondary: true, assetGuid: request.AssetGuid,
+                    useTabObject: true);
             case "lineup_read":
                 return Inbox.BeginLineup();
             case "event_log_start":
