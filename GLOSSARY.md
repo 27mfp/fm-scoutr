@@ -498,6 +498,34 @@ age, club, positions and role, a transfer value range, a grade and the game's re
 _Avoid_: shortlist (the game's "Lista Preferencial" is a different list), scouting list, target
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
+**Recruitment focus**:
+A standing brief on the recruitment screen's "Foco de Recrutamento" (`RecruitmentFocusTool`): a
+named search (positions, regions or competitions) with a priority, and the scouts and analysts the
+club assigns to it. `game_scouting_focus_manage` creates, renames, completes and staffs one.
+_Avoid_: scouting assignment, scouting task (the game's "Tarefas" card lists focuses by scout)
+_(`crates/fm-mcp/src/game/scouting.rs`)_
+
+**Scout assignment**:
+One scout on one **recruitment focus**, chosen in the focus editor's scout picker
+(`RecruitmentFocusAssignScoutAnalystDialog`); `assign_scout` and `unassign_scout` change one at a
+time. Not a player being scouted, which is a **scout priority**.
+_Avoid_: task, mission
+_(`crates/fm-mcp/src/game/scouting.rs`)_
+
+**Scouting range**:
+The package ("Âmbito de Observação", `ScoutingRangeCard`) that sets which players the club's
+scouting covers, from the whole world to only those its staff already know, at a monthly cost to
+the scouting budget. `game_scouting_manage` with `section: range` chooses one.
+_Avoid_: scouting coverage, scouting package (alone)
+_(`crates/fm-mcp/src/game/scouting.rs`)_
+
+**Scout priority**:
+One player in the ordered list of players the scouts are asked to watch ("Prioridades do Olheiro",
+`RecruitmentScoutPrioritiesCard`), optionally filtered to one scout. `game_scouting_manage` with
+`section: priorities` moves, prioritises or cancels one.
+_Avoid_: scouting target, scouting list
+_(`crates/fm-mcp/src/game/scouting.rs`)_
+
 **Player database**:
 The recruitment screen's "Base de dados de Jogadores" (`PlayerSearchReport`): every player the
 club's scouting knows, filtered by the conditions of its search card. `game_player_read` and

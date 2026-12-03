@@ -475,14 +475,18 @@ is ever sent (ADR 0011, ADR 0006: clicks stay last).
 - `{"op":"ui_find","text":"…","name":"…","type":"…","under":"…","limit":N}` (read-only) returns
   the matching elements with `path`, `name`, `type`, `text`, `value`, `enabled`, `shown` and
   `ancestors`. `value` is the `TextField` text, `SIRadioButton.value` or `Toggle.value`.
-- `{"op":"ui_press","path":"…","expect":"…","submit_event":false}` presses one control: a button's
+- `{"op":"ui_press","path":"…","expect":"…","submit_event":false,"toggle":false}` presses one control: a button's
   click, an `SIDropdown`'s `ShowDropdown()`, a toggle or radio, or a `NavigationSubmitEvent` for a
   navigatable element that cannot submit itself (dropdown rows). `submit_event: true` sends that
   event to any element; events only bubble upward, so it must target the element that handles it
   (`main-container` inside the quick-start tile, not the tile). `expect` refuses when the text
   differs. A table row's `SelectionCell` (the load list's radio mark), or anything inside it, is
   selected through its `StreamedListView.SetListSelection` with the cell's `SelectionIndex`; the
-  row takes neither a press nor a submit event.
+  row takes neither a press nor a submit event. `toggle: true` on such a row adds it to, or drops it
+  from, a multi-selection list's selection instead of replacing it, through the list's
+  `VirtualisationController.UpdateSelection(toggleElement: true, selectRange: false, index)`, the
+  Ctrl+click path (the recruitment focus editor's scout picker, live 2026-12-03). With `toggle` the
+  press reaches nothing but a table row; anywhere else it fails and presses nothing.
 - `{"op":"ui_set_value","path":"…","value":V}` sets a `TextField`, `Slider`, `SliderInt`, `Toggle`
   or a `ScrollView`'s vertical offset. A scroll reply carries `max`, and moving the offset rebinds
   a virtualised list's ~32 rows, which is how a long dropdown is reached.

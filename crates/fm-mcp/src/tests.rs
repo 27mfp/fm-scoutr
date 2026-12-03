@@ -124,6 +124,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_recruitment_read",
             "game_scouting_read",
             "game_scouting_focus_manage",
+            "game_scouting_manage",
             "game_shortlist_read",
             "game_shortlist_manage",
             "game_squad_planner_read",

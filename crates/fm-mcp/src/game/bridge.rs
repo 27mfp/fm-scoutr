@@ -368,6 +368,18 @@ pub fn ui_press(path: &str, expect: Option<&str>, submit_event: bool) -> Result<
     request("ui_press", fields)
 }
 
+/// The `ui_press` bridge primitive with `toggle`: add the table row at `path` to, or drop it
+/// from, its list's multi-selection, as a Ctrl+click does. Nothing but a table row is pressed.
+pub fn ui_toggle_row(path: &str, expect: Option<&str>) -> Result<Value, ToolError> {
+    let mut fields = Map::new();
+    fields.insert("path".into(), json!(path));
+    if let Some(expect) = expect {
+        fields.insert("expect".into(), json!(expect));
+    }
+    fields.insert("toggle".into(), json!(true));
+    request("ui_press", fields)
+}
+
 /// The `ui_hover` bridge primitive: dispatch UI Toolkit hover events (`PointerEnterEvent`,
 /// `PointerOverEvent`, `MouseEnterEvent`) on `path` and its enclosing menu item to open
 /// hover-triggered submenus.

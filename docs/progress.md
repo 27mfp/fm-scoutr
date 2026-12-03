@@ -36,13 +36,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
 | Tactics | 20% | 15 | 11.5 | 77% |
-| Recruitment | 15% | 22 | 12.5 | 57% |
+| Recruitment | 15% | 23 | 13.5 | 59% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 107 | 84 | **81%** |
+| **Total (weighted)** | 100% | 108 | 85 | **81%** |
 
 ## Career and navigation
 
@@ -98,7 +98,8 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities, optionally filtered by the exact scout name (verified against the live dropdown); `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) `RecruitmentFocusTool` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. `RecruitmentScoutAssignmentsCard`, `ScoutingRangeCard` and `RecruitmentScoutPrioritiesCard` open the same way; when no scout has priorities, the priorities read returns `empty: true` instead of failing. |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) `RecruitmentShortlistTool` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Transfer activity, clauses and history | done | `game_transfer_activity_read` reads `RecruitmentTransferActivityTool` (active offers, DoF offers, budget impact), `game_transfer_clauses_read` reads `RecruitmentClausesCard` (all/in/out/international slots and selected clause details), and `game_transfer_history_read` reads `RecruitmentTransferHistoryReport` (season ins and outs; all three proven live 2026-12-02) Activity and history open by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
-| Manage scouting assignments, range and priorities | missing | Dedicated reads exist. Add writes for these sections. |
+| Manage scouting assignments, range and priorities | done | `game_scouting_focus_manage` `assign_scout`/`unassign_scout` adds or takes one scout off a focus (by `name` or `index`) through the focus editor's scout picker, toggling one row so the focus keeps its other scouts (needs the plugin's `ui_press` `toggle`); the saved scouts are read back from a reopened picker. `game_scouting_manage` `section: range` chooses the range package by `index` and answers the cost question; `section: priorities` moves a player up or down, prioritises or cancels them. Every write has a `confirm: false` path (range answers No; scouts are changed in the editor and discarded; priorities press nothing). Proven in Portuguese and English on 2026-12-03 on experiment saves. The range read now reports each package's `index` and the `selected` one, and the priorities read no longer stops at 15 rows. |
+| Delete a recruitment focus | missing | The delete icon beside a focus on `RecruitmentScoutAssignmentsCard` sends `EventFmxRecruitmentFocusRemove` after a modal and removes the focus for every scout (seen live 2026-12-03). It shows only under a scout who has the focus; `complete` archives instead. |
 | Rename an active recruitment focus | done | `game_scouting_focus_manage` with `action: edit`, `index` and `new_name`. Renamed and restored an existing focus in the isolated game. |
 | Set transfer clauses and instalments | missing | The offer tool accepts the base fee or staff suggestion. |
 | Set loan terms | missing | Set fees, wage share, duration and purchase conditions. |
