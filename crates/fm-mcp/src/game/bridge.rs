@@ -474,16 +474,25 @@ pub fn open_tab(panel: Option<&str>) -> Result<Value, ToolError> {
 
 /// Select a secondary tab using its panel identity. An older bridge or an unloaded asset
 /// returns false, allowing the caller to navigate through its existing UI flow.
-pub fn open_secondary_tab(panel: &str, asset_guid: &str) -> Result<bool, ToolError> {
+pub fn open_secondary_tab(
+    panel: &str,
+    asset_guid: &str,
+    use_tab_object: bool,
+) -> Result<bool, ToolError> {
+    let op = if use_tab_object {
+        "open_bound_secondary_tab"
+    } else {
+        "open_secondary_tab"
+    };
     let fields = Map::from_iter([
         ("panel".into(), json!(panel)),
         ("asset_guid".into(), json!(asset_guid)),
     ]);
-    match request("open_secondary_tab", fields) {
+    match request(op, fields) {
         Ok(reply) => Ok(reply["dispatched"] == json!(true)),
         Err(error)
             if error.code == Code::BackendError
-                && error.message == "NotSupportedException: unknown op 'open_secondary_tab'" =>
+                && error.message == format!("NotSupportedException: unknown op '{op}'") =>
         {
             Ok(false)
         }
@@ -760,7 +769,8 @@ pub(crate) mod tests {
                 reply.to_string()
             });
             let _env = BridgeEnv::set(server.addr());
-            let actual = open_secondary_tab("GoOnHolidayCard", "7ee51df42b0a89646a12ba40c2446ee5");
+            let actual =
+                open_secondary_tab("GoOnHolidayCard", "7ee51df42b0a89646a12ba40c2446ee5", false);
             match expected {
                 Some(dispatched) => assert_eq!(actual.unwrap(), dispatched),
                 None => assert_eq!(actual.unwrap_err().code, Code::BackendError),
@@ -770,6 +780,25 @@ pub(crate) mod tests {
             assert_eq!(request["panel"], "GoOnHolidayCard");
             assert_eq!(request["asset_guid"], "7ee51df42b0a89646a12ba40c2446ee5");
         }
+    }
+
+    #[test]
+    fn manager_panels_require_a_bridge_that_resolves_the_bound_object() {
+        let server = TestServer::start(|line| {
+            json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'open_bound_secondary_tab'",
+            })
+            .to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let asset = "00f51e1cd2f1bfd46806c90cabb6da7f";
+        assert!(!open_secondary_tab("MyCareerMyContractCard", asset, true).unwrap());
+        let request: Value = serde_json::from_str(&server.request()).unwrap();
+        assert_eq!(request["op"], "open_bound_secondary_tab");
+        assert_eq!(request["panel"], "MyCareerMyContractCard");
+        assert_eq!(request["asset_guid"], asset);
     }
 
     #[test]

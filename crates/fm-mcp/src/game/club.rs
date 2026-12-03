@@ -3130,53 +3130,17 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    if !panel_open(HOLIDAY_CARD)? {
-        bridge::open_tab(Some(PORTAL_SCREEN))?;
-        wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-        // A live capture showed SelectSubtabEvent targeting GoOnHolidayCard. The game
-        // supplies the holiday binding when handling that event.
-        if !bridge::open_secondary_tab(HOLIDAY_CARD, HOLIDAY_ASSET_GUID)? {
-            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
-                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| {
-                        el.under(SECONDARY_TABS)
-                            && plain(el)
-                                .as_deref()
-                                .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
-                    }))
-            })?;
-            press(&cal_tab)?;
-            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
-                .into_iter()
-                .find(|el| {
-                    plain(el)
-                        .as_deref()
-                        .is_some_and(|s| matches_any_label(s, &HOLIDAY_LABELS))
-                })
-                .ok_or_else(|| {
-                    not_confirmed(PORTAL_SCREEN, "Ir de Férias not found in Calendário")
-                })?;
-            press(&item)?;
-        }
-        wait_for_panel(HOLIDAY_CARD, HOLIDAY_CARD)?;
-        pause();
-    }
-
-    let root = wait_for(HOLIDAY_CARD, "GoOnHolidayCard showing", || {
-        Ok(find(json!({ "name": HOLIDAY_CARD, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.name.as_deref() == Some(HOLIDAY_CARD)))
-    })?;
+    let root_path = open_portal_secondary_entry(
+        HOLIDAY_CARD,
+        HOLIDAY_ASSET_GUID,
+        false,
+        &CALENDAR_TAB_LABELS,
+        &HOLIDAY_LABELS,
+    )?;
 
     // Select "Voltar de férias depois de: N dia(s)" (radio index 1 under ReturnRadioGroup).
     let return_radios: Vec<Element> =
-        shown(json!({ "type": "SIRadioButton", "under": root.path, "limit": 10 }))?
+        shown(json!({ "type": "SIRadioButton", "under": root_path, "limit": 10 }))?
             .into_iter()
             .filter(|el| el.under("ReturnRadioGroup"))
             .collect();
@@ -3187,7 +3151,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
         }
     }
     if let Some(int_field) =
-        shown(json!({ "type": "IntegerField", "under": root.path, "limit": 5 }))?
+        shown(json!({ "type": "IntegerField", "under": root_path, "limit": 5 }))?
             .into_iter()
             .find(|el| el.under("AfterDaysEnabled"))
     {
@@ -3208,7 +3172,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
             }
         };
         let t_radios: Vec<Element> =
-            shown(json!({ "type": "SIRadioButton", "under": root.path, "limit": 10 }))?
+            shown(json!({ "type": "SIRadioButton", "under": root_path, "limit": 10 }))?
                 .into_iter()
                 .filter(|el| el.under("TransfersScope"))
                 .collect();
@@ -3221,7 +3185,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
     }
 
     let tactic_boxes: Vec<Element> =
-        shown(json!({ "type": "SICheckBox", "under": root.path, "limit": 10 }))?
+        shown(json!({ "type": "SICheckBox", "under": root_path, "limit": 10 }))?
             .into_iter()
             .filter(|el| el.under("Tactics"))
             .collect();
@@ -3251,7 +3215,7 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
         }));
     }
 
-    let confirm_btn = shown(json!({ "type": "SIText", "under": root.path, "limit": 40 }))?
+    let confirm_btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 40 }))?
         .into_iter()
         .find(|el| el.under("GoOnHolidayButton"))
         .ok_or_else(|| not_confirmed(HOLIDAY_CARD, "GoOnHolidayButton not found"))?;
@@ -3283,48 +3247,55 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
 }
 
 const JOB_MARKET_REPORT: &str = "JobMarketReport";
+const JOB_MARKET_ASSET: &str = "5b0a6d8141dcf4d4d984c668a4a94404";
 const MY_CONTRACT_CARD: &str = "MyCareerMyContractCard";
+const MY_CONTRACT_ASSET: &str = "00f51e1cd2f1bfd46806c90cabb6da7f";
 const CAREER_TAB_LABELS: [&str; 2] = ["Carreira", "Career"];
 const JOB_MARKET_LABELS: [&str; 3] = ["Vagas para Treinador", "Job Security", "Jobs"];
 const MY_CONTRACT_LABELS: [&str; 2] = ["Contrato", "Contract"];
 
-fn open_portal_career_entry(
-    entry_labels: &[&str],
+fn open_portal_secondary_entry(
     target_panel: &str,
+    asset_guid: &str,
+    use_tab_object: bool,
+    tab_labels: &[&str],
+    entry_labels: &[&str],
 ) -> Result<String, ToolError> {
     if !panel_open(target_panel)? {
         bridge::open_tab(Some(PORTAL_SCREEN))?;
         wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-        let tab = wait_for(PORTAL_SCREEN, "Carreira tab on PortalScreen", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+        if !bridge::open_secondary_tab(target_panel, asset_guid, use_tab_object)? {
+            let tab = wait_for(PORTAL_SCREEN, "the secondary tab on PortalScreen", || {
+                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.under(SECONDARY_TABS)
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any_label(s, tab_labels))
+                    }))
+            })?;
+            press(&tab)?;
+            let menu = wait_for(PORTAL_SCREEN, "the PortalScreen dropdown opening", || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })?;
+            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|s| matches_any_label(s, &CAREER_TAB_LABELS))
-                }))
-        })?;
-        press(&tab)?;
-        let menu = wait_for(PORTAL_SCREEN, "Carreira dropdown opening", || {
-            Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children > 0))
-        })?;
-        let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
-            .into_iter()
-            .find(|el| {
-                plain(el)
-                    .as_deref()
-                    .is_some_and(|s| matches_any_label(s, entry_labels))
-            })
-            .ok_or_else(|| {
-                not_confirmed(
-                    PORTAL_SCREEN,
-                    format!("entry {entry_labels:?} not found in Carreira dropdown"),
-                )
-            })?;
-        press(&item)?;
+                    plain(el)
+                        .as_deref()
+                        .is_some_and(|s| matches_any_label(s, entry_labels))
+                })
+                .ok_or_else(|| {
+                    not_confirmed(
+                        PORTAL_SCREEN,
+                        format!("{target_panel} is absent from the PortalScreen dropdown"),
+                    )
+                })?;
+            press(&item)?;
+        }
         wait_for_panel(target_panel, target_panel)?;
         pause();
     }
@@ -3344,7 +3315,13 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let root_path = open_portal_career_entry(&JOB_MARKET_LABELS, JOB_MARKET_REPORT)?;
+    let root_path = open_portal_secondary_entry(
+        JOB_MARKET_REPORT,
+        JOB_MARKET_ASSET,
+        true,
+        &CAREER_TAB_LABELS,
+        &JOB_MARKET_LABELS,
+    )?;
     let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
 
     let summary = texts
@@ -3448,7 +3425,13 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     if let Some("apply_all") = action {
-        let root_path = open_portal_career_entry(&JOB_MARKET_LABELS, JOB_MARKET_REPORT)?;
+        let root_path = open_portal_secondary_entry(
+            JOB_MARKET_REPORT,
+            JOB_MARKET_ASSET,
+            true,
+            &CAREER_TAB_LABELS,
+            &JOB_MARKET_LABELS,
+        )?;
         let btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
             .into_iter()
             .find(|el| {
@@ -3471,7 +3454,13 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         }));
     }
 
-    let root_path = open_portal_career_entry(&MY_CONTRACT_LABELS, MY_CONTRACT_CARD)?;
+    let root_path = open_portal_secondary_entry(
+        MY_CONTRACT_CARD,
+        MY_CONTRACT_ASSET,
+        true,
+        &CAREER_TAB_LABELS,
+        &MY_CONTRACT_LABELS,
+    )?;
     let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 80 }))?;
 
     let find_named = |name: &str| -> Option<String> {

@@ -24,8 +24,23 @@ internal static class OpenTab
 {
     private const int MaxListed = 400;
 
-    public static object Run(string panel, bool secondary = false, string assetGuid = null)
+    public static object Run(string panel, bool secondary = false, string assetGuid = null, bool useTabObject = false)
     {
+        var objectId = -1;
+        if (secondary && useTabObject)
+        {
+            var resolved = ObjectIdOf(assetGuid);
+            if (!resolved.HasValue)
+            {
+                return new Dictionary<string, object>
+                {
+                    ["dispatched"] = false,
+                    ["note"] = "the current tab list has no unique object for the panel asset",
+                };
+            }
+            objectId = resolved.Value;
+        }
+
         var loaded = Resources.FindObjectsOfTypeAll<SI.Bindable.PanelID>()
             .Where(id => id != null)
             .Select(id => (Id: id, Name: Safe(() => id.name), Number: Safe(() => id.ID)))
@@ -40,7 +55,7 @@ internal static class OpenTab
                 .ToList();
             if (matches.Count == 1)
             {
-                return Send(matches[0].Id, matches[0].Name, matches[0].Number, secondary);
+                return Send(matches[0].Id, matches[0].Name, matches[0].Number, secondary, objectId);
             }
             if (matches.Count > 1)
             {
@@ -52,7 +67,7 @@ internal static class OpenTab
 
         if (secondary && assetGuid != null)
         {
-            return LoadSecondary(wanted, assetGuid);
+            return LoadSecondary(wanted, assetGuid, objectId);
         }
 
         var filter = wanted ?? string.Empty;
@@ -74,34 +89,71 @@ internal static class OpenTab
         };
     }
 
+    private static int? ObjectIdOf(string guid)
+    {
+        if (!Guid.TryParseExact(guid, "N", out _)) return null;
+
+        var ids = new HashSet<int>();
+        foreach (var module in Resources.FindObjectsOfTypeAll<GameWorldTabsAndBookmarksModule>())
+        {
+            if (module == null) continue;
+            var rows = module.m_currentSubtabsList?.m_builtSubmenus;
+            if (rows == null) continue;
+            for (var index = 0; index < Math.Min(rows.Count, 100); index++)
+            {
+                var row = rows[index];
+                ReadTabObject(row, guid, ids);
+                var children = row?.ChildList;
+                if (children == null) continue;
+                for (var child = 0; child < Math.Min(children.Count, 100); child++)
+                {
+                    ReadTabObject(children[child], guid, ids);
+                }
+            }
+        }
+        return ids.Count == 1 ? ids.Single() : null;
+    }
+
+    private static void ReadTabObject(SIDropdownElement<PanelSubtabInfo> row, string guid, HashSet<int> ids)
+    {
+        if (row == null || row.Disable) return;
+        var tab = row.PropertyValue;
+        if (tab == null || !tab.IsObjectUniqueIDResolved() ||
+            !string.Equals(tab.PanelIDRef?.AssetGUID, guid, StringComparison.OrdinalIgnoreCase)) return;
+        var id = tab.ObjectUniqueID;
+        if (id >= 0) ids.Add(id);
+    }
+
     private const int AssetTimeoutMs = 8000;
+    private const int MaxRetainedAssets = 8;
     private static AssetRequest _pending;
-    private static AssetReferenceT<PanelID> _retained;
-    private static long _retainUntil;
+    private static readonly List<(AssetReferenceT<PanelID> Asset, long Until)> RetainedAssets = new();
 
     private sealed class AssetRequest
     {
         public string Name;
+        public int ObjectId;
         public long Deadline;
         public AssetReferenceT<PanelID> Asset;
         public AsyncOperationHandle<PanelID> Handle;
         public TaskCompletionSource<object> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private static Task<object> LoadSecondary(string name, string guid)
+    private static Task<object> LoadSecondary(string name, string guid, int objectId)
     {
         if (string.IsNullOrEmpty(name) || !Guid.TryParseExact(guid, "N", out _))
         {
             throw new ArgumentException("a secondary tab asset requires a panel name and asset GUID");
         }
-        if (_pending != null || _retained != null)
+        if (_pending != null || RetainedAssets.Count >= MaxRetainedAssets)
         {
-            throw new InvalidOperationException("another secondary tab asset is still in use");
+            throw new InvalidOperationException("secondary tab asset loads are busy");
         }
         var asset = new AssetReferenceT<PanelID>(guid);
         _pending = new AssetRequest
         {
             Name = name,
+            ObjectId = objectId,
             Deadline = Environment.TickCount64 + AssetTimeoutMs,
             Asset = asset,
             Handle = asset.LoadAssetAsync(),
@@ -111,17 +163,20 @@ internal static class OpenTab
 
     public static void Tick()
     {
-        if (_retained != null && Environment.TickCount64 >= _retainUntil)
+        var now = Environment.TickCount64;
+        for (var index = RetainedAssets.Count - 1; index >= 0; index--)
         {
-            var asset = _retained;
-            _retained = null;
+            var (asset, until) = RetainedAssets[index];
+            if (now < until) continue;
+            RetainedAssets.RemoveAt(index);
             asset.ReleaseAsset();
         }
         var pending = _pending;
         if (pending == null) return;
+        var retained = false;
         try
         {
-            if (!pending.Handle.IsDone && Environment.TickCount64 < pending.Deadline) return;
+            if (!pending.Handle.IsDone && now < pending.Deadline) return;
             _pending = null;
             var id = pending.Handle.IsDone ? pending.Handle.Result : null;
             if (id == null || !string.Equals(id.name, pending.Name, StringComparison.Ordinal))
@@ -134,9 +189,9 @@ internal static class OpenTab
                 return;
             }
             // Let the game take its own reference as it opens the tab over subsequent frames.
-            _retained = pending.Asset;
-            _retainUntil = Environment.TickCount64 + AssetTimeoutMs;
-            pending.Completion.TrySetResult(Send(id, id.name, id.ID, secondary: true));
+            RetainedAssets.Add((pending.Asset, now + AssetTimeoutMs));
+            retained = true;
+            pending.Completion.TrySetResult(Send(id, id.name, id.ID, secondary: true, objectId: pending.ObjectId));
         }
         catch (Exception error)
         {
@@ -145,14 +200,14 @@ internal static class OpenTab
         }
         finally
         {
-            if (_pending == null && _retained != pending.Asset)
+            if (_pending == null && !retained)
             {
                 pending.Asset.ReleaseAsset();
             }
         }
     }
 
-    private static object Send(SI.Bindable.PanelID id, string name, uint number, bool secondary)
+    private static object Send(SI.Bindable.PanelID id, string name, uint number, bool secondary, int objectId)
     {
         var events = GameSubsystems.Get<EventSubsystem>();
         if (events == null)
@@ -166,7 +221,7 @@ internal static class OpenTab
             var tab = EventBase<FM.UI.SelectSubtabEvent>.GetPooled()
                 ?? throw new InvalidOperationException("the game's SelectSubtabEvent pool returned nothing");
             tab.SubtabPanelID = id;
-            tab.ObjectUniqueID = -1;
+            tab.ObjectUniqueID = objectId;
             tab.SecondaryTab = true;
             evt = tab;
             eventName = "FM.UI.SelectSubtabEvent";
@@ -193,6 +248,7 @@ internal static class OpenTab
             ["event"] = eventName,
             ["panel"] = name,
             ["id"] = number,
+            ["object_id"] = secondary ? objectId : null,
             ["note"] = "the tab handler opens the panel over the next frames; read the screen to confirm it",
         };
     }
