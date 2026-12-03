@@ -12,6 +12,7 @@ fn element(path: &str, text: Option<&str>, ancestors: &[&str]) -> Element {
         shown: true,
         children: 0,
         ancestors: ancestors.iter().map(|name| name.to_string()).collect(),
+        classes: Vec::new(),
     }
 }
 

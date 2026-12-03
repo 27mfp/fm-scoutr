@@ -234,7 +234,24 @@ internal static class UiControl
             ["shown"] = Shown(element),
             ["children"] = element.childCount,
             ["ancestors"] = ancestors,
+            ["classes"] = Classes(element),
         };
+    }
+
+    /// <summary>
+    /// The element's USS classes. A segmented button's template name stays the same whichever
+    /// segment is chosen; the chosen state lives in a class its style setter adds (live
+    /// 2026-12-02, a corner's delivery).
+    /// </summary>
+    private static List<string> Classes(VisualElement element)
+    {
+        var classes = new List<string>();
+        // By index over the element's own list: casting GetClasses()'s enumerator to drive it
+        // crashed the game natively (live 2026-12-03).
+        var list = element.GetClassesForIteration();
+        if (list == null) return classes;
+        for (var i = 0; i < list.Count && i < 24; i++) classes.Add(list[i]);
+        return classes;
     }
 
     private static VisualElement Resolve(string path)
