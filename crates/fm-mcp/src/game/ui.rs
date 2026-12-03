@@ -33,6 +33,9 @@ pub(crate) const READ_BACK_TRIES: u32 = 8;
 /// How many polls a dialog or card gets to close after its confirm press (about four seconds).
 pub(crate) const MODAL_TRIES: u32 = 10;
 
+/// How many polls a dropdown or submenu gets to open after its press (about two seconds).
+pub(crate) const MENU_TRIES: u32 = 5;
+
 /// How many reads a stepper's value gets to change after a press. A value that stays put after
 /// these is the end of its options; one read alone took a slow frame for the end.
 pub(crate) const STEP_READS: u32 = 4;
@@ -255,6 +258,50 @@ pub(crate) fn read_until<T: Default>(
     Ok((false, last))
 }
 
+/// The screen's secondary navigation bar entry labelled one of `labels`, when the bar shows it.
+/// The bar shows as many entries as the window fits and folds the rest under "Mais"
+/// (`MoreText`): at 1896x1030 the recruitment bar shows "Listas Preferenciais" and
+/// "Recrutamento de Equipa Técnica" itself and keeps "Mais" hidden.
+pub(crate) fn nav_entry(labels: &[&str]) -> Result<Option<Element>, ToolError> {
+    for label in labels {
+        if let Some(entry) = shown(json!({ "text": label, "limit": 20 }))?
+            .into_iter()
+            .find(|el| {
+                el.under("ButtonOrDropdownSwitch")
+                    && plain(el).is_some_and(|text| matches_any(&text, labels))
+            })
+        {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// The bar's "Mais" button, when the window is too narrow for every entry.
+pub(crate) fn more_tab() -> Result<Option<Element>, ToolError> {
+    Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
+        .into_iter()
+        .next())
+}
+
+/// Read with `read` until two reads in a row agree, up to `tries` reads, and return the last.
+/// For a screen that binds in stages: an element path read before it settles stops resolving.
+pub(crate) fn settled<T: PartialEq>(
+    tries: u32,
+    mut read: impl FnMut() -> Result<T, ToolError>,
+) -> Result<T, ToolError> {
+    let mut last = read()?;
+    for _ in 1..tries {
+        pause();
+        let now = read()?;
+        if now == last {
+            return Ok(now);
+        }
+        last = now;
+    }
+    Ok(last)
+}
+
 /// Walk the virtualised list behind `scroll` from the top, `step` at a time for at most `views`
 /// views. At each offset, once the rows have had a pause to bind, `visit` reads them; the walk
 /// stops at the first `Some` and leaves the list at that offset, so the paths `visit` found stay
@@ -295,6 +342,21 @@ pub(crate) fn open_panels() -> Result<Vec<String>, ToolError> {
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Pause, then check, up to `tries` times until `check` yields a value. `None` when it never
+/// did: for something optional, or a caller that retries or reports the miss itself.
+pub(crate) fn poll_for<T>(
+    tries: u32,
+    mut check: impl FnMut() -> Result<Option<T>, ToolError>,
+) -> Result<Option<T>, ToolError> {
+    for _ in 0..tries {
+        pause();
+        if let Some(found) = check()? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 /// Poll until `check` yields a value, pausing between tries.

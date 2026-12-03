@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::recruitment::open_player;
 use crate::game::ui::{
-    Element, MODAL_TRIES, find, matches_any, not_confirmed, panel_closes, panel_open, panel_opens,
-    pause, plain, press, shown, wait_for, wait_for_panel,
+    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
+    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
+    read_until, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
@@ -271,31 +272,39 @@ fn open_shortlist_tool() -> Result<String, ToolError> {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(SHORTLIST_TOOL, RECRUITMENT_SCREEN)?;
         pause();
-        let more_tab = wait_for(SHORTLIST_TOOL, "the More tab on RecruitmentScreen", || {
-            Ok(shown(json!({ "name": "MoreText", "limit": 5 }))?
-                .into_iter()
-                .next())
-        })?;
-        press(&more_tab)?;
-        let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
-            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
-                .into_iter()
-                .next()
-            else {
-                return Ok(None);
-            };
-            Ok(
-                shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+        // The bar shows "Listas Preferenciais" itself when the window is wide enough.
+        let (target, folded) =
+            wait_for(SHORTLIST_TOOL, "the Shortlists entry or More tab", || {
+                if let Some(entry) = nav_entry(&SHORTLIST_ENTRIES)? {
+                    return Ok(Some((entry, false)));
+                }
+                Ok(more_tab()?.map(|more| (more, true)))
+            })?;
+        if folded {
+            let more_tab = target;
+            press(&more_tab)?;
+            let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
+                let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
                     .into_iter()
-                    .find(|el| {
-                        el.name.as_deref() == Some("NavEntry")
-                            && plain(el)
-                                .as_deref()
-                                .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
-                    }),
-            )
-        })?;
-        press(&entry)?;
+                    .next()
+                else {
+                    return Ok(None);
+                };
+                Ok(
+                    shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                        .into_iter()
+                        .find(|el| {
+                            el.name.as_deref() == Some("NavEntry")
+                                && plain(el)
+                                    .as_deref()
+                                    .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
+                        }),
+                )
+            })?;
+            press(&entry)?;
+        } else {
+            press(&target)?;
+        }
         wait_for_panel(SHORTLIST_TOOL, SHORTLIST_TOOL)?;
         pause();
     }
@@ -1065,8 +1074,15 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
             .find(|(p, _)| p.to_lowercase() == q || p.to_lowercase().contains(&q))
         {
             press(&pos_el)?;
-            pause();
-            let p_texts = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+            // The ranked list binds over a few frames after the position is chosen.
+            let p_texts = poll_for(MENU_TRIES, || {
+                let texts = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+                Ok(texts
+                    .iter()
+                    .any(|el| el.under("DragObject"))
+                    .then_some(texts))
+            })?
+            .unwrap_or_default();
             let names: Vec<String> = p_texts
                 .into_iter()
                 .filter(|el| {
@@ -1208,12 +1224,17 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let after: Vec<String> = read_planner_rows(&root)?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok(read_planner_rows(&root)?
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<String>>())
+        },
+        |after| *after != before,
+    )?;
 
     Ok(json!({
         "changed": after != before,
