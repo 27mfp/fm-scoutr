@@ -27,12 +27,16 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
     }
 }
 
-/// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad and Recruitment
-/// entries carry the club's id; the Portal's Career entries carry the manager's.
-const ROWS: [SecondaryTab; 15] = [
+/// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad, Recruitment and
+/// Training entries carry the club's id; the Portal's Career entries carry the manager's. A tab
+/// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar) sends the parameterless
+/// `OpenSubtabEvent` when pressed, but the same bound `SelectSubtabEvent` opens it.
+const ROWS: [SecondaryTab; 26] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
+    bound("ClubAffiliatesCard", "08c2d1212edd2e4479a4e725a4d6bc85"),
+    bound("ClubSupportersCard", "0bc05f9601b07db468b6ec7078a417db"),
     // SquadScreen
     bound("SquadAtmosphereCard", "7d9c93953e66d3d468a7acd301e08618"),
     bound("SquadPromisesCard", "259b7b1ce5adce94187449760f6964d4"),
@@ -45,11 +49,33 @@ const ROWS: [SecondaryTab; 15] = [
         "65540f95134655b48b0857786150bf3b",
     ),
     bound("DisciplineTool", "1d20cdf2399f034488de49b4c6762090"),
+    bound("SquadCaptainsCard", "f60867965de3a7f4fbe75b641bee20af"),
     bound(
         "YouthReportSiteYouthCandidatesTool",
         "e88d1df476224bc4aa5751e7ff122497",
     ),
     // RecruitmentScreen
+    bound("RecruitmentClausesCard", "13766ffa5c7373840b9107ebea20da52"),
+    bound(
+        "RecruitmentScoutAssignmentsCard",
+        "5ccd19d87218c4a40b10dd2f612884da",
+    ),
+    bound("ScoutingRangeCard", "9005a99750b539947b692133937d8220"),
+    bound(
+        "RecruitmentScoutPrioritiesCard",
+        "6bc226ccaa1b5cd46bdd9d7d05d503a2",
+    ),
+    bound(
+        "RecruitmentShortlistTool",
+        "6eb3e66627a5fe7469f9d179885acaa9",
+    ),
+    // TrainingScreen
+    bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
+    bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
+    bound(
+        "TeamIndividualTrainingTool",
+        "41012275212b88b46957d71fc17c5876",
+    ),
     bound(
         "RecruitmentTransferActivityTool",
         "ab4d79ab8c8ef994d967c50b148bacb6",
