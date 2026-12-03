@@ -216,6 +216,79 @@ impl Catalog {
         })
     }
 
+    /// The club and its related archived records from this snapshot. Absent imported tables
+    /// are null, distinct from an imported table holding no matching records.
+    pub fn club_profile(&self, save_id: i64, uid: i64) -> Result<Option<String>> {
+        self.require_snapshot(save_id)?;
+        let club = self.profile_rows(save_id, "clubs", "uid", uid)?;
+        let Some(club) = club.and_then(|rows| rows.into_iter().next()) else {
+            return Ok(None);
+        };
+        let mut profile = serde_json::Map::new();
+        profile.insert("club".into(), club);
+        for (table, column) in [
+            ("finances", "club_uid"),
+            ("facilities", "club_uid"),
+            ("stadiums", "owner_club_uid"),
+            ("sponsorships", "club_uid"),
+            ("staff", "club_uid"),
+        ] {
+            let rows = self.profile_rows(save_id, table, column, uid)?;
+            profile.insert(
+                table.into(),
+                rows.map_or(serde_json::Value::Null, serde_json::Value::Array),
+            );
+        }
+        let affiliates = self.profile_rows(save_id, "affiliates", "1", 1)?;
+        profile.insert(
+            "affiliates".into(),
+            affiliates.map_or(serde_json::Value::Null, |rows| {
+                serde_json::Value::Array(
+                    rows.into_iter()
+                        .filter(|row| {
+                            row["club_uids"]
+                                .as_array()
+                                .is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(uid)))
+                        })
+                        .collect(),
+                )
+            }),
+        );
+        Ok(Some(serde_json::Value::Object(profile).to_string()))
+    }
+
+    // Callers supply only fixed, internal projection names. Decompress matching records alone.
+    fn profile_rows(
+        &self,
+        save_id: i64,
+        table: &str,
+        column: &str,
+        uid: i64,
+    ) -> Result<Option<Vec<serde_json::Value>>> {
+        let imported: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM imported_tables WHERE save_id = ?1 AND name = ?2)",
+            params![save_id, table],
+            |row| row.get(0),
+        )?;
+        if !imported {
+            return Ok(None);
+        }
+        let spec = schema::table(table)?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT payload, payload_bytes FROM {} WHERE save_id = ?1 AND {column} = ?2 ORDER BY ordinal", spec.sql))?;
+        let mut rows = statement.query(params![save_id, uid])?;
+        let mut archive = Archive::open(self, save_id, table)?;
+        let mut decoded = Vec::new();
+        while let Some(row) = rows.next()? {
+            let payload = row.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?;
+            let json = archive.row(payload, row.get(1)?)?;
+            decoded.push(serde_json::from_str(json).map_err(|error| {
+                Error::WrongCatalog(format!("{table}: invalid archived JSON: {error}"))
+            })?);
+        }
+        Ok(Some(decoded))
+    }
+
     /// One staff member's whole archived row, decoded with the staff table's dictionary, or
     /// `None` when the snapshot holds no staff member with that uid.
     pub fn staff_profile(&self, save_id: i64, uid: i64) -> Result<Option<String>> {
@@ -346,6 +419,61 @@ mod tests {
         assert_eq!(bo.cells[1], None);
         assert_eq!(bo.cells[2], None);
         assert_eq!(bo.cells[5], None);
+    }
+
+    #[test]
+    fn club_profile_joins_only_the_selected_clubs_records_in_the_same_snapshot() {
+        let (mut catalog, save) = catalog();
+        let tx = catalog.connection.transaction().unwrap();
+        for (table, rows) in [
+            (
+                "finances",
+                vec![
+                    r#"{"club_uid":7,"month":"2027-01","balance":100}"#,
+                    r#"{"club_uid":2,"month":"2027-01","balance":999}"#,
+                ],
+            ),
+            ("stadiums", vec![]),
+            (
+                "affiliates",
+                vec![
+                    r#"{"group_index":1,"club_uids":[2,7],"club_names":["Alpha","Zeta"]}"#,
+                    r#"{"group_index":2,"club_uids":[2,9]}"#,
+                ],
+            ),
+        ] {
+            insert_table(
+                &tx,
+                schema::table(table).unwrap(),
+                save,
+                &rows.into_iter().map(String::from).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        }
+        tx.execute("INSERT INTO snapshots(source, save_name, game, build, size_bytes) VALUES ('other.fm', 'other', 'FM27', '2700', 1)", []).unwrap();
+        let other_save = tx.last_insert_rowid();
+        insert_table(
+            &tx,
+            schema::table("finances").unwrap(),
+            other_save,
+            &[String::from(
+                r#"{"club_uid":7,"month":"2027-01","balance":8888}"#,
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let profile: serde_json::Value =
+            serde_json::from_str(&catalog.club_profile(save, 7).unwrap().unwrap()).unwrap();
+        assert_eq!(profile["club"]["uid"], 7);
+        assert_eq!(profile["finances"].as_array().unwrap().len(), 1);
+        assert_eq!(profile["finances"][0]["balance"], 100);
+        assert_eq!(profile["staff"].as_array().unwrap().len(), 1);
+        assert_eq!(profile["staff"][0]["name"], "Ana Silva");
+        assert_eq!(profile["affiliates"].as_array().unwrap().len(), 1);
+        assert_eq!(profile["stadiums"], serde_json::json!([]));
+        assert!(profile["facilities"].is_null());
+        assert!(catalog.club_profile(save, 404).unwrap().is_none());
+        assert!(catalog.club_profile(other_save + 1, 7).is_err());
     }
 
     #[test]

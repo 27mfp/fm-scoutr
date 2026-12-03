@@ -69,6 +69,7 @@ use state::*;
 use worker::*;
 
 use crate::catalog_table::{self, CatalogTableState};
+use crate::club_profile::ClubProfile;
 use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
 use crate::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_line, slug};
 use crate::graphics::Graphics;
@@ -218,6 +219,7 @@ pub struct FmScoutr {
     squad: squad_view::SquadView,
     /// The staff member a Staff row click opened, read-only.
     staff_profile: Option<StaffProfile>,
+    club_profile: Option<ClubProfile>,
     saves_pane: SavesView,
     tables: TablesView,
     inputs: Inputs,
@@ -383,6 +385,7 @@ impl FmScoutr {
             compare: compare_view::CompareView::new(),
             squad: squad_view::SquadView::new(),
             staff_profile: None,
+            club_profile: None,
             saves_pane: SavesView::new(),
             tables: TablesView::new(),
             inputs,

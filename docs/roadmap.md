@@ -100,8 +100,8 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     takes the advice's actions; `game_tactic_choose` makes one of the three tactics the active one; `game_roles_read` and
     `game_role_set` read and set each slot's tactical role in both phases (plan 008).
 
-21. **Done — Complete live manager surface (125 MCP tools, 100% of `progress.md`).** Every remaining
-    live-game gap from item 20 was closed and proven live on the isolated FM27 session (2026-12-02):
+21. **Done — Original live manager checklist (125 MCP tools at this milestone).** The actions in
+    the original checklist were closed and exercised on the isolated FM27 session (2026-12-02):
     - **Plugin primitives (`plugin/`):** added `ui_hover` (`game_ui_hover`) and shadow-DOM
       `element.hierarchy` traversal (`h<idx>` path segments in `UiControl.cs`), unlocking
       `QuickChatDynamicCard`, `TeamTalkPanel` and `PressConferenceCard` without breaking existing paths.
@@ -125,3 +125,7 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       `game_individual_training_read`/`set`, `game_mentoring_manage`.
     - **Still open outside the live MCP surface:** variable-length edits in the `.fm` save writer
       (`fm-core`: names, contracts, transfers between clubs).
+
+22. **Expand MCP coverage by action.** The updated [checklist](progress.md) records unimplemented
+    live actions separately. Offline MCP tools now also expose native tables, catalog snapshots
+    and comparison, backups, verified patches, presets and undo.

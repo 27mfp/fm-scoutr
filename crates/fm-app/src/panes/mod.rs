@@ -9,3 +9,5 @@ pub use sort::Sort;
 pub mod squad_view;
 pub mod staff_profile;
 pub mod tables_view;
+
+pub mod club_profile;

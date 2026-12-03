@@ -150,14 +150,14 @@ fn flatten(object: &Map<String, Value>, prefix: &str) -> Vec<Field> {
     fields
 }
 
-fn field(key: &str, prefix: &str, value: &Value) -> Field {
+pub(super) fn field(key: &str, prefix: &str, value: &Value) -> Field {
     let label = format!("{prefix}{}", crate::labels::label(key));
-    if key == "nation_id" {
+    if matches!(key, "nation_id" | "fa_nation_id") && !value.is_string() {
         let nation = crate::nations::label(value.as_i64());
         return Field {
             label,
             value: nation.text,
-            note: Some(nation.note),
+            note: (!nation.note.is_empty()).then_some(nation.note),
         };
     }
     let raw = match value {

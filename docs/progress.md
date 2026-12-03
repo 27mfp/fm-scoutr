@@ -4,8 +4,9 @@ How much of managing a Football Manager career the agent surface (`fm-mcp`) cove
 thing a manager does. `roadmap.md` tells the story of what was built; this file is the checklist.
 Work in flight lives in GitHub issues; link a row to its issue when one exists.
 
-Last updated 2026-12-03. Checked against the code and, where the game allowed,
-live on the isolated test game the same day.
+Original live evidence was recorded on 2026-12-02. The coverage audit adds separate rows
+for actions that were previously grouped with narrower capabilities. The score covers this
+inventory. Further game screens still need to be inventoried.
 
 **Client language** (ADR 0013, 2026-12-03): the tools find labels through the game's string table,
 so they no longer need a Portuguese client.
@@ -33,15 +34,15 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 11 | 11 | 100% |
-| Tactics | 20% | 12 | 11.5 | 96% |
-| Recruitment | 15% | 12 | 11.5 | 96% |
-| Squad | 15% | 19 | 18 | 95% |
+| Career and navigation | 10% | 15 | 12 | 80% |
+| Tactics | 20% | 15 | 11.5 | 77% |
+| Recruitment | 15% | 22 | 12.5 | 57% |
+| Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
-| Staff | 5% | 5 | 5 | 100% |
-| Training | 10% | 4 | 4 | 100% |
-| **Total (weighted)** | 100% | 81 | 79 | **98%** |
+| Staff | 5% | 6 | 5 | 83% |
+| Training | 10% | 9 | 6 | 67% |
+| **Total (weighted)** | 100% | 107 | 84 | **81%** |
 
 ## Career and navigation
 
@@ -58,6 +59,10 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Go on holiday | done | `game_holiday_go` opens `GoOnHolidayCard` (`PortalScreen` → `Calendário` → `Ir de Férias`), configures days, tactics/selection checkboxes and transfer offer handling, supports dry-run (`confirm: false`) and runs the holiday (`confirm: true`, proven live 2026-12-02) |
 | Manager career, job security and contract | done | `game_job_market_read` reads `JobMarketReport` (available/insecure manager jobs) and `game_career_manage` reads `MyCareerMyContractCard` (contract details, board grade) and supports `apply_all`, `resign`, and `retire` with safe `confirm: false` dry-run (proven live 2026-12-02) |
 | Arrange friendlies | done | `game_friendly_arrange` opens `ArrangeFriendlyCard` (`PortalScreen` → `Calendário` → `Agenda` → `Marcar Amigável`), sets optional `venue`, expands opponent categories via `ChildDropdown`, selects `opponent`, and confirms the friendly (proven live 2026-12-02: Houston 2 on 30/3/2026) |
+| Apply for one manager job | missing | Select a specific club rather than applying in bulk. |
+| Advanced career setup | missing | Select leagues, database and start options. |
+| Choose a friendly date | done | `game_friendly_arrange` accepts a date and verifies the calendar read-back. Verified in the isolated game on 31 March 2026 without booking a fixture. |
+| Change or cancel a friendly | missing | Manage an existing friendly. |
 
 ## Tactics
 
@@ -75,6 +80,9 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Analyse the team's performance (Data Hub) | done | `game_data_hub_read` opens Tácticas -> Central de Dados and parses the key conclusions (summary, radars, highlight cards per player and role); the last match (with xG), team, player, formation, goals and set-piece analyses come back as their texts (proven live 2026-12-03) |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | done | `game_opposition_instructions_read` and `game_opposition_instructions_set` on `OnThePitchOppositionInstructionsTool` read opponent rows and set `tight_marking`, `trigger_press`, `tackling` or `show_onto_foot` per player (proven live 2026-12-02 on Juan Mosquera) |
+| Add a penalty taker | missing | The tool only reorders/removes existing takers. |
+| Add a set-piece taker | missing | The tool only reorders/removes existing takers. |
+| Edit set-piece player assignments | missing | The routine tool only sets type, scenario, delivery and aim. |
 
 ## Recruitment
 
@@ -87,9 +95,19 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer`; reads a cash offer (`TransferOfferTool`, `kind: transfer`: club, player, fee, total, instalments, add-ons, notes) as well as a trade, and answers it (accept/reject proven live) |
 | Bring a player in on loan | done | `game_transfer_offer` with `kind: loan` opens a loan offer, reads loan terms/wage share/duration and submits it in an open transfer window (proven live 2026-12-02 on Oliver Larraz) |
-| Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities; `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
+| Scouting assignments and recruitment focus | done | `game_scouting_read` reads live recruitment focuses, scout assignments, scouting range packages and scout priorities, optionally filtered by the exact scout name (verified against the live dropdown); `game_scouting_focus_manage` creates custom focuses through `RecruitmentFocusDialogStepOne` (positions, name, priority, modal confirm) and completes active focuses (proven live 2026-12-02) |
 | Shortlist | done | `game_shortlist_read` reads `RecruitmentShortlistTool` (`playertableshortlist`) and `game_shortlist_manage` adds (via `ChildDropdown` duration submenu) and removes players with modal confirmation (proven live 2026-12-02 on Teboho Mokoena) |
 | Transfer activity, clauses and history | done | `game_transfer_activity_read` reads `RecruitmentTransferActivityTool` (active offers, DoF offers, budget impact), `game_transfer_clauses_read` reads `RecruitmentClausesCard` (all/in/out/international slots and selected clause details), and `game_transfer_history_read` reads `RecruitmentTransferHistoryReport` (season ins and outs; all three proven live 2026-12-02) |
+| Manage scouting assignments, range and priorities | missing | Dedicated reads exist. Add writes for these sections. |
+| Rename an active recruitment focus | done | `game_scouting_focus_manage` with `action: edit`, `index` and `new_name`. Renamed and restored an existing focus in the isolated game. |
+| Set transfer clauses and instalments | missing | The offer tool accepts the base fee or staff suggestion. |
+| Set loan terms | missing | Set fees, wage share, duration and purchase conditions. |
+| Make a counteroffer | missing | Incoming offers support accepting, rejecting and asking for advice. |
+| Withdraw an outgoing offer | missing | The transfer activity tool reads active offers. |
+| Act on transfer clauses | missing | The clause tool reads them. |
+| Offer players via TransferRoom | missing | No dedicated tool. |
+| Recall or end a loan | missing | No dedicated tool for eligible active loans. |
+| Set contract terms beyond wage | missing | Duration, type, status, bonuses, clauses and promises. |
 | Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
 
@@ -113,6 +131,9 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Manager promises | done | `game_promises_read` opens `SquadPromisesCard` (`SquadScreen` → `Dinâmica` → `Promessas`) and reads active manager promises (proven live 2026-12-02) |
 | International call-ups | done | `game_internationals_read` opens `SquadInternationalsTool` (`SquadScreen` → `Equipa Principal` → `Internacionais`) and reads called-up internationals with nation, squad level, caps, goals, expectations and happiness (proven live 2026-12-02) |
 | Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (`SquadScreen` → `Equipa Principal` → `Disciplina`), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) |
+| Add a player to a planner position | done | `game_squad_planner_edit` with `action: add` follows the Add Player menu and reads the ranked list back. Verified in the isolated game with Antônio Carlos, then reverted. |
+| Set international participation restrictions | missing | International tool reads call-ups. |
+| Change the code of conduct or apply a sanction | missing | Discipline tool reads the code, bans and history. |
 | Every action on a player's report | done | `game_player_action` reads the report's Acções menu (folders and actions, by hover) and runs one by its menu path with `confirm: true`, accepting its dialog; proven live 2026-12-02 by changing a player's agreed playing time and setting it back |
 | Release a player | partial | `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02); immediate termination is not offered for an MLS player outside the transfer window, so it is unverified |
 | Youth intake | partial | `game_youth_candidates_read` reads the Candidatos da formação page: the intake preview (verdict, prospects and grade per position) proven live 2026-12-02; the candidates list after the intake day is parsed (unit test) but not yet seen live, and signing a candidate goes through `game_player_action`, unproven |
@@ -154,6 +175,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Advertise a vacancy and search staff | done | `save_staff_search` searches all staff in the save and `game_staff_advert_place` opens `JobCentreCard` (`Colocar Anúncio`), lists roles by department via `ChildDropdown`, and places job adverts with modal confirmation (proven live 2026-12-02 on Fisioterapeuta) |
 | Dismiss staff | done | `game_staff_dismiss` opens a club staff member's `NonPlayerReport` via `ClubAllStaffTool` → `Todos os Funcionários`, triggers `Terminar Contrato` or `Rescisão Amigável`, and confirms or cancels the `GenericModalDialog` (proven live 2026-12-02 on Kenny Bundy) |
 | Staff responsibilities | done | `game_staff_responsibilities_read` and `game_staff_responsibilities_set` read all responsibilities on `ClubScreen` → `Responsabilidades` and toggle `Delegar` / `Assumir controlo` with read-back confirmation (proven live 2026-12-02) |
+| Assign a responsibility to a named person | missing | Existing tool toggles delegation. |
 
 ## Training
 
@@ -163,10 +185,32 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Schedule, intensity and focus | done | `game_training_intensity_read`/`set` manage automatic intensity per condition band on `TrainingIntensityCard` and `game_training_schedule_set` opens future weeks in `TrainingSessionSelectCard` to read and assign individual sessions by category/slot (proven live 2026-12-02) |
 | Individual training | done | `game_individual_training_read` and `game_individual_training_set` on `TeamIndividualTrainingTool` (Resumo tab) read and set in-possession role, out-of-possession role, additional focus and intensity per player (proven live 2026-12-02 on Héctor Herrera) |
 | Mentoring groups | done | `game_mentoring_manage` opens `MentoringCard` (`TrainingScreen` → Orientar), reads mentoring groups and assigns them via `ask_assistant: true` (proven live 2026-12-02) |
+| Choose the training date explicitly | missing | Existing tool edits slots from an open card or the first available session. |
+| Manage full training schedules | missing | Existing tool changes individual slots. |
+| Create an empty mentoring group | done | `game_mentoring_manage` with `create_empty_group`, confirmed by a second read in the isolated game. |
+| Delete a named mentoring group | done | `game_mentoring_manage` with `delete_group`, confirmed absent in the isolated game. |
+| Edit mentoring membership manually | missing | Add, remove and move specific players between groups. |
+
+## Further live inventory
+
+Inspect the match controls (pause, speed, highlights, tactical controls), medical decisions,
+coach assignments, new positions and traits, national teams, secondary teams and multiple
+managers, and additional promises, board and career actions. Add separately testable rows for
+supported actions once observed.
+
+## Outside the score: offline MCP
+
+| Capability | Tools |
+|---|---|
+| Discover and page through native save tables | `save_tables_list`, `save_table_read` |
+| Import and query catalog snapshots | `save_catalog_import`, `save_catalog_list`, `save_catalog_tables`, `save_catalog_table_read` |
+| Compare snapshots | `save_catalog_compare` |
+| Create, list and restore backups | `save_backup_create`, `save_backup_list`, `save_backup_restore` |
+| Patch player fields, apply presets and undo | `save_presets_list`, `save_patch`, `save_bulk`, `save_undo` |
 
 ## Outside the score: the save files
 
-The percentage above is the live game. The save side is tracked in `roadmap.md` and `tables.md`:
+The percentage above tracks the manager capability checklist. The save side is tracked in `roadmap.md` and `tables.md`:
 
 - **Reading:** all 32 tables decoded, compared with `fmsave` on every test save.
 - **Editing:** fixed-width player fields, presets and undo (`fm patch`, `fm bulk`, `fm undo`, the

@@ -177,6 +177,97 @@ pub fn team_label(slot: &str) -> String {
     }
 }
 
+/// High-level squad summary computed from the decoded `SquadRow` list (no extra I/O).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SquadOverview {
+    pub total: usize,
+    pub first_team: usize,
+    pub youth_and_reserves: usize,
+    pub avg_age: Option<f32>,
+    pub avg_ca: Option<f32>,
+    pub avg_pa: Option<f32>,
+    pub gk: usize,
+    pub def: usize,
+    pub mid: usize,
+    pub fwd: usize,
+    pub expiring_soon: usize,
+    pub loaned_in: usize,
+    pub suspended: usize,
+    pub unknown_position: usize,
+}
+
+/// Summarize the first team when present, otherwise all loaded players. Missing values
+/// stay absent; the player reader does not expose injuries or players loaned out elsewhere.
+pub fn analyze(rows: &[SquadRow], save_date: Option<&str>) -> SquadOverview {
+    use chrono::{Months, NaiveDate};
+    let mut out = SquadOverview {
+        total: rows.len(),
+        ..Default::default()
+    };
+    let today = save_date.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let deadline = today.and_then(|d| d.checked_add_months(Months::new(6)));
+    let has_first_team = rows.iter().any(first_team);
+    let mut ages = Vec::new();
+    let mut current = Vec::new();
+    let mut potential = Vec::new();
+    for row in rows {
+        if first_team(row) {
+            out.first_team += 1;
+        } else {
+            out.youth_and_reserves += 1;
+        }
+        if has_first_team && !first_team(row) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&row.json) else {
+            continue;
+        };
+        let pos = value["natural_positions"]
+            .as_array()
+            .and_then(|p| p.first())
+            .and_then(Value::as_str);
+        match pos {
+            Some("GK") => out.gk += 1,
+            Some("SW" | "DL" | "DC" | "DR" | "WBL" | "WBR") => out.def += 1,
+            Some("DM" | "ML" | "MC" | "MR" | "AML" | "AMC" | "AMR") => out.mid += 1,
+            Some("STC" | "STL" | "STR") => out.fwd += 1,
+            _ => out.unknown_position += 1,
+        }
+        if let Some(n) = value["age"].as_u64() {
+            ages.push(n);
+        }
+        if let Some(n) = value["ability"]["current"].as_u64() {
+            current.push(n);
+        }
+        if let Some(n) = value["ability"]["potential"].as_u64() {
+            potential.push(n);
+        }
+        if value["on_loan"].as_bool() == Some(true) {
+            out.loaned_in += 1;
+        }
+        if value["suspensions"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        {
+            out.suspended += 1;
+        }
+        if let (Some(today), Some(deadline), Some(end)) =
+            (today, deadline, value["contract"]["end"].as_str())
+            && let Ok(end) = NaiveDate::parse_from_str(end, "%Y-%m-%d")
+            && (today..=deadline).contains(&end)
+        {
+            out.expiring_soon += 1;
+        }
+    }
+    let average = |values: &[u64]| {
+        (!values.is_empty()).then(|| values.iter().sum::<u64>() as f32 / values.len() as f32)
+    };
+    out.avg_age = average(&ages);
+    out.avg_ca = average(&current);
+    out.avg_pa = average(&potential);
+    out
+}
+
 /// The line under the club's name: how many players, of which club, and how long the read took.
 /// The club is named; its uid is only the fallback for a club the save leaves unnamed.
 pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
@@ -394,6 +485,55 @@ mod tests {
                 "ability":{{"current":162,"potential":{potential}}},
                 "transfer_value":174000000,"contract":{{"wage":367000,"end":"2032-06-30"}}}}"#
         )
+    }
+
+    #[test]
+    fn overview_uses_senior_players_real_loan_fields_and_exact_six_month_dates() {
+        let values = [
+            serde_json::json!({"uid":1,"team_slot":0,"age":20,"natural_positions":["DM"],"ability":{"current":100,"potential":150},"on_loan":true,"contract":{"end":"2027-07-15"},"suspensions":[{}]}),
+            serde_json::json!({"uid":2,"team_slot":0,"age":30,"natural_positions":["DC"],"ability":{"current":120,"potential":-8},"contract":{"end":"2027-07-16"}}),
+            serde_json::json!({"uid":3,"team_slot":1,"age":15,"natural_positions":["GK"],"on_loan":true,"contract":{"end":"2027-03-01"}}),
+            serde_json::json!({"uid":4,"team_slot":0,"natural_positions":[],"contract":{"end":"2027-01-14"}}),
+        ];
+        let rows = rows(&values.map(|v| v.to_string()));
+        let summary = analyze(&rows, Some("2027-01-15"));
+        assert_eq!(
+            (
+                summary.total,
+                summary.first_team,
+                summary.youth_and_reserves
+            ),
+            (4, 3, 1)
+        );
+        assert_eq!(
+            (
+                summary.gk,
+                summary.def,
+                summary.mid,
+                summary.fwd,
+                summary.unknown_position
+            ),
+            (0, 1, 1, 0, 1)
+        );
+        assert_eq!(
+            (summary.avg_age, summary.avg_ca, summary.avg_pa),
+            (Some(25.), Some(110.), Some(150.))
+        );
+        assert_eq!(
+            (summary.loaned_in, summary.suspended, summary.expiring_soon),
+            (1, 1, 1)
+        );
+        assert_eq!(analyze(&rows, None).expiring_soon, 0);
+        assert_eq!(analyze(&rows, Some("2027-99-99")).expiring_soon, 0);
+        let youth = analyze(
+            std::slice::from_ref(rows.iter().find(|r| r.uid == 3).unwrap()),
+            None,
+        );
+        assert_eq!(
+            (youth.first_team, youth.gk, youth.avg_age),
+            (0, 1, Some(15.))
+        );
+        assert_eq!(analyze(&[], None).avg_ca, None);
     }
 
     #[test]

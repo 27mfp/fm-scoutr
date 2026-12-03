@@ -297,6 +297,7 @@ pub fn list() -> Vec<Value> {
              (section: assignments), scouting range packages and remaining budget (section: range), \
              or scout priorities (section: priorities). Read-only.",
             json!({
+                "scout": {"type": "string", "minLength": 1, "description": "Optional exact scout name for priorities. Uses the current filter when omitted."},
                 "section": {
                     "type": "string",
                     "enum": ["focuses", "assignments", "range", "priorities"],
@@ -313,8 +314,11 @@ pub fn list() -> Vec<Value> {
             json!({
                 "action": {
                     "type": "string",
-                    "enum": ["create", "complete"],
-                    "description": "Whether to create a new focus or complete an existing one."
+                    "enum": ["create", "complete", "edit"],
+                    "description": "Create, complete, or rename an active focus."
+                },
+                "new_name": {
+                    "type": "string", "description": "New focus name for edit. Requires index."
                 },
                 "name": {
                     "type": "string",
@@ -390,13 +394,15 @@ pub fn list() -> Vec<Value> {
         ),
         tool_requiring(
             "game_squad_planner_edit",
-            "Open RecruitmentSquadPlannerReport for `season` and `position`, and reorder \
-             (`move_up`, `move_down`) or `remove` `player` in that position's depth chart.",
+            "Open RecruitmentSquadPlannerReport for `season` and `position`, and add, reorder or remove a player in that position's depth chart.",
             json!({
                 "season": {"type": "string", "enum": ["current", "next", "following"], "description": "Optional season tab: current (default), next, or following."},
                 "position": {"type": "string", "description": "Position label (e.g. GR, D (C), PL (C))."},
-                "player": {"type": "string", "description": "Player name substring in that position's ranked list."},
-                "action": {"type": "string", "enum": ["move_up", "move_down", "remove"], "description": "Action to perform on the player's row: move_up, move_down, or remove."}
+                "player": {"type": "string", "description": "Exact player name for add, or a substring for an existing ranked player."},
+                "action": {"type": "string", "enum": ["add", "move_up", "move_down", "remove"], "description": "Action to perform on the player's row."},
+                "add_branch": {"type": "array", "maxItems": 4,
+                    "items": {"type": "integer", "minimum": 0, "maximum": 49},
+                    "description": "Zero-based submenu row indices in the Add Player menu. A call with a partial branch lists the next available options."}
             }),
             json!(["position", "player", "action"]),
         ),
@@ -1957,6 +1963,7 @@ pub fn list() -> Vec<Value> {
              optionally set `venue` (home/away), list available opponent categories/clubs (when \
              `opponent` is omitted), or pick `opponent` and confirm the friendly.",
             json!({
+                "date": {"type": "string", "description": "Optional available match date in YYYY-MM-DD format."},
                 "venue": {"type": "string", "description": "Optional venue: home or away."},
                 "category": {"type": "string", "description": "Optional opponent category substring (e.g. Clubes Parceiros, Equipas Próximas)."},
                 "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."},
@@ -2006,8 +2013,16 @@ pub fn list() -> Vec<Value> {
             "game_mentoring_manage",
             "Open MentoringCard (TrainingScreen -> Orientar) to read the club's mentoring groups \
              and available actions, or pass ask_assistant true to have the assistant assign \
-             mentoring groups.",
+             mentoring groups. Pass create_empty_group to create one empty group, or delete_group with the exact group name.",
             json!({
+                "delete_group": {
+                    "type": "string", "minLength": 1,
+                    "description": "Delete the mentoring group with this exact name."
+                },
+                "create_empty_group": {
+                    "type": "boolean", "default": false,
+                    "description": "Create one empty mentoring group. The game opens its member editor."
+                },
                 "ask_assistant": {
                     "type": "boolean", "default": false,
                     "description": "Ask the assistant manager to assign mentoring groups automatically (default false)."
@@ -2069,6 +2084,139 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool_requiring(
+            "save_tables_list",
+            "Discover the table names accepted by save_table_read.",
+            json!({}),
+            json!([]),
+        ),
+        tool_requiring(
+            "save_table_read",
+            "Read a bounded page of decoded rows. Omit save to use the newest save. Season applies to player-season-history only.",
+            json!({
+                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
+                "table": {"description": "Native table name.", "type": "string", "minLength": 1},
+                "season": {"description": "In-game season year.", "type": "integer", "minimum": 1, "maximum": 65535},
+                "limit": {"description": "Maximum number of rows to return.", "type": "integer", "minimum": 1, "maximum": 100},
+                "offset": {"description": "Number of rows to skip.", "type": "integer", "minimum": 0, "maximum": 1000000}
+            }),
+            json!(["table"]),
+        ),
+        tool_requiring(
+            "save_catalog_list",
+            "List committed snapshots from an existing catalog.",
+            json!({"catalog": {"description": "Path of the SQLite catalog.", "type": "string", "minLength": 1}}),
+            json!(["catalog"]),
+        ),
+        tool_requiring(
+            "save_catalog_import",
+            "Append one committed snapshot with the native tables. Omit save to use the newest save.",
+            json!({
+                "catalog": {"description": "Path of the SQLite catalog.", "type": "string", "minLength": 1},
+                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1}
+            }),
+            json!(["catalog"]),
+        ),
+        tool_requiring(
+            "save_catalog_tables",
+            "List the tables and counts imported into one snapshot.",
+            json!({
+                "catalog": {"description": "Path of the SQLite catalog.", "type": "string", "minLength": 1},
+                "snapshot": {"description": "ID of the committed snapshot.", "type": "integer", "minimum": 1, "maximum": i64::MAX}
+            }),
+            json!(["catalog", "snapshot"]),
+        ),
+        tool_requiring(
+            "save_catalog_table_read",
+            "Read a bounded page of archived rows from a committed snapshot.",
+            json!({
+                "catalog": {"description": "Path of the SQLite catalog.", "type": "string", "minLength": 1},
+                "snapshot": {"description": "ID of the committed snapshot.", "type": "integer", "minimum": 1, "maximum": i64::MAX},
+                "table": {"description": "Native table name.", "type": "string", "minLength": 1},
+                "limit": {"description": "Maximum number of rows to return.", "type": "integer", "minimum": 1, "maximum": 100},
+                "offset": {"description": "Number of rows to skip.", "type": "integer", "minimum": 0, "maximum": 1000000}
+            }),
+            json!(["catalog", "snapshot", "table"]),
+        ),
+        tool_requiring(
+            "save_catalog_compare",
+            "Summarize differences across all tables, or return changed keys and fields for a specified table.",
+            json!({
+                "catalog": {"description": "Path of the SQLite catalog.", "type": "string", "minLength": 1},
+                "old": {"description": "ID of the older snapshot.", "type": "integer", "minimum": 1, "maximum": i64::MAX},
+                "new": {"description": "ID of the newer snapshot.", "type": "integer", "minimum": 1, "maximum": i64::MAX},
+                "table": {"description": "Native table name.", "type": "string", "minLength": 1},
+                "limit": {"description": "Maximum number of rows to return.", "type": "integer", "minimum": 1, "maximum": 100}
+            }),
+            json!(["catalog", "old", "new"]),
+        ),
+        tool_requiring(
+            "save_backup_list",
+            "List existing backups, optionally restricted to the named save.",
+            json!({"save": {"description": "Path of the source save.", "type": "string", "minLength": 1}}),
+            json!([]),
+        ),
+        tool_requiring(
+            "save_backup_create",
+            "Create a verified backup and apply retention to older backups of the same career.",
+            json!({
+                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
+                "keep": {"description": "Number of backups to retain for this career.", "type": "integer", "minimum": 1, "maximum": 10000}
+            }),
+            json!(["save"]),
+        ),
+        tool_requiring(
+            "save_backup_restore",
+            "Restore a verified backup to a new path or replace a save of the same career. Force permits restoring an older in-game date.",
+            json!({
+                "save": {"description": "Destination path for the restored save.", "type": "string", "minLength": 1},
+                "backup": {"description": "Path of the backup to restore.", "type": "string", "minLength": 1},
+                "force": {"description": "Allow restoring an older in-game date.", "type": "boolean", "default": false}
+            }),
+            json!(["save", "backup"]),
+        ),
+        tool_requiring(
+            "save_presets_list",
+            "List fixed-width player fields and available bulk presets.",
+            json!({}),
+            json!([]),
+        ),
+        tool_requiring(
+            "save_patch",
+            "Write fixed-width edits to a new save and record the verification journal.",
+            json!({
+                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
+                "output": {"description": "Path for a new save copy.", "type": "string", "minLength": 1},
+                "journal": {"description": "Path of the patch journal.", "type": "string", "minLength": 1},
+                "allow_borrowed_layout": {"description": "Allow editing a save on a borrowed layout.", "type": "boolean", "default": false},
+                "edits": {"description": "List of player field edits.", "type": "array", "items": {"type": "object", "properties": {"uid": {"description": "Player UID.", "type": "integer", "minimum": 0, "maximum": u32::MAX},
+                "field": {"description": "Writable field name.", "type": "string", "minLength": 1},
+                "value": {"description": "New value.", "type": "integer", "minimum": 0, "maximum": u32::MAX}}, "required": ["uid", "field", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 500}
+            }),
+            json!(["save", "output", "journal", "edits"]),
+        ),
+        tool_requiring(
+            "save_bulk",
+            "Apply a built-in preset to player UIDs and write a verified copy and journal.",
+            json!({
+                "save": {"description": "Path of the source save.", "type": "string", "minLength": 1},
+                "output": {"description": "Path for a new save copy.", "type": "string", "minLength": 1},
+                "journal": {"description": "Path of the patch journal.", "type": "string", "minLength": 1},
+                "allow_borrowed_layout": {"description": "Allow editing a save on a borrowed layout.", "type": "boolean", "default": false},
+                "preset": {"description": "Built-in preset name.", "type": "string", "minLength": 1},
+                "uids": {"description": "Player UIDs to edit.", "type": "array", "items": {"type": "integer", "minimum": 0, "maximum": u32::MAX}, "minItems": 1, "maxItems": 500}
+            }),
+            json!(["save", "output", "journal", "preset", "uids"]),
+        ),
+        tool_requiring(
+            "save_undo",
+            "Check the journaled digest and restore the old values to a new save.",
+            json!({
+                "journal": {"description": "Path of the patch journal.", "type": "string", "minLength": 1},
+                "output": {"description": "Path for a new save copy.", "type": "string", "minLength": 1}
+            }),
+            json!(["journal", "output"]),
+        ),
     ]
 }
 
@@ -2092,6 +2240,42 @@ pub fn output(name: &str) -> Value {
         fields
     };
     match name {
+        "save_tables_list" => json!({
+            "tables": {"type": "array", "items": {"type": "string"}}
+        }),
+        "save_table_read" | "save_catalog_table_read" => json!({
+            "table": {"type": "string"},
+            "offset": {"type": "integer"},
+            "next_offset": {"type": ["integer", "null"]},
+            "rows": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_catalog_list" => json!({"snapshots": {"type": "array"}}),
+        "save_catalog_import" => json!({"snapshot": {"type": "object"}}),
+        "save_catalog_tables" => json!({
+            "snapshot": {"type": "integer"}, "tables": {"type": "array"}
+        }),
+        "save_catalog_compare" => json!({
+            "old": {"type": ["integer", "object"]}, "new": {"type": ["integer", "object"]},
+            "table": {"type": "string"}, "tables": {"type": "array"}, "changes": {"type": "array"}
+        }),
+        "save_backup_list" => json!({"backups": {"type": "array"}}),
+        "save_backup_create" => json!({
+            "backup": {"type": "object"}, "evicted": {"type": "array"}
+        }),
+        "save_backup_restore" => json!({
+            "save": {"type": "string"}, "previous": {"type": ["object", "null"]},
+            "evicted": {"type": "array"}
+        }),
+        "save_presets_list" => json!({
+            "fields": {"type": "string"}, "presets": {"type": "array"}
+        }),
+        "save_patch" | "save_bulk" => json!({
+            "output": {"type": "string"}, "journal": {"type": "string"},
+            "bytes": {"type": "integer"}, "edits": {"type": "array"}
+        }),
+        "save_undo" => json!({
+            "output": {"type": "string"}, "bytes": {"type": "integer"}, "restored": {"type": "array"}
+        }),
         "server_status" => json!({
             "version": {"type": "string"},
             "backends": {"type": "object"},
@@ -2715,6 +2899,9 @@ pub fn output(name: &str) -> Value {
             "after": {"type": "string"}
         }),
         "game_mentoring_manage" => json!({
+            "created": {"type": "boolean"},
+            "deleted": {"type": "boolean"},
+            "group": {"type": "string"},
             "asked_assistant": {},
             "has_groups": {"type": "boolean"},
             "actions": {"type": "array", "items": {"type": "string"}},
