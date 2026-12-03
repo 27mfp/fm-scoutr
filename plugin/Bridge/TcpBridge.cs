@@ -512,6 +512,8 @@ internal static class Ops
                 return EventLog.Read();
             case "event_log_stop":
                 return EventLog.Stop();
+            case "translations":
+                return Translations.Run(request.Raw);
             case "echo":
                 return Echo(request);
             default:

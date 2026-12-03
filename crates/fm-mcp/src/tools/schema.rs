@@ -1713,6 +1713,89 @@ pub fn list() -> Vec<Value> {
             json!(["player"]),
         ),
         tool_requiring(
+            "game_player_action",
+            "Open a player's report and its \"Acções\" menu: every action the game offers on \
+             that player (squad moves, transfer status, loans, offering him to clubs, trades, \
+             contract extension or release at the end of his contract, training, interaction). \
+             Without path, read the menu: each first-level entry and, for folders, the entries \
+             they list (read by hover, nothing is pressed). With path, walk those labels to one \
+             action: confirm false (default) only checks it is offered and enabled; confirm true \
+             runs it and accepts the confirmation dialog when one opens. Works for any player \
+             the report can open, the club's own or another club's.",
+            json!({
+                "player": {
+                    "type": "string",
+                    "description": "The player's name, as save_squad_list or the player database shows it."
+                },
+                "path": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Whole menu labels, exactly as a read of the menu returned them (case aside), from the first level to the action; a partial label is refused with the labels it could mean. E.g. [\"Contrato\", \"Dispensar no final do contracto\"] or [\"Transferência\", \"Oferecer a Cubes Fora da MLS\"]. Omit to read the menu."
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "true to run the action and accept its confirmation; false (default) for a dry run."
+                }
+            }),
+            json!(["player"]),
+        ),
+        tool(
+            "game_youth_candidates_read",
+            "Open the squad screen's Camadas Jovens -> Candidatos da formação page and read the \
+             youth intake. Before the intake day: the preview (verdict, and per position a \
+             comment, the number of prospects and a grade). From the intake day: the candidates' \
+             names, which game_player_action can act on. Also the club's facilities, its youth \
+             teams' development levels and the staff's recommendations. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_opposition_report_read",
+            "Open Tácticas -> Adversário -> Relatório sobre os Oponentes, the analysts' report \
+             on the next opponent. The overview (default) is parsed: next match, the opposing \
+             manager (preferred formation, mentality, pressing, marking), notable players, \
+             news, a summary and the performance radars with their verdicts. Any other tab \
+             (Análise da Formação, Análise dos Golos, Análise das Bolas Paradas, Análise de \
+             Equipa, Profund. do Plantel) is returned as its texts in order. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Report tab title (substring); default the overview. The reply lists them under tabs."}
+            }),
+        ),
+        tool(
+            "game_data_hub_read",
+            "Open Tácticas -> Central de Dados, the analysts' Data Hub on the club. Its first \
+             tab (Conclusões Importantes) is parsed: the summary, the performance radars and \
+             the highlight cards (title, verdict, comment, e.g. a player performing well above \
+             average for his role). Any other tab (Último Jogo, Análises de Equipa, Análises de \
+             Jogadores, Análise da Formação, Análise dos Golos, Análise das Bolas Paradas) is \
+             returned as its texts in order. Read-only.",
+            json!({
+                "tab": {"type": "string", "description": "Tab title (substring); default the key conclusions. The reply lists them under tabs."}
+            }),
+        ),
+        tool(
+            "game_set_piece_routine",
+            "On the Bolas Paradas screen (FullScreenTeamSelection), read the routines (Jogada N) \
+             and the instruction each slot of the current routine has: A slots in the box \
+             (Ameaças aéreas, Ameaças na grande área), C creators and D defensive recoverers \
+             outside it, the D slots with a fallback instruction. Optionally choose the set \
+             piece and scenario first (as game_set_pieces_manage does), create a routine from a \
+             template, duplicate or remove the current one, or set one of its slots' \
+             instruction (or, with secondary, its fallback) and confirm it by reading the row \
+             back. A wrong instruction or template returns the options. Edits apply to the \
+             current routine; switching to another one is not supported (the game's routine \
+             toggles answer only a pointer click).",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional: Cantos, Livres or Lançamentos, chosen first."},
+                "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
+                "action": {"type": "string", "enum": ["create", "duplicate", "remove"], "description": "Optional: create a new routine from template, duplicate the current one, or remove the current one (its confirmation is accepted; the game allows it only with more than one)."},
+                "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
+                "slot": {"type": "string", "description": "Slot code to change, e.g. A1, C2, D3."},
+                "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
+                "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."}
+            }),
+        ),
+        tool_requiring(
             "game_squad_move_player",
             "Open a first-team or youth/reserve player's PlayerReport -> Desenvolvimento menu, \
              expand squad/affiliate ChildDropdown submenus (Enviar Para Satélite, Disponível Para \
@@ -2714,6 +2797,55 @@ pub fn output(name: &str) -> Value {
         }),
         "game_staff_advert_place" => json!({
             "placed": {"type": "boolean"}
+        }),
+        "game_player_action" => json!({
+            "player": {"type": "string"},
+            "actions": {"type": "array", "items": {"type": "object"}, "description": "Without path: the menu, each entry with action, enabled and, for folders, children."},
+            "path": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
+            "offered": {"type": "boolean"},
+            "ran": {"type": "boolean"},
+            "dialog_title": {"type": ["string", "null"]},
+            "dialog_message": {"type": ["string", "null"]},
+            "dialog_confirmed": {"type": "boolean"},
+            "opened_panels": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_youth_candidates_read" => json!({
+            "stage": {"type": "string", "description": "preview before the intake day, candidates from it, unknown otherwise."},
+            "verdict": {"type": ["string", "null"]},
+            "verdict_text": {"type": ["string", "null"]},
+            "preview_title": {"type": ["string", "null"]},
+            "preview": {"type": "array", "items": {"type": "object"}, "description": "{position, comment, prospects, grade} per position."},
+            "candidates": {"type": "array", "items": {"type": "string"}},
+            "facilities": {"type": "array", "items": {"type": "object"}},
+            "youth_teams": {"type": "array", "items": {"type": "object"}},
+            "staff_recommendations": {"type": ["string", "null"]}
+        }),
+        "game_opposition_report_read" => json!({
+            "tab": {"type": "string"},
+            "tabs": {"type": "array", "items": {"type": "string"}},
+            "next_match": {"type": "object"},
+            "manager": {"type": "object"},
+            "notable_players": {"type": "array", "items": {"type": "object"}},
+            "news": {"type": "array", "items": {"type": "string"}},
+            "summary": {"type": ["string", "null"]},
+            "radars": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}, "description": "For a tab other than the overview."}
+        }),
+        "game_set_piece_routine" => json!({
+            "routines": {"type": "array", "items": {"type": "string"}, "description": "The routines' numbers."},
+            "current_routine": {"type": ["string", "null"]},
+            "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
+            "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
+            "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."}
+        }),
+        "game_data_hub_read" => json!({
+            "tab": {"type": "string"},
+            "tabs": {"type": "array", "items": {"type": "string"}},
+            "summary": {"type": ["string", "null"]},
+            "radars": {"type": "array", "items": {"type": "object"}},
+            "highlights": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}, "description": "For a tab other than the key conclusions."}
         }),
         "game_staff_dismiss" => json!({
             "staff": {"type": "string"},

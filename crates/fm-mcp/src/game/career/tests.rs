@@ -1450,3 +1450,40 @@ fn a_confirmation_dialog_reads_its_question_and_its_two_buttons() {
     // Before its buttons bind, there is nothing to answer.
     assert_eq!(parse_dialog(&texts[..2]), None);
 }
+
+#[test]
+fn a_dialog_is_answered_by_its_button_frames_in_any_language() {
+    crate::game::labels::testing::set(&[]);
+    let text = |name: &str, text: &str, ancestors: &[&str]| {
+        Element::parse(&json!({
+            "path": format!("0/14/{text}"), "name": name, "text": text, "shown": true,
+            "ancestors": ancestors,
+        }))
+    };
+    let button =
+        |label: &str, visible: &str| text("text", label, &["buttons-button-default", visible]);
+    let framed = vec![
+        text(DIALOG_TITLE, "Ersetzen?", &["frame"]),
+        button("Nein", DIALOG_NO),
+        button("Ja", DIALOG_YES),
+    ];
+    let answer =
+        |texts: &[Element], confirm| dialog_button(texts, confirm).and_then(|button| button.text);
+    assert_eq!(answer(&framed, true).as_deref(), Some("Ja"));
+    assert_eq!(answer(&framed, false).as_deref(), Some("Nein"));
+
+    // Without the frames, only a known label is pressed.
+    let unframed = vec![
+        text("text", "Cancelar", &["buttons-button-default"]),
+        text("text", "Confirmar", &["buttons-button-default"]),
+    ];
+    assert_eq!(answer(&unframed, true).as_deref(), Some("Confirmar"));
+    assert_eq!(answer(&unframed, false).as_deref(), Some("Cancelar"));
+    let unknown = vec![text("text", "Ja", &["buttons-button-default"])];
+    assert_eq!(answer(&unknown, true), None);
+
+    // A one-button dialog has nothing to decline with.
+    let single = vec![button("OK", DIALOG_YES)];
+    assert_eq!(answer(&single, true).as_deref(), Some("OK"));
+    assert_eq!(answer(&single, false), None);
+}

@@ -13,6 +13,7 @@
 
 use serde_json::{Value, json};
 
+use crate::game::labels;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -24,8 +25,6 @@ const OPPOSITION_TOOL: &str = "OnThePitchOppositionInstructionsTool";
 const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
 const OPPOSITION_LABELS: [&str; 2] = ["instruções sobre oponentes", "opposition instructions"];
 const MAX_STEP_CLICKS: usize = 8;
-const OPP_SCROLL_STEP: f64 = 250.0;
-const OPP_MAX_SCROLLS: u32 = 20;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
 const PICKER: &str = "tactics-picker";
@@ -220,6 +219,27 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// The team selection's own tab with the pitch slots, which the role and lineup tools read.
+const FORMATION_TAB_LABELS: [&str; 2] = ["esquema táctico", "tactics"];
+
+/// Put the team selection back on its formation tab. With the team instructions tab left open
+/// the game binds no pitch slot, and `game_roles_read`, `game_player_instructions_*` and
+/// `game_lineup_read` all find an empty pitch (live 2026-12-02). Best effort: a missing tab
+/// leaves the screen as it is.
+fn leave_team_instructions() {
+    let Ok(texts) = shown(json!({"type": "SIText", "limit": 100})) else {
+        return;
+    };
+    if let Some(tab) = texts.into_iter().find(|el| {
+        el.text
+            .as_deref()
+            .is_some_and(|t| matches_any(&strip_markup(t), &FORMATION_TAB_LABELS))
+    }) {
+        let _ = press(&tab);
+        pause();
+    }
+}
+
 fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
     let step = "open team instructions";
     if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
@@ -227,20 +247,20 @@ fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
         wait_for_panel(step, TEAM_SELECTION)?;
         pause();
     }
-    if find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
+    // `shown`, not `find`: the block stays in the tree, hidden, once the tab is left.
+    if shown(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
         let btn = wait_for(step, "the Team Instructions button showing", || {
             Ok(shown(json!({"type": "SIText", "limit": 100}))?
                 .into_iter()
                 .find(|el| {
                     el.text.as_deref().is_some_and(|t| {
-                        let lower = strip_markup(t).to_lowercase();
-                        TEAM_INSTRUCTIONS_LABELS.iter().any(|want| lower == *want)
+                        labels::is_label(&strip_markup(t), &TEAM_INSTRUCTIONS_LABELS)
                     })
                 }))
         })?;
         press(&btn)?;
         wait_for(step, "TeamInstructionsBlock appearing", || {
-            Ok(find(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
+            Ok(shown(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?
                 .into_iter()
                 .next())
         })?;
@@ -320,18 +340,23 @@ fn step_team_tile(
         return Ok(None);
     }
     press(btn)?;
-    pause();
-    let after = read_tile_value(block, index)?;
-    if after == before {
-        Ok(None)
-    } else {
-        Ok(Some(after))
-    }
+    let (moved, after) = read_until(
+        STEP_READS,
+        || read_tile_value(block, index),
+        |after| after != before,
+    )?;
+    Ok(moved.then_some(after))
 }
 
 /// The `game_team_instructions_read` tool: open `TeamInstructionsBlock` on
 /// `FullScreenTeamSelection` and read all team instruction tiles for one or both phases.
 pub fn team_instructions_read(arguments: &Value) -> ToolResult {
+    let result = team_instructions_read_in(arguments);
+    leave_team_instructions();
+    result
+}
+
+fn team_instructions_read_in(arguments: &Value) -> ToolResult {
     let phase_arg = arguments
         .get("phase")
         .and_then(Value::as_str)
@@ -389,6 +414,12 @@ pub fn team_instructions_read(arguments: &Value) -> ToolResult {
 /// The `game_team_instructions_set` tool: step one team instruction tile (by `phase` and 0-based
 /// `index` from `game_team_instructions_read`) to `value`, confirming by read-back.
 pub fn team_instructions_set(arguments: &Value) -> ToolResult {
+    let result = team_instructions_set_in(arguments);
+    leave_team_instructions();
+    result
+}
+
+fn team_instructions_set_in(arguments: &Value) -> ToolResult {
     let phase = arguments
         .get("phase")
         .and_then(Value::as_str)
@@ -525,10 +556,9 @@ fn ensure_opposition_open() -> Result<(String, String), ToolError> {
             Ok(shown(json!({"type": "SIText", "limit": 80}))?
                 .into_iter()
                 .find(|el| {
-                    el.text.as_deref().is_some_and(|t| {
-                        let lower = strip_markup(t).to_lowercase();
-                        OPPOSITION_LABELS.iter().any(|want| lower == *want)
-                    })
+                    el.text
+                        .as_deref()
+                        .is_some_and(|t| labels::is_label(&strip_markup(t), &OPPOSITION_LABELS))
                 }))
         })?;
         press(&tab)?;
@@ -583,14 +613,9 @@ pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
         .into_iter()
         .find_map(|el| el.text.map(|t| strip_markup(&t)));
 
-    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
     let mut seen: Vec<String> = Vec::new();
     let mut players: Vec<Value> = Vec::new();
-    let mut offset = 0.0;
-    for _ in 0..OPP_MAX_SCROLLS {
-        pause();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
             let Some(name) = el
                 .text
@@ -624,12 +649,8 @@ pub fn opposition_instructions_read(_arguments: &Value) -> ToolResult {
                 "editable": dropdowns.iter().all(|d| d.enabled),
             }));
         }
-        if offset >= max {
-            break;
-        }
-        offset = (offset + OPP_SCROLL_STEP).min(max);
-        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None::<()>)
+    })?;
 
     Ok(json!({
         "advisor": advisor,
@@ -679,13 +700,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
         })?;
 
     let (_root, scroll) = ensure_opposition_open()?;
-    let max = crate::game::bridge::ui_set_value(&scroll, json!(0))?["max"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let mut found: Option<(String, Element)> = None;
-    let mut offset = 0.0;
-    for _ in 0..OPP_MAX_SCROLLS {
-        pause();
+    let found = scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
         for el in shown(json!({"name": "primary-text", "under": scroll, "limit": 40}))? {
             let Some(name) = el
                 .text
@@ -701,17 +716,12 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
             if let Some(row) = crate::game::registration::row_of(&scroll, &el.path) {
                 let dropdowns = shown(json!({"type": "SIDropdown", "under": row, "limit": 6}))?;
                 if let Some(dd) = dropdowns.get(field_idx) {
-                    found = Some((name, dd.clone()));
-                    break;
+                    return Ok(Some((name, dd.clone())));
                 }
             }
         }
-        if found.is_some() || offset >= max {
-            break;
-        }
-        offset = (offset + OPP_SCROLL_STEP).min(max);
-        crate::game::bridge::ui_set_value(&scroll, json!(offset))?;
-    }
+        Ok(None)
+    })?;
 
     let Some((shown_name, dropdown)) = found else {
         return Err(ToolError::new(
@@ -783,7 +793,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
 
-fn open_set_pieces_tool() -> Result<String, ToolError> {
+pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
     if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
         if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
             crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
@@ -795,10 +805,11 @@ fn open_set_pieces_tool() -> Result<String, ToolError> {
                 .into_iter()
                 .find(|el| {
                     el.under("SecondaryTabsList")
-                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                            let l = s.to_lowercase();
-                            SET_PIECES_TABS.iter().any(|k| l == *k)
-                        })
+                        && el
+                            .text
+                            .as_deref()
+                            .map(strip_markup)
+                            .is_some_and(|s| labels::is_label(&s, &SET_PIECES_TABS))
                 }))
         })?;
         press(&tab)?;
@@ -814,6 +825,15 @@ fn open_set_pieces_tool() -> Result<String, ToolError> {
 
 fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
     let texts = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?;
+    // A segmented row's chosen segment is known by its button's class, not by the template
+    // names its text sits under (live 2026-12-03: those named "Cantos para Dentro" the active
+    // one while the game showed and used "Cantos para Fora").
+    let active: Vec<String> = find(json!({ "type": "SIButton", "under": root, "limit": 80 }))?
+        .into_iter()
+        .filter(Element::is_active_segment)
+        .map(|button| format!("{}/", button.path))
+        .collect();
+    let in_active = |t: &Element| active.iter().any(|prefix| t.path.starts_with(prefix));
     let mut set_piece_type: Option<String> = None;
     let mut scenario: Option<String> = None;
     let mut delivery: Option<String> = None;
@@ -831,11 +851,9 @@ fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
         };
         if t.under("SelectBar") && t.under("SelectionField") && set_piece_type.is_none() {
             set_piece_type = Some(val);
-        } else if t.under("SelectBar") && t.under("buttons-segmented-button-row-active-regular") {
+        } else if t.under("SelectBar") && in_active(&t) {
             scenario = Some(val);
-        } else if t.under("deliveryvisible")
-            && t.under("buttons-segmented-button-row-active-regular")
-        {
+        } else if t.under("deliveryvisible") && in_active(&t) {
             delivery = Some(val);
         } else if t.under("taker-button") && t.name.as_deref() == Some("label") {
             taker = Some(val);
@@ -914,9 +932,10 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                     let l = s.to_lowercase();
                     l == q
                         || l.contains(&q)
-                        || (q == "corners" && l == "cantos")
-                        || (q == "free kicks" && l == "livres")
-                        || (q == "throw-ins" && l.contains("lançamentos"))
+                        || (q == "corners" && labels::is_label(&s, &["cantos", "corners"]))
+                        || (q == "free kicks" && labels::is_label(&s, &["livres", "free kicks"]))
+                        || (q == "throw-ins"
+                            && labels::contains_label(&s, &["lançamentos", "throw-ins"]))
                 })
             })
             .ok_or_else(|| {
@@ -990,11 +1009,13 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                     let l = s.to_lowercase();
                     l == q
                         || l.contains(&q)
-                        || (q == "mixed" && l == "misto")
-                        || (q == "short" && l == "curto")
-                        || (q == "near post" && l.contains("1º poste"))
-                        || (q == "far post" && l.contains("2º poste"))
-                        || (q == "centre" && l == "centro")
+                        || (q == "mixed" && labels::is_label(&s, &["misto", "mixed"]))
+                        || (q == "short" && labels::is_label(&s, &["curto", "short"]))
+                        || (q == "near post"
+                            && labels::contains_label(&s, &["1º poste", "near post"]))
+                        || (q == "far post"
+                            && labels::contains_label(&s, &["2º poste", "far post"]))
+                        || (q == "centre" && labels::is_label(&s, &["centro", "centre"]))
                 })
             })
             .cloned()
@@ -1036,10 +1057,11 @@ fn open_penalties_tool() -> Result<String, ToolError> {
                 .into_iter()
                 .find(|el| {
                     el.under("SecondaryTabsList")
-                        && el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                            let l = s.to_lowercase();
-                            l == "penáltis" || l == "penalties"
-                        })
+                        && el
+                            .text
+                            .as_deref()
+                            .map(strip_markup)
+                            .is_some_and(|s| labels::is_label(&s, &["penáltis", "penalties"]))
                 }))
         })?;
         press(&tab)?;
@@ -1168,10 +1190,12 @@ pub fn penalties_manage(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let after_rows = read_penalty_takers(&rhs.path)?;
-    let after = to_json(&after_rows);
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || Ok(to_json(&read_penalty_takers(&rhs.path)?)),
+        |after| *after != before,
+    )?;
 
     Ok(json!({
         "changed": after != before,
@@ -1363,10 +1387,19 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
     })?;
 
     press(&btn)?;
-    pause();
 
-    let left_after = read_set_piece_takers_side(&popup.path, 0)?;
-    let right_after = read_set_piece_takers_side(&popup.path, 1)?;
+    let (_, (left_after, right_after)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok((
+                read_set_piece_takers_side(&popup.path, 0)?,
+                read_set_piece_takers_side(&popup.path, 1)?,
+            ))
+        },
+        |(left, right)| {
+            to_json(left) != to_json(&left_before) || to_json(right) != to_json(&right_before)
+        },
+    )?;
 
     Ok(json!({
         "changed": to_json(&left_after) != to_json(&left_before)
