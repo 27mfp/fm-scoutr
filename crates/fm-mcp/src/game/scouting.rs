@@ -1247,6 +1247,16 @@ const TOGGLED: &str = "VirtualisationController.UpdateSelection(toggle)";
 /// The active focus a scout action names: `name` (case-insensitive) or the 0-based `index` from
 /// `game_scouting_read`. Resolved to the focus name once, because saving a focus moves it to the
 /// end of the active list.
+/// Whether more than one active focus has `name` (case-insensitive), so a write by that name, or
+/// by an index that resolves to it, could reach the wrong focus once saving reorders the list.
+fn is_ambiguous(names: &[&str], name: &str) -> bool {
+    names
+        .iter()
+        .filter(|other| other.eq_ignore_ascii_case(name))
+        .count()
+        > 1
+}
+
 fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
     let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
     let active = parse_focuses(&read_texts(&root)?);
@@ -1274,11 +1284,7 @@ fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
         }
     };
     if let Some(name) = found
-        && names
-            .iter()
-            .filter(|other| other.eq_ignore_ascii_case(name))
-            .count()
-            > 1
+        && is_ambiguous(&names, name)
     {
         return Err(ToolError::invalid(
             format!("more than one active focus is called {name:?}"),
@@ -2260,6 +2266,15 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focus_name_shared_by_two_focuses_is_ambiguous() {
+        let names = ["Portugal", "Europa", "portugal"];
+        assert!(is_ambiguous(&names, "Portugal"));
+        assert!(is_ambiguous(&names, "PORTUGAL"));
+        assert!(!is_ambiguous(&names, "Europa"));
+        assert!(!is_ambiguous(&names, "Espanha"));
+    }
 
     #[test]
     fn row_paths_are_the_common_prefix_and_one_segment() {
