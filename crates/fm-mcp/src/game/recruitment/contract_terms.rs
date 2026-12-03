@@ -1,7 +1,8 @@
 //! The contract negotiation card's **contract terms**, one row each: the main terms (wage, loyalty
 //! bonus, agent fee, contract length, each in a `*-term` container) and the **contract bonuses** and
 //! **contract clauses** added to them (rows of `add-on-list`, added from `add-bonus-dropdown` and
-//! `add-clause-dropdown`).
+//! `add-clause-dropdown`). At a player's promises stage the same list holds the **promises**,
+//! added from `add-bonus-dropdown` while the card shows no clause menu.
 //!
 //! A row carries its label (`primary-text`) and one value: an amount (an `SILongField` drawn hidden
 //! behind its preview, `si-combobox__preview-element`) or a choice (an `SIDropdown`
@@ -26,6 +27,9 @@ use super::offer_terms::{close_dropdown, dropdown_options, menu_entries};
 use super::*;
 
 const ADD_ON_LIST: &str = "add-on-list";
+/// At the promises stage, the playing-time promises for later seasons ("Tempo de jogo no
+/// 2030/31."): added from the promises menu, but listed apart from the other promises.
+const PLAYING_TIME_LIST: &str = "future-playing-times-list";
 /// The suffix of a main term's container name: `wage-term`, `contract-length-term`…
 const TERM_SUFFIX: &str = "-term";
 const DELETE_BUTTON: &str = "buttons-controls-pc-default";
@@ -38,19 +42,32 @@ const ADD_CLAUSE: &str = "add-clause-dropdown";
 const ROW_LIMIT: i64 = 400;
 const STEP: &str = "contract terms";
 
-/// The two add menus.
+/// The add menus. At the promises stage the card shows one, `add-bonus-dropdown`, listing
+/// promises ("Tempo de jogo no 2030/31", "Será nomeado(a) capitã(ã)"…); at the contract stage the
+/// same dropdown lists bonuses and `add-clause-dropdown` clauses (seen live 2026-12-03).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AddMenu {
+    Promises,
     Bonuses,
     Clauses,
 }
 
 impl AddMenu {
-    const ALL: [AddMenu; 2] = [AddMenu::Bonuses, AddMenu::Clauses];
+    const ALL: [AddMenu; 3] = [AddMenu::Promises, AddMenu::Bonuses, AddMenu::Clauses];
+
+    /// The menus a stage shows.
+    fn of_stage(promises: bool) -> &'static [AddMenu] {
+        if promises {
+            &[AddMenu::Promises]
+        } else {
+            &[AddMenu::Bonuses, AddMenu::Clauses]
+        }
+    }
 
     /// The argument key.
     pub(crate) fn key(self) -> &'static str {
         match self {
+            AddMenu::Promises => "promises",
             AddMenu::Bonuses => "bonuses",
             AddMenu::Clauses => "clauses",
         }
@@ -59,6 +76,7 @@ impl AddMenu {
     /// The reply key that lists the menu's types.
     pub(crate) fn types_key(self) -> &'static str {
         match self {
+            AddMenu::Promises => "promise_types",
             AddMenu::Bonuses => "bonus_types",
             AddMenu::Clauses => "clause_types",
         }
@@ -66,7 +84,7 @@ impl AddMenu {
 
     fn dropdown(self) -> &'static str {
         match self {
-            AddMenu::Bonuses => ADD_BONUS,
+            AddMenu::Promises | AddMenu::Bonuses => ADD_BONUS,
             AddMenu::Clauses => ADD_CLAUSE,
         }
     }
@@ -234,7 +252,7 @@ pub(crate) fn parse_edits(arguments: &Value) -> Result<Vec<Edit>, ToolError> {
 /// Which part of the card a label belongs to, from its ancestors: a main term, an add-on, or
 /// neither (a header tile's text also bears the name).
 fn section(label: &Element) -> Option<&'static str> {
-    if label.under(ADD_ON_LIST) {
+    if label.under(ADD_ON_LIST) || label.under(PLAYING_TIME_LIST) {
         Some("add_on")
     } else if label
         .ancestors
@@ -420,9 +438,14 @@ fn menu_types(menu: AddMenu) -> Result<Vec<(String, bool)>, ToolError> {
     Ok(types)
 }
 
-/// The rows, and on `full` each choice row's options and both add menus' types:
-/// `{rows: [...], bonus_types, clause_types}`. A card without add menus (the promises stage, a
-/// staff contract) lists no types and opens no dropdown.
+/// Whether the card is at the promises stage: it shows the add-on list but no clause menu.
+fn promises_stage() -> Result<bool, ToolError> {
+    Ok(element_named(ADD_CLAUSE)?.is_none())
+}
+
+/// The rows, and on `full` each choice row's options and the stage's add menus' types:
+/// `{rows: [...], promise_types}` or `{rows: [...], bonus_types, clause_types}`. A card without
+/// the add-on list (a staff contract) lists no types and opens no dropdown.
 pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
     let rows = rows(root)?;
     let mut read: Vec<Value> = rows.iter().map(Row::reading).collect();
@@ -434,8 +457,8 @@ pub(crate) fn read(root: &str, full: bool) -> Result<Value, ToolError> {
                 reading["options"] = json!(dropdown_options(STEP, dropdown)?);
             }
         }
-        for menu in AddMenu::ALL {
-            let types: Vec<Value> = menu_types(menu)?
+        for menu in AddMenu::of_stage(promises_stage()?) {
+            let types: Vec<Value> = menu_types(*menu)?
                 .into_iter()
                 .map(|(label, enabled)| json!({ "type": label, "available": enabled }))
                 .collect();
@@ -452,10 +475,19 @@ pub(crate) fn validate(root: &str, edits: &[Edit]) -> Result<(), ToolError> {
     let rows = rows(root)?;
     let labels: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
     let mut menus: Vec<(AddMenu, Vec<(String, bool)>)> = Vec::new();
+    let stage = AddMenu::of_stage(promises_stage()?);
     for edit in edits {
         match edit {
             // A value is checked once the row shows: its kind is not known before.
             Edit::Add { menu, kind, .. } => {
+                if !stage.contains(menu) {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!("this stage of the negotiation takes no {}", menu.key()),
+                        "Promises are added at the promises stage (before Finalizar Promessas), bonuses and clauses at the contract stage: read the card to see which it shows.",
+                    ));
+                }
                 if !menus.iter().any(|(listed, _)| listed == menu) {
                     menus.push((*menu, menu_types(*menu)?));
                 }

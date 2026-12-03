@@ -1014,6 +1014,15 @@ fn contract_terms_edits_run_adds_then_sets_then_removals() {
         ]
     );
     assert!(contract_terms::parse_edits(&json!({})).unwrap().is_empty());
+    assert_eq!(
+        contract_terms::parse_edits(&json!({"promises": [{"type": "Será nomeado(a) capitã(ã)"}]}))
+            .unwrap(),
+        vec![Edit::Add {
+            menu: AddMenu::Promises,
+            kind: "Será nomeado(a) capitã(ã)".into(),
+            value: None
+        }]
+    );
 }
 
 #[test]
