@@ -451,8 +451,9 @@ pub fn list() -> Vec<Value> {
              transfer status and the answer to the submission. With submit false the card is \
              read and left without sending. A transfer can also carry additional fees \
              (instalments, appearance and goal bonuses) and clauses (sell-on percentages, \
-             buy-back price and others); each is added or updated, set and read back, and with \
-             submit false every edit is undone before the card is left.",
+             buy-back price and others); each is added or updated, set and read back. On a \
+             transfer, submit false undoes every edit before the card is left; a loan preview \
+             leaves its suggestion on the card.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it."},
                 "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},

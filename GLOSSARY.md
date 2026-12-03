@@ -552,7 +552,8 @@ _(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
 **Transfer clause**:
 A condition of a transfer beyond the money: a sell-on percentage of the fee or of the profit, a
-buy-back price, a wage contribution, a friendly, first refusal, or the terms of a loan back.
+buy-back price, a wage contribution, a friendly, selling a player first, or the terms of a loan
+back.
 Proposed on a **transfer offer** (the card's clauses section; `game_transfer_offer` sets them
 through `clauses`), and once the deal is done, read with `game_transfer_clauses_read`.
 _Avoid_: contract clause (that is the player's contract), condition
@@ -646,7 +647,7 @@ Another club's offer for one of the club's own players, arriving as an inbox mes
 troca com o Houston", "… faz oferta de … por …") and opened by "Ver Prop.". A trade is read on
 `TradeOfferTool`: what each club gives, and the director of football's verdict. In the MLS it is
 often a trade of players, draft picks and General Allocation Money. A cash offer opens
-`TransferOfferTool`, the **transfer offer** card: the fee, the instalments and add-ons, and the
+`TransferOfferTool`, the **transfer offer** card: the fee, the **additional fees** and **transfer clauses**, and the
 director's notes. `game_trade_offer` reads, accepts or rejects either.
 _Avoid_: bid (that is our **transfer offer**), proposal, trade proposal
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
