@@ -433,8 +433,10 @@ Six tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on th
 `game_recruitment_read` (the tiles and every scout report row, scrolling the virtualised table),
 `game_player_read` (a player report by name, found on screen, in the scout reports, through the
 player database or, for the club's own players, on the squad screen), `game_transfer_offer` (a fee,
-the director of football's suggestion, or a loan; `submit: false` reads the card and leaves by
-`BackButton`), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
+the director of football's suggestion, or a loan; on a transfer, additional fees and transfer
+clauses in `recruitment/offer_terms.rs`; `submit: false` reads the card and leaves by
+`BackButton`, after undoing a transfer's edits with the card's Undo, because the card keeps its edit
+session between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`) and `game_trade_offer` (read, accept or reject an incoming offer for an
 own player, in `recruitment/trade.rs`).
