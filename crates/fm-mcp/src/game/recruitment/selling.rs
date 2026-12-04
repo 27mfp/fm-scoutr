@@ -75,7 +75,7 @@ pub(crate) fn parse_transfer_status(texts: &[Element]) -> Value {
     })
 }
 
-/// The open status page's root, when it shows `name`'s status.
+/// The open status page's root, when it is visibly in front and shows `name`'s status.
 fn status_root(name: &str) -> Result<Option<String>, ToolError> {
     if !panel_open(STATUS_PANEL)? {
         return Ok(None);
@@ -87,18 +87,31 @@ fn status_root(name: &str) -> Result<Option<String>, ToolError> {
     if !shows {
         return Ok(None);
     }
-    Ok(find(json!({ "name": STATUS_PANEL, "type": "Panel" }))?
+    let Some(panel) = find(json!({ "name": STATUS_PANEL, "type": "Panel" }))?
         .into_iter()
         .next()
-        .map(|panel| panel.path))
+    else {
+        return Ok(None);
+    };
+    let in_front = !shown(json!({ "name": TRANSFER_STATUS_TAB, "under": panel.path }))?.is_empty();
+    Ok(in_front.then_some(panel.path))
 }
 
-/// Open `name`'s transfer status page through the report's transfer menu; returns its root.
-fn open_status(name: &str) -> Result<String, ToolError> {
+/// Open `name`'s transfer status page (`TransferStatus`) via `SelectSubtabEvent` on `PlayerReport`
+/// first (ADR 0012, item 1), falling back to the report's transfer menu (`NavEntry`) on an older
+/// bridge or if the event did not bring the status page in front; returns its root.
+pub(super) fn open_status(name: &str) -> Result<String, ToolError> {
     if let Some(root) = status_root(name)? {
         return Ok(root);
     }
     open_player(name)?;
+    // Let PlayerReport's SecondaryTabsList finish binding the viewed player's id.
+    pause();
+    if secondary_tabs::open_current_by_event(STATUS_PANEL)?
+        && let Some(root) = poll_for(WAIT_TRIES, || status_root(name))?
+    {
+        return Ok(root);
+    }
     let tab = shown_labelled(json!({ "type": "SIText" }), &[TRANSFER_TAB])?
         .into_iter()
         .find(|text| text.under(SECONDARY_TABS))

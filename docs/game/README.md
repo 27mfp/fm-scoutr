@@ -853,12 +853,14 @@ words:
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
 - the `radars[].stats` keys of the opposition report, which are the labels as shown.
-- two actions on an incoming offer card (`recruitment/trade.rs`): "Negociar Proposta" /
-  "Negotiate Offer", whose ids are not captured yet ("Aceitar Proposta" and "Rejeitar Proposta"
-  have theirs), and the director's suggestion, which holds his name ("Usar sugestão de …", "Use
-  …'s Suggestion"). The counteroffer added both, which ADR 0013 does not allow for new code:
-  capturing "Negociar Proposta"'s id, and anchoring the suggestion by the card's action events or
-  bindings (#50), would lift it.
+- three actions on an incoming offer card (`recruitment/trade.rs`) and the send action of
+  `game_player_offer_to_clubs` (`recruitment/offer_to_clubs.rs`): "Negociar Proposta" / "Negotiate
+  Offer", the director's suggestion (which embeds his name: "Usar sugestão de …", "Use …'s
+  Suggestion"), "Pedir opinião" on MLS trade cards, and "Oferecer jogador" / "Offer Player". Every
+  `SpeakToOptionalActionButton` on the card shares the same name, classes and ancestors;
+  "Negotiate Offer" and "Ask For Advice" have no entry in `TranslationManager` ids `0..399999`,
+  while "Accept Offer" and "Reject Offer" already resolve through `label_ids.rs`. Lifting the
+  rest needs a plugin op reading each button's bound response id ([#96](https://github.com/27mfp/fm-scoutr/issues/96)).
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).
