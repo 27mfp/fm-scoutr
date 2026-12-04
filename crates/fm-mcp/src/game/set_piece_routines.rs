@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::game::club::wait_for_modal_and_handle;
 use crate::game::labels::is_label;
-use crate::game::tactics::{open_set_pieces_tool, set_pieces_manage, set_preview};
+use crate::game::tactics::{
+    open_set_pieces_tool, refuse_delegated_set_pieces, set_pieces_manage, set_preview,
+};
 use crate::game::ui::{
     Element, MENU_TRIES, READ_BACK_TRIES, find, not_confirmed, parent, plain, poll_for, press,
     read_until, shown, strip_markup,
@@ -375,6 +377,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
         set_pieces_manage(&Value::Object(switch))?;
     }
     let tool = open_set_pieces_tool()?;
+    refuse_delegated_set_pieces(&tool)?;
 
     let mut action_done = None;
     if let Some(action) = arguments.get("action").and_then(Value::as_str) {
