@@ -97,13 +97,14 @@ pub fn list() -> Vec<Value> {
              whether the button is enabled and adds nothing; the row stays selected, since the \
              game cannot clear a selection. A player already on that side is refused, and so is \
              an add when the popup does not show the type asked for. Takers belong to the type \
-             shown: Livres and Lançamentos are folders of types (Largo, Terço central…), opened \
-             to find the type named; an unknown type closes the menu and is refused with the \
+             shown: Livres is a folder of types (Largo, Longo…), opened to find the type named; \
+             every call reopens the popup on the Bolas Paradas screen's type, on the attacking \
+             side; throw-in types show no takers and are refused; an unknown type closes the menu and is refused with the \
              types it offers. `remove` with `side` takes an added taker out again. Refused while a staff \
              member is responsible for set pieces; the refusal names how to take control \
              (TakeControlSetter, then game_set_pieces_setup for the wizard it opens).",
             json!({
-                "set_piece_type": {"type": "string", "description": "Optional set piece type as the type menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo). Chosen on the Bolas Paradas screen with the popup closed, then the popup is reopened on it."},
+                "set_piece_type": {"type": "string", "description": "Optional set piece type as the type menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo). Chosen on the Bolas Paradas screen with the popup closed, then the popup is reopened on it; without it the screen's type is used. Throw-in types and the defending scenario show no takers and are refused."},
                 "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
                 "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
                 "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},

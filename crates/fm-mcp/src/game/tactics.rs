@@ -1280,18 +1280,36 @@ fn read_set_piece_takers_side(
     Ok(out)
 }
 
-/// Open `SetPieceTakerPopupCard` from the Bolas Paradas screen, or take the one open.
+/// Open `SetPieceTakerPopupCard` from the Bolas Paradas screen, unless it is already open.
 fn open_taker_popup() -> Result<Element, ToolError> {
     if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
         let sp_root = open_set_pieces_tool()?;
         refuse_delegated_set_pieces(&sp_root)?;
-        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
+        let taker_btn = poll_for(READ_BACK_TRIES, || {
             Ok(
                 shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
                     .into_iter()
                     .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
             )
         })?;
+        // Live 2026-12-04 the screen showed no takers button on throw-ins, nor on a defending
+        // set piece.
+        let Some(taker_btn) = taker_btn else {
+            let state = read_set_pieces_state(&sp_root)?;
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "the Bolas Paradas screen shows no takers for {} ({})",
+                    state["set_piece_type"].as_str().unwrap_or("this set piece"),
+                    state["scenario"].as_str().unwrap_or("scenario not read"),
+                ),
+                "Pass set_piece_type as a corner or free kick type; throw-ins have no takers here.",
+            )
+            .with_details(
+                json!({ "set_piece_type": state["set_piece_type"], "scenario": state["scenario"] }),
+            ));
+        };
         press(&taker_btn)?;
         wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
         pause();
@@ -1339,47 +1357,52 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    // The popup's own type dropdown changes its label but not always its takers (live
-    // 2026-12-04: after two removes under Largo, a switch to Cantos showed "Cantos" over Largo's
-    // takers and an add went to Largo; reopened, it kept the screen's type). The popup opens on
-    // the Bolas Paradas screen's type with that type's takers, so a type is chosen there, with
-    // the popup closed, and checked on the popup that opens.
-    let (popup, chosen_type) = match want_type {
+    // The popup's takers do not follow a type change made while it is open: live 2026-12-04,
+    // its own dropdown switched to Cantos showed "Cantos" over Largo's takers and an add went to
+    // Largo, and with the popup left open on Largo a switch of the Bolas Paradas screen to Cantos
+    // showed Largo's takers under the label Cantos. The popup opens on the screen's type with
+    // that type's takers, so every call closes an open popup, sets or reads the type on the
+    // screen, reopens the popup and checks it shows that type.
+    if let Some(open) = find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+    {
+        close_taker_popup(&open.path)?;
+    }
+    refuse_delegated_set_pieces(&open_set_pieces_tool()?)?;
+    // Takers belong to the attacking side; the defending screen shows none.
+    let screen = match want_type {
         Some(sp_type) => {
-            if let Some(open) = find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-            {
-                close_taker_popup(&open.path)?;
-            }
-            refuse_delegated_set_pieces(&open_set_pieces_tool()?)?;
-            let screen = set_pieces_manage(&json!({ "set_piece_type": sp_type }))?;
-            let chosen = screen
-                .get("after")
-                .unwrap_or(&screen["state"])
-                .get("set_piece_type")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    not_confirmed(
-                        TYPE_STEP,
-                        "the Bolas Paradas screen shows no set piece type",
-                    )
-                })?;
-            let popup = open_taker_popup()?;
-            let shown = shown_set_piece_type(&popup.path)?;
-            if !shown.as_deref().is_some_and(|s| same_label(s, &chosen)) {
-                return Err(not_confirmed(
-                    TYPE_STEP,
-                    format!(
-                        "the takers popup opened on {shown:?} with the screen on {chosen:?}; nothing was changed"
-                    ),
-                ));
-            }
-            (popup, Some(chosen))
+            set_pieces_manage(&json!({ "set_piece_type": sp_type, "scenario": "attacking" }))?
         }
-        None => (open_taker_popup()?, None),
+        None => set_pieces_manage(&json!({}))?,
     };
+    let chosen = screen
+        .get("after")
+        .unwrap_or(&screen["state"])
+        .get("set_piece_type")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            not_confirmed(
+                TYPE_STEP,
+                "the Bolas Paradas screen shows no set piece type",
+            )
+        })?;
+    let popup = open_taker_popup()?;
+    let shown_type = shown_set_piece_type(&popup.path)?;
+    if !shown_type
+        .as_deref()
+        .is_some_and(|s| same_label(s, &chosen))
+    {
+        return Err(not_confirmed(
+            TYPE_STEP,
+            format!(
+                "the takers popup opened on {shown_type:?} with the screen on {chosen:?}; nothing was changed"
+            ),
+        ));
+    }
+    let chosen_type = want_type.map(|_| chosen);
 
     let current_type = shown_set_piece_type(&popup.path)?;
 
@@ -1411,7 +1434,7 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
                 format!(
                     "the popup shows {current_type:?} after asking for set piece type {wanted:?}; nothing was added"
                 ),
-                "Pass set_piece_type as the popup's type dropdown words it (Cantos, Livres, Lançamentos…).",
+                "Pass set_piece_type as one of the types the menu lists, e.g. Cantos or Livres / Largo.",
             ));
         }
         let takers = SetPieceTakers {

@@ -367,10 +367,13 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   holding `ChildDropdown` folders. The popup opens on the screen's type with that type's
   takers, but its own dropdown changes the label without always changing the takers: after two
   removes under Largo, a switch to Cantos showed "Cantos" over Largo's takers, an add went to
-  Largo, and closing and reopening the popup gave back the screen's type. So
-  `game_set_piece_takers_manage` with `set_piece_type` closes the popup, chooses the type on the
-  screen, reopens the popup and checks the type it shows (live, 2026-12-04; the same failure
-  reproduced on master 7656b4f).
+  Largo, and closing and reopening the popup gave back the screen's type. Nor does an open popup
+  follow the screen: left open on Largo while the screen switched to Cantos, it showed Largo's
+  takers under the label Cantos. The label is no evidence of the takers. So every
+  `game_set_piece_takers_manage` call closes an open popup, sets or reads the type on the screen,
+  reopens the popup and checks the type it shows (live, 2026-12-04; the first failure reproduced
+  on master 7656b4f). The screen shows no `taker-button` on throw-in types nor on the defending
+  scenario, and the tool refuses those, naming the type and scenario shown.
 - `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
   instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
   other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
@@ -381,8 +384,7 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
   `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
   aim and taker fields are hidden, so every set-piece tool that opens the screen turns it off
-  first. `game_set_piece_takers_manage` with its popup already open skips the screen and leaves the
-  switch as it was; the popup reads the same either way (live 2026-12-04). Throw-ins lay the
+  first (live 2026-12-04). Throw-ins lay the
   routine out without the A/C/D rows, and their preview shows no `SetPieceInstruction`.
 - `game_set_piece_priorities` presses a category header (the `SIText` under `OpenCardButton` in
   `SetPieceInstructions`), which opens `SetPieceInstructionPopupCard`, "Reordenar a sua equipa".
