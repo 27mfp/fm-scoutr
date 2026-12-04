@@ -269,7 +269,7 @@ fn rows_of(section: Section, kind: &str) -> Result<Vec<Row>, ToolError> {
 }
 
 /// The entries of the menu a dropdown just opened, once it shows them.
-fn menu_entries(step: &str) -> Result<Vec<Element>, ToolError> {
+pub(super) fn menu_entries(step: &str) -> Result<Vec<Element>, ToolError> {
     wait_for(step, "the dropdown opening", || {
         let Some(menu) = element_named(MENU)? else {
             return Ok(None);
@@ -283,7 +283,7 @@ fn menu_entries(step: &str) -> Result<Vec<Element>, ToolError> {
 }
 
 /// Close the dropdown `opener` opened: a second press hides it (`SIDropdown.HideDropdown`).
-fn close_dropdown(step: &str, opener: &Element) -> Result<(), ToolError> {
+pub(super) fn close_dropdown(step: &str, opener: &Element) -> Result<(), ToolError> {
     press(opener)?;
     wait_for(step, "the dropdown closing", || {
         let open = match element_named(MENU)? {
@@ -297,7 +297,7 @@ fn close_dropdown(step: &str, opener: &Element) -> Result<(), ToolError> {
 }
 
 /// Open the dropdown whose shown text is `opener`, read its entries and close it again.
-fn dropdown_options(step: &str, opener: &Element) -> Result<Vec<String>, ToolError> {
+pub(super) fn dropdown_options(step: &str, opener: &Element) -> Result<Vec<String>, ToolError> {
     press(opener)?;
     let entries = menu_entries(step)?;
     let labels = entries.iter().filter_map(plain).collect();

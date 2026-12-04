@@ -36,13 +36,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
 | Tactics | 20% | 15 | 11.5 | 77% |
-| Recruitment | 15% | 23 | 15.5 | 67% |
+| Recruitment | 15% | 23 | 16 | 70% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 108 | 87 | **82%** |
+| **Total (weighted)** | 100% | 108 | 87.5 | **83%** |
 
 ## Career and navigation
 
@@ -108,7 +108,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Act on transfer clauses | missing | The clause tool reads them. |
 | Offer players via TransferRoom | missing | No dedicated tool. |
 | Recall or end a loan | missing | No dedicated tool for eligible active loans. |
-| Set contract terms beyond wage | missing | Duration, type, status, bonuses, clauses and promises. |
+| Set contract terms beyond wage | partial | `game_contract_negotiate` reads a player's contract card as `term_rows` (each row's amount or choice, its options, whether it can be removed) and, before the action, `set_terms` changes a row's amount or option, `promises` (promises stage) and `bonuses`/`clauses` (contract stage) add rows from the add menus it lists, and `remove_terms` drops rows; every edit is checked before the first one, the wage included, and read back. The card has no Undo: an edit that fails lists the ones it kept, and the way back is to change them or cancel. Sign on changed terms proposes them ("Sugerir Termos") and reports `proposed` with the answer, which may be the agent's own terms; a second sign finalises what the card then shows. When the game greys the action out (seen with a wage far below the ask), sign refuses without sending. Proven live in Portuguese and English on 2026-12-04 (promises added, set and removed; bonus, clause, length, loyalty and wage set; refusals; proposal of promises and of terms, a greyed-out proposal, finalise, cancel; the agent's own terms after a low offer). Gaps: types that ask a further choice in their menu (competition and award bonuses, seasonal landmark goal and assist bonuses, match highest earner clause) are refused; two rows with the same label cannot be told apart; the release clause's expiry date, the main promise rows (playing time, start date), contract type and status are not set; the staff card and an add-on list past 15 rows are unproven; nothing reads the signed contract back, and the inbox decision was not seen. |
 | Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
 
@@ -122,7 +122,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Team meeting | done | `game_meeting` |
 | Squad registration | done | `game_squad_register` ticks/clears players or delegates via `ask_assistant: true` (`Pedir ao Adjunto para Escolher`), confirms the modal dialog, and handles both modal inbox blockers and `DontCloseOnConfirm` squad-screen registrations (proven live 2026-12-02) |
 | Squad numbers | done | `game_squad_numbers_set` assigns numbers individually or delegates via `ask_assistant: true` (`Pedir a adjunto para atribuir`) and confirms the modal dialog (proven live 2026-12-02) |
-| Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur) |
+| Renew one of your players' contracts | done | `game_contract_negotiate` opens a player's renewal directly from his report's "Contrato" menu (`player`) and runs the negotiation (proven live 2026-12-02 on Artur). The default entry is the Portuguese label; in English pass `entry: "Enter Contract Negotiations"` ([#69](https://github.com/27mfp/fm-scoutr/issues/69)) |
 | Talk to a player | done | `game_player_talk` opens a squad player's `PlayerReport` → `Dados Pessoais` → `Interacção`, lists available categories/topics via `ChildDropdown`, opens `QuickChatDynamicCard`, reads `SpeakToMeetingAnswerActionButton` choices via shadow-DOM `hierarchy` (`h<index>`) paths, speaks choices and ends the conversation (proven live 2026-12-02 on Artur) |
 | Read squad dynamics and happiness | done | `game_squad_dynamics_read` opens `SquadAtmosphereCard` (a `SquadScreen` secondary tab) and reads issues, unhappy summary, social groups and player happiness (proven live 2026-12-02) The panel opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Youth and reserve teams, players out on loan | done | `save_youth_and_loans_list` lists youth/reserve teams and loans from the save; `game_squad_move_player` opens any first-team, reserve or youth player's `PlayerReport` → `Desenvolvimento`, lists all affiliate/reserve availability and squad move actions via `ChildDropdown`, and executes them with modal confirmation (proven live 2026-12-02 on Jimmy Maurer in Houston 2) |

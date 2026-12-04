@@ -565,7 +565,7 @@ buy-back price, a wage contribution, a friendly, selling a player first, or the 
 back.
 Proposed on a **transfer offer** (the card's clauses section; `game_transfer_offer` sets them
 through `clauses`), and once the deal is done, read with `game_transfer_clauses_read`.
-_Avoid_: contract clause (that is the player's contract), condition
+_Avoid_: **contract clause** (that is the player's contract), condition
 _(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
 **Director of football's advice**:
@@ -580,9 +580,44 @@ The `ContractNegotiationTool` card where a contract's terms are agreed with a pe
 approached through **staff advice**, or a player after an accepted **transfer offer** or for a renewal): role,
 wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
 it; after signing, the person may still give a final decision later. A player's agent negotiates in
-stages, the promises before the contract.
+stages, the promises before the contract. Changed terms or promises are proposed first ("Sugerir
+Termos", "Sugerir Promessas"): the person answers, possibly with their own terms, and the stage is
+agreed only when signed as it then stands.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
+
+**Contract term**:
+One row of a **contract negotiation** card, read by `game_contract_negotiate` as `term_rows`: a
+main term (wage, loyalty bonus, agent fee, contract length) or one of the **contract bonuses**,
+**contract clauses** and **promises** listed under it. A row shows an amount, a choice from a list,
+or nothing. The main terms cannot be removed, and of the rows under them only those with a delete
+button can. `set_terms` changes one by its label.
+_Avoid_: add-on, condition
+_(`crates/fm-mcp/src/game/recruitment/contract_terms.rs`)_
+
+**Contract bonus**:
+Money a player's contract pays when something happens: per appearance, goal, assist or cap, as an
+unused substitute, or for a competition or award. Added from the card's "Adicionar bónus" menu at
+the contract stage; `game_contract_negotiate` adds them through `bonuses`.
+_Avoid_: additional fee (that is a **transfer offer**'s), add-on
+_(`crates/fm-mcp/src/game/recruitment/contract_terms.rs`)_
+
+**Contract clause**:
+A condition of a player's contract: a yearly wage rise, a relegation wage drop, seasonal landmark
+bonuses, an extension after league games or at the club's option, a release clause, a sell-on
+percentage, an injury release. Added from the card's "Adicionar cláusula" menu at the contract
+stage; `game_contract_negotiate` adds them through `clauses`.
+_Avoid_: transfer clause (that is the deal between clubs)
+_(`crates/fm-mcp/src/game/recruitment/contract_terms.rs`)_
+
+**Promise**:
+What a club undertakes to a player at the promises stage of a **contract negotiation**: playing
+time in a season, the captaincy, set pieces, strengthening the squad, the club's aims. Added from
+the same card's add menu, which lists promises in place of bonuses at that stage;
+`game_contract_negotiate` adds them through `promises`. The playing time and start date the stage
+opens with are rows this tool neither reads nor sets.
+_Avoid_: pledge, condition
+_(`crates/fm-mcp/src/game/recruitment/contract_terms.rs`)_
 
 **Youth intake**:
 The yearly arrival of the club's new youth players. Before the intake day the squad screen's
