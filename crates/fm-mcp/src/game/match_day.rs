@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::game::bridge;
 use crate::game::labels;
 use crate::game::lineup;
+use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -81,6 +82,13 @@ const ROUND_AWAY: &str = "AwayTeam";
 const ROUND_SCORE: &str = "ResultLink";
 const PAST_MATCH_REPORT: &str = "PastMatchTeamReport";
 const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
+/// The embedded sub-dropdown in the live substitution menu ("All Players" / "Todos os Jogadores"),
+/// the only `ChildDropdown` in that menu (ADR 0012 item 2).
+const CHILD_DROPDOWN: &str = "ChildDropdown";
+/// Label-id fallbacks for `CalendarToolFixturesTab` when an older bridge predates
+/// `open_bound_secondary_tab` (ADR 0013).
+const CALENDAR_TAB_LABELS: [&str; 2] = ["Calendário", "Calendar"];
+const AGENDA_LABELS: [&str; 2] = ["Agenda", "Fixtures"];
 
 /// Poll budgets, in `pause`s (400 ms outside tests).
 const LOADING_TRIES: u32 = 300;
@@ -1277,12 +1285,25 @@ fn ensure_match_tactics_open() -> Result<String, ToolError> {
 }
 
 fn confirm_match_tactics(root: &str) -> Result<bool, ToolError> {
-    if let Some(btn) = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?
-        .into_iter()
-        .find(|el| el.under("confirmbutton"))
-    {
+    // Search `confirmbutton` by name instead of scanning all `SIText` under `MatchTactics`, which
+    // can exceed `ui_find`'s 200-match cap once the pitch and bench rows bind.
+    for _ in 0..2 {
+        let Some(wrap) = shown(json!({ "name": "confirmbutton", "under": root, "limit": 3 }))?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let Some(btn) = shown(json!({ "type": "SIText", "under": wrap.path, "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.enabled)
+        else {
+            return Ok(false);
+        };
         press(&btn)?;
-        return panel_closes(MATCH_TACTICS, MODAL_TRIES);
+        if panel_closes(MATCH_TACTICS, MODAL_TRIES)? {
+            return Ok(true);
+        }
     }
     Ok(false)
 }
@@ -1418,30 +1439,35 @@ pub fn match_sub(arguments: &Value) -> ToolResult {
             })
         });
 
-    // If not in the top recommended list, try expanding "Todos os Jogadores" / "All Players".
+    // If not in the top recommended list, expand the "All Players" sub-dropdown — the only
+    // `ChildDropdown` inside the substitution menu (ADR 0012 item 2).
     if sub_pick.is_none() {
-        if let Some(all_btn) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 60 }))?
-            .into_iter()
-            .find(|el| {
-                el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                    labels::contains_label(&s, &["todos os jogadores", "all players"])
-                })
-            })
+        if let Some(all_btn) = shown(json!({
+            "name": CHILD_DROPDOWN,
+            "under": menu.path,
+            "limit": 5,
+        }))?
+        .into_iter()
+        .find(|el| el.enabled)
         {
+            let before_children = menu.children;
             press(&all_btn)?;
-            if let Some(m2) = poll_for(MENU_TRIES, || {
+            let expanded = poll_for(MENU_TRIES, || {
                 Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
                     .into_iter()
-                    .find(|el| el.shown))
-            })? {
-                sub_pick = shown(json!({ "name": "playertext", "under": m2.path, "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| {
-                        el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                            s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
-                        })
-                    });
-            }
+                    .find(|el| el.shown && el.children > before_children))
+            })?;
+            let sub_root = expanded
+                .as_ref()
+                .map(|el| el.path.as_str())
+                .unwrap_or(menu.path.as_str());
+            sub_pick = shown(json!({ "name": "playertext", "under": sub_root, "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().map(strip_markup).is_some_and(|s| {
+                        s.to_lowercase() == in_lower || s.to_lowercase().contains(&in_lower)
+                    })
+                });
         }
     }
 
@@ -1474,22 +1500,57 @@ pub fn match_sub(arguments: &Value) -> ToolResult {
     }))
 }
 
-fn mentality_matches(label: &str, want: &str) -> bool {
-    let l = label.trim().to_lowercase();
-    let w = want.trim().to_lowercase();
-    if l == w || l.contains(&w) {
-        return true;
+/// Index of a canonical mentality name in `MatchTactics`'s 7-entry mentality dropdown, which always
+/// runs from Very Defensive (0) to Very Attacking (6) regardless of client language (ADR 0012
+/// item 2).
+fn canonical_mentality_index(want: &str) -> Option<usize> {
+    let key = want
+        .trim()
+        .to_lowercase()
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match key.as_str() {
+        "very defensive" => Some(0),
+        "defensive" => Some(1),
+        "cautious" => Some(2),
+        "balanced" => Some(3),
+        "positive" => Some(4),
+        "attacking" => Some(5),
+        "very attacking" => Some(6),
+        _ => None,
     }
-    match w.as_str() {
-        "very defensive" => l == "muito defensiva",
-        "defensive" => l == "defender" || l == "defensiva",
-        "cautious" => l == "cautelosa",
-        "balanced" => l == "equilibrada",
-        "positive" => l == "positiva",
-        "attacking" => l == "atacar" || l == "atacante",
-        "very attacking" => l == "muito atacante",
-        _ => false,
+}
+
+/// Choose the mentality option matching `want`:
+/// 1. exact case-insensitive match against the live labels (caller-supplied);
+/// 2. canonical schema/English name by fixed dropdown slot `0..7` (language-independent);
+/// 3. string-table match (`label_ids.rs`) so a Portuguese key works on any client language;
+/// 4. substring match against the live labels (caller-supplied).
+pub(crate) fn pick_mentality_index(options: &[String], want: &str) -> Option<usize> {
+    let w = want
+        .trim()
+        .to_lowercase()
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if w.is_empty() {
+        return None;
     }
+    if let Some(idx) = options.iter().position(|l| l.trim().to_lowercase() == w) {
+        return Some(idx);
+    }
+    if let Some(idx) = canonical_mentality_index(&w).filter(|_| options.len() == 7) {
+        return Some(idx);
+    }
+    if let Some(idx) = options.iter().position(|l| labels::is_label(l, &[want])) {
+        return Some(idx);
+    }
+    options
+        .iter()
+        .position(|l| l.trim().to_lowercase().contains(&w))
 }
 
 /// The `game_match_tactics` tool: read or change live match tactics (`mentality` and/or
@@ -1580,10 +1641,9 @@ pub fn match_tactics(arguments: &Value) -> ToolResult {
                     (!s.is_empty()).then_some((s, t))
                 })
                 .collect();
-        let Some((matched_label, opt_el)) = opts
-            .iter()
-            .find(|(label, _)| mentality_matches(label, m_want))
-            .cloned()
+        let opt_labels: Vec<String> = opts.iter().map(|(label, _)| label.clone()).collect();
+        let Some((matched_label, opt_el)) =
+            pick_mentality_index(&opt_labels, m_want).map(|idx| opts[idx].clone())
         else {
             let names = opts
                 .iter()
@@ -1645,17 +1705,17 @@ fn read_press_conference(
             exit_btn = Some(el);
         } else if el.under(TALK_STATEMENT) && el.name.as_deref() == Some("text") {
             choices.push((text, el));
-        } else if el.under("TitleFrame") && el.name.as_deref() == Some("text") {
-            if labels::contains_label(
-                &text,
-                &[
-                    "iniciar conferência",
-                    "start press conference",
-                    "attend press conference",
-                ],
-            ) {
-                start_btn = Some(el);
-            }
+        } else if el.name.as_deref() == Some("text")
+            && el.enabled
+            && start_btn.is_none()
+            && el.under("TitleFrame")
+            && el.under("StandardButton")
+            && el.under("SimpleButton")
+        {
+            // Intro action ("Start Press Conference" / "Iniciar Conferência de Imprensa"): the
+            // only `TitleFrame` text inside a `SimpleButton`/`StandardButton` on the card (neither
+            // question choices nor the end screen's Exit button carry `TitleFrame`, ADR 0012 item 2).
+            start_btn = Some(el);
         } else if el.name.as_deref() == Some("text")
             && el.under("unity-content-container")
             && !el.under("NonPlayerInfo")
@@ -1911,7 +1971,9 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
         want_opponent.is_some() || !open_panels()?.iter().any(|p| p == PAST_MATCH_REPORT);
 
     if need_open {
-        if !open_panels()?.iter().any(|p| p == CALENDAR_FIXTURES_TAB) {
+        if !panel_open(CALENDAR_FIXTURES_TAB)?
+            && !open_by_event(PORTAL_SCREEN, CALENDAR_FIXTURES_TAB)?
+        {
             bridge::open_tab(Some(PORTAL_SCREEN))?;
             wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
             let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
@@ -1919,11 +1981,9 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
                     .into_iter()
                     .find(|el| {
                         el.under("SecondaryNavigationBarTabs")
-                            && el.text.as_deref().map(strip_markup).is_some_and(|s| {
-                                s.eq_ignore_ascii_case("Calendário")
-                                    || s.eq_ignore_ascii_case("Calendar")
-                                    || s.eq_ignore_ascii_case("Schedule")
-                            })
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| labels::is_label(s, &CALENDAR_TAB_LABELS))
                     }))
             })?;
             press(&cal_tab)?;
@@ -1935,10 +1995,9 @@ pub fn match_report_read(arguments: &Value) -> ToolResult {
             let agenda = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
                 .into_iter()
                 .find(|el| {
-                    el.text
+                    plain(el)
                         .as_deref()
-                        .map(strip_markup)
-                        .is_some_and(|s| labels::is_label(&s, &["Agenda", "Fixtures", "Schedule"]))
+                        .is_some_and(|s| labels::is_label(s, &AGENDA_LABELS))
                 })
                 .ok_or_else(|| {
                     not_confirmed(PORTAL_SCREEN, "Agenda entry not found in Calendário")
@@ -2828,5 +2887,385 @@ mod tests {
         assert_eq!(outside_career(Stage::Finished, false), Stage::Between);
         assert_eq!(outside_career(Stage::Finished, true), Stage::Finished);
         assert_eq!(outside_career(Stage::TeamTalk, false), Stage::TeamTalk);
+    }
+
+    #[test]
+    fn mentality_maps_canonical_names_by_slot_in_any_language() {
+        labels::testing::set(&[]);
+        let german: Vec<String> = [
+            "Sehr Defensiv",
+            "Defensiv",
+            "Vorsichtig",
+            "Ausgewogen",
+            "Positiv",
+            "Offensiv",
+            "Sehr Offensiv",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(pick_mentality_index(&german, "very_defensive"), Some(0));
+        assert_eq!(pick_mentality_index(&german, "defensive"), Some(1));
+        assert_eq!(pick_mentality_index(&german, "cautious"), Some(2));
+        assert_eq!(pick_mentality_index(&german, "balanced"), Some(3));
+        assert_eq!(pick_mentality_index(&german, "positive"), Some(4));
+        assert_eq!(pick_mentality_index(&german, "attacking"), Some(5));
+        assert_eq!(pick_mentality_index(&german, "very attacking"), Some(6));
+        // Caller-supplied label in the client's current language still matches, and exact
+        // match beats substring ("Defensiv" picks slot 1, not "Sehr Defensiv" at 0).
+        assert_eq!(pick_mentality_index(&german, "Vorsichtig"), Some(2));
+        assert_eq!(pick_mentality_index(&german, "Defensiv"), Some(1));
+        assert_eq!(pick_mentality_index(&german, "gewog"), Some(3));
+        assert_eq!(pick_mentality_index(&german, "ultra"), None);
+        assert_eq!(pick_mentality_index(&german, "  "), None);
+
+        // Non-7-option list does not index by fixed slot, but exact/normalized labels still match.
+        let short = vec!["Very Defensive".to_string(), "Balanced".to_string()];
+        assert_eq!(pick_mentality_index(&short, "very_defensive"), Some(0));
+        assert_eq!(pick_mentality_index(&short, "attacking"), None);
+
+        // In English, "defensive" must pick slot 1, not substring-match "Very Defensive" at 0.
+        let english: Vec<String> = [
+            "Very Defensive",
+            "Defensive",
+            "Cautious",
+            "Balanced",
+            "Positive",
+            "Attacking",
+            "Very Attacking",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(pick_mentality_index(&english, "defensive"), Some(1));
+        assert_eq!(pick_mentality_index(&english, "attacking"), Some(5));
+
+        // Portuguese label key resolves through label_ids.rs in any client language.
+        labels::testing::translate("atacar", "Offensiv");
+        assert_eq!(pick_mentality_index(&german, "Atacar"), Some(5));
+        labels::testing::set(&[]);
+    }
+
+    #[test]
+    fn press_conference_start_button_is_found_by_structure_not_label() {
+        let mut stage = 0usize;
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(request["op"], json!("ui_find"));
+            let matches = match stage {
+                0 => {
+                    stage = 1;
+                    json!([
+                        {
+                            "path": "0/5/0/exit", "name": "continue-text", "type": "SIText",
+                            "text": "Pressekonferenz verlassen", "shown": true, "enabled": true,
+                            "ancestors": ["continue-button", PRESS_CONFERENCE_CARD]
+                        },
+                        {
+                            "path": "0/5/0/start-disabled", "name": "text", "type": "SIText",
+                            "text": "Gesperrt", "shown": true, "enabled": false,
+                            "ancestors": ["TitleFrame", "DataContainer", "TemplateContainer", "RecommendedActionStyleSetter", "StandardButton", "SimpleButton"]
+                        },
+                        {
+                            "path": "0/5/0/start", "name": "text", "type": "SIText",
+                            "text": "Pressekonferenz starten", "shown": true, "enabled": true,
+                            "ancestors": ["TitleFrame", "DataContainer", "TemplateContainer", "RecommendedActionStyleSetter", "StandardButton", "SimpleButton"]
+                        },
+                        {
+                            "path": "0/5/0/secondary", "name": "text", "type": "SIText",
+                            "text": "Abbrechen", "shown": true, "enabled": true,
+                            "ancestors": ["TitleFrame", "DataContainer", "TemplateContainer", "StandardButton", "SimpleButton"]
+                        }
+                    ])
+                }
+                1 => {
+                    stage = 2;
+                    json!([
+                        {
+                            "path": "0/5/0/exit", "name": "continue-text", "type": "SIText",
+                            "text": "Pressekonferenz verlassen", "shown": true, "enabled": true,
+                            "ancestors": ["continue-button", PRESS_CONFERENCE_CARD]
+                        },
+                        {
+                            "path": "0/5/0/ans", "name": "text", "type": "SIText",
+                            "text": "Gutes Spiel heute.", "shown": true, "enabled": true,
+                            "ancestors": ["SimpleButton", TALK_STATEMENT]
+                        }
+                    ])
+                }
+                _ => json!([
+                    {
+                        "path": "0/5/0/exit", "name": "continue-text", "type": "SIText",
+                        "text": "Pressekonferenz verlassen", "shown": true, "enabled": true,
+                        "ancestors": ["continue-button", PRESS_CONFERENCE_CARD]
+                    },
+                    {
+                        "path": "0/5/0/end-opt", "name": "text", "type": "SIText",
+                        "text": "Beenden", "shown": true, "enabled": true,
+                        "ancestors": ["StandardButton", "View", "NewsResponseOptionalButtons"]
+                    }
+                ]),
+            };
+            json!({"id": id_of(line), "ok": true, "result": {"matches": matches}}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let (_, choices, start_btn, exit_btn) = read_press_conference("0/5/0").unwrap();
+        assert!(choices.is_empty());
+        assert_eq!(start_btn.unwrap().path, "0/5/0/start");
+        assert_eq!(exit_btn.unwrap().path, "0/5/0/exit");
+
+        let (_, choices, start_btn, _) = read_press_conference("0/5/0").unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(start_btn.is_none());
+
+        let (_, choices, start_btn, exit_btn) = read_press_conference("0/5/0").unwrap();
+        assert!(choices.is_empty());
+        assert!(
+            start_btn.is_none(),
+            "end button has no TitleFrame/SimpleButton"
+        );
+        assert_eq!(exit_btn.unwrap().path, "0/5/0/exit");
+    }
+
+    #[test]
+    fn match_sub_expands_all_players_via_child_dropdown_not_text() {
+        let mut expanded = false;
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({"phase": "in_match", "open_panels": [MATCH_TACTICS]}),
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some(MATCH_TACTICS), _) => json!({"matches": [
+                        {"path": "0/6/0", "name": MATCH_TACTICS, "shown": true, "enabled": true}
+                    ]}),
+                    (Some("row-remapper"), _) => json!({"matches": [
+                        {"path": "0/6/0/row0", "name": "row-remapper", "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/6/0/row0")) => json!({"matches": [
+                        {"path": "0/6/0/row0/slot", "name": "StartingXI", "text": "D (R)", "shown": true, "enabled": true},
+                        {"path": "0/6/0/row0/name", "name": "text", "text": "D. Banjaqui", "shown": true, "enabled": true, "ancestors": ["PlayerValid"]}
+                    ]}),
+                    (Some("dropdown-base-no-background"), Some("0/6/0/row0")) => {
+                        json!({"matches": [
+                            {"path": "0/6/0/row0/dd", "name": "dropdown-base-no-background", "shown": true, "enabled": true}
+                        ]})
+                    }
+                    (Some("FloatingElement"), _) => json!({"matches": [
+                        {"path": "0/19", "name": "FloatingElement", "shown": true, "enabled": true, "children": if expanded { 2 } else { 1 }}
+                    ]}),
+                    (Some("playertext"), Some("0/19")) => {
+                        if expanded {
+                            json!({"matches": [
+                                {"path": "0/19/p1", "name": "playertext", "text": "Alexander Bah", "shown": true, "enabled": true},
+                                {"path": "0/19/p2", "name": "playertext", "text": "Simão Lopes", "shown": true, "enabled": true}
+                            ]})
+                        } else {
+                            json!({"matches": [
+                                {"path": "0/19/p1", "name": "playertext", "text": "Alexander Bah", "shown": true, "enabled": true}
+                            ]})
+                        }
+                    }
+                    (Some(CHILD_DROPDOWN), Some("0/19")) => json!({"matches": [
+                        {"path": "0/19/3/3", "name": CHILD_DROPDOWN, "type": "SIDropdown", "shown": true, "enabled": true}
+                    ]}),
+                    _ => json!({"matches": []}),
+                },
+                "ui_press" => {
+                    if request["path"] == json!("0/19/3/3") {
+                        expanded = true;
+                    }
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply =
+            match_sub(&json!({"out": "Banjaqui", "in": "Simão Lopes", "confirm": false})).unwrap();
+        assert_eq!(reply["substituted"], json!(true));
+        assert_eq!(reply["in"], json!("Simão Lopes"));
+        let pressed: Vec<Value> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r["op"] == json!("ui_press"))
+            .collect();
+        assert!(pressed.iter().any(|r| r["path"] == json!("0/19/3/3")));
+        assert!(pressed.iter().any(|r| r["path"] == json!("0/19/p2")));
+    }
+
+    #[test]
+    fn match_report_read_opens_calendar_by_select_subtab_event() {
+        let mut cal_open = false;
+        let mut report_open = false;
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![PORTAL_SCREEN];
+                    if cal_open {
+                        panels.push(CALENDAR_FIXTURES_TAB);
+                    }
+                    if report_open {
+                        panels.push(PAST_MATCH_REPORT);
+                    }
+                    json!({"phase": "in_game", "open_panels": panels})
+                }
+                "open_tab" => json!({"dispatched": true}),
+                "open_bound_secondary_tab" => {
+                    assert_eq!(request["panel"], json!(CALENDAR_FIXTURES_TAB));
+                    cal_open = true;
+                    json!({"dispatched": true})
+                }
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some(CALENDAR_FIXTURES_TAB), _) => json!({"matches": [
+                        {"path": "0/6/0", "name": CALENDAR_FIXTURES_TAB, "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/6/0")) => json!({"matches": [
+                        {"path": "0/6/0/club", "name": "primary-text", "text": "Santa Clara", "shown": true, "enabled": true, "ancestors": [CLUB_LINK]},
+                        {"path": "0/6/0/venue", "name": "SIText", "text": "H", "shown": true, "enabled": true, "ancestors": ["View"]},
+                        {"path": "0/6/0/score", "name": "primary-text", "text": "4 - 0", "shown": true, "enabled": true, "ancestors": [FIXTURE_CELL]}
+                    ]}),
+                    (Some(PAST_MATCH_REPORT), _) => json!({"matches": [
+                        {"path": "0/7/0", "name": PAST_MATCH_REPORT, "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/7/0")) => json!({"matches": [
+                        {"path": "0/7/0/h", "name": "ClubName", "text": "Benfica", "shown": true, "enabled": true, "ancestors": [ROUND_HOME]},
+                        {"path": "0/7/0/a", "name": "ClubName", "text": "Santa Clara", "shown": true, "enabled": true, "ancestors": [ROUND_AWAY]},
+                        {"path": "0/7/0/s", "name": "IsMatch", "text": "4 - 0", "shown": true, "enabled": true, "ancestors": ["Container"]}
+                    ]}),
+                    _ => json!({"matches": []}),
+                },
+                "ui_press" => {
+                    assert_eq!(request["path"], json!("0/6/0/score"));
+                    report_open = true;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = match_report_read(&json!({})).unwrap();
+        assert_eq!(reply["home_team"], json!("Benfica"));
+        assert_eq!(reply["away_team"], json!("Santa Clara"));
+        assert_eq!(reply["score"], json!("4 - 0"));
+        assert!(
+            server
+                .requests()
+                .iter()
+                .any(|r| r["op"] == json!("open_bound_secondary_tab"))
+        );
+    }
+
+    #[test]
+    fn match_report_read_falls_back_to_label_ids_on_older_bridges() {
+        labels::testing::set(&[]);
+        labels::testing::translate("calendário", "Kalender");
+        labels::testing::translate("agenda", "Spielplan");
+        let mut menu_open = false;
+        let mut cal_open = false;
+        let mut report_open = false;
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let op = request["op"].as_str().unwrap();
+            if op == "open_bound_secondary_tab" {
+                return json!({"id": id_of(line), "ok": false, "error": "NotSupportedException: unknown op 'open_bound_secondary_tab'"})
+                    .to_string();
+            }
+            let result = match op {
+                "game_state" => {
+                    let mut panels = vec![PORTAL_SCREEN];
+                    if cal_open {
+                        panels.push(CALENDAR_FIXTURES_TAB);
+                    }
+                    if report_open {
+                        panels.push(PAST_MATCH_REPORT);
+                    }
+                    json!({"phase": "in_game", "open_panels": panels})
+                }
+                "open_tab" => json!({"dispatched": true}),
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (None, None) => json!({"matches": [
+                        {"path": "0/3/tab", "name": "text", "text": "Kalender", "shown": true, "enabled": true, "ancestors": ["SecondaryNavigationBarTabs"]}
+                    ]}),
+                    (Some("FloatingElement"), _) => json!({"matches": if menu_open {
+                        vec![json!({"path": "0/19", "name": "FloatingElement", "shown": true, "enabled": true, "children": 1})]
+                    } else {
+                        vec![]
+                    }}),
+                    (None, Some("0/19")) => json!({"matches": [
+                        {"path": "0/19/agenda", "name": "text", "text": "Spielplan", "shown": true, "enabled": true, "ancestors": ["FloatingElement"]}
+                    ]}),
+                    (Some(CALENDAR_FIXTURES_TAB), _) => json!({"matches": [
+                        {"path": "0/6/0", "name": CALENDAR_FIXTURES_TAB, "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/6/0")) => json!({"matches": [
+                        {"path": "0/6/0/club", "name": "primary-text", "text": "Santa Clara", "shown": true, "enabled": true, "ancestors": [CLUB_LINK]},
+                        {"path": "0/6/0/venue", "name": "SIText", "text": "H", "shown": true, "enabled": true, "ancestors": ["View"]},
+                        {"path": "0/6/0/score", "name": "primary-text", "text": "4 - 0", "shown": true, "enabled": true, "ancestors": [FIXTURE_CELL]}
+                    ]}),
+                    (Some(PAST_MATCH_REPORT), _) => json!({"matches": [
+                        {"path": "0/7/0", "name": PAST_MATCH_REPORT, "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/7/0")) => json!({"matches": [
+                        {"path": "0/7/0/h", "name": "ClubName", "text": "Benfica", "shown": true, "enabled": true, "ancestors": [ROUND_HOME]},
+                        {"path": "0/7/0/a", "name": "ClubName", "text": "Santa Clara", "shown": true, "enabled": true, "ancestors": [ROUND_AWAY]},
+                        {"path": "0/7/0/s", "name": "IsMatch", "text": "4 - 0", "shown": true, "enabled": true, "ancestors": ["Container"]}
+                    ]}),
+                    _ => json!({"matches": []}),
+                },
+                "ui_press" => {
+                    match request["path"].as_str() {
+                        Some("0/3/tab") => menu_open = true,
+                        Some("0/19/agenda") => cal_open = true,
+                        Some("0/6/0/score") => report_open = true,
+                        other => panic!("unexpected press {other:?}"),
+                    }
+                    json!({"pressed": true})
+                }
+                _ => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = match_report_read(&json!({})).unwrap();
+        labels::testing::set(&[]);
+        assert_eq!(reply["home_team"], json!("Benfica"));
+        assert_eq!(reply["score"], json!("4 - 0"));
+    }
+
+    #[test]
+    fn confirm_match_tactics_searches_confirmbutton_by_name_not_all_texts() {
+        let mut open = true;
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_match",
+                    "open_panels": if open { vec![MATCH_TACTICS] } else { vec![] }
+                }),
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some("confirmbutton"), Some("0/6/0")) => json!({"matches": [
+                        {"path": "0/6/0/confirm", "name": "confirmbutton", "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/6/0/confirm")) => json!({"matches": [
+                        {"path": "0/6/0/confirm/2", "name": "label", "type": "SIText", "text": "Confirm Changes", "shown": true, "enabled": true}
+                    ]}),
+                    // Scanning all SIText under root would hit the 200 cap before reaching confirmbutton.
+                    _ => json!({"matches": []}),
+                },
+                "ui_press" => {
+                    assert_eq!(request["path"], json!("0/6/0/confirm/2"));
+                    open = false;
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        assert!(confirm_match_tactics("0/6/0").unwrap());
     }
 }
