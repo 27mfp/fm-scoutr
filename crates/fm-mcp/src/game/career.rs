@@ -6,11 +6,12 @@
 //! meeting it opens, `game_tactic_create` and `game_set_pieces_setup` drive the two induction
 //! wizards. None of them sends a pointer event; every step is confirmed by a read.
 //!
-//! The anchors are element names and screen (panel) names, so the flows do not depend on the
-//! game's language. The places where the only anchor seen was on-screen text (the set-piece
-//! wizard's start, next and confirm buttons, its staff-suggestion marker, the meeting's end
-//! option, the message keywords behind a next-step hint) are named in the doc comment of the
-//! constant or function that holds them. The choices a caller makes are the labels the game shows.
+//! The anchors are element names, screen (panel) names, game events (`secondary_tabs`) and
+//! `inbox_options` action ids, so the flows do not depend on the game's language. The few places
+//! that still fall back to or consult display text (the meeting's end option, the message
+//! keywords behind a next-step hint, and label-id fallbacks for older bridges) are named in the
+//! doc comment of the constant or function that holds them. The choices a caller makes are the
+//! labels the game shows.
 
 use std::collections::BTreeSet;
 
@@ -18,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::game::bridge;
 use crate::game::labels::localized;
+use crate::game::secondary_tabs;
 use crate::game::tactics::{
     SET_PIECE_WIZARD, SetPiecesScreen, open_set_pieces_tool, wait_set_pieces_screen,
 };
@@ -26,6 +28,7 @@ use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 /// Screens, as `game_state` lists them in `open_panels`.
 const INBOX: &str = "PortalMessagesTool";
+const POST_MATCH_NEWS: &str = "PostMatchNewsPanel";
 const MEETING: &str = "TeamSpeakToDynamicCard";
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
@@ -123,15 +126,17 @@ const PRESS_CONFERENCE: &str = "PressConference";
 /// The flow states that belong to a match day: the lineup, the tactics and the match itself.
 const MATCH_STATES: [&str; 4] = ["Fixtures", "Tactics", "SubmitTeam", "Match"];
 
-/// Set-piece wizard buttons are SIText elements and the only anchor seen is their label (FM27,
-/// Portuguese and English); these are the labels, normalised by [`norm`].
-const SET_PIECE_START: [&str; 2] = ["vamos lá", "let's go"];
-const SET_PIECE_NEXT: [&str; 2] = ["seguinte", "next"];
+/// Set-piece wizard buttons: located first by element name (ADR 0012 item 2), with label
+/// fallbacks below. In English the start button uses a right single quotation mark ("Let’s go",
+/// label id 20906); [`norm`] folds U+2019 to ASCII so both forms match.
+const SET_PIECE_START_BUTTON: &str = "button-primary-trailing-icon-label";
+const SET_PIECE_NEXT_BUTTON: &str = "buttons-next-primary-default";
+const SET_PIECE_START: [&str; 2] = ["vamos lá", "let’s go"];
+const SET_PIECE_NEXT: [&str; 1] = ["seguinte"];
 const SET_PIECE_CONFIRM: [&str; 2] = ["confirmar", "confirm"];
-/// The badge on the option the staff suggests ("Sug. da Eq. Técnica"): any text starting so.
-const SUGGESTION_PREFIX: &str = "sug";
-/// Where the staff-suggestion badge sits in an option, in any language (live 2026-12-04: the
-/// English badge reads "Staff Preference", under `StaffPreference` and `SIVisibleStaffPreference`).
+/// Where the staff-suggestion badge sits in an option, in any language (live 2026-12-04: both
+/// Portuguese "Sug. da Eq. Técnica" and English "Staff Preference" sit under `StaffPreference`
+/// and `SIVisibleStaffPreference`).
 const STAFF_PREFERENCE: &str = "StaffPreference";
 /// The meeting's closing option ("Terminar conversa"), by label: the only anchor seen for it.
 const MEETING_END: [&str; 3] = ["terminar conversa", "end conversation", "end meeting"];
@@ -144,11 +149,13 @@ fn text_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-/// A label as compared: lower case, without padding or a closing "!".
+/// A label as compared: lower case, without padding or a closing "!", and with curly apostrophes
+/// folded to ASCII so "Let’s go" (U+2019) and "Let's go" match alike.
 fn norm(text: &str) -> String {
     text.trim()
         .trim_end_matches(['!', '.', '…'])
         .trim()
+        .replace('\u{2019}', "'")
         .to_lowercase()
 }
 
@@ -439,9 +446,22 @@ const AN_OFFER: &str = "it is an offer for one of your players: accepting or rej
 /// answered without the caller.
 const A_DECISION: &str =
     "it is a decision for the manager: its options change the squad, a deal or a player's mood";
-/// The option that opens an incoming offer ("Ver Prop."): its message's "Rejeitar" and "Aceitar"
-/// are silent replies (live 2026-12-01), which the first-silent rule would otherwise send.
+/// The `inbox_options` action id for opening an incoming offer ("View Offer" / "Ver Prop.",
+/// recorded live 2026-12-04).
+const VIEW_OFFER_ACTION_ID: i64 = 6;
+/// Label-id fallback for the option that opens an incoming offer ("Ver Prop."): its message's
+/// "Rejeitar" and "Aceitar" are silent replies (live 2026-12-01), which the first-silent rule
+/// would otherwise send.
 const VIEW_OFFER: &[&str] = &["Ver Prop.", "Ver Proposta"];
+
+/// Whether an inbox option opens an incoming offer: by its game `action_id` first (ADR 0012
+/// item 1), falling back to its label ids for bridges or fixtures without `action_id`.
+fn is_view_offer(option: &Value) -> bool {
+    option["action_id"].as_i64() == Some(VIEW_OFFER_ACTION_ID)
+        || option["label"]
+            .as_str()
+            .is_some_and(|label| starts_with_label(label, VIEW_OFFER))
+}
 
 /// What to do with one message's options.
 #[derive(Debug, PartialEq)]
@@ -450,11 +470,12 @@ enum Plan {
     Blocked(&'static str),
 }
 
-/// The option that opens a press conference ("Ir à Conferência de Imprensa"). It marks the message
-/// as one, whatever the flow state: live (2026-12-01) the post-match conference held the game in
-/// `PressConference`, but the pre-match one ("Conferência de imprensa de antevisão do jogo") came
-/// in `Messages`. Both listed "Enviar Adjunto" as their only silent option.
-const GO_TO_CONFERENCE: &[&str] = &["Ir à Conferência", "Ir à Conferência de Imprensa"];
+/// The option that opens a press conference ("Ir à Conferência de Imprensa", label id 12823 /
+/// "Attend Press Conference"). It marks the message as one, whatever the flow state: live
+/// (2026-12-01) the post-match conference held the game in `PressConference`, but the pre-match
+/// one ("Conferência de imprensa de antevisão do jogo") came in `Messages`. Both listed "Enviar
+/// Adjunto" as their only silent option.
+const GO_TO_CONFERENCE: &[&str] = &["Ir à Conferência de Imprensa"];
 
 /// Whether a message's options are a press conference's.
 fn is_press_conference(options: &[Value]) -> bool {
@@ -472,12 +493,7 @@ fn plan_answer(options: &[Value], conferences: bool) -> Plan {
     if options.is_empty() {
         return Plan::Blocked(NO_OPTIONS);
     }
-    let views_offer = |option: &Value| {
-        option["label"]
-            .as_str()
-            .is_some_and(|label| starts_with_label(label, VIEW_OFFER))
-    };
-    if options.iter().any(views_offer) {
+    if options.iter().any(is_view_offer) {
         return Plan::Blocked(AN_OFFER);
     }
     let silent: Vec<&Value> = options
@@ -519,6 +535,26 @@ fn is_decision(reason: &str) -> bool {
     [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
 }
 
+/// The tool that owns a blocking screen already listed in `panels`, by panel name in any language.
+fn open_screen_tool(panels: &[String]) -> Option<&'static str> {
+    let open = |name: &str| panels.iter().any(|panel| panel == name);
+    if open(MEETING) {
+        Some("game_meeting")
+    } else if open(TACTIC_TOOL) {
+        Some("game_tactic_create")
+    } else if open(crate::game::recruitment::TRADE_TOOL) {
+        Some("game_trade_offer")
+    } else if open(SET_PIECES_TOOL) {
+        Some("game_set_pieces_setup")
+    } else if open(REGISTRATION_CARD) {
+        Some("game_squad_register")
+    } else if open(NUMBERS_TOOL) {
+        Some("game_squad_numbers_set")
+    } else {
+        None
+    }
+}
+
 /// The tool a blocking screen or message points at, or `None` when the first move is to open the
 /// message's action.
 ///
@@ -527,24 +563,8 @@ fn is_decision(reason: &str) -> bool {
 /// ("táctica", "bolas paradas", "plantel", "reunião" and their English forms): text, because a
 /// closed message has no other anchor, so this is a hint and never a decision the flow acts on.
 fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
-    let open = |name: &str| panels.iter().any(|panel| panel == name);
-    if open(MEETING) {
-        return Some("game_meeting");
-    }
-    if open(TACTIC_TOOL) {
-        return Some("game_tactic_create");
-    }
-    if open(crate::game::recruitment::TRADE_TOOL) {
-        return Some("game_trade_offer");
-    }
-    if open(SET_PIECES_TOOL) {
-        return Some("game_set_pieces_setup");
-    }
-    if open(REGISTRATION_CARD) {
-        return Some("game_squad_register");
-    }
-    if open(NUMBERS_TOOL) {
-        return Some("game_squad_numbers_set");
+    if let Some(tool) = open_screen_tool(panels) {
+        return Some(tool);
     }
     let text = texts.join(" ").to_lowercase();
     let has = |words: &[&str]| {
@@ -632,7 +652,11 @@ fn blocker(message: &Message, reason: &str, options: &[Value], panels: &[String]
         .collect();
     let mut texts = vec![message.title.as_str()];
     texts.extend(labels);
-    let tool = tool_for(panels, &texts);
+    let tool = open_screen_tool(panels)
+        .or_else(|| {
+            (reason == AN_OFFER || options.iter().any(is_view_offer)).then_some("game_trade_offer")
+        })
+        .or_else(|| tool_for(&[], &texts));
     json!({
         "index": message.index,
         "id": message.id,
@@ -718,6 +742,9 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
     if open_panels()?.iter().any(|panel| panel == INBOX) {
         return Ok(());
     }
+    if panel_open(POST_MATCH_NEWS)? {
+        return open_inbox_through_portal(step);
+    }
     let flow = Flow::read()?;
     if !flow.in_state(&MESSAGE_STATES) {
         return open_inbox_through_portal(step);
@@ -726,7 +753,10 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
         // From a screen other than the portal (a player's profile, live 2026-12-01) the tab event
         // opens nothing: the portal's messages tab still does.
         bridge::open_tab(Some(INBOX))?;
-        return wait_for_panel(step, INBOX).or_else(|_| open_inbox_through_portal(step));
+        if wait_for_panel_tries(step, INBOX, OPEN_TRIES).is_ok() {
+            return Ok(());
+        }
+        return open_inbox_through_portal(step);
     }
     let button = wait_for(step, "the title bar's continue button appearing", || {
         first_named(CONTINUE_BUTTON)
@@ -735,12 +765,46 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
     wait_for_panel(step, INBOX)
 }
 
-/// Open the inbox the way a manager does when nothing is waiting: the menu bar's portal, then the
-/// portal's messages tab. Outside the message states the tab event opens nothing and the title-bar
-/// button continues the game instead. The tab carries no name, so it is the secondary tab whose
-/// label matches the heading of the portal's own messages tile.
+/// Leave `PostMatchNewsPanel` through its enabled continue button. Its `BackButton` is disabled
+/// (live 2026-12-04, `flow_state: PressConference`), so pressing `BackButton` fails with
+/// "the button is disabled"; the continue button closes the post-match news cleanly and returns
+/// to the portal (or directly to the inbox).
+fn leave_post_match_news(step: &str) -> Result<(), ToolError> {
+    let button = wait_for(step, "the post-match news continue button", || {
+        Ok(shown_named(CONTINUE_BUTTON)?
+            .into_iter()
+            .find(|button| button.enabled))
+    })?;
+    press(&button)?;
+    wait_for_panel_closed(step, POST_MATCH_NEWS)
+}
+
+/// Open the inbox through the portal: leave `PostMatchNewsPanel` if it is on screen, then open
+/// `PortalMessagesTool` via `SelectSubtabEvent` (`secondary_tabs`, ADR 0012 item 1). On older
+/// bridges or full-screen views where the event does not open the inbox, fall back to the menu
+/// bar's portal button (backing out via an enabled `BackButton` only when needed) and the
+/// portal's messages tab.
 fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
-    if !open_panels()?.iter().any(|panel| panel == PORTAL) {
+    if panel_open(POST_MATCH_NEWS)? {
+        leave_post_match_news(step)?;
+        if panel_open(INBOX)? {
+            return Ok(());
+        }
+    }
+    let tried_event = if panel_open(PORTAL)? {
+        if secondary_tabs::open_current_by_event(INBOX)? {
+            return Ok(());
+        }
+        true
+    } else {
+        match secondary_tabs::open_by_event(PORTAL, INBOX) {
+            Ok(true) => return Ok(()),
+            Ok(false) => true,
+            Err(error) if error.code == Code::NotConfirmed => false,
+            Err(error) => return Err(error),
+        }
+    };
+    if !panel_open(PORTAL)? {
         // The label, or the button itself when the menu bar shows icons only (from a player
         // report, live 2026-12-01: its TextVisible is hidden and no SIText is shown).
         let portal_button = || -> Result<Option<Element>, ToolError> {
@@ -757,8 +821,12 @@ fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
         let mut button = portal_button()?;
         if button.is_none() {
             // A full-screen view (the team selection, live 2026-12-01) hides the menu bar behind
-            // its own title bar; its back button, which sends nothing, brings the menu bar back.
-            if let Some(back) = shown(json!({ "name": BACK_BUTTON }))?.into_iter().next() {
+            // its own title bar; an enabled back button brings the menu bar back. Never press a
+            // disabled BackButton (such as PostMatchNewsPanel's).
+            if let Some(back) = shown_named(BACK_BUTTON)?
+                .into_iter()
+                .find(|back| back.enabled)
+            {
                 press(&back)?;
                 button = wait_tries(step, "the menu bar coming back", 10, portal_button).ok();
             }
@@ -767,6 +835,9 @@ fn open_inbox_through_portal(step: &str) -> Result<(), ToolError> {
             button.ok_or_else(|| not_confirmed(step, "the menu bar shows no portal button"))?;
         press(&button)?;
         wait_for_panel(step, PORTAL)?;
+    }
+    if !tried_event && secondary_tabs::open_current_by_event(INBOX)? {
+        return Ok(());
     }
     // A narrow window draws the portal without its messages tile (live 2026-12-01, the window
     // tiled beside another): the messages tab is then the second, after the overview.
@@ -1164,12 +1235,40 @@ fn inbox_headlines() -> Result<Vec<Element>, ToolError> {
     shown(json!({ "name": HEADLINE, "under": panel.path }))
 }
 
-/// Open the inbox: the tab event first; when it opened nothing, the title-bar button in a message
-/// state, else the portal's messages tab.
+/// Open the inbox: leave `PostMatchNewsPanel` if open, then try the portal's `SelectSubtabEvent`
+/// for `PortalMessagesTool`, falling back to the primary tab event, the title-bar button in a
+/// message state, or the portal's messages tab.
 fn open_inbox() -> Result<(), ToolError> {
     // The panel can be listed open while the portal's overview is what shows: the list on screen
     // decides, not open_panels.
     if !inbox_headlines()?.is_empty() {
+        return Ok(());
+    }
+    if panel_open(POST_MATCH_NEWS)? {
+        leave_post_match_news("inbox")?;
+        if !inbox_headlines()?.is_empty() {
+            return Ok(());
+        }
+    }
+    let event_opened = if panel_open(INBOX)? {
+        if !panel_open(PORTAL)? {
+            bridge::open_tab(Some(PORTAL))?;
+            let _ = wait_for_panel_tries("inbox", PORTAL, OPEN_TRIES);
+        }
+        panel_open(PORTAL)? && secondary_tabs::open_current_by_event(INBOX)?
+    } else {
+        match secondary_tabs::open_by_event(PORTAL, INBOX) {
+            Ok(opened) => opened,
+            Err(error) if error.code == Code::NotConfirmed => false,
+            Err(error) => return Err(error),
+        }
+    };
+    if event_opened
+        && wait_tries("inbox", "the message list showing", OPEN_TRIES, || {
+            Ok((!inbox_headlines()?.is_empty()).then_some(()))
+        })
+        .is_ok()
+    {
         return Ok(());
     }
     bridge::open_tab(Some(INBOX))?;
@@ -1341,7 +1440,7 @@ pub(crate) fn parse_dialog(texts: &[Element]) -> Option<Dialog> {
         yes: button(DIALOG_YES),
         no: button(DIALOG_NO),
     };
-    dialog.yes.is_some().then_some(dialog)
+    (dialog.yes.is_some() || dialog.no.is_some()).then_some(dialog)
 }
 
 /// The button of a [`CONFIRM_DIALOG`] that confirms (`confirm`) or declines, from the texts under
@@ -1370,6 +1469,7 @@ pub(crate) fn dialog_button(texts: &[Element], confirm: bool) -> Option<Element>
 /// Answer the confirmation dialog a press opened: its primary button when `confirm`, else its
 /// secondary one. Returns what it asked and the answer given.
 pub(crate) fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
+    let mut saw_other = false;
     let dialog = wait_for(
         "action",
         "the confirmation dialog binding its buttons",
@@ -1380,16 +1480,43 @@ pub(crate) fn answer_dialog(confirm: bool) -> Result<Value, ToolError> {
             else {
                 return Ok(None);
             };
-            Ok(parse_dialog(&shown(
-                json!({ "type": "SIText", "under": root.path }),
-            )?))
+            let Some(dialog) =
+                parse_dialog(&shown(json!({ "type": "SIText", "under": root.path }))?)
+            else {
+                return Ok(None);
+            };
+            let wanted = if confirm { &dialog.yes } else { &dialog.no };
+            if wanted.is_some() {
+                Ok(Some(dialog))
+            } else {
+                saw_other = true;
+                Ok(None)
+            }
         },
-    )?;
+    )
+    .map_err(|error| {
+        if saw_other && error.code == Code::NotConfirmed {
+            not_confirmed(
+                "action",
+                if confirm {
+                    "the confirmation dialog shows no button to confirm with"
+                } else {
+                    "the confirmation dialog shows no button to decline with"
+                },
+            )
+        } else {
+            error
+        }
+    })?;
     let button = if confirm { &dialog.yes } else { &dialog.no };
     let button = button.as_ref().ok_or_else(|| {
         not_confirmed(
             "action",
-            "the confirmation dialog shows no button to decline with",
+            if confirm {
+                "the confirmation dialog shows no button to confirm with"
+            } else {
+                "the confirmation dialog shows no button to decline with"
+            },
         )
     })?;
     press(button)?;
@@ -2139,13 +2266,10 @@ fn parse_step(text: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// The staff-suggestion badge: a text under `StaffPreference`, or one starting with "sug".
+/// The staff-suggestion badge: a text under `StaffPreference` (both Portuguese "Sug. da Eq.
+/// Técnica" and English "Staff Preference" sit under this container, live 2026-12-04).
 fn is_suggestion(text: &Element) -> bool {
     text.under(STAFF_PREFERENCE)
-        || text
-            .text
-            .as_deref()
-            .is_some_and(|text| starts_with_label(text, &[SUGGESTION_PREFIX]))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2220,6 +2344,7 @@ fn read_set_piece_page() -> Result<SetPiecePage, ToolError> {
 fn find_label<'a>(texts: &'a [Element], labels: &[&str]) -> Option<&'a Element> {
     texts.iter().find(|text| {
         text.shown
+            && text.enabled
             && text
                 .text
                 .as_deref()
@@ -2303,25 +2428,82 @@ pub fn set_pieces_setup(arguments: &Value) -> ToolResult {
     Ok(reply)
 }
 
+/// The start button of the set-piece wizard's opening page: its named button first (ADR 0012
+/// item 2), then the label fallback, then any enabled `SIButton` under the wizard.
+fn find_wizard_start(page: &SetPiecePage) -> Result<Element, ToolError> {
+    if let Some(text) = page
+        .texts
+        .iter()
+        .find(|text| text.shown && text.enabled && text.under(SET_PIECE_START_BUTTON))
+    {
+        return Ok(text.clone());
+    }
+    if let Some(button) = shown(json!({
+        "type": "SIButton",
+        "name": SET_PIECE_START_BUTTON,
+        "under": page.wizard.path,
+    }))?
+    .into_iter()
+    .find(|button| button.enabled)
+    {
+        return Ok(button);
+    }
+    if let Some(text) = find_label(&page.texts, &SET_PIECE_START) {
+        return Ok(text.clone());
+    }
+    shown(json!({ "type": "SIButton", "under": page.wizard.path }))?
+        .into_iter()
+        .find(|button| button.enabled)
+        .ok_or_else(|| {
+            not_confirmed(
+                "set_pieces",
+                "the wizard's start page shows no start button",
+            )
+        })
+}
+
+/// The Next / Confirm button of a set-piece wizard step: its named button (`buttons-next-primary-
+/// default`, ADR 0012 item 2) first, falling back to `labels` via the string table.
+fn find_wizard_advance(
+    page: &SetPiecePage,
+    labels: &[&str],
+    step: u32,
+    total: u32,
+    what: &str,
+) -> Result<Element, ToolError> {
+    if let Some(text) = page
+        .texts
+        .iter()
+        .find(|text| text.shown && text.enabled && text.under(SET_PIECE_NEXT_BUTTON))
+    {
+        return Ok(text.clone());
+    }
+    if let Some(button) = shown(json!({
+        "type": "SIButton",
+        "name": SET_PIECE_NEXT_BUTTON,
+        "under": page.wizard.path,
+    }))?
+    .into_iter()
+    .find(|button| button.enabled)
+    {
+        return Ok(button);
+    }
+    if let Some(text) = find_label(&page.texts, labels) {
+        return Ok(text.clone());
+    }
+    Err(not_confirmed(
+        "set_pieces",
+        format!("step {step} of {total} shows no {what} button"),
+    ))
+}
+
 /// Walk the set-piece wizard from where it stands: the start page, then each step with the
 /// staff's suggestion, then confirm.
 fn walk_set_piece_wizard() -> ToolResult {
     let mut steps: Vec<Value> = Vec::new();
     let mut page = read_set_piece_page()?;
     if page.counter.is_none() {
-        // The start page: the wizard's own start button, or its only button.
-        let start = match find_label(&page.texts, &SET_PIECE_START) {
-            Some(text) => text.clone(),
-            None => shown(json!({ "type": "SIButton", "under": page.wizard.path }))?
-                .into_iter()
-                .find(|button| button.enabled)
-                .ok_or_else(|| {
-                    not_confirmed(
-                        "set_pieces",
-                        "the wizard's start page shows no start button",
-                    )
-                })?,
-        };
+        let start = find_wizard_start(&page)?;
         press(&start)?;
         pause();
         wait_for("set_pieces", "the first step appearing", || {
@@ -2356,19 +2538,14 @@ fn walk_set_piece_wizard() -> ToolResult {
         }));
         let last = step >= total;
         let (labels, what) = if last {
-            (&SET_PIECE_CONFIRM, "confirm")
+            (&SET_PIECE_CONFIRM[..], "confirm")
         } else {
-            (&SET_PIECE_NEXT, "next")
+            (&SET_PIECE_NEXT[..], "next")
         };
         // The page's texts as they are after the choice: the button may appear only now.
         let after = read_set_piece_page()?;
-        let button = find_label(&after.texts, labels).ok_or_else(|| {
-            not_confirmed(
-                "set_pieces",
-                format!("step {step} of {total} shows no {what} button"),
-            )
-        })?;
-        press(button)?;
+        let button = find_wizard_advance(&after, labels, step, total, what)?;
+        press(&button)?;
         pause();
         if last {
             wait_for(

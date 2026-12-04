@@ -853,6 +853,9 @@ words:
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
 - the `radars[].stats` keys of the opposition report, which are the labels as shown.
+- the meeting closing option on `TeamSpeakToDynamicCard` (`career.rs`): "End Meeting" resolves
+  through `label_ids.rs`, while "Terminar conversa" / "End Conversation" has no label id
+  and falls back to its literal text (with `continue-text` as the structural exit).
 - three actions on an incoming offer card (`recruitment/trade.rs`) and the send action of
   `game_player_offer_to_clubs` (`recruitment/offer_to_clubs.rs`): "Negociar Proposta" / "Negotiate
   Offer", the director's suggestion (which embeds his name: "Usar sugestão de …", "Use …'s
