@@ -99,8 +99,8 @@ pub fn list() -> Vec<Value> {
              shown: Livres and Lançamentos are folders of types (Largo, Terço central…), opened \
              to find the type named; an unknown type closes the menu and is refused with the \
              types it offers. `remove` with `side` takes an added taker out again. Refused while a staff \
-             member is responsible for set pieces: taking control in the game starts a six-step \
-             tutorial the tool does not run.",
+             member is responsible for set pieces; the refusal names how to take control \
+             (TakeControlSetter, then game_set_pieces_setup for the wizard it opens).",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional set piece type as the popup's menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo)."},
                 "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
