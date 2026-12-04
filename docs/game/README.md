@@ -519,7 +519,8 @@ The screens, in order:
    clauses), a buy-back price (greyed out here) and competition and award bonuses, which open a
    submenu. "Opções de empréstimo" (`loan-options-template`) holds yes-or-no rows with a remove
    button; its add menu greys out the options on the card and those the deal does not allow, and
-   a removed option comes back enabled. "Pode ser chamado de volta" carries an expiry date
+   a removed option comes back enabled. `loan_options` naming an option already on the card presses
+   nothing and reads that row back with `added: false`. "Pode ser chamado de volta" carries an expiry date
    selector ("Sem Prazo de Expiração"). Undo takes back each edit one press at a time, the press on
    the loan button too, after which the card is a transfer offer again with Undo disabled.
    `game_transfer_activity_read` lists the sent loan as "Empréstimo", "7 meses", "Pode ser chamado
