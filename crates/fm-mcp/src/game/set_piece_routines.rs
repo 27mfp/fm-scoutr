@@ -89,6 +89,18 @@ fn read_slots(root: &str) -> Result<Vec<Slot>, ToolError> {
     )?))
 }
 
+/// Press a category header ("Criadores", "Ameaças aéreas"…), which opens the popup ranking the
+/// squad for each category (`SetPieceInstructionPopupCard`).
+pub(crate) fn press_category_header() -> Result<(), ToolError> {
+    let root = instructions_root()?;
+    let header = shown(json!({ "type": "SIText", "under": root, "limit": 150 }))?
+        .into_iter()
+        .find(|el| el.under("OpenCardButton"))
+        .ok_or_else(|| not_confirmed(STEP, "the instructions show no category header to open"))?;
+    press(&header)?;
+    Ok(())
+}
+
 /// The routine bar: one numbered toggle button per routine ("1", "2"…), and the current
 /// routine's label ("Jogada 2").
 fn routine_bar(tool: &str) -> Result<(Vec<(String, Element)>, Option<String>), ToolError> {
@@ -483,11 +495,16 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
                     .filter(|s| s.code != slot.code && s.instruction == label)
                     .map(|s| s.code.as_str())
                     .collect();
+                let next_step = if holders.is_empty() {
+                    "The game does not offer this instruction to this slot now; pass one of the other options."
+                } else {
+                    "Another slot holds this instruction and only one may: change that slot first."
+                };
                 return Err(ToolError::new(
                     Code::PreconditionFailed,
                     Backend::GameBridge,
                     format!("{label:?} is greyed out for slot {}", slot.code),
-                    "Only one slot may hold this instruction: change the slot that holds it first.",
+                    next_step,
                 )
                 .with_details(json!({ "options": options, "held_by": holders })));
             }
@@ -528,7 +545,12 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        Some(read_preview(&tool)?)
+        // The set piece and scenario the preview plays; the side (Esquerdo / Direito) is not read.
+        let state = set_pieces_manage(&json!({}))?;
+        let mut preview = read_preview(&tool)?;
+        preview["set_piece_type"] = state["state"]["set_piece_type"].clone();
+        preview["scenario"] = state["state"]["scenario"].clone();
+        Some(preview)
     } else {
         None
     };
