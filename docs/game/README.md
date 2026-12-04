@@ -343,9 +343,10 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   follows.
   A fresh career may leave set pieces delegated: the set-piece screen then shows
   `SetPieceResponsibilitiesSelection` with the staff member's name under `AssignableStaff` and a
-  `TakeControlSetter` ("Assumir Controlo" / "Take Control"); pressing it opens this wizard, and
-  `game_set_pieces_setup` finishes it (live, 2026-12-04, both languages). In English no option
-  carried a suggestion badge the tool recognises, so it chose each step's first option.
+  `TakeControlSetter` ("Assumir Controlo" / "Take Control"); pressing the `SIButton` inside it
+  opens this wizard, and `game_set_pieces_setup` finishes it (live, 2026-12-04, both languages).
+  In English no option carried a suggestion badge the tool recognises, so it chose each step's
+  first option.
 - `game_penalties_manage` and `game_set_piece_takers_manage` add a taker (`action: add`). The
   squad list beside the takers (`LHSPanel`) is a streamed table: each `streamed-table__row` holds
   a `SelectionCell` and the player's name. Pressing the cell selects that row alone; pressing it
