@@ -818,7 +818,7 @@ take control of all general training" (`si-visible-secondary`) and Cancel (`si-v
 A press made while the dialog still binds is lost, so the tool presses again until it closes.
 Without `take_control` the tool presses Cancel and refuses; `once` and `all` answer the question.
 After `all` the question no longer comes. Verified live in English (2026-12-04): refusal,
-`once`, `all` and a set with no question. No button hands training back to the staff.
+`once`, `all` and a set with no question. Handing training back to the staff was not tried.
 
 ### Labels in any language
 
