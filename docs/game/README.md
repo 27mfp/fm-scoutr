@@ -449,15 +449,15 @@ withdrawing (`GenericModalDialog`), and the tool reads the menu back until the e
 activity tab's `withdraw-button` withdraws a selected row with no question asked; the tool does not
 use it.
 `game_loan_recall` (in `player_actions.rs`) ends the loan of a player out on loan through the same
-folder: "Retornar do Empréstimo" / "Recall From Loan". The folder lists it for every player out on
-loan, enabled only when his loan allows a recall (of Benfica's loans out, only Mohamed Lecat's
+folder: "Retornar do Empréstimo" / "Recall From Loan". The folder lists it for a player out on
+loan (Richard Ríos's entry was listed but disabled), enabled only when his loan allows a recall (of Benfica's loans out, only Mohamed Lecat's
 loan to Marítimo did, live 2026-12-04). The game asks first ("Fazer Retornar Lecat?" / "Recall Lecat?"), and when the
 question is answered it opens a notice in the same `GenericModalDialog` ("Anulação de empréstimo:
 Mohamed Lecat irá regressar em breve ao seu clube" / "Loan Recall: … will return to his club
 shortly"). The dialog panel therefore never reads as closed between the two, and the tool
 acknowledges the notice with its primary button. Right after the recall, the entry is listed
 disabled. After the next day the player is back:
-his squad folder offers the B team and the under-23s, the entry is gone, and the inbox holds "Lecat
+his squad folder offers "Available For Under 23s…", the entry is gone, and the inbox holds "Lecat
 termina período de empréstimo" ("… foi chamado de volta da sua cedência por empréstimo ao
 Marítimo"). A save written then lists him among the youth with `on_loan: false`, and 14 players
 out on loan instead of 15. The save's `game_date` did not move.
