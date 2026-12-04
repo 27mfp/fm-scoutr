@@ -370,7 +370,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "game_penalties_manage",
-        title: "Read or reorder penalty takers",
+        title: "Read, add or reorder penalty takers",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,
@@ -378,7 +378,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "game_set_piece_takers_manage",
-        title: "Read or reorder set piece takers",
+        title: "Read, add or reorder set piece takers",
         backend: Backend::GameBridge,
         read_only: false,
         destructive: false,

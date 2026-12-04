@@ -723,6 +723,22 @@ from the set-piece takers (`game_set_pieces_manage`), who take the kick.
 _Avoid_: set-piece plan
 _(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
+**Set-piece taker**:
+A player ranked to take one **set-piece type**, in a left-foot and a right-foot list; a penalty
+taker is ranked in the single list on the penalties screen. Added from the squad list beside the
+takers, and reordered or removed in place (`game_set_piece_takers_manage`,
+`game_penalties_manage`). While set pieces are delegated to a staff member the screen shows no
+takers until the manager takes control.
+_Avoid_: kicker, set-piece specialist
+_(`crates/fm-mcp/src/game/tactics.rs`)_
+
+**Set-piece type**:
+What a list of **set-piece takers** is for: "Cantos", or a type inside the "Livres" or
+"Lançamentos" folder of the takers popup's menu ("Largo", "Terço central"). Named alone or as
+"Folder / Type".
+_Avoid_: set-piece category, set-piece kind
+_(`crates/fm-mcp/src/game/tactics.rs`)_
+
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the
 loan list ("Disponível para empréstimo"), and his asking price, set on the player report's
