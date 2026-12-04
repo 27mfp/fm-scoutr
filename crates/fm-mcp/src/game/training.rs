@@ -1224,28 +1224,39 @@ fn calendar_days(weeks: &[Vec<Element>], buttons: &[Element]) -> Vec<CalendarDay
     days
 }
 
-/// Which month of `year` a calendar grid shows, when its days tell it apart: the column of its
-/// first "1", its length up to the next "1", and the last day of the month before it.
-fn month_shown(days: &[CalendarDay], year: u32) -> Option<u32> {
-    let lead = days.iter().position(|day| day.number == Some(1))?;
+/// The months of `year` a calendar grid can show: those whose first day falls in the column of
+/// the grid's first "1", whose length runs to the next "1", and whose month before ends on the
+/// day just before it.
+fn month_candidates(days: &[CalendarDay], year: u32) -> Vec<u32> {
+    let Some(lead) = days.iter().position(|day| day.number == Some(1)) else {
+        return Vec::new();
+    };
     let length = days[lead + 1..]
         .iter()
         .position(|day| day.number == Some(1))
         .map_or(days.len() - lead, |next| next + 1) as u32;
     let previous = lead.checked_sub(1).and_then(|before| days[before].number);
     let column = days[lead].column as u32;
-    let mut candidates = (1..=12).filter(|&month| {
-        let (before_year, before_month) = if month == 1 {
-            (year - 1, 12)
-        } else {
-            (year, month - 1)
-        };
-        weekday(year, month, 1) == column
-            && days_in_month(year, month) == length
-            && previous.is_none_or(|last| last == days_in_month(before_year, before_month))
-    });
-    let month = candidates.next()?;
-    candidates.next().is_none().then_some(month)
+    (1..=12)
+        .filter(|&month| {
+            let (before_year, before_month) = if month == 1 {
+                (year - 1, 12)
+            } else {
+                (year, month - 1)
+            };
+            weekday(year, month, 1) == column
+                && days_in_month(year, month) == length
+                && previous.is_none_or(|last| last == days_in_month(before_year, before_month))
+        })
+        .collect()
+}
+
+/// The month of `year` a calendar grid shows, when its days tell it apart from every other.
+fn month_shown(days: &[CalendarDay], year: u32) -> Option<u32> {
+    match month_candidates(days, year)[..] {
+        [month] => Some(month),
+        _ => None,
+    }
 }
 
 /// The day `day` of the month a grid shows: counted from its first "1".
@@ -1323,7 +1334,17 @@ fn read_calendar(cal: &str) -> Result<(Option<String>, Vec<CalendarDay>), ToolEr
     for week in &weeks {
         headers.push(header_texts(week)?);
     }
-    Ok((label, calendar_days(&headers, &buttons)))
+    let days = calendar_days(&headers, &buttons);
+    if days.len() % 7 != 0 {
+        return Err(not_confirmed(
+            TRAINING_CALENDAR,
+            format!(
+                "the training calendar read {} days, not whole weeks",
+                days.len()
+            ),
+        ));
+    }
+    Ok((label, days))
 }
 
 fn calendar_path() -> Result<String, ToolError> {
@@ -1347,7 +1368,7 @@ fn calendar_path() -> Result<String, ToolError> {
 /// Press the calendar's button under `anchor` ("Prev", "Next", "Today") and wait for the month
 /// label to change. False when the button is absent or disabled.
 fn calendar_step(cal: &str, anchor: &str) -> Result<bool, ToolError> {
-    let Some(button) = find(json!({ "type": "SIButton", "under": cal, "limit": 60 }))?
+    let Some(button) = find(json!({ "type": "SIButton", "under": cal, "limit": 200 }))?
         .into_iter()
         .find(|el| el.shown && el.enabled && el.under(anchor) && !el.under(SESSION_ITEM_ANCHOR))
     else {
@@ -1360,6 +1381,16 @@ fn calendar_step(cal: &str, anchor: &str) -> Result<bool, ToolError> {
         || Ok(read_calendar(cal)?.0),
         |label: &Option<String>| *label != before,
     )?;
+    if changed {
+        // The label moves before the grid rebinds: wait for its days to settle too.
+        settled(READ_BACK_TRIES, || {
+            Ok(read_calendar(cal)?
+                .1
+                .iter()
+                .map(|day| day.number)
+                .collect::<Vec<_>>())
+        })?;
+    }
     Ok(changed)
 }
 
@@ -1395,14 +1426,17 @@ fn show_month(cal: &str, (year, month): (u32, u32)) -> Result<Vec<CalendarDay>, 
                 ));
             }
         }
+        break;
     }
+    // Counted steps from a month told apart: the target need only be among the months its days
+    // fit (a month opening on a Monday leaves no day before it to tell a twin apart).
     let (label, days) = read_calendar(cal)?;
-    let shown = label
+    let fits = label
         .as_deref()
         .and_then(label_year)
         .filter(|&y| y == year)
-        .and_then(|y| month_shown(&days, y));
-    if shown == Some(month) {
+        .is_some_and(|y| month_candidates(&days, y).contains(&month));
+    if fits {
         return Ok(days);
     }
     Err(not_confirmed(
@@ -1874,6 +1908,69 @@ mod tests {
         // The month's own days, not November's 26th to 30th before it.
         assert_eq!(month_day(&days, 28).unwrap().column, 4);
         assert_eq!(month_day(&days, 28).unwrap().header, "G/4/1/4/0/0");
+    }
+
+    #[test]
+    fn the_session_card_groups_its_slots_under_their_days() {
+        // Paths from TrainingSessionSelectCard, live 2026-12-04: day columns part at segment
+        // 24, slots at segment 36; the 15th's second slot held an event.
+        let card = "0/8/0/0/0/2/0/0/0/1/0/0/0/0/0/0/0/0/0/0/1/0/0/0";
+        let headers: Vec<Element> = (0..7)
+            .map(|c| {
+                element(
+                    &format!("{card}/{c}/0/0/0/0/0/0/0/0/0/0"),
+                    None,
+                    &(10 + c).to_string(),
+                    None,
+                    &["Header"],
+                )
+            })
+            .collect();
+        let tail = "0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0";
+        let buttons: Vec<Element> = (0..7)
+            .flat_map(|c| {
+                let slots: &[u32] = if c == 5 { &[0, 2] } else { &[0, 1, 2] };
+                slots.iter().map(move |s| {
+                    element(
+                        &format!("{card}/{c}/0/0/0/0/0/0/1/1/0/0/0/{s}/{tail}"),
+                        None,
+                        "",
+                        None,
+                        &[],
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        let days = calendar_days(&[headers], &buttons);
+        let slots = |number: u32| -> Vec<(u32, String)> {
+            days.iter()
+                .find(|day| day.number == Some(number))
+                .unwrap()
+                .slots
+                .iter()
+                .map(|(n, b)| (*n, b.path.clone()))
+                .collect()
+        };
+        assert_eq!(
+            slots(13),
+            [
+                (1, format!("{card}/3/0/0/0/0/0/0/1/1/0/0/0/0/{tail}")),
+                (2, format!("{card}/3/0/0/0/0/0/0/1/1/0/0/0/1/{tail}")),
+                (3, format!("{card}/3/0/0/0/0/0/0/1/1/0/0/0/2/{tail}")),
+            ]
+        );
+        let fifteenth: Vec<u32> = slots(15).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(fifteenth, [1, 3]);
+    }
+
+    #[test]
+    fn a_month_opening_on_monday_may_have_a_twin() {
+        // January and October 2029 both open on a Monday and have 31 days.
+        let numbers: Vec<u32> = (1..=31).chain(1..=4).collect();
+        let (weeks, buttons) = grid(&numbers, &[]);
+        let days = calendar_days(&weeks, &buttons);
+        assert_eq!(month_candidates(&days, 2029), [1, 10]);
+        assert_eq!(month_shown(&days, 2029), None);
     }
 
     #[test]
