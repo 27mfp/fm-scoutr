@@ -2478,7 +2478,7 @@ pub fn output(name: &str) -> Value {
             "promise_types": {"type": "array", "items": {"type": "object"}, "description": "On a read at the promises stage, in place of bonus_types and clause_types: {type, available} per promise its add menu lists."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
-            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed, cancelled} after cancel."},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed: false, stage_agreed: false, proposed: true, response, actions} when changed terms made sign a proposal (Sugerir Termos) the person answered, leaving the card on the same stage; {closed, cancelled} after cancel."},
             "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
             "next_step": {"type": "string"}
         }),

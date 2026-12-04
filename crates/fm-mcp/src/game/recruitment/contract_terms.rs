@@ -603,6 +603,12 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
                         "Pass option for a row that shows a choice.",
                     )
                 })?;
+            let before: Vec<i64> = row
+                .amount()
+                .as_deref()
+                .and_then(parse_money)
+                .into_iter()
+                .collect();
             bridge::ui_set_value(&field.path, json!(euros))?;
             wait_tries(
                 STEP,
@@ -613,7 +619,7 @@ fn set_value(row: &Row, value: &TermValue) -> Result<Row, ToolError> {
                         row.amount()
                             .as_deref()
                             .and_then(parse_money)
-                            .is_some_and(|shown| close_to(shown, *euros))
+                            .is_some_and(|shown| shows_set(shown, *euros, &before))
                     }))
                 },
             )

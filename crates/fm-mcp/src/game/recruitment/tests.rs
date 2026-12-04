@@ -427,6 +427,16 @@ fn a_rounded_amount_is_close_to_the_one_set() {
 }
 
 #[test]
+fn an_old_amount_within_the_rounding_is_not_the_one_set() {
+    // Live: a wage of 48 000 € set to 50 000 € first read back as the old amount.
+    assert!(!shows_set(48_000, 50_000, &[48_000]));
+    assert!(shows_set(50_000, 50_000, &[48_000]));
+    assert!(shows_set(50_000, 50_000, &[50_000]));
+    assert!(shows_set(1_900_000, 1_920_000, &[1_800_000]));
+    assert!(!shows_set(1_600_000, 1_900_000, &[]));
+}
+
+#[test]
 fn the_name_condition_field_is_the_one_in_its_row() {
     let labels = [
         text("0/8/1/4/0/0", Some("condition-name-text"), "Posição", &[]),

@@ -1102,18 +1102,37 @@ fn card_texts(root: &str) -> Result<Vec<Element>, ToolError> {
 
 /// Set a card's first money field (an offer's fee, a contract's wage) and confirm it by the
 /// amount the card then shows.
-fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
+/// `fresh` reads it back with [`shows_set`] against the amounts shown before, for a card that
+/// draws the amount in full (a wage), where an old amount within the rounding would pass for it.
+fn set_money(root: &str, euros: i64, fresh: bool) -> Result<Value, ToolError> {
     let field = find(json!({ "type": MONEY_FIELD, "under": root }))?
         .into_iter()
         .next()
         .ok_or_else(|| not_confirmed("money", "the card shows no money field"))?;
-    bridge::ui_set_value(&field.path, json!(euros))?;
     let frame = parent(parent(&field.path)).to_string();
-    let shows = wait_for("money", "the amount showing on the card", || {
-        Ok(texts_under(&frame)?
+    let amounts = |texts: &[Element]| -> Vec<i64> {
+        texts
             .iter()
             .filter_map(plain)
-            .find(|text| parse_money(text).is_some_and(|amount| close_to(amount, euros))))
+            .filter_map(|text| parse_money(&text))
+            .collect()
+    };
+    let before = if fresh {
+        amounts(&texts_under(&frame)?)
+    } else {
+        Vec::new()
+    };
+    bridge::ui_set_value(&field.path, json!(euros))?;
+    let shows = wait_for("money", "the amount showing on the card", || {
+        Ok(texts_under(&frame)?.iter().filter_map(plain).find(|text| {
+            parse_money(text).is_some_and(|amount| {
+                if fresh {
+                    shows_set(amount, euros, &before)
+                } else {
+                    close_to(amount, euros)
+                }
+            })
+        }))
     })?;
     Ok(json!({ "euros": euros, "shows": shows }))
 }
@@ -1121,6 +1140,13 @@ fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
 /// Whether a shown amount is the one set: the card rounds ("1,9M €"), so within 5%.
 pub(crate) fn close_to(shown: i64, set: i64) -> bool {
     (shown - set).abs() * 20 <= set.abs().max(1)
+}
+
+/// Whether a shown amount is the one just set over `before`, the amounts that showed until then:
+/// the exact amount, or one within the rounding that was not showing already. An old amount within
+/// 5% of the new one ("48 000 €" under a wage of 50 000 €) would otherwise read as the change.
+pub(crate) fn shows_set(shown: i64, set: i64, before: &[i64]) -> bool {
+    shown == set || (close_to(shown, set) && !before.contains(&shown))
 }
 
 /// Press a card's `n`th action (screen order) and return its label.
@@ -1359,7 +1385,7 @@ fn shape_transfer(
         None
     };
     let fee_set = match fee {
-        Some(fee) => Some(set_money(root, fee)?),
+        Some(fee) => Some(set_money(root, fee, false)?),
         None => None,
     };
     let mut terms_set = Vec::new();
@@ -1564,7 +1590,7 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         None
     };
     let fee_set = match fee {
-        Some(fee) => Some(set_money(&root, fee)?),
+        Some(fee) => Some(set_money(&root, fee, false)?),
         None => None,
     };
     pause();
@@ -1731,7 +1757,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         contract_terms::validate(&root, &edits)?;
     }
     let wage_set = match wage {
-        Some(wage) => Some(set_money(&root, wage).map_err(|error| {
+        Some(wage) => Some(set_money(&root, wage, true).map_err(|error| {
             error.next(
                 "The card kept its wage: a contract type such as a minimum-wage contract fixes it. Read the terms, then sign without wage or cancel.",
             )
@@ -1788,6 +1814,21 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                     reply["outcome"] = json!({ "closed": true, "response": says });
                     reply["next_step"] = json!(
                         "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
+                    );
+                }
+                Answer::Stage(actions) if actions.len() > 1 => {
+                    // Changed terms turn the main action into a proposal (Sugerir Termos): the
+                    // person answers it and the card stays on the same stage, now offering to
+                    // finalise the terms as they stand.
+                    reply["outcome"] = json!({
+                        "closed": false,
+                        "stage_agreed": false,
+                        "proposed": true,
+                        "response": says,
+                        "actions": actions,
+                    });
+                    reply["next_step"] = json!(
+                        "The terms were proposed and the person answered (response); the card is still open on the same stage. Read it, then sign again to finalise the terms as they stand, change them first, or cancel."
                     );
                 }
                 Answer::Stage(actions) => {
