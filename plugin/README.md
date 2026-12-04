@@ -535,7 +535,7 @@ The `patched` and `failed` fields show which hooks the current game build accept
 | `context` | Properties copied into typed events by the tactics and team-selection `EventContext.Serialize` methods. |
 | `ui` | UI event type and available payload properties from `EventSubsystem` and `EventDispatcher`. |
 | `write` | Binding key, property, path and available value from `UpdateChannelData` and `PerformChannelActions`. A batch entry may carry only the target. |
-| `send` | Every event context a screen sends, of any of the 269 types in FM.UI and SI.Bindable: one postfix on `EventContextBase.PrepareToSend`, which is not virtual. The entry names the context's type, its event id and status, the element it was set up on (`target`: name, type, text, USS classes, named ancestors, as `ui_find` reports them), the binding paths of its `SourceKey` and `EventRootKey`, and the event it fills. |
+| `send` | Every event context a screen sends, of any `EventContextBase` subclass (269 in FM.UI and SI.Bindable by an offline count, plus others such as FM.GamePlugin's `EventToPluginContext`): one postfix on `EventContextBase.PrepareToSend`, which is not virtual. The entry names the context's type, its event id and status, the element it was set up on (`target`: name, type, text, USS classes, named ancestors, as `ui_find` reports them), the binding paths of its `SourceKey` and `EventRootKey`, and the event it fills. |
 
 Pointer, mouse, wheel, layout, geometry, focus, blur, tick and idle events are dropped when
 the word starts the type's own name, and hover and tooltip events wherever the word appears. A
@@ -555,10 +555,14 @@ On the isolated desktop in English (2026-12-04), with every stream on:
 | Press | `send` entry | Also seen |
 |---|---|---|
 | The holiday draft's Cancel | `ClosePanelEventContext`, target `CancelButton` (`SIButton`, class `buttons-button-secondary-default`) | `ClosePanelEvent` |
-| The Club screen's responsibilities tab (`game_staff_responsibilities_read`) | `GenericActionEventContext`, target `action-button` under `item-binding-setter` | write `SelectedResponsibilityTabId` = 1 |
+| The responsibilities entry that `game_staff_responsibilities_read` presses | `GenericActionEventContext`, target `action-button` (class `control-bar-action-button`) under `item-binding-setter` | three frames later, a write of `SelectedResponsibilityTabId` = 1 under `ControlPanelResponsibilitesFloatingBlock` |
 | The competition's secondary tab (`game_standings_read`) | `SelectSubtabEventContext`, target `SecondaryTabDropdownButton` | `SelectSubtabEvent` for `CompetitionSite`, object 60 |
 
-The game ran through all of them, and a read after stop came back empty.
+The game ran through all of them, and a read after stop came back empty. Every `ui` event a
+real press sent had a `send` entry just before it. The ones without (`OpenPrimaryTabEvent`, and
+`SelectSubtabEvent` on the holiday and job-market paths) were dispatched by the plugin's own ops.
+A payload value that is a game object, such as `ClosePanelEventContext`'s `PanelID`, is shown
+as its type name.
 
 On the isolated desktop (2026-12-03), selecting Agenda emitted `FM.UI.SelectSubtabEvent`
 and `SI.Bindable.Events.OpenPanelEvent`. Selecting the next month in the holiday draft

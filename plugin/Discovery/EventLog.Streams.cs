@@ -27,9 +27,10 @@ namespace FmAgent;
 /// names the property and its path in the binding tree. These prefixes take struct arguments,
 /// the least proven kind, so they are opt-in.</item>
 /// <item><b>contexts</b>: every event context the screens send (stream <c>send</c>), whatever its
-/// type. <c>EventContextBase.PrepareToSend</c> is not virtual, so one postfix there sees all 269
-/// context types of FM.UI and SI.Bindable, where the always-on <c>context</c> stream patches 13
-/// tactics families one by one. Each entry names the context's own type, its event id, the
+/// type. <c>EventContextBase.PrepareToSend</c> is not virtual, so one postfix there sees every
+/// <c>EventContextBase</c> subclass (269 in FM.UI and SI.Bindable by an offline count, and others
+/// such as FM.GamePlugin's <c>EventToPluginContext</c>), where the always-on <c>context</c> stream
+/// patches 13 tactics families one by one. Each entry names the context's own type, its event id, the
 /// element it was set up on (name, type, USS classes, named ancestors) and the binding paths of
 /// its source and root keys, and fills its event to read the payload. Opt-in, because filling an
 /// event on every send costs time on the game's thread.</item>
