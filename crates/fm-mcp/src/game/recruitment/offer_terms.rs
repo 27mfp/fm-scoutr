@@ -845,6 +845,31 @@ fn undo_enabled() -> Result<bool, ToolError> {
     Ok(undo_switch()?.enabled)
 }
 
+/// Undo every edit the card holds, its own and any an earlier visit left, one press at a time
+/// until its Undo is disabled. Returns the presses.
+pub(crate) fn unwind_all() -> Result<u32, ToolError> {
+    let mut presses = 0;
+    loop {
+        let switch = undo_switch()?;
+        if !switch.enabled {
+            return Ok(presses);
+        }
+        if presses >= UNWIND_TRIES {
+            return Err(not_confirmed(
+                "offer terms",
+                format!("the offer card's Undo was still enabled after {presses} presses"),
+            ));
+        }
+        let button = find(json!({ "name": UNDO_BUTTON, "under": switch.path }))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| not_confirmed("offer terms", "the Undo switch holds no button"))?;
+        press(&button)?;
+        presses += 1;
+        pause();
+    }
+}
+
 /// Undo the card's edits, one press at a time, until its terms read as `before`. Fails when the
 /// Undo button runs out first, leaving the card as it then is.
 pub(crate) fn restore(before: &Value) -> Result<u32, ToolError> {

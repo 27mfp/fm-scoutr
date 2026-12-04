@@ -516,6 +516,28 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["name"]),
         ),
+        tool_requiring(
+            "game_player_offer_to_clubs",
+            "Offer one of your players to other clubs, as a transfer or a loan, through his \
+             report's transfer menu (\"Oferecer via TransferRoom\" / \"Offer via TransferRoom\"), \
+             which opens the offer card. kind chooses transfer (default) or loan; targets names \
+             the clubs, each picked from the card's target categories (interested clubs, pitch \
+             opportunities, affiliates, human clubs); without targets the offer goes out with no \
+             club chosen. The card's own terms and checkboxes are left as the game sets them: a \
+             loan card ticks its loan list checkbox, so sending a loan also lists him for loan, \
+             and the listing stays after the clubs answer. submit false (default) shapes the card, \
+             reads it back with the categories and their clubs, then undoes every edit and \
+             leaves, sending nothing. submit true presses \"Oferecer jogador\" / \"Offer \
+             Player\", checks the card closed and that the menu no longer lists the entry. The \
+             clubs answer by inbox message within days; an offer sent cannot be taken back.",
+            json!({
+                "name": {"type": "string", "description": "The name of one of your players."},
+                "kind": {"type": "string", "enum": ["transfer", "loan"], "default": "transfer", "description": "Offer him for a transfer or a loan."},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "Club names, as the card's target categories list them (read them with submit false)."},
+                "submit": {"type": "boolean", "default": false, "description": "true sends the offer; false (default) only shapes and reads the card, then undoes it."}
+            }),
+            json!(["name"]),
+        ),
         tool(
             "game_contract_negotiate",
             "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
@@ -2515,6 +2537,27 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
             "response": {"type": "array", "items": {"type": "string"}, "description": "What the director of football said after the offer was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_player_offer_to_clubs" => json!({
+            "player": {"type": "string"},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "kind": {"type": "string", "description": "transfer or loan, as the card shows it."},
+            "targets": {"type": "array", "items": {"type": "string"}, "description": "The clubs the target picker showed chosen."},
+            "sent_to": {"type": ["string", "null"], "description": "The director's note naming the clubs the offer goes to."},
+            "card": {"type": "object", "description": "kind, the targets count and the list and explore checkboxes, as the card showed them before sending or undoing."},
+            "opened_as": {"type": "object", "description": "The same, as the card opened."},
+            "earlier_edits_undone": {"type": "integer", "description": "Undo presses that took back edits an earlier visit left on the card."},
+            "says": {"type": "array", "items": {"type": "string"}},
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "considerations": {"type": "array", "items": {"type": "string"}},
+            "player_info": {"type": "object"},
+            "categories": {"type": "array", "items": {"type": "object"}, "description": "With submit false: each target category and the clubs it lists."},
+            "submitted": {"type": "boolean"},
+            "undone": {"type": "integer"},
+            "pressed": {"type": "string"},
+            "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after sending."},
+            "note": {"type": "string", "description": "Set when the card's list checkbox is ticked, as the game sets it on a loan: sending also lists him."},
             "next_step": {"type": "string"}
         }),
         "game_loan_recall" => json!({

@@ -257,6 +257,14 @@ pub const TOOLS: &[Tool] = &[
         run: player_actions::loan_recall,
     },
     Tool {
+        name: "game_player_offer_to_clubs",
+        title: "Offer one of your players to other clubs",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: recruitment::offer_to_clubs,
+    },
+    Tool {
         name: "game_contract_negotiate",
         title: "Negotiate the open contract",
         backend: Backend::GameBridge,
