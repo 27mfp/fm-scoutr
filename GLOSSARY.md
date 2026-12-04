@@ -798,6 +798,55 @@ _Avoid_: counter-proposal, negotiation (that is the contract's), suggest terms (
 director's own terms, "Sugerir Termos")
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
+**Job market**:
+The vacancies the manager can go for, on `JobMarketReport` ("26 Available Jobs"): one row per job
+with the club, its competition, reputation, nation, league position and status ("Available",
+"Applied"). Selecting a row shows its **job advert**. `game_job_market_read` reads it.
+_Avoid_: job centre (that is the staff adverts card), vacancies list
+_(`crates/fm-mcp/src/game/club.rs`)_
+
+**Job advert**:
+The panel beside the **job market** for the selected row ("Fulham Managerial Position") with two
+buttons, "Apply For Job" and "Declare Interest In Job". Neither asks a question nor can be
+withdrawn; once pressed the button greys out (`game_job_apply`).
+_Avoid_: application form, job offer (that is the board's offer to the manager)
+_(`crates/fm-mcp/src/game/club.rs`)_
+
+**Staff responsibility**:
+One duty on the club's Responsibilities popup ("Hiring and Firing the Director of Football"),
+held by one person shown with their job, picked from the row's staff dropdown and kept by the
+popup's Confirm. Delegating or taking control of a whole group is
+`game_staff_responsibilities_set`; giving one duty to a named person is
+`game_staff_responsibility_assign`.
+_Avoid_: duty, role (that is the tactical role), delegation (for the person picked)
+_(`crates/fm-mcp/src/game/club.rs`)_
+
+**Mentoring group**:
+Players grouped on the Mentoring card to learn from one another ("Mentoring Group 1", "3/3"). Its
+players are ticked in the group's editor and kept by Confirm; the game greyed Confirm out for two
+players and capped the group at three in the live check (`game_mentoring_manage` creates,
+deletes or has the assistant assign groups; `game_mentoring_group_set` sets one group's players).
+_Avoid_: mentor group, mentoring pair
+_(`crates/fm-mcp/src/game/training.rs`)_
+
+**Training calendar**:
+The month of sessions on the training Overview ("Training Schedule", "December 2029"): weeks from
+Monday, each day with three session slots, a match or travel taking a slot, and days already past
+greyed out. A slot's press opens the session card for its week. `game_training_schedule_set`
+with a date moves the calendar to that month and reads or sets one slot; the month is told apart
+by its days, since its name is in the client's language.
+_Avoid_: training schedule (for one week), planner
+_(`crates/fm-mcp/src/game/training.rs`)_
+
+**General training control**:
+Who sets the **training calendar**: the manager, or the assistant when general training is
+delegated. Then the session card's Confirm asks "Do you want to take control of general
+training?" with "Yes, but only this once", "Yes, and take control of all general training" and
+Cancel; `take_control` on `game_training_schedule_set` answers it, and without it the change is
+cancelled and refused.
+_Avoid_: training delegation (for the question itself), training responsibility
+_(`crates/fm-mcp/src/game/training.rs`)_
+
 **Desktop fallback**:
 The `desktop_*` tools that screenshot, click, type and press keys on the Linux desktop through
 `desktop/linux_ui.py`; a fallback for what has no bridge op, never an alternative path to one.
