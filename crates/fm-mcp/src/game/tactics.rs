@@ -1989,11 +1989,11 @@ fn read_set_pieces_screen(root: &str) -> Result<Option<SetPiecesScreen>, ToolErr
             .into_iter()
             .next()
     {
-        let staff = shown(json!({ "type": "SIText", "under": view.path, "limit": 40 }))?
+        let staff = shown(json!({ "type": "SIText", "under": view.path }))?
             .into_iter()
             .find(|text| text.under(ASSIGNABLE_STAFF) && text.name.as_deref() == Some("Name"))
             .and_then(|text| plain(&text));
-        let take_control = shown(json!({ "type": "SIButton", "under": view.path, "limit": 40 }))?
+        let take_control = shown(json!({ "type": "SIButton", "under": view.path }))?
             .into_iter()
             .find(|button| button.under(TAKE_CONTROL));
         return Ok(Some(SetPiecesScreen::Delegated {
@@ -2006,10 +2006,10 @@ fn read_set_pieces_screen(root: &str) -> Result<Option<SetPiecesScreen>, ToolErr
         .next()
     {
         // After the last step the wizard stays on screen for a few seconds with only "Creating
-        // Set Piece Routines" and no button, then hides (live 2026-12-04): not a state yet.
-        let choices = !shown(json!({ "type": "SIRadioButton", "under": wizard.path, "limit": 3 }))?
-            .is_empty();
-        let buttons = shown(json!({ "type": "SIButton", "under": wizard.path, "limit": 40 }))?
+        // Set Piece Routines" and no button, then hides (live 2026-12-04): not a state yet. No
+        // limit: the find counts the wizard's hidden buttons and radios (three of each then).
+        let choices = !shown(json!({ "type": "SIRadioButton", "under": wizard.path }))?.is_empty();
+        let buttons = shown(json!({ "type": "SIButton", "under": wizard.path }))?
             .iter()
             .any(|button| button.enabled);
         return Ok((choices || buttons).then_some(SetPiecesScreen::Wizard));
