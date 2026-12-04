@@ -1379,26 +1379,35 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
     {
         close_taker_popup(&open.path)?;
     }
-    refuse_delegated_set_pieces(&open_set_pieces_tool()?)?;
-    // Takers belong to the attacking side; the defending screen shows none.
-    let screen = match want_type {
-        Some(sp_type) => {
-            set_pieces_manage(&json!({ "set_piece_type": sp_type, "scenario": "attacking" }))?
+    let sp_root = open_set_pieces_tool()?;
+    refuse_delegated_set_pieces(&sp_root)?;
+    // Live 2026-12-04, just after taking control through the set-piece wizard, the screen read
+    // no type at first and showed it a moment later.
+    let screen_type = poll_for(WAIT_TRIES, || {
+        Ok(read_set_pieces_state(&sp_root)?["set_piece_type"]
+            .as_str()
+            .map(str::to_string))
+    })?;
+    let chosen = match want_type {
+        // Takers belong to the attacking side; the defending screen shows none.
+        Some(sp_type) if screen_type.is_some() => {
+            let screen =
+                set_pieces_manage(&json!({ "set_piece_type": sp_type, "scenario": "attacking" }))?;
+            screen
+                .get("after")
+                .unwrap_or(&screen["state"])
+                .get("set_piece_type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         }
-        None => set_pieces_manage(&json!({}))?,
-    };
-    let chosen = screen
-        .get("after")
-        .unwrap_or(&screen["state"])
-        .get("set_piece_type")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| {
-            not_confirmed(
-                TYPE_STEP,
-                "the Bolas Paradas screen shows no set piece type",
-            )
-        })?;
+        _ => screen_type,
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            TYPE_STEP,
+            "the Bolas Paradas screen shows no set piece type",
+        )
+    })?;
     let popup = open_taker_popup()?;
     let shown_type = shown_set_piece_type(&popup.path)?;
     if !shown_type
