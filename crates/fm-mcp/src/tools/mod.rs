@@ -859,6 +859,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::job_market_read,
     },
     Tool {
+        name: "game_job_apply",
+        title: "Apply for a job or declare interest",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::job_apply,
+    },
+    Tool {
         name: "game_career_manage",
         title: "Read contract or manage career",
         backend: Backend::GameBridge,

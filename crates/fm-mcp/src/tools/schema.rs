@@ -2181,6 +2181,23 @@ pub fn list() -> Vec<Value> {
                 "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
             }),
         ),
+        tool_requiring(
+            "game_job_apply",
+            "Apply for one vacancy on the job market (JobMarketReport), or declare interest in \
+             it. Selects the club's row by its name and checks the advert names the club. \
+             confirm false (default) presses nothing and reports which of the advert's two \
+             buttons is enabled; confirm true presses the button and reads back until it is \
+             disabled and, for an application, the header's job count has dropped. The game asks \
+             nothing and offers no withdraw, so an application or a declaration cannot be undone. \
+             The table builds only the rows it shows (about fifteen); a club further down is \
+             refused. A disabled button is refused.",
+            json!({
+                "club": {"type": "string", "description": "The club as game_job_market_read names it."},
+                "action": {"type": "string", "enum": ["apply", "declare_interest"], "default": "apply", "description": "apply: Apply For Job; declare_interest: Declare Interest In Job."},
+                "confirm": {"type": "boolean", "default": false, "description": "true presses the button; false (default) only reports its state."}
+            }),
+            json!(["club"]),
+        ),
         tool(
             "game_career_manage",
             "Open MyCareerMyContractCard (PortalScreen -> Carreira -> Contrato) to read the \
@@ -3089,6 +3106,14 @@ pub fn output(name: &str) -> Value {
             "summary": {"type": ["string", "null"]},
             "count": {"type": "integer"},
             "jobs": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_job_apply" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "summary": {"type": ["string", "null"], "description": "The header's count of available jobs, after the call."},
+            "before": {"type": "object", "description": "{club, status, advert, apply_enabled, declare_interest_enabled} before the press."},
+            "after": {"type": ["object", "null"], "description": "The same, read back after the press."}
         }),
         "game_career_manage" => json!({
             "action": {"type": ["string", "null"]},
