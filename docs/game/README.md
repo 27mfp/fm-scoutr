@@ -439,7 +439,7 @@ clauses, on a loan its loan terms, clauses and options, in `recruitment/offer_te
 Undo, the switch between transfer and loan included, because the card keeps its edit session and
 its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
-`recruitment/selling.rs`) and `game_trade_offer` (read, accept or reject an incoming offer for an
+`recruitment/selling.rs`) and `game_trade_offer` (read, accept, reject or counter an incoming offer for an
 own player, in `recruitment/trade.rs`).
 `game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
 player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
@@ -629,6 +629,39 @@ The screens, in order:
    showed `{"action": "answer", "option": "Cancelar", "title": "Ennali certo no Stoke"}` on a
    replay from the same fork. A completed sale has not been seen yet.
 
+   A loan offer ("Santa Clara tenta empréstimo de Afonso Ferreirinha") opens the same card with
+   our loan card's rows (`loan-offer-scroll`, `loan-clauses-template`, `loan-options-template`),
+   plus, for a loan with an option to buy, sections titled `ltb-fees-title`,
+   `ltb-additional-fees-title` and `ltb-clauses-title` ("Valor opcional futuro", "Por jogo na
+   liga", "Número mínimo de golos na liga"). They sit in `loan-offer-scroll` outside the
+   templates, so they are read and set as `loan_terms`. The rows are enabled, the role rows once
+   a position is chosen. Its actions are "Aceitar Proposta", "Usar sugestão de Mário Branco" and
+   "Rejeitar Proposta" (in English also "Persuade to Join Santa Clara" and "Discuss Generating
+   Market Interest"). One edit, the suggestion included, swaps them for "Negociar Proposta",
+   "Sugerir Termos" and the suggestion (in English "Reject Offer" stays), and enables Undo; one
+   Undo per edit brings the original actions back, and "Reverter" undoes all at once and keeps
+   the card open. Of the two `undo-enabled` elements the first is hidden. The suggestion's label
+   holds the director's name, and the action goes once its terms are on the card.
+
+   **Counteroffer.** `game_trade_offer` with `action: counter` takes the kind from the card (it
+   never presses the loan or transfer buttons), checks every request against the card before
+   the first edit, shapes the terms with the loan offer's code (`offer_terms`), and presses only
+   by label: on this card a position can be accept or reject. Before sending it requires the
+   terms to differ from the offer's and "Negociar Proposta" to show. "Negociar Proposta" closes
+   the card with no dialog; the message's body becomes "O Benfica decidiu negociar a proposta por
+   Afonso Ferreirinha." and it reads `responded`, and the activity lists the offer as "Negociada"
+   ("Empréstimo com opção de compra", "4,1m € (5,5m €) p/m"). With `index` while the offer's card
+   is already open, the inbox cannot be reached behind it ("no secondary tab reads …"), so the
+   open card is used when the message names its club and player and is unanswered. A few days
+   later the club replied with a new message ("Ver Prop.", "Rejeitar", "Aceitar"). Its card
+   holds the club's new terms and shows "Negociar Proposta", "Sugerir Termos" and the suggestion
+   before any edit, with no accept or reject in Portuguese and only "Reject Offer" in English, so
+   it is accepted from the message; its director's bubbles still cite the first offer's cost.
+   Verified live (2026-12-04, Portuguese and English, the same build): previews, the suggestion,
+   an error mid-way and same-value edits were undone, and one counteroffer was sent per language.
+   A cash offer's counter (`fee` read back by its amount, `fees`, `clauses`) has not run live,
+   and whether our own offer card can show "Negociar Proposta" is unknown.
+
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
 
@@ -662,6 +695,11 @@ words:
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
 - the `radars[].stats` keys of the opposition report, which are the labels as shown.
+- the actions on an offer card (`recruitment/trade.rs`): "Aceitar Proposta", "Rejeitar
+  Proposta", "Negociar Proposta" / "Negotiate Offer", and the director's suggestion, which holds
+  his name ("Usar sugestão de …", "Use …'s Suggestion"). The counteroffer adds the last two, which
+  ADR 0013 does not allow for new code; anchoring them needs the card's action events or
+  bindings (#50).
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).
