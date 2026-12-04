@@ -36,13 +36,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
 | Tactics | 20% | 15 | 11.5 | 77% |
-| Recruitment | 15% | 23 | 15.5 | 67% |
+| Recruitment | 15% | 23 | 16 | 70% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 108 | 87 | **82%** |
+| **Total (weighted)** | 100% | 108 | 87.5 | **83%** |
 
 ## Career and navigation
 
@@ -108,7 +108,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Act on transfer clauses | missing | The clause tool reads them. |
 | Offer players via TransferRoom | missing | No dedicated tool. |
 | Recall or end a loan | missing | No dedicated tool for eligible active loans. |
-| Set contract terms beyond wage | missing | Duration, type, status, bonuses, clauses and promises. |
+| Set contract terms beyond wage | partial | `game_contract_negotiate` reads a player's contract card as `term_rows` (each row's amount or choice, its options, whether it can be removed) and, before the action, `set_terms` changes a row's amount or option, `promises` (promises stage) and `bonuses`/`clauses` (contract stage) add rows from the add menus it lists, and `remove_terms` drops rows; every edit is checked before the first one, the wage included, and read back. The card has no Undo: an edit that fails lists the ones it kept, and the way back is to change them or cancel. Sign on changed terms proposes them ("Sugerir Termos") and reports `proposed`; a second sign finalises. Proven live in Portuguese and English on 2026-12-04 (promises added, set and removed; bonus, clause, length, loyalty and wage set; refusals; proposal, finalise, cancel). Gaps: types that ask a further choice in their menu (competition and award bonuses, seasonal landmark goal and assist bonuses, match highest earner clause) are refused; two rows with the same label cannot be told apart; the release clause's expiry date, the main promise rows (playing time, start date), contract type and status are not set; the staff card and an add-on list past 15 rows are unproven; nothing reads the signed contract back, and the inbox decision was not seen. |
 | Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
 

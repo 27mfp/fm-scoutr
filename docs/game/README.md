@@ -524,7 +524,28 @@ The screens, in order:
    through both stages to "Finalizar Acordo", and the agent answers in the inbox. On a "Sénior"
    contract the wage is set (Lawrence Ennali, 11 000 € asked down from 12 250 €): the first action
    becomes "Sugerir Termos", and sign puts the terms to the agent, who agreed them and offered
-   "Finalizar Acordo".
+   "Finalizar Acordo". `game_contract_negotiate` reports that answer as `proposed` (the card stays on
+   the same stage), not as a stage agreed.
+
+   The terms are rows. A row is a `primary-text` label under a section whose name ends in `-term`
+   (the main terms) or under `add-on-list` (bonuses and clauses) or `future-playing-times-list`
+   (playing-time promises), together with the nearest `buttons-controls-pc-default`, its delete
+   button: the row is the deepest element both sit under. An amount is a hidden `SILongField`
+   drawn by an SIText with class `si-combobox__preview-element`; a choice is a shown `SIDropdown`
+   (`inputs-combobox-default-default`) whose SIText `text` is the value; some rows (Cláusula
+   Rescisão Por Lesão, a captaincy promise) hold no value, and a release clause adds an expiry date
+   ("Sem Prazo de Expiração"). The main terms have no delete button. Delete removes a row at once,
+   with no question, and the card has no Undo. "Adicionar bónus" (`add-bonus-dropdown`) and
+   "Adicionar cláusula" (`add-clause-dropdown`) list every type, disabled when it is on the card or
+   excluded by another term; at the promises stage the first lists promises and the second is
+   absent. Some types (Bónus Competição, Bónus de Prémios, Prémio de Golo após atingir Marca na
+   Época, Bónus de Época Por Assistências, Cláusula de Igualdade) open a further choice in the menu and add nothing on their own.
+   Leaving the card by another screen keeps the negotiation and its edits, and reopening the
+   renewal resumes it; after a cancel the menu holds only "Contrato", "Dispensar" and "Rescisão
+   Amigável". The game rounds some amounts it is given (a loyalty bonus of 580 000 € shows
+   575m €). Verified live in Portuguese and English (2026-12-04) on Dodi Lukébakio, Miguel
+   Figueiredo and João Fonseca; the cards of João Rego (transfer listed) and Josh Wynder
+   offered only "Sair".
 6. **`TransferStatus`, an own player's transfer status.** The report's "Transferência" menu holds,
    besides its `ActionEntry` rows, the `NavEntry` "Situação de transferência", which opens this
    page in document `0/6/0`. The left frame's tiles show the transfer value, the transfer and loan
