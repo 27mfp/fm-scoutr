@@ -405,6 +405,260 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// One player row of the mentoring group editor: his name, the row's `SelectionCell` and whether
+/// its toggle is on.
+#[derive(Clone, Debug, PartialEq)]
+struct MentoringRow {
+    name: String,
+    cell: String,
+    selected: bool,
+}
+
+/// Pair each `SelectionCell` with the name and toggle inside the same row. A row holds its cell
+/// first (`.../row/0`) and the player's name after it (`.../row/1/...`).
+fn mentoring_rows(cells: &[Element], toggles: &[Element], names: &[Element]) -> Vec<MentoringRow> {
+    cells
+        .iter()
+        .filter_map(|cell| {
+            let (row, _) = cell.path.rsplit_once('/')?;
+            let prefix = format!("{row}/");
+            let name = names
+                .iter()
+                .find(|el| el.path.starts_with(&prefix) && el.under("player-name-button-template"))
+                .and_then(plain)?;
+            let selected = toggles
+                .iter()
+                .any(|toggle| cell.contains(toggle) && toggle.value.as_deref() == Some("true"));
+            Some(MentoringRow {
+                name,
+                cell: cell.path.clone(),
+                selected,
+            })
+        })
+        .collect()
+}
+
+/// The editor's player rows as the table builds them (about sixteen at a time).
+fn read_mentoring_rows(card: &str) -> Result<Vec<MentoringRow>, ToolError> {
+    let cells = shown(json!({"type": "SelectionCell", "under": card, "limit": 60}))?;
+    let toggles = shown(json!({"type": "Toggle", "under": card, "limit": 60}))?;
+    let names = shown(json!({"name": "primary-text", "under": card, "limit": 60}))?;
+    Ok(mentoring_rows(&cells, &toggles, &names))
+}
+
+fn selected_names(rows: &[MentoringRow]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+/// A button of the group editor's bottom panel, found by its template name ("ConfirmButton",
+/// "cancel_button"), the same in every language.
+fn editor_button(card: &str, anchor: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        shown(json!({"type": "SIButton", "under": card, "limit": 60}))?
+            .into_iter()
+            .find(|el| el.under(anchor) && el.under("bottom_panel")),
+    )
+}
+
+fn editor_open(card: &str) -> Result<bool, ToolError> {
+    Ok(editor_button(card, "ConfirmButton")?.is_some())
+}
+
+/// Press the editor's Cancel and wait until it closes. Cancel keeps the group as it was.
+fn cancel_editor(card: &str) -> Result<bool, ToolError> {
+    let Some(cancel) = editor_button(card, "cancel_button")? else {
+        return Ok(!editor_open(card)?);
+    };
+    press(&cancel)?;
+    Ok(read_until(MENU_TRIES, || editor_open(card), |open| !open)?.0)
+}
+
+/// Select the group named `name` in the groups list and open its editor with Edit.
+fn edit_mentoring_group(card: &str, name: &str) -> Result<(), ToolError> {
+    let labels = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
+    let mut matching = labels
+        .iter()
+        .filter(|el| el.under("groups-list") && plain(el).as_deref() == Some(name));
+    let group = matching
+        .next()
+        .filter(|_| matching.next().is_none())
+        .ok_or_else(|| {
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("no unique mentoring group named {name:?}"),
+                "Pass a group's name as game_mentoring_manage lists it; nothing was changed.",
+            )
+            .with_details(json!({ "groups": mentoring_groups(card).unwrap_or_default() }))
+        })?;
+    press(group)?;
+    wait_for(MENTORING_CARD, "the requested group selected", || {
+        Ok(
+            shown(json!({"name": "group_name", "under": card, "limit": 10}))?
+                .into_iter()
+                .find(|el| el.under("frame-mentoring-group") && plain(el).as_deref() == Some(name)),
+        )
+    })?;
+    let edit = shown(json!({"type": "SIButton", "under": card, "limit": 60}))?
+        .into_iter()
+        .find(|el| el.enabled && el.under("EditButton") && el.under("frame-mentoring-group"))
+        .ok_or_else(|| {
+            not_confirmed(MENTORING_CARD, "Edit is unavailable on the selected group")
+        })?;
+    press(&edit)?;
+    wait_for(MENTORING_CARD, "the group editor opening", || {
+        Ok(editor_open(card)?.then_some(()))
+    })
+}
+
+fn same_members(selected: &[String], wanted: &[String]) -> bool {
+    selected.len() == wanted.len()
+        && wanted
+            .iter()
+            .all(|want| selected.iter().any(|name| same_player(name, want)))
+}
+
+/// The `game_mentoring_group_set` tool: make a mentoring group's members exactly the named
+/// players through the group's editor, then Confirm and read the editor back.
+pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
+    let group = arguments
+        .get("group")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "group is required",
+                "Pass the group's name as game_mentoring_manage lists it.",
+            )
+        })?;
+    let players: Vec<String> = arguments
+        .get("players")
+        .and_then(Value::as_array)
+        .map(|players| {
+            players
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if players.is_empty() {
+        return Err(ToolError::invalid(
+            "players must name at least one player",
+            "Pass players as an array of names as the squad list shows them.",
+        ));
+    }
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let card = open_training_card(MENTORING_CARD, &MENTORING_TABS)?;
+    // An editor left open (create_empty_group opens one) belongs to whichever group it edits;
+    // Cancel keeps that group as it was.
+    if editor_open(&card)? && !cancel_editor(&card)? {
+        return Err(not_confirmed(
+            MENTORING_CARD,
+            "the open group editor did not close on Cancel",
+        ));
+    }
+    edit_mentoring_group(&card, group)?;
+    let rows = read_mentoring_rows(&card)?;
+    let before = selected_names(&rows);
+    let missing: Vec<&String> = players
+        .iter()
+        .filter(|want| !rows.iter().any(|row| same_player(&row.name, want)))
+        .collect();
+    if !missing.is_empty() {
+        let shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        let closed = cancel_editor(&card)?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the group editor does not show {missing:?}"),
+            "The editor's table builds only the rows it shows (about sixteen); pass players it lists. Nothing was changed.",
+        )
+        .with_details(json!({ "shown": shown, "before": before, "editor_closed": closed })));
+    }
+    if !confirm || same_members(&before, &players) {
+        let closed = cancel_editor(&card)?;
+        return Ok(json!({
+            "group": group,
+            "confirmed": confirm,
+            "changed": false,
+            "before": before,
+            "players": players,
+            "editor_closed": closed,
+        }));
+    }
+
+    // Drop the members not asked for, then add the missing ones, one toggle per row.
+    for row in rows.iter().filter(|row| row.selected) {
+        if !players.iter().any(|want| same_player(&row.name, want)) {
+            bridge::ui_toggle_row(&row.cell, None)?;
+            pause();
+        }
+    }
+    for want in &players {
+        let row = read_mentoring_rows(&card)?
+            .into_iter()
+            .find(|row| same_player(&row.name, want));
+        if let Some(row) = row.filter(|row| !row.selected) {
+            bridge::ui_toggle_row(&row.cell, None)?;
+            pause();
+        }
+    }
+    let (held, rows) = read_until(
+        READ_BACK_TRIES,
+        || read_mentoring_rows(&card),
+        |rows| same_members(&selected_names(rows), &players),
+    )?;
+    let picked = selected_names(&rows);
+    if !held {
+        let closed = cancel_editor(&card)?;
+        return Err(not_confirmed(
+            MENTORING_CARD,
+            format!("the editor selects {picked:?}, not {players:?}; Cancel was pressed"),
+        )
+        .with_details(json!({ "before": before, "editor_closed": closed })));
+    }
+    let confirm_button = editor_button(&card, "ConfirmButton")?
+        .filter(|button| button.enabled)
+        .ok_or_else(|| not_confirmed(MENTORING_CARD, "Confirm is disabled in the group editor"))?;
+    press(&confirm_button)?;
+    if !read_until(MENU_TRIES, || editor_open(&card), |open| !open)?.0 {
+        return Err(not_confirmed(
+            MENTORING_CARD,
+            "the group editor stayed open after Confirm",
+        ));
+    }
+    // Read back: open the editor again, read its selection and leave with Cancel.
+    edit_mentoring_group(&card, group)?;
+    let after = selected_names(&read_mentoring_rows(&card)?);
+    let closed = cancel_editor(&card)?;
+    if !same_members(&after, &players) {
+        return Err(not_confirmed(
+            MENTORING_CARD,
+            format!("after Confirm the group holds {after:?}, not {players:?}"),
+        )
+        .with_details(json!({ "before": before, "after": after, "editor_closed": closed })));
+    }
+    Ok(json!({
+        "group": group,
+        "confirmed": true,
+        "changed": true,
+        "before": before,
+        "after": after,
+        "editor_closed": closed,
+    }))
+}
+
 /// Open `TeamIndividualTrainingTool` on its "Resumo" / "Overview" tab and return `(card, scroll)`.
 fn open_individual_summary() -> Result<(String, String), ToolError> {
     let card = open_training_card(INDIVIDUAL_TOOL, &INDIVIDUAL_TABS)?;
@@ -973,6 +1227,89 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn element(
+        path: &str,
+        name: Option<&str>,
+        text: &str,
+        value: Option<&str>,
+        ancestors: &[&str],
+    ) -> Element {
+        Element {
+            path: path.to_owned(),
+            name: name.map(str::to_owned),
+            text: Some(text.to_owned()),
+            value: value.map(str::to_owned),
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: ancestors.iter().map(|a| (*a).to_owned()).collect(),
+            classes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_mentoring_row_pairs_its_cell_toggle_and_name() {
+        let table = "0/6/0/2/1/0/0/3/0/2/0/0";
+        let cells: Vec<Element> = (0..3)
+            .map(|row| element(&format!("{table}/{row}/0"), None, "", None, &["View"]))
+            .collect();
+        let toggles: Vec<Element> = (0..3)
+            .map(|row| {
+                let on = if row == 1 { "true" } else { "false" };
+                element(
+                    &format!("{table}/{row}/0/0/0"),
+                    None,
+                    "",
+                    Some(on),
+                    &["View"],
+                )
+            })
+            .collect();
+        let names: Vec<Element> = ["Zé Lucas", "Anatolii Trubin", "Tomás Araújo"]
+            .iter()
+            .enumerate()
+            .map(|(row, name)| {
+                element(
+                    &format!("{table}/{row}/1/0/0/0/1/0"),
+                    Some("primary-text"),
+                    &format!("<link=\"0\">{name}</link>"),
+                    None,
+                    &["player-name-button-template", "BindingExpect"],
+                )
+            })
+            .collect();
+        let rows = mentoring_rows(&cells, &toggles, &names);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].name, "Tomás Araújo");
+        assert_eq!(rows[2].cell, format!("{table}/2/0"));
+        assert_eq!(selected_names(&rows), vec!["Anatolii Trubin".to_owned()]);
+        assert!(same_members(
+            &selected_names(&rows),
+            &["Anatolii Trubin".to_owned()]
+        ));
+        assert!(!same_members(
+            &selected_names(&rows),
+            &["Anatolii Trubin".to_owned(), "Zé Lucas".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn mentoring_group_set_checks_its_arguments_before_the_game() {
+        let code = |args: Value| mentoring_group_set(&args).unwrap_err().code;
+        assert_eq!(
+            code(json!({"players": ["Zé Lucas"]})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"group": "Mentoring Group 1"})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"group": "Mentoring Group 1", "players": []})),
+            Code::InvalidArgument
+        );
+    }
 
     #[test]
     fn training_intensity_set_validates_arguments_before_the_game() {

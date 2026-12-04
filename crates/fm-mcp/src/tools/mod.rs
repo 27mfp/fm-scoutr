@@ -947,6 +947,14 @@ pub const TOOLS: &[Tool] = &[
         run: training::mentoring_manage,
     },
     Tool {
+        name: "game_mentoring_group_set",
+        title: "Set a mentoring group's players",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::mentoring_group_set,
+    },
+    Tool {
         name: "game_individual_training_read",
         title: "Read individual training",
         backend: Backend::GameBridge,
