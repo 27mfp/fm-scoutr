@@ -720,8 +720,8 @@ _(`crates/fm-mcp/src/game/opposition.rs`)_
 One numbered routine on the set-piece screen ("Jogada N"): the instruction it gives each slot,
 A1-A4 in the box, C1-C2 creators and D1-D3 defensive recoverers (each with a fallback). Distinct
 from the set-piece takers (`game_set_pieces_manage`), who take the kick. Which player fills a
-slot is not chosen per slot: the game takes it from the tactic and the slot's category, shown in
-the **starting-eleven preview**.
+slot is not chosen per slot: the game takes it from the slot's category and the **set-piece
+priorities**, and the **starting-eleven preview** shows the result.
 _Avoid_: set-piece plan
 _(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
@@ -740,6 +740,14 @@ What a list of **set-piece takers** is for: "Cantos", or a type inside the "Livr
 popup and the set-piece screen. Named alone or as "Folder / Type".
 _Avoid_: set-piece category, set-piece kind
 _(`crates/fm-mcp/src/game/tactics.rs`)_
+
+**Set-piece priorities**:
+The squad ranked once per set-piece category (Ameaças Aéreas, Ameaças na Grande Área, Criadores,
+Recuperadores Defensivos) in the "Reordenar a sua equipa" popup, and the order of the categories,
+which decides where a player ranked in several goes. On match day a category's instructions go to
+its best-ranked available players, the first instruction to the best (`game_set_piece_priorities`).
+_Avoid_: set-piece assignments, set-piece roles
+_(`crates/fm-mcp/src/game/set_piece_priorities.rs`)_
 
 **Starting-eleven preview**:
 The set-piece screen's "Mostrar 11 titular" view: the current routine played by the tactic's

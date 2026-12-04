@@ -834,7 +834,8 @@ const PREVIEW_HOST: &str = "Container-PreviewButton";
 
 fn preview_switch(tool: &str) -> Result<Option<Element>, ToolError> {
     Ok(
-        find(json!({ "name": PREVIEW_SWITCH, "under": tool, "limit": 5 }))?
+        // A generic template name: look past the hidden ones before filtering.
+        find(json!({ "name": PREVIEW_SWITCH, "under": tool, "limit": 40 }))?
             .into_iter()
             .find(|el| el.shown && el.under(PREVIEW_HOST)),
     )
@@ -924,7 +925,7 @@ fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
 
 /// The `game_set_pieces_manage` tool: open `OnThePitchSetPiecesTool` (Bolas Paradas), read the
 /// active set-piece type, scenario, delivery, taker and aim target, and optionally change
-/// `set_piece_type` (Cantos/Livres/Lançamentos), `scenario` (attacking/defending), `delivery`
+/// `set_piece_type` (a type of the folder menu, as `choose_type_in` takes it), `scenario` (attacking/defending), `delivery`
 /// (inswinging/outswinging) and/or `aim_for` (Misto, Curto, 1º Poste, 2º Poste, Centro, etc.).
 pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
     let want_type = arguments
@@ -1869,7 +1870,7 @@ fn add_set_piece_taker(
 /// Refuse when a staff member is responsible for set pieces: the screen then shows who instead of
 /// the routines and the taker button. Its `TakeControlSetter` ("Assumir Controlo") takes control
 /// and opens the set-piece wizard, which `game_set_pieces_setup` walks; no tool presses it.
-fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
+pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
     let Some(view) = shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 2 }))?
         .into_iter()
         .next()

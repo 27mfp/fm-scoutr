@@ -59,11 +59,12 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_set_pieces_manage",
             "Open OnThePitchSetPiecesTool (Bolas Paradas) to read or customize set pieces: \
-             set_piece_type (Cantos/Corners, Livres/Free Kicks, Lançamentos/Throw-ins), scenario \
+             set_piece_type (Cantos, or a type inside the Livres or Lançamentos folder, e.g. \
+             Largo or \"Lançamentos / Terço central\"; read back), scenario \
              (attacking/defending), delivery (inswinging/outswinging) and aim_for (Misto/Mixed, \
              Curto/Short, 1º Poste/Near Post, 2º Poste/Far Post, Centro/Centre).",
             json!({
-                "set_piece_type": {"type": "string", "description": "Optional set piece type (Cantos, Livres, Lançamentos / Corners, Free Kicks, Throw-ins)."},
+                "set_piece_type": {"type": "string", "description": "Optional: a type of the set-piece type menu: Cantos / Corners, or a type inside the Livres / Free Kicks or Lançamentos / Throw-Ins folder (Largo / Wide, Terço central / Middle Third), alone or as \"Folder / Type\". A folder alone or an unknown type returns every option."},
                 "scenario": {"type": "string", "enum": ["attacking", "defending", "ofensivo", "defensivo"], "description": "Optional scenario (attacking/defending or ofensivo/defensivo)."},
                 "delivery": {"type": "string", "enum": ["inswinging", "outswinging", "in", "out", "dentro", "fora"], "description": "Optional corner delivery (inswinging/outswinging or dentro/fora)."},
                 "aim_for": {"type": "string", "description": "Optional aim target (Misto, Curto, 1º Poste, 2º Poste, Centro / Mixed, Short, Near Post, Far Post, Centre)."}
@@ -2000,11 +2001,11 @@ pub fn list() -> Vec<Value> {
              routine; switching to another one is not supported (the game's routine toggles \
              answer only a pointer click). With preview, also read the starting-eleven preview: \
              which player takes each instruction, with number and position, and the taker; \
-             the preview is turned off again. Which player fills a slot follows from the \
-             tactic and the slot's category; the game moves instructions between categories \
-             only by dragging, which this tool cannot do.",
+             the preview is turned off again. Which player fills a slot follows from the slot's \
+             category and the squad's ranking for it (game_set_piece_priorities); the game moves \
+             instructions between categories only by dragging, which this tool cannot do.",
             json!({
-                "set_piece_type": {"type": "string", "description": "Optional: Cantos, Livres or Lançamentos, chosen first."},
+                "set_piece_type": {"type": "string", "description": "Optional, chosen first: a type of the set-piece type menu: Cantos / Corners, or a type inside the Livres / Free Kicks or Lançamentos / Throw-Ins folder (Largo / Wide, Terço central / Middle Third), alone or as \"Folder / Type\". A folder alone or an unknown type returns every option."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
                 "action": {"type": "string", "enum": ["create", "duplicate", "remove"], "description": "Optional: create a new routine from template, duplicate the current one, or remove the current one (its confirmation is accepted; the game allows it only with more than one)."},
                 "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
@@ -2012,6 +2013,28 @@ pub fn list() -> Vec<Value> {
                 "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
                 "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."},
                 "preview": {"type": "boolean", "default": false, "description": "true to also read the starting-eleven preview (player, number, position, instruction; taker)."}
+            }),
+        ),
+        tool(
+            "game_set_piece_priorities",
+            "On the Bolas Paradas screen, open the Reordenar a sua equipa popup \
+             (SetPieceInstructionPopupCard) from a category header and read how the squad is \
+             ranked for one set-piece category (Ameaças Aéreas, Ameaças na Grande Área, \
+             Criadores, Recuperadores Defensivos): rank, player, shirt number, status in the \
+             team selection and the ratings the game shows for that category; and the order of \
+             the categories, which decides where a player ranked in several goes (Marcador de \
+             Cantos is fixed first). On match day a category's instructions go to its \
+             best-ranked available players, the first instruction to the best. With player and \
+             action move_up or move_down, move that player one place; without confirm: true \
+             only the move is reported. The ranking is read back, and the popup is closed again. \
+             Only the rows the popup shows are reached; the category order is read, not changed.",
+            json!({
+                "set_piece_type": {"type": "string", "description": "Optional: chosen first, as in game_set_pieces_manage."},
+                "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
+                "category": {"type": "string", "description": "Optional: the category tab to show, e.g. Criadores; default the one the popup opens on. A wrong one returns the categories."},
+                "player": {"type": "string", "description": "With action: the player to move, as the ranking lists them."},
+                "action": {"type": "string", "enum": ["move_up", "move_down"], "description": "Optional: move player one place up or down the category's ranking."},
+                "confirm": {"type": "boolean", "default": false, "description": "true to move; otherwise the move is only reported."}
             }),
         ),
         tool_requiring(
@@ -3151,8 +3174,19 @@ pub fn output(name: &str) -> Value {
             "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
             "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
             "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."},
-            "preview": {"type": ["object", "null"], "description": "With preview: {players: [{player, number, position, instruction}], taker}."},
+            "preview": {"type": ["object", "null"], "description": "With preview: {set_piece_type, scenario, players: [{player, number, position, instruction}], taker}; the side shown (left or right) is not read."},
             "note": {"type": ["string", "null"], "description": "Set when no instruction rows were read, as with throw-ins."}
+        }),
+        "game_set_piece_priorities" => json!({
+            "changed": {"type": "boolean"},
+            "lists": {"type": "object", "description": "Without action: {category, categories, ranking: [{rank, player, number, status, ratings}], category_order: [{rank, category, fixed}]}."},
+            "action": {"type": "string"},
+            "player": {"type": "string"},
+            "rank_before": {"type": "integer"},
+            "rank_after": {"type": "integer"},
+            "after": {"type": "object", "description": "With a confirmed move: the lists read back."},
+            "note": {"type": "string"},
+            "popup_closed": {"type": "boolean"}
         }),
         "game_data_hub_read" => json!({
             "tab": {"type": "string"},
