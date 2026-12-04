@@ -72,22 +72,41 @@ pub fn list() -> Vec<Value> {
         tool(
             "game_penalties_manage",
             "Open OnThePitchPenaltiesTool (Tactics -> Penáltis), read the ranked penalty takers \
-             list, and optionally reorder or remove a taker (`move_up`, `move_down`, `remove`).",
+             list, and optionally reorder or remove a taker (`move_up`, `move_down`, `remove`) or \
+             add one (`add`). `add` selects the player's row in the squad list beside the takers \
+             and, with `confirm: true`, presses its add button and reads the takers back until \
+             they list the player, who joins at the bottom. Without `confirm` it reports whether the add \
+             button is enabled and adds nothing; the row stays selected, since the game cannot \
+             clear a selection. A player who is already a taker is refused; `remove` takes an \
+             added taker out again.",
             json!({
-                "player": {"type": "string", "description": "Optional penalty taker name substring to reorder or remove."},
-                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+                "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
+                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},
+                "confirm": {"type": "boolean", "default": false, "description": "For add: true adds the player; false only previews."}
             }),
         ),
         tool(
             "game_set_piece_takers_manage",
             "Open SetPieceTakerPopupCard (from Bolas Paradas -> taker button), optionally switch \
              `set_piece_type`, read left-foot and right-foot ranked takers, and optionally reorder \
-             or remove a taker (`move_up`, `move_down`, `remove`).",
+             or remove a taker (`move_up`, `move_down`, `remove`) or add one (`add`). `add` needs \
+             `side` (left, right or both): it selects the player's row in the popup's squad list \
+             and, with `confirm: true`, presses that side's add button and reads the takers back \
+             until the side lists the player, who joins at the bottom. Without `confirm` it reports \
+             whether the button is enabled and adds nothing; the row stays selected, since the \
+             game cannot clear a selection. A player already on that side is refused, and so is \
+             an add when the popup does not show the type asked for. Takers belong to the type \
+             shown: Livres and Lançamentos are folders of types (Largo, Terço central…), opened \
+             to find the type named, and an unknown type is refused with every type the menu \
+             holds. `remove` with `side` takes an added taker out again. Refused while a staff \
+             member is responsible for set pieces: taking control in the game starts a six-step \
+             tutorial the tool does not run.",
             json!({
-                "set_piece_type": {"type": "string", "description": "Optional set piece type (e.g. Cantos, Livres, Lançamentos)."},
-                "side": {"type": "string", "description": "Optional foot list filter: left or right."},
-                "player": {"type": "string", "description": "Optional taker name substring to reorder or remove."},
-                "action": {"type": "string", "description": "Optional action on `player`: move_up, move_down, or remove."}
+                "set_piece_type": {"type": "string", "description": "Optional set piece type as the popup's menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo)."},
+                "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
+                "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
+                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},
+                "confirm": {"type": "boolean", "default": false, "description": "For add: true adds the player; false only previews."}
             }),
         ),
         tool(
