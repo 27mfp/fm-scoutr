@@ -1834,8 +1834,8 @@ fn add_set_piece_taker(
 }
 
 /// Refuse when a staff member is responsible for set pieces: the screen then shows who instead of
-/// the routines and the taker button. Taking control in the game starts a six-step set piece
-/// tutorial, which the tools do not run.
+/// the routines and the taker button. Its `TakeControlSetter` ("Assumir Controlo") takes control
+/// and opens the set-piece wizard, which `game_set_pieces_setup` walks; no tool presses it.
 fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
     let Some(view) = shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 2 }))?
         .into_iter()
@@ -1852,7 +1852,7 @@ fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
             "set pieces are delegated to {}, so the screen shows no routines or takers",
             staff.as_deref().unwrap_or("a staff member")
         ),
-        "Take control of set pieces in the game first (\"Assumir Controlo\" / \"Take Control\"); it starts a six-step set piece tutorial that the tools do not run.",
+        "Take control first: press TakeControlSetter (\"Assumir Controlo\" / \"Take Control\") with game_ui_find and game_ui_press, which hands set pieces to you and opens the set-piece wizard, then run game_set_pieces_setup to finish it.",
     )
     .with_details(json!({ "responsible": staff })))
 }
