@@ -1551,7 +1551,7 @@ fn selected(rows: &[ListRow]) -> Vec<&str> {
         .collect()
 }
 
-/// Select `player`'s row in the list under `list` and read the list back until his is the only
+/// Select `player`'s row in the list under `list` and read the list back until that row is the only
 /// row selected.
 fn select_row(step: &str, list: &str, player: &str) -> Result<ListRow, ToolError> {
     let row = row_for(&list_rows(list)?, player)?;
@@ -1638,7 +1638,7 @@ fn add_penalty_taker(
     if let Some((_, taker, _)) = before.iter().find(|(_, p, _)| same_player(p, player)) {
         return Err(refused(
             format!("{taker} is already a penalty taker"),
-            "Use move_up or move_down to change his place.",
+            "Use move_up or move_down to change the taker's place.",
         )
         .with_details(json!({ "takers": taker_names(before) })));
     }
@@ -1766,7 +1766,7 @@ fn add_set_piece_taker(
     if feet.holds(left_before, right_before, player) {
         return Err(refused(
             format!("{player} is already among the {} takers", feet.key()),
-            "Use move_up or move_down to change his place.",
+            "Use move_up or move_down to change the taker's place.",
         )
         .with_details(json!({
             "left_foot": taker_names(left_before),
