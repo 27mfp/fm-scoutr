@@ -350,9 +350,12 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   pieces to the manager and opens the wizard at its start page, which has no way out: left
   halfway and reopened, the screen shows the wizard on the same step, and no longer the
   responsibility view. Once the wizard is confirmed, the screen showed no `DelegateSetter` or
-  other way to hand set pieces back (live 2026-12-04, English).
+  other way to hand set pieces back (live 2026-12-04, English). After the confirmation the wizard
+  stays on screen for a few seconds with only "Creating Set Piece Routines" and no button, then
+  hides and the editor shows.
   `game_set_pieces_setup` tells the three states apart by what each shows (the responsibility
-  view, the wizard, or the editor with a set piece type) and waits for one: on the delegated
+  view, the wizard with a choice or an enabled button, or the editor with a set piece type) and
+  waits for one: on the delegated
   view it says who is responsible and presses nothing unless `confirm` is true; with it, it
   presses Take Control and walks the wizard, and reads the editor back.
 - `game_penalties_manage` and `game_set_piece_takers_manage` add a taker (`action: add`). The

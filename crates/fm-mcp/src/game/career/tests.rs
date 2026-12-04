@@ -584,14 +584,21 @@ fn set_piece_server(stuck: bool) -> ScriptedServer {
 }
 
 /// [`set_piece_server`] from step -1: set pieces delegated to a staff member, the view naming
-/// him and its Take Control button, which opens the wizard.
+/// him and its Take Control button, which opens the wizard. After the confirmation the wizard
+/// stays on screen with no button for two finds ("Creating Set Piece Routines"), then the editor.
 fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
-    let (mut step, mut chosen) = (start, false);
+    let (mut step, mut chosen, mut creating) = (start, false, 0);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let wizard = ["SetPieceWizard"];
         let mut elements = vec![el("0/0", "SIElement", "OnThePitchSetPiecesTool", "", &[])];
-        if step > 6 {
+        if step == 7 {
+            creating += 1;
+            if creating > 2 {
+                step = 8;
+            }
+        }
+        if step > 7 {
             // The editor: its set piece type under the select bar.
             elements.push(el(
                 "0/0/1",
@@ -624,11 +631,20 @@ fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
                 "",
                 &["TakeControlSetter", view[0]],
             ));
-        } else if step <= 6 {
+        } else if step <= 7 {
             elements.push(el("0/1", "SIElement", "SetPieceWizard", "", &[]));
         }
         if step == 0 {
             elements.push(el("0/1/0", "SIText", "", "Vamos lá!", &wizard));
+            elements.push(el("0/1/4", "SIButton", "", "", &wizard));
+        } else if step == 7 {
+            elements.push(el(
+                "0/1/5",
+                "SIText",
+                "",
+                "A criar rotinas de bolas paradas",
+                &wizard,
+            ));
         } else if step <= 6 {
             elements.push(el(
                 "0/1/1",
