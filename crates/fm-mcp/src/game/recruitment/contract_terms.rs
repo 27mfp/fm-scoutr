@@ -443,6 +443,12 @@ fn promises_stage() -> Result<bool, ToolError> {
     Ok(element_named(ADD_CLAUSE)?.is_none())
 }
 
+/// Whether a player's card is at the promises stage: the add-on list shows and the clause menu
+/// does not. False on a staff card, which has neither.
+pub(crate) fn on_promises_stage() -> Result<bool, ToolError> {
+    Ok(element_named(ADD_ON_LIST)?.is_some() && promises_stage()?)
+}
+
 /// The rows, and on `full` each choice row's options and the stage's add menus' types:
 /// `{rows: [...], promise_types}` or `{rows: [...], bonus_types, clause_types}`. A card without
 /// the add-on list (a staff contract) lists no types and opens no dropdown.
