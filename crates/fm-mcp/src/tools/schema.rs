@@ -522,8 +522,10 @@ pub fn list() -> Vec<Value> {
              report's transfer menu (\"Oferecer via TransferRoom\" / \"Offer via TransferRoom\"), \
              which opens the offer card. kind chooses transfer (default) or loan; targets names \
              the clubs, each picked from the card's target categories (interested clubs, pitch \
-             opportunities, affiliates); without targets the game chooses the clubs. The card's \
-             own terms are left as the game sets them. submit false (default) shapes the card, \
+             opportunities, affiliates, human clubs); without targets the offer goes out with no \
+             club chosen. The card's own terms and checkboxes are left as the game sets them: a \
+             loan card ticks its loan list checkbox, so sending a loan also lists him for loan, \
+             and the listing stays after the clubs answer. submit false (default) shapes the card, \
              reads it back with the categories and their clubs, then undoes every edit and \
              leaves, sending nothing. submit true presses \"Oferecer jogador\" / \"Offer \
              Player\", checks the card closed and that the menu no longer lists the entry. The \

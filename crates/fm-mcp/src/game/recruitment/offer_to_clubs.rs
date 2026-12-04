@@ -479,7 +479,7 @@ pub fn offer_to_clubs(arguments: &Value) -> ToolResult {
     if state["list_player"] == json!(true) {
         // The game ticks it on a loan (live 2026-12-04): the offer then lists him too.
         reply["note"] = json!(format!(
-            "The card's list checkbox is ticked, as the game sets it on a {}: sending the offer also lists him (game_transfer_status reads his status).",
+            "The card's list checkbox is ticked, as the game sets it on a {}: sending the offer also lists him, at once or after the next day, and he stays listed after the clubs answer (game_transfer_status reads his status).",
             state["kind"].as_str().unwrap_or("offer")
         ));
     }

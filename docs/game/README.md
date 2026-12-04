@@ -479,9 +479,10 @@ reports it as `earlier_edits_undone`. Undo also takes back the targets, the kind
 checkboxes. "Oferecer jogador" sends at once and closes the card, even with no target. With one
 target, the director's note names the club ("será enviada para Pyramids" / "will be sent to
 Pyramids"); with several, it speaks of "os clubes que foram escolhidos como alvo". A loan card ticks
-its loan list checkbox by default, so sending a loan also lists the player for loan. Live
-2026-12-04, Kamiński's loan status read "Available for loan" at once in English, but in Portuguese
-only after the next day. There is no withdrawal. The entry is gone from the folder until the clubs
+its loan list checkbox by default, so sending a loan also lists the player for loan, and he stays
+listed after the clubs decline. Live on 2026-12-04, once per language, Kamiński's loan status read
+"Available for loan" right after the send in the English run (tile still "Not set"), and in the
+Portuguese run only after the next day. The cause is not established. There is no withdrawal. The entry is gone from the folder until the clubs
 answer in the inbox, within five days ("Pyramids rejeita apresentar proposta por Heorhii Sudakov" /
 "Pyramids decline to make offer for Heorhii Sudakov"), and then it is back.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the

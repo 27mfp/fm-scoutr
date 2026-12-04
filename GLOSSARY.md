@@ -599,8 +599,8 @@ _(`crates/fm-mcp/src/game/player_actions.rs`)_
 
 **Offer to clubs**:
 Proposing one of the club's own players to other clubs, for a transfer or a loan, from the
-"Oferecer via TransferRoom" ("Offer via TransferRoom") card in his transfer menu. The clubs are the
-**targets**, chosen from the card's categories (interested clubs, pitch opportunities, affiliates,
+"Oferecer via TransferRoom" ("Offer via TransferRoom") card in his transfer menu. The clubs are
+chosen from the card's categories (interested clubs, pitch opportunities, affiliates,
 human clubs). The clubs answer in the inbox within days. `game_player_offer_to_clubs` runs it.
 _Avoid_: pitch, advertise, transfer listing (that is the player's transfer status)
 _(`crates/fm-mcp/src/game/recruitment/offer_to_clubs.rs`)_
