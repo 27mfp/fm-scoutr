@@ -730,13 +730,13 @@ A player ranked to take one **set-piece type**, in a left-foot and a right-foot 
 taker is ranked in the single list on the penalties screen. Added from the squad list beside the
 takers, and reordered or removed in place (`game_set_piece_takers_manage`,
 `game_penalties_manage`). While set pieces are delegated to a staff member the screen shows no
-takers until the manager takes control. Takers belong to the attacking side of corners and free
-kicks; the screen shows none on throw-ins or when defending.
+takers until the manager takes control. The set-piece screen shows takers only on attacking corners
+and free kicks, none on throw-ins or when defending.
 _Avoid_: kicker, set-piece specialist
 _(`crates/fm-mcp/src/game/tactics.rs`)_
 
 **Set-piece type**:
-What a set piece's routine, priorities and **set-piece takers** belong to: "Cantos", or a type
+What a set piece's routine and **set-piece takers** belong to: "Cantos", or a type
 inside the "Livres" or "Lançamentos" folder of the set-piece type menu ("Largo", "Terço central"),
 the same menu on the takers popup and the set-piece screen. Named alone or as "Folder / Type".
 _Avoid_: set-piece category, set-piece kind
