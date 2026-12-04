@@ -21,14 +21,15 @@ rm -f "$dir/session/mcp-env.sh"
 # Runs inside the nested session: records its display variables once Xwayland is up.
 cat >"$dir/write-env.sh" <<ENV
 #!/bin/sh
-for _ in \$(seq 1 20); do [ -n "\${DISPLAY-}" ] && break; sleep 0.5; done
-cat >"$dir/session/mcp-env.sh" <<VARS
+for _ in \$(seq 1 100); do [ -n "\${DISPLAY-}" ] && break; sleep 0.1; done
+cat >"$dir/session/mcp-env.sh.tmp" <<VARS
 export WAYLAND_DISPLAY=\$WAYLAND_DISPLAY
 export DISPLAY=\${DISPLAY-:1}
 export HYPRLAND_INSTANCE_SIGNATURE=\$HYPRLAND_INSTANCE_SIGNATURE
 export FM_BRIDGE_ADDR=127.0.0.1:$port
 export FM_BRIDGE_PORT=$port
 VARS
+mv "$dir/session/mcp-env.sh.tmp" "$dir/session/mcp-env.sh"
 echo "$dir/session" >/tmp/fm-scoutr-isolated-current
 ENV
 chmod +x "$dir/write-env.sh"
@@ -47,8 +48,13 @@ CONF
 
 env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" >"$dir/hyprland.log" 2>&1 &
 echo "$!" >"$dir/session/hyprland.pid"
-for _ in $(seq 1 60); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.5; done
-[ -f "$dir/session/mcp-env.sh" ] || { echo "the nested session did not start; see $dir/hyprland.log" >&2; exit 1; }
+for _ in $(seq 1 300); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.1; done
+[ -f "$dir/session/mcp-env.sh" ] || {
+    echo "the nested session did not start; tail of $dir/hyprland.log:" >&2
+    tail -n 20 "$dir/hyprland.log" >&2 || true
+    kill "$(cat "$dir/session/hyprland.pid")" 2>/dev/null || true
+    exit 1
+}
 # Require the host's window rule before starting Steam or issuing game input.
 if ! hyprctl clients -j | jq -e --argjson pid "$(cat "$dir/session/hyprland.pid")" '
     any(.[]; .pid == $pid and .class == "aquamarine" and .workspace.name == "fm-agent")
