@@ -547,8 +547,9 @@ Navigation events include their typed targets. `OpenPanelEvent` reports the pane
 anchor, binding arguments and rebind mode. `SelectSubtabEvent` reports its panel and object IDs.
 Each hook lets the observed game call proceed.
 
-`context` entries carry the filled event since 2026-12-04. Before that, the `FillEvent` lookup
-threw on every call, so each entry had a `fill_error` and no payload.
+Before 2026-12-04, the `FillEvent` lookup threw on every call, so each `context` entry had a
+`fill_error` and no payload. The lookup is fixed, and `send` entries carry the filled event. No
+`context` entry has been recorded live since the fix.
 
 On the isolated desktop in English (2026-12-04), with every stream on:
 
