@@ -29,11 +29,13 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
 
 /// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad, Recruitment and
 /// Training entries carry the club's id; the Portal's Career entries carry the manager's. A tab
-/// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar) sends the parameterless
-/// `OpenSubtabEvent` when pressed, but the same bound `SelectSubtabEvent` opens it. The All Staff,
-/// Job Centre, Staff Search and Fixtures rows were recorded in English (2026-12-04); the Job
-/// Centre entry carries the manager's id, the others the club's.
-const ROWS: [SecondaryTab; 30] = [
+/// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar, Base de dados de
+/// Jogadores) sends the parameterless `OpenSubtabEvent` when pressed, but the same bound
+/// `SelectSubtabEvent` opens it. The All Staff, Job Centre, Staff Search, Fixtures, Player
+/// Database and Transfer Status rows were recorded in English (2026-12-04); Job Centre carries the
+/// manager's id, Transfer Status carries the viewed player's id on `PlayerReport`, and the others
+/// carry the club's.
+const ROWS: [SecondaryTab; 32] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
@@ -87,6 +89,9 @@ const ROWS: [SecondaryTab; 30] = [
     ),
     bound("JobCentreCard", "fd9dc01d3924aa744aefe07fdd8472c2"),
     bound("StaffSearchReport", "a6331fde9dbe9fa47a9da59a7fc09715"),
+    bound("PlayerSearchReport", "bfe5117deac3c454f8970018733ac664"),
+    // PlayerReport
+    bound("TransferStatus", "4e92c72ee28a583469674458c2a78141"),
     // TrainingScreen
     bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
     bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
@@ -124,15 +129,30 @@ pub(crate) fn open_by_event(screen: &str, panel: &str) -> Result<bool, ToolError
     // showing its own tabs.
     bridge::open_tab(Some(screen))?;
     wait_for_panel(screen, screen)?;
+    dispatch_and_wait(tab)
+}
+
+/// Open `panel` from the secondary tabs of the screen already in front, without calling
+/// `open_tab` (for non-primary screens such as `PlayerReport` whose tab list carries the viewed
+/// person's id). Always dispatches so a panel already in `open_panels` for another object rebinds
+/// to the current one.
+pub(crate) fn open_current_by_event(panel: &str) -> Result<bool, ToolError> {
+    let Some(tab) = ROWS.iter().find(|tab| tab.panel == panel) else {
+        return Ok(false);
+    };
+    dispatch_and_wait(tab)
+}
+
+fn dispatch_and_wait(tab: &SecondaryTab) -> Result<bool, ToolError> {
     if !bridge::open_secondary_tab(tab.panel, tab.asset_guid, tab.bound)? {
         return Ok(false);
     }
     // A dispatched event the game ignores (a tab disabled for this club, say) leaves the screen
     // as it was; the label path may still reach the panel, so it is not an error yet.
-    if !poll_panel(panel)? {
+    if !poll_panel(tab.panel)? {
         return Ok(false);
     }
-    wait_for_panel(panel, panel)?;
+    wait_for_panel(tab.panel, tab.panel)?;
     pause();
     Ok(true)
 }
