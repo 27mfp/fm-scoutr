@@ -524,6 +524,24 @@ pub fn list() -> Vec<Value> {
             json!(["name"]),
         ),
         tool_requiring(
+            "game_player_release",
+            "End an own player's contract now, through his report's contract folder: on a free \
+             (\"Release On A Free\": the club pays up his contract) or by mutual termination. \
+             confirm false (default) presses the entry, reads the game's question (what the \
+             release costs) and answers no, then reads the menu back to check the entry is still \
+             listed; confirm true answers yes and acknowledges any notice. On a free it then \
+             reads the menu back until the entry is gone; mutual termination only offers it to \
+             the player, who answers later in the inbox. A question that does not name the player is never \
+             accepted. A release cannot be undone. Releasing him when his contract ends is \
+             game_player_action with the contract folder's own entry.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_squad_list."},
+                "how": {"type": "string", "enum": ["free", "mutual"], "default": "free", "description": "free: Release On A Free (the club pays up his contract); mutual: Mutual Termination."},
+                "confirm": {"type": "boolean", "default": false, "description": "true releases him; false (default) reads the game's question and answers no."}
+            }),
+            json!(["name"]),
+        ),
+        tool_requiring(
             "game_loan_recall",
             "End the loan of a player the club has out on loan, through his report's transfer \
              menu (\"Retornar do Empréstimo\" / \"Recall From Loan\"), enabled only when his \
@@ -2650,6 +2668,16 @@ pub fn output(name: &str) -> Value {
             "activated": {"type": "boolean"},
             "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after the call."},
             "offer_out": {"type": ["boolean", "null"], "description": "For a buy-back, whether the transfer menu lists an offer to withdraw."},
+            "next_step": {"type": "string"}
+        }),
+        "game_player_release" => json!({
+            "player": {"type": "string"},
+            "how": {"type": "string"},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "question": {"type": "object", "description": "The game's question, {title, message, answered, closed}."},
+            "notice": {"type": ["object", "null"], "description": "A notice the game showed after the answer, {title, message, closed}."},
+            "released": {"type": "boolean"},
+            "entry_listed": {"type": ["boolean", "null"], "description": "Whether his contract folder still lists the entry after the call; null when his menu has no contract folder."},
             "next_step": {"type": "string"}
         }),
         "game_loan_recall" => json!({

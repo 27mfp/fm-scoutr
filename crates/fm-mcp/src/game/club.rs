@@ -28,7 +28,7 @@ const BUDGET_TILE_LABELS: [&str; 2] = ["orçamento para transferências/salário
 const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
 const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
-const MODAL_DIALOG: &str = "GenericModalDialog";
+pub(crate) const MODAL_DIALOG: &str = "GenericModalDialog";
 
 fn is_vision_label(label: &str) -> bool {
     is_label(label, &VISION_LABELS)

@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::club::{
-    answer_modal, open_transfer_clauses_card, wait_for_modal, wait_for_modal_and_handle,
+    MODAL_DIALOG, Modal, answer_modal, open_transfer_clauses_card, wait_for_modal,
+    wait_for_modal_and_handle,
 };
 use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
@@ -707,6 +708,281 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// The contract folder's entry that releases a player at once on a free ("Release On A Free"),
+/// paying up his contract.
+pub(crate) const RELEASE_FREE_ENTRY: [&str; 2] = ["Dispensar", "Release On A Free"];
+/// The contract folder's entry that ends his contract by mutual agreement.
+pub(crate) const MUTUAL_TERMINATION_ENTRY: [&str; 2] =
+    ["Dispensar por mútuo acordo", "Mutual Termination"];
+const RELEASE_STEP: &str = "release player";
+
+/// How `game_player_release` ends a contract: on a free (the club pays him up) or by mutual
+/// agreement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Release {
+    Free,
+    Mutual,
+}
+
+impl Release {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "free" | "release_on_a_free" => Some(Self::Free),
+            "mutual" | "mutual_termination" => Some(Self::Mutual),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Mutual => "mutual",
+        }
+    }
+
+    fn entry(self) -> &'static [&'static str; 2] {
+        match self {
+            Self::Free => &RELEASE_FREE_ENTRY,
+            Self::Mutual => &MUTUAL_TERMINATION_ENTRY,
+        }
+    }
+}
+
+/// Whether `name`'s contract folder lists `how`'s entry, opened afresh up to [`READ_BACK_TRIES`]
+/// times while the answer is not `want`. `None` when his menu has no contract folder (a player
+/// who left the club). The menu is closed after each read.
+fn release_entry_listed(name: &str, how: Release, want: bool) -> Result<Option<bool>, ToolError> {
+    let mut read = None;
+    for _ in 0..READ_BACK_TRIES {
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        let shown_name = open_player(name)?;
+        let top = open_actions(&shown_name)?;
+        let folder = top
+            .entries
+            .iter()
+            .find(|(label, _)| labels::is_label(label, &CONTRACT_FOLDER))
+            .cloned();
+        let Some((_, folder)) = folder else {
+            close_menu()?;
+            return Ok(None);
+        };
+        let level = open_folder(0, &folder, &shown_name)?;
+        close_menu()?;
+        let listed = level.is_some_and(|level| entry_named(&level, how.entry()).is_some());
+        read = Some(listed);
+        if listed == want {
+            break;
+        }
+    }
+    Ok(read)
+}
+
+/// The `game_player_release` tool: end an own player's contract now, through his report's
+/// contract folder, on a free ("Release On A Free": the club pays up his contract) or by mutual
+/// termination. `confirm: false` (the default) presses the entry, reads the game's question (what
+/// it costs) and answers no, then reads the menu back to check the entry is still listed;
+/// `confirm: true` answers yes and reads the menu back until the entry or the contract folder is
+/// gone. Releasing him at the end of his contract is `game_player_action`.
+pub fn player_release(arguments: &Value) -> ToolResult {
+    let name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "name is required",
+                "Pass the player's name, for example from save_squad_list.",
+            )
+        })?;
+    let how_text = arguments
+        .get("how")
+        .and_then(Value::as_str)
+        .unwrap_or("free");
+    let how = Release::parse(how_text).ok_or_else(|| {
+        ToolError::invalid(
+            format!("unknown release {how_text:?}"),
+            "Pass how: free (Release On A Free, the club pays up his contract) or mutual (Mutual Termination).",
+        )
+    })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if menu()?.is_some() {
+        close_menu()?;
+    }
+    // A question left open would be read as this release's own (live 2026-12-04).
+    if open_panels()?.iter().any(|panel| panel == MODAL_DIALOG) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "a game dialog is already open",
+            "Answer it first (game_ui_find under GenericModalDialog, then game_ui_press); nothing was pressed.",
+        ));
+    }
+    let shown_name = open_player(name)?;
+    let folder = open_named_folder(&shown_name, &CONTRACT_FOLDER)?;
+    let Some((label, entry)) = entry_named(&folder, how.entry()).cloned() else {
+        let offered = folder.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the contract folder of {shown_name} lists no {} release entry that this tool recognises",
+                how.key()
+            ),
+            "He may not be the club's player, or the game does not offer this release now (for example outside the transfer window); the entry is matched by its Portuguese or English label.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "The game does not let him be released this way now.",
+        ));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            RELEASE_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    // From here the entry was pressed: every failure says so, with what the game showed.
+    let pressed = |message: String, question: Value| {
+        ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            message,
+            "The entry was pressed. Read his contract folder (game_player_action) and the screen (game_state) before trying again.",
+        )
+        .with_details(json!({ "step": RELEASE_STEP, "pressed": label, "question": question }))
+    };
+    let before = open_panels().unwrap_or_default();
+    let modal = wait_for_modal().map_err(|error| {
+        pressed(
+            format!("reading the game's question failed: {}", error.message),
+            Value::Null,
+        )
+    })?;
+    let Some(modal) = modal else {
+        let opened: Vec<String> = open_panels()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|panel| !before.contains(panel))
+            .collect();
+        return Err(pressed(
+            format!("the game asked nothing after the entry; panels opened: {opened:?}"),
+            Value::Null,
+        ));
+    };
+    let asked = json!({ "title": modal.title, "message": modal.message });
+    let about_him = [modal.title.as_deref(), modal.message.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|text| names_player(text, &shown_name));
+    // A question about someone else is never accepted.
+    let accept = confirm && about_him;
+    let answer = |modal: &Modal| {
+        answer_modal(modal, accept).map_err(|error| {
+            pressed(
+                format!("answering the game's question failed: {}", error.message),
+                asked.clone(),
+            )
+        })
+    };
+    let mut closed = answer(&modal)?;
+    if !closed {
+        // Live 2026-12-04 the first answer, pressed as the question appeared, left it open; the
+        // same answer pressed again closed it. Only the same question is answered again.
+        if let Some(again) = wait_for_modal().ok().flatten()
+            && again.title == modal.title
+            && again.message == modal.message
+        {
+            closed = answer(&again)?;
+        }
+    }
+    let question = json!({
+        "title": modal.title,
+        "message": modal.message,
+        "answered": if accept { "yes" } else { "no" },
+        "closed": closed,
+    });
+    if !closed {
+        return Err(pressed(
+            "the game's question did not close after it was answered".into(),
+            question,
+        ));
+    }
+    if confirm && !about_him {
+        return Err(pressed(
+            format!("the game's question does not name {shown_name}, so it was answered no"),
+            question,
+        ));
+    }
+    // A notice may follow the answer; acknowledge it so the next call finds the screen free.
+    let notice = if accept {
+        wait_for_modal_and_handle(true).map_err(|error| {
+            pressed(
+                format!("acknowledging the game's notice failed: {}", error.message),
+                question.clone(),
+            )
+        })?
+    } else {
+        (None, None, false)
+    };
+    // A release on a free ends the contract at once, so the entry goes. Mutual termination only
+    // offers it to the player, who answers later, so the entry may stay.
+    let want_listed = !confirm;
+    let listed = release_entry_listed(&shown_name, how, want_listed).map_err(|error| {
+        pressed(
+            format!("reading the menu back failed: {}", error.message),
+            question.clone(),
+        )
+    })?;
+    let checked = !confirm || how == Release::Free;
+    if checked && listed.unwrap_or(false) != want_listed {
+        let message = if confirm {
+            format!(
+                "after the question was answered yes, the contract folder of {shown_name} still lists {label:?}"
+            )
+        } else {
+            format!(
+                "after the question was answered no, the contract folder of {shown_name} no longer lists {label:?}"
+            )
+        };
+        return Err(pressed(message, question));
+    }
+    Ok(json!({
+        "player": shown_name,
+        "how": how.key(),
+        "entry": label,
+        "question": question,
+        "notice": dialog_value(&notice),
+        "released": confirm,
+        "entry_listed": listed,
+        "next_step": if confirm && how == Release::Free {
+            "He is no longer under contract with the club; save_squad_list shows it once the career is saved."
+        } else if confirm {
+            "The termination was offered to him; he answers later, in the inbox. Until then his contract stands."
+        } else {
+            "Nothing was done: the question was answered no and the entry is still listed. Call again with confirm: true to release him."
+        },
+    }))
+}
+
 /// A dialog the game showed: its title, its message, and whether it closed once answered.
 type Dialog = (Option<String>, Option<String>, bool);
 
@@ -1086,6 +1362,48 @@ mod tests {
                 entry("Oferecer Novo Contrato"),
             ],
         }
+    }
+
+    #[test]
+    fn a_release_is_free_or_mutual_and_finds_only_its_own_entry() {
+        assert!(matches!(Release::parse("free"), Some(Release::Free)));
+        assert!(matches!(
+            Release::parse("Release On A Free"),
+            Some(Release::Free)
+        ));
+        assert!(matches!(Release::parse(" Mutual "), Some(Release::Mutual)));
+        assert!(matches!(
+            Release::parse("mutual-termination"),
+            Some(Release::Mutual)
+        ));
+        assert!(Release::parse("loan").is_none());
+        // "Dispensar no final do contracto" starts with the free release's label but is another
+        // entry: only the exact label counts.
+        let folder = contract();
+        assert_eq!(
+            entry_named(&folder, Release::Free.entry()).map(|(found, _)| found.as_str()),
+            Some("Dispensar")
+        );
+        assert!(entry_named(&folder, Release::Mutual.entry()).is_none());
+        let english = Level {
+            entries: vec![
+                entry("Release On A Free"),
+                entry("Mutual Termination"),
+                entry("Enter Contract Negotiations"),
+            ],
+        };
+        assert_eq!(
+            entry_named(&english, Release::Mutual.entry()).map(|(found, _)| found.as_str()),
+            Some("Mutual Termination")
+        );
+    }
+
+    #[test]
+    fn a_release_checks_its_arguments_before_the_game() {
+        let no_name = player_release(&json!({ "how": "free" })).unwrap_err();
+        assert_eq!(no_name.code, Code::InvalidArgument);
+        let bad_how = player_release(&json!({ "name": "Zé Lucas", "how": "loan" })).unwrap_err();
+        assert_eq!(bad_how.code, Code::InvalidArgument);
     }
 
     #[test]
