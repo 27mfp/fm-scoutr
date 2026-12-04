@@ -103,7 +103,7 @@ pub fn list() -> Vec<Value> {
              member is responsible for set pieces; the refusal names how to take control \
              (TakeControlSetter, then game_set_pieces_setup for the wizard it opens).",
             json!({
-                "set_piece_type": {"type": "string", "description": "Optional set piece type as the popup's menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo)."},
+                "set_piece_type": {"type": "string", "description": "Optional set piece type as the type menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo). Chosen on the Bolas Paradas screen with the popup closed, then the popup is reopened on it."},
                 "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
                 "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
                 "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},

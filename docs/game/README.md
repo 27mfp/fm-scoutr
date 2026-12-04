@@ -364,7 +364,13 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `game_set_pieces_manage` chooses the type through the same menu, opened by pressing the
   `SIDropdown` that holds the type's label under `SelectBar`. Pressing it toggles the menu, so a
   menu left open is used as it is; a tooltip is a `FloatingElement` too, so the menu is the one
-  holding `ChildDropdown` folders.
+  holding `ChildDropdown` folders. The popup opens on the screen's type with that type's
+  takers, but its own dropdown changes the label without always changing the takers: after two
+  removes under Largo, a switch to Cantos showed "Cantos" over Largo's takers, an add went to
+  Largo, and closing and reopening the popup gave back the screen's type. So
+  `game_set_piece_takers_manage` with `set_piece_type` closes the popup, chooses the type on the
+  screen, reopens the popup and checks the type it shows (live, 2026-12-04; the same failure
+  reproduced on master 7656b4f).
 - `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
   instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
   other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
@@ -389,9 +395,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `badge-text` per rating heading after "Escolha" and "Jogador". "Marcador de Cantos" heads the
   category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). The
   ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
-  binds about 13 rows at a time, so the tool scrolls it and joins the views by name to read the
-  whole squad (30 players), and scrolls until a player's row is bound before pressing its
-  button. A move in the attacking ranking under Cantos showed under Largo too. The footer's
+  binds only the rows near its offset (13 at the top, 24 halfway down), so the tool scrolls it
+  and joins the views by name to read the whole squad (30 players), and scrolls until a player's
+  row is bound before pressing its button. A move in the attacking ranking under Cantos showed under Largo too. The footer's
   `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir para atribuir" all categories or one; the
   tool does not use it. The tool closes the popup by the button under `close-button` (live,
   2026-12-04).
