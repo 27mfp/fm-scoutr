@@ -120,6 +120,7 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       `game_career_manage`, `game_holiday_go`, `game_friendly_arrange`, `game_scouting_read`,
       `game_scouting_focus_manage`, `game_shortlist_read`/`manage`, `game_transfer_activity_read`,
       `game_transfer_clauses_read`, `game_transfer_history_read`, `game_staff_responsibilities_read`/`set`,
+      `game_staff_responsibility_assign`, `game_job_apply`, `game_player_release`, `game_mentoring_group_set`,
       `game_staff_advert_place`, `game_staff_hire`, `game_staff_dismiss`,
       `game_training_intensity_read`/`set`, `game_training_schedule_set`,
       `game_individual_training_read`/`set`, `game_mentoring_manage`.
