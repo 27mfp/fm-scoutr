@@ -630,9 +630,21 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
         )
         .with_details(json!({ "before": before, "editor_closed": closed })));
     }
-    let confirm_button = editor_button(&card, "ConfirmButton")?
-        .filter(|button| button.enabled)
-        .ok_or_else(|| not_confirmed(MENTORING_CARD, "Confirm is disabled in the group editor"))?;
+    let Some(confirm_button) =
+        editor_button(&card, "ConfirmButton")?.filter(|button| button.enabled)
+    else {
+        // The game greys Confirm out for a group it does not take (live 2026-12-04: two players
+        // were refused, three accepted).
+        let closed = cancel_editor(&card)?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the group editor does not accept {picked:?}: its Confirm is disabled"),
+            "Cancel was pressed and nothing changed. Pass a group size the game takes (three \
+             players were accepted where two were not).",
+        )
+        .with_details(json!({ "before": before, "editor_closed": closed })));
+    };
     press(&confirm_button)?;
     if !read_until(MENU_TRIES, || editor_open(&card), |open| !open)?.0 {
         return Err(not_confirmed(
