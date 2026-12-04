@@ -19,7 +19,7 @@
 //! - Undo takes back the targets, the switch and the checkboxes, one press each. The card keeps
 //!   them, and its Undo history, between visits.
 //! - "Oferecer jogador" sends at once, with no question, and closes the card. With no target it
-//!   still sends, to whichever clubs the game picks. Until the clubs answer (within days, by inbox
+//!   still sends; which clubs get it is not shown. Until the clubs answer (within days, by inbox
 //!   message: "Pyramids rejeita apresentar proposta por Heorhii Sudakov", "Nenhuma proposta por
 //!   Kamiński") the transfer folder lists no "Oferecer via TransferRoom"; no entry takes the offer
 //!   back.
@@ -489,7 +489,7 @@ pub fn offer_to_clubs(arguments: &Value) -> ToolResult {
         reply["submitted"] = json!(false);
         reply["undone"] = json!(undone);
         reply["next_step"] = json!(
-            "Nothing was sent and the card's edits were undone. Call again with submit true to offer him; targets (club names from categories) chooses the clubs, and without targets the game picks them."
+            "Nothing was sent and the card's edits were undone. Call again with submit true to offer him; targets (club names from categories) chooses the clubs; without targets the offer goes out with no club chosen."
         );
         return Ok(reply);
     }

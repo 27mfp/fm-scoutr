@@ -481,7 +481,7 @@ target, the director's note names the club ("será enviada para Pyramids" / "wil
 Pyramids"); with several, it speaks of "os clubes que foram escolhidos como alvo". A loan card ticks
 its loan list checkbox by default, so sending a loan also lists the player for loan, and he stays
 listed after the clubs decline. Live on 2026-12-04, Kamiński's loan status read "Available for
-loan" / "Disponível para empréstimo" right after the send in three runs (tile still "Not set"), and
+loan" / "Disponível para empréstimo" right after the send in three runs (its tile not yet "Listed"), and
 in one Portuguese run only after the next day. The cause is not established. There is no withdrawal. The entry is gone from the folder until the clubs
 answer in the inbox, within five days ("Pyramids rejeita apresentar proposta por Heorhii Sudakov" /
 "Pyramids decline to make offer for Heorhii Sudakov"; for several clubs one message, "Clubes
