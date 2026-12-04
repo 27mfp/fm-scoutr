@@ -605,6 +605,14 @@ human clubs). The clubs answer in the inbox within days. `game_player_offer_to_c
 _Avoid_: pitch, advertise, transfer listing (that is the player's transfer status)
 _(`crates/fm-mcp/src/game/recruitment/offer_to_clubs.rs`)_
 
+**Clause activation**:
+Using a clause the club holds on a player, from his actions menu: triggering a **contract clause**
+that extends his contract ("Activar Cláusula de Prolongamento do Contrato"), or making the offer a
+buy-back **transfer clause** allows ("Fazer Proposta de Recompra"). The game asks first; a buy-back
+offer then waits for the other club's answer. `game_clause_activate` runs it.
+_Avoid_: exercise, invoke, trigger (alone)
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
 **Director of football's advice**:
 What the director of football says on a **transfer offer** before it is sent: whether the scouts
 rate the player, whether the budget covers him, an opening offer and a ceiling, and suggested
