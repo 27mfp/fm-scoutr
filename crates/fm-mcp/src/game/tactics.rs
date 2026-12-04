@@ -2001,8 +2001,18 @@ fn read_set_pieces_screen(root: &str) -> Result<Option<SetPiecesScreen>, ToolErr
             take_control,
         }));
     }
-    if !shown(json!({ "name": SET_PIECE_WIZARD, "limit": 3 }))?.is_empty() {
-        return Ok(Some(SetPiecesScreen::Wizard));
+    if let Some(wizard) = shown(json!({ "name": SET_PIECE_WIZARD, "limit": 3 }))?
+        .into_iter()
+        .next()
+    {
+        // After the last step the wizard stays on screen for a few seconds with only "Creating
+        // Set Piece Routines" and no button, then hides (live 2026-12-04): not a state yet.
+        let choices = !shown(json!({ "type": "SIRadioButton", "under": wizard.path, "limit": 3 }))?
+            .is_empty();
+        let buttons = shown(json!({ "type": "SIButton", "under": wizard.path, "limit": 40 }))?
+            .iter()
+            .any(|button| button.enabled);
+        return Ok((choices || buttons).then_some(SetPiecesScreen::Wizard));
     }
     let state = read_set_pieces_state(root)?;
     Ok(state["set_piece_type"]
