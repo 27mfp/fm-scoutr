@@ -258,6 +258,14 @@ pub const TOOLS: &[Tool] = &[
         run: player_actions::loan_recall,
     },
     Tool {
+        name: "game_player_release",
+        title: "Release a player now",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::player_release,
+    },
+    Tool {
         name: "game_clause_activate",
         title: "Use a contract extension or buy-back clause",
         backend: Backend::GameBridge,
