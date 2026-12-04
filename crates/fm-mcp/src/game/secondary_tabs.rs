@@ -30,13 +30,16 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
 /// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad, Recruitment and
 /// Training entries carry the club's id; the Portal's Career entries carry the manager's. A tab
 /// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar) sends the parameterless
-/// `OpenSubtabEvent` when pressed, but the same bound `SelectSubtabEvent` opens it.
-const ROWS: [SecondaryTab; 26] = [
+/// `OpenSubtabEvent` when pressed, but the same bound `SelectSubtabEvent` opens it. The All Staff,
+/// Job Centre, Staff Search and Fixtures rows were recorded in English (2026-12-04); the Job
+/// Centre entry carries the manager's id, the others the club's.
+const ROWS: [SecondaryTab; 30] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
     bound("ClubAffiliatesCard", "08c2d1212edd2e4479a4e725a4d6bc85"),
     bound("ClubSupportersCard", "0bc05f9601b07db468b6ec7078a417db"),
+    bound("ClubAllStaffTool", "9ba550b513bf5144da547e7d87df80da"),
     // SquadScreen
     bound("SquadAtmosphereCard", "7d9c93953e66d3d468a7acd301e08618"),
     bound("SquadPromisesCard", "259b7b1ce5adce94187449760f6964d4"),
@@ -82,6 +85,8 @@ const ROWS: [SecondaryTab; 26] = [
         "RecruitmentSquadPlannerReport",
         "32b8aab26a73bd84c90f1a32d9dff682",
     ),
+    bound("JobCentreCard", "fd9dc01d3924aa744aefe07fdd8472c2"),
+    bound("StaffSearchReport", "a6331fde9dbe9fa47a9da59a7fc09715"),
     // TrainingScreen
     bound("TrainingIntensityCard", "6f6099935b22261459f76dc63f312b14"),
     bound("MentoringCard", "d4f349f49047bdb47a53216fa71298f3"),
@@ -97,6 +102,10 @@ const ROWS: [SecondaryTab; 26] = [
     },
     bound("JobMarketReport", "5b0a6d8141dcf4d4d984c668a4a94404"),
     bound("MyCareerMyContractCard", "00f51e1cd2f1bfd46806c90cabb6da7f"),
+    bound(
+        "CalendarToolFixturesTab",
+        "cc93f9746a2f0204d8d5a7bcb3fb316f",
+    ),
 ];
 
 /// Open `panel` from `screen`'s secondary tabs by event. `Ok(false)` means the event path did not
