@@ -37,6 +37,7 @@ use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::labels;
 use crate::game::player_actions;
+use crate::game::secondary_tabs;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -77,8 +78,9 @@ const MENU: &str = "FloatingElement";
 const MENU_ACTION: &str = "ActionEntry";
 /// The player report's transfer tab, as the game labels it.
 const TRANSFER_TAB: &str = "Transferência";
-/// The player report's contract tab, as the game labels it (Portuguese and English).
-const CONTRACT_TABS: [&str; 2] = ["Contrato", "Contract"];
+/// The player report's contract tab, as the game labels it (`label_ids.rs` resolves it in any
+/// language).
+const CONTRACT_TAB: &str = "Contrato";
 /// The contract menu's renewal entries, in order of preference.
 const RENEWAL_ENTRIES: [&str; 3] = [
     "Iniciar negociações contratuais",
@@ -757,29 +759,36 @@ fn name_condition_field() -> Result<Element, ToolError> {
     wait_for("search", "the name condition showing", field)
 }
 
+/// Open the player database (`PlayerSearchReport`): via `SelectSubtabEvent` on `RecruitmentScreen`
+/// first (ADR 0012, item 1), falling back to the `DATABASE_TAB` label id on an older bridge.
+fn open_player_database() -> Result<(), ToolError> {
+    if secondary_tabs::open_by_event(RECRUITMENT, PLAYER_DATABASE)? {
+        return Ok(());
+    }
+    let database_tab = || -> Result<Option<Element>, ToolError> {
+        Ok(
+            shown_labelled(json!({ "type": "SIText" }), &[DATABASE_TAB])?
+                .into_iter()
+                .find(|text| text.under(SECONDARY_TABS)),
+        )
+    };
+    open_recruitment()?;
+    // A player report over the recruitment screen shows its own tabs: the recruitment tab
+    // brings the screen's back.
+    if database_tab()?.is_none() {
+        bridge::open_tab(Some(RECRUITMENT))?;
+    }
+    let tab = wait_for("search", "the player database tab showing", database_tab)?;
+    press(&tab)?;
+    wait_for_panel("search", PLAYER_DATABASE)
+}
+
 /// Find `name` through the player database: open it from the recruitment screen, give the search
 /// a name condition, apply it, and return the shown name link that is the player, if any. The
 /// full name goes first; the game may hold a longer one ("Daniel Aguirre" is not in every name
 /// that player has), so the last name follows, and its longer list is scrolled.
 fn search_database(name: &str) -> Result<Option<Element>, ToolError> {
-    if !panel_open(PLAYER_DATABASE)? {
-        let database_tab = || -> Result<Option<Element>, ToolError> {
-            Ok(
-                shown_labelled(json!({ "type": "SIText" }), &[DATABASE_TAB])?
-                    .into_iter()
-                    .find(|text| text.under(SECONDARY_TABS)),
-            )
-        };
-        open_recruitment()?;
-        // A player report over the recruitment screen shows its own tabs: the recruitment tab
-        // brings the screen's back.
-        if database_tab()?.is_none() {
-            bridge::open_tab(Some(RECRUITMENT))?;
-        }
-        let tab = wait_for("search", "the player database tab showing", database_tab)?;
-        press(&tab)?;
-        wait_for_panel("search", PLAYER_DATABASE)?;
-    }
+    open_player_database()?;
     let mut queries = vec![search_text(name)];
     let last = words(name).pop().unwrap_or_default();
     if !last.is_empty() && !queries[0].eq_ignore_ascii_case(&last) {
@@ -1657,12 +1666,9 @@ fn open_contract_renewal(
     entry: Option<&str>,
 ) -> Result<(String, Option<Value>), ToolError> {
     open_player(name)?;
-    let tab = shown(json!({ "type": "SIText" }))?
+    let tab = shown_labelled(json!({ "type": "SIText" }), &[CONTRACT_TAB])?
         .into_iter()
-        .find(|text| {
-            text.under(SECONDARY_TABS)
-                && plain(text).is_some_and(|label| labels::is_label(&label, &CONTRACT_TABS))
-        })
+        .find(|text| text.under(SECONDARY_TABS))
         .ok_or_else(|| not_confirmed(CONTRACT_TOOL, "the player report shows no contract tab"))?;
     press(&tab)?;
     let entries = wait_for(CONTRACT_TOOL, "the contract menu opening", || {
