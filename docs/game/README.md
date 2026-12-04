@@ -655,8 +655,8 @@ The screens, in order:
    open card is used when the message names its club and player and is unanswered. A few days
    later the club replied with a new message ("Ver Prop.", "Rejeitar", "Aceitar"). Its card
    holds the club's new terms and shows "Negociar Proposta", "Sugerir Termos" and the suggestion
-   before any edit, with no accept or reject in Portuguese and only "Reject Offer" in English, so
-   it is accepted from the message; its director's bubbles still cite the first offer's cost.
+   before any edit, with no accept or reject in Portuguese and only "Reject Offer" in English;
+   its message offers "Aceitar" / "Accept" (not run). Its director's bubbles still cite the first offer's cost.
    Verified live (2026-12-04, Portuguese and English, the same build): previews, the suggestion,
    an error mid-way and same-value edits were undone, and one counteroffer was sent per language.
    A cash offer's counter (`fee` read back by its amount, `fees`, `clauses`) has not run live,
@@ -695,11 +695,12 @@ words:
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
 - the `radars[].stats` keys of the opposition report, which are the labels as shown.
-- the actions on an offer card (`recruitment/trade.rs`): "Aceitar Proposta", "Rejeitar
-  Proposta", "Negociar Proposta" / "Negotiate Offer", and the director's suggestion, which holds
-  his name ("Usar sugestão de …", "Use …'s Suggestion"). The counteroffer adds the last two, which
-  ADR 0013 does not allow for new code; anchoring them needs the card's action events or
-  bindings (#50).
+- two actions on an incoming offer card (`recruitment/trade.rs`): "Negociar Proposta" /
+  "Negotiate Offer", whose ids are not captured yet ("Aceitar Proposta" and "Rejeitar Proposta"
+  have theirs), and the director's suggestion, which holds his name ("Usar sugestão de …", "Use
+  …'s Suggestion"). The counteroffer added both, which ADR 0013 does not allow for new code:
+  capturing "Negociar Proposta"'s id, and anchoring the suggestion by the card's action events or
+  bindings (#50), would lift it.
 
 A tool that reports a label as a key uses a fixed English key instead (`opposition_report`'s
 `manager` and `next_match`).
