@@ -803,6 +803,23 @@ The screens, in order:
 A dropdown tab's menu stays open when pressed again: `SIDropdown.ShowDropdown` does not toggle. The
 title bar's `BackButton` closes it, and leaves the report too.
 
+### Training calendar and delegated training
+
+The training calendar sits in the Training screen's "Overview" subtab. Its grid is five or six
+Monday-first weeks. The month label gives only the year, so `game_training_schedule_set` with a
+`date` tells the month by the weekday of the 1st, the month's length and the previous month's
+length. A twin month (Jan/Oct 2029) is accepted only after counted Prev/Next steps. Pressing a
+slot opens `TrainingSessionSelectCard` about 0.5 s later. A closed card stays in the tree.
+
+When general training is delegated, the slot press asks nothing. The question comes at the
+card's Confirm, about 4 s later, as a `GenericModalDialog`: "Do you want to take control of
+general training?". Its buttons are "Yes, but only this once" (`si-visible-primary`), "Yes, and
+take control of all general training" (`si-visible-secondary`) and Cancel (`si-visible-tertiary`).
+A press made while the dialog still binds is lost, so the tool presses again until it closes.
+Without `take_control` the tool presses Cancel and refuses; `once` and `all` answer the question.
+After `all` the question no longer comes. Verified live in English (2026-12-04): refusal,
+`once`, `all` and a set with no question. No button hands training back to the staff.
+
 ### Labels in any language
 
 The game flows press what the game shows, so they must find a label in whatever language the
