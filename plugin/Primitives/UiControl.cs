@@ -237,6 +237,17 @@ internal static class UiControl
         };
     }
 
+    /// <summary>
+    /// What the event log says of the element a sent context was set up on: the same fields as a
+    /// ui_find match, without a path, which only the tree walk knows.
+    /// </summary>
+    internal static Dictionary<string, object> DescribeTarget(VisualElement element)
+    {
+        var described = Describe(element, null);
+        described.Remove("path");
+        return described;
+    }
+
     private static Dictionary<string, object> Describe(VisualElement element, string path)
     {
         var ancestors = new List<string>();

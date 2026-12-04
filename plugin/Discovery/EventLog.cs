@@ -15,8 +15,13 @@ namespace FmAgent;
 /// UI-event and binding-write hooks are implemented in EventLog.Streams.cs.
 internal static partial class EventLog
 {
-    // Room for a press's whole burst once the UI and write streams are on; chatter is filtered.
-    private const int Capacity = 256;
+    // Room for a press's whole burst once the UI, write and send streams are on; chatter is
+    // filtered, and what the ring still has to evict is counted in each read's `dropped`.
+    private const int Capacity = 512;
+
+    // Entries the full ring evicted since the last drain: a wide recording that lost its start
+    // says so instead of reading as complete.
+    private static int _dropped;
 
     // The context families the agent surface writes through: team selection, tactic edits,
     // budget adjustments. Their Serialize takes the reference-only stream.
@@ -48,20 +53,22 @@ internal static partial class EventLog
     private static Dictionary<uint, string> _eventNames;
 
     /// <summary>
-    /// Start recording dispatches and contexts. The optional `ui` and `writes` flags add streams.
+    /// Start recording dispatches and contexts. The optional `ui`, `writes` and `contexts` flags add
+    /// streams.
     /// Starting again clears the ring and adds requested streams that have yet to be enabled.
     /// </summary>
     public static object Start(string raw)
     {
-        var (ui, writes) = StreamFlags(raw);
+        var (ui, writes, contexts) = StreamFlags(raw);
         lock (Gate)
         {
             if (_patched)
             {
                 Entries.Clear();
+                _dropped = 0;
                 var added = new List<string>();
                 var missed = new List<string>();
-                PatchStreams(ui, writes, added, missed);
+                PatchStreams(ui, writes, contexts, added, missed);
                 return new Dictionary<string, object>
                 {
                     ["recording"] = true,
@@ -105,8 +112,9 @@ internal static partial class EventLog
                 }
             }
             _patched = true;
-            PatchStreams(ui, writes, patched, failed);
+            PatchStreams(ui, writes, contexts, patched, failed);
             Entries.Clear();
+            _dropped = 0;
             return new Dictionary<string, object>
             {
                 ["recording"] = true,
@@ -460,8 +468,9 @@ internal static partial class EventLog
                 _patched = false;
                 ResetStreams();
             }
+            var dropped = _dropped;
             var drained = Drain();
-            return new Dictionary<string, object> { ["recording"] = false, ["entries"] = drained };
+            return new Dictionary<string, object> { ["recording"] = false, ["dropped"] = dropped, ["entries"] = drained };
         }
     }
 
@@ -469,12 +478,21 @@ internal static partial class EventLog
     {
         lock (Gate)
         {
-            return new Dictionary<string, object> { ["recording"] = _patched, ["streams"] = Streams(), ["entries"] = Drain() };
+            var dropped = _dropped;
+            return new Dictionary<string, object>
+            {
+                ["recording"] = _patched,
+                ["streams"] = Streams(),
+                ["dropped"] = dropped,
+                ["entries"] = Drain(),
+            };
         }
     }
 
+    /// <summary>Empties the ring and resets the count of entries it evicted since the last drain.</summary>
     private static List<object> Drain()
     {
+        _dropped = 0;
         var drained = new List<object>();
         while (Entries.Count > 0)
         {
@@ -515,44 +533,7 @@ internal static partial class EventLog
                 try { entry["event_id"] = Convert.ToUInt64(identityMethod.Invoke(__instance, null)); } catch { }
             }
 
-            // The generic payload extraction: FillEvent copies the context's bound values onto
-            // its event type; every get_* property of the fresh event is then read by name.
-            try
-            {
-                var fill = __instance.GetType().GetMethod(
-                    "FillEvent",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                    null,
-                    null,
-                    null);
-                var eventType = fill?.GetParameters().FirstOrDefault()?.ParameterType;
-                if (fill != null && eventType != null)
-                {
-                    var evt = Activator.CreateInstance(eventType);
-                    fill.Invoke(__instance, new[] { evt });
-                    var payload = new Dictionary<string, object>();
-                    foreach (var getter in eventType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-                    {
-                        if (getter.GetMethod == null || getter.GetIndexParameters().Length != 0)
-                        {
-                            continue;
-                        }
-                        try
-                        {
-                            payload[getter.Name] = Text(() => Convert.ToString(getter.GetValue(evt)));
-                        }
-                        catch
-                        {
-                            payload[getter.Name] = null;
-                        }
-                    }
-                    entry["payload"] = payload;
-                }
-            }
-            catch (Exception error)
-            {
-                entry["fill_error"] = error.GetType().Name + ": " + error.Message;
-            }
+            AddFilledPayload(entry, __instance);
 
             Enqueue(entry);
         }
@@ -560,6 +541,74 @@ internal static partial class EventLog
         {
             // The observer must never break the observed call.
         }
+    }
+
+    /// <summary>
+    /// The generic payload extraction: FillEvent copies the context's bound values onto its event
+    /// type; every get_* property of the fresh event is then read by name. `context` must be the
+    /// proxy of the context's own type, which declares FillEvent with its event type.
+    /// </summary>
+    private static void AddFilledPayload(Dictionary<string, object> entry, object context)
+    {
+        try
+        {
+            var fill = FillEventOf(context.GetType());
+            var eventType = fill?.GetParameters()[0].ParameterType;
+            if (fill != null && eventType != null)
+            {
+                var evt = Activator.CreateInstance(eventType);
+                fill.Invoke(context, new[] { evt });
+                var payload = new Dictionary<string, object>();
+                foreach (var getter in eventType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (getter.GetMethod == null || getter.GetIndexParameters().Length != 0)
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        payload[getter.Name] = Text(() => Convert.ToString(getter.GetValue(evt)));
+                    }
+                    catch
+                    {
+                        payload[getter.Name] = null;
+                    }
+                }
+                entry["payload"] = payload;
+            }
+        }
+        catch (Exception error)
+        {
+            entry["fill_error"] = error.GetType().Name + ": " + error.Message;
+        }
+    }
+
+    /// <summary>
+    /// The context's FillEvent, the override whose parameter is its concrete event type. Looked up
+    /// by name over the methods: GetMethod with null parameter types throws, which left every
+    /// context entry with a fill_error and no payload until 2026-12-04.
+    /// </summary>
+    private static MethodInfo FillEventOf(Type contextType)
+    {
+        MethodInfo found = null;
+        foreach (var method in contextType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (method.Name != "FillEvent" || method.GetParameters().Length != 1)
+            {
+                continue;
+            }
+            var parameter = method.GetParameters()[0].ParameterType;
+            if (parameter.IsGenericParameter || parameter.ContainsGenericParameters)
+            {
+                continue;
+            }
+            // The most derived declaration wins: the context's own override names its event type.
+            if (found == null || method.DeclaringType.IsSubclassOf(found.DeclaringType))
+            {
+                found = method;
+            }
+        }
+        return found;
     }
 
     /// <summary>
@@ -575,12 +624,13 @@ internal static partial class EventLog
             while (Entries.Count >= Capacity)
             {
                 Entries.Dequeue();
+                _dropped++;
             }
             Entries.Enqueue(entry);
         }
     }
 
-    private static System.Type FindLoadedType(string fullName)
+    internal static System.Type FindLoadedType(string fullName)
     {
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {

@@ -1046,7 +1046,8 @@ pub fn list() -> Vec<Value> {
              the passive hooks and empties the ring, \"read\" drains what was recorded since, \
              \"stop\" unhooks and returns what was left. Nothing is altered: every hook returns \
              and the game's own call proceeds. Each entry carries its stream, a sequence number \
-             and the frame, so one press's burst reads in order.",
+             and the frame, so one press's burst reads in order; `dropped` counts the entries the \
+             full ring evicted since the last drain.",
             json!({
                 "action": {
                     "type": "string",
@@ -1063,6 +1064,11 @@ pub fn list() -> Vec<Value> {
                     "type": "boolean",
                     "default": false,
                     "description": "On start, also record binding writes (stream \"write\"): the property and its binding path, where a dropdown or toggle shows."
+                },
+                "contexts": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "On start, also record every event context a screen sends, of any type (stream \"send\"): the context's type, its event id, the element it was set up on (name, type, USS classes, named ancestors), the binding paths of its source and root keys, and its filled event. Where a dialog button, a tile or a menu entry shows."
                 }
             }),
             json!(["action"]),
