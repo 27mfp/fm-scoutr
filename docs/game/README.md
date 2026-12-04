@@ -439,14 +439,28 @@ clauses, on a loan its loan terms, clauses and options, in `recruitment/offer_te
 Undo, the switch between transfer and loan included, because the card keeps its edit session and
 its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
-`recruitment/selling.rs`) and `game_trade_offer` (read, accept, reject or counter an incoming offer for an
-own player, in `recruitment/trade.rs`).
+`recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
+own player, in `recruitment/trade.rs`) and `game_loan_recall` (recall an own player from his loan, in
+`player_actions.rs`).
 `game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
 player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
 lists only while an offer is out, in place of the top-level "Fazer Proposta". The game asks before
 withdrawing (`GenericModalDialog`), and the tool reads the menu back until the entry is gone. The
 activity tab's `withdraw-button` withdraws a selected row with no question asked; the tool does not
 use it.
+`game_loan_recall` (in `player_actions.rs`) ends the loan of a player out on loan through the same
+folder: "Retornar do Empréstimo" / "Recall From Loan". The folder lists it for a player out on
+loan (Richard Ríos's entry was listed but disabled), enabled only when his loan allows a recall (of Benfica's loans out, only Mohamed Lecat's
+loan to Marítimo did, live 2026-12-04). The game asks first ("Fazer Retornar Lecat?" / "Recall Lecat?"), and when the
+question is answered it opens a notice in the same `GenericModalDialog` ("Anulação de empréstimo:
+Mohamed Lecat irá regressar em breve ao seu clube" / "Loan Recall: … will return to his club
+shortly"). The dialog panel therefore never reads as closed between the two, and the tool
+acknowledges the notice with its primary button. Right after the recall, the entry is listed
+disabled. After the next day the player is back:
+his squad folder offers "Available For Under 23s…", the entry is gone, and the inbox holds "Lecat
+termina período de empréstimo" ("… foi chamado de volta da sua cedência por empréstimo ao
+Marítimo"). A save written then lists him among the youth with `on_loan: false`, and 14 players
+out on loan instead of 15. The save's `game_date` did not move.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.

@@ -249,6 +249,14 @@ pub const TOOLS: &[Tool] = &[
         run: player_actions::transfer_offer_withdraw,
     },
     Tool {
+        name: "game_loan_recall",
+        title: "Recall a player from loan",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::loan_recall,
+    },
+    Tool {
         name: "game_contract_negotiate",
         title: "Negotiate the open contract",
         backend: Backend::GameBridge,

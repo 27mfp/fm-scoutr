@@ -502,6 +502,20 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["name"]),
         ),
+        tool_requiring(
+            "game_loan_recall",
+            "End the loan of a player the club has out on loan, through his report's transfer \
+             menu (\"Retornar do Empréstimo\" / \"Recall From Loan\"), enabled only when his \
+             loan lets the club recall him. confirm false (default) only checks the entry is \
+             there and enabled, pressing nothing; confirm true runs it, accepts the game's \
+             question, acknowledges its notice, and reads the menu again until the entry is no \
+             longer enabled. The player returns over the next days. A recall cannot be undone.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_youth_and_loans_list (loaned_out)."},
+                "confirm": {"type": "boolean", "default": false, "description": "true ends the loan; false (default) only checks it can be ended."}
+            }),
+            json!(["name"]),
+        ),
         tool(
             "game_contract_negotiate",
             "Work the contract negotiation that is open (ContractNegotiationTool), for staff \
@@ -2501,6 +2515,16 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
             "response": {"type": "array", "items": {"type": "string"}, "description": "What the director of football said after the offer was sent."},
+            "next_step": {"type": "string"}
+        }),
+        "game_loan_recall" => json!({
+            "player": {"type": "string"},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "recallable": {"type": "boolean", "description": "Whether the entry is still enabled after the call."},
+            "recalled": {"type": "boolean"},
+            "question": {"type": ["object", "null"], "description": "The game's question, {title, message, closed}."},
+            "notice": {"type": ["object", "null"], "description": "The notice the game showed after the question, {title, message, closed}."},
+            "note": {"type": "string"},
             "next_step": {"type": "string"}
         }),
         "game_transfer_offer_withdraw" => json!({
