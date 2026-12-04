@@ -754,6 +754,58 @@ fn our_own_offer_card_is_not_an_incoming_offer() {
 }
 
 #[test]
+fn an_edited_incoming_offer_reads_as_incoming_by_its_negotiate_action() {
+    let labels =
+        |all: &[&str]| -> Vec<String> { all.iter().map(|label| label.to_string()).collect() };
+    // Live 2026-12-04: one edit swaps accept and reject for these, in Portuguese and English.
+    assert!(trade::is_incoming(&labels(&[
+        "Negociar Proposta",
+        "Sugerir Termos",
+        "Usar sugestão de Mário Branco"
+    ])));
+    assert!(trade::is_incoming(&labels(&[
+        "Negotiate Offer",
+        "Suggest Terms",
+        "Use Mário Branco's Suggestion",
+        "Reject Offer"
+    ])));
+}
+
+#[test]
+fn the_directors_suggestion_is_told_by_its_label_in_both_languages() {
+    assert!(trade::is_suggestion("Usar sugestão de Mário Branco"));
+    assert!(trade::is_suggestion("Use Mário Branco's Suggestion"));
+    assert!(!trade::is_suggestion("Sugerir Termos"));
+    assert!(!trade::is_suggestion("Suggest Terms"));
+    assert!(!trade::is_suggestion("Aceitar Proposta"));
+}
+
+#[test]
+fn a_counteroffer_needs_its_message_and_an_explicit_submit() {
+    let request = trade::counter_request(&json!({"index": 1, "submit": false})).unwrap();
+    assert_eq!(
+        request,
+        trade::CounterRequest {
+            index: 1,
+            submit: false,
+            suggestion: false,
+            fee: None
+        }
+    );
+    assert!(trade::counter_request(&json!({"submit": true})).is_err());
+    assert!(trade::counter_request(&json!({"index": 1})).is_err());
+    assert!(
+        trade::counter_request(
+            &json!({"index": 1, "submit": true, "fee": 5, "use_suggestion": true})
+        )
+        .is_err()
+    );
+    assert!(trade::counter_request(&json!({"index": 1, "submit": true, "fee": -1})).is_err());
+    let fee = trade::counter_request(&json!({"index": 0, "submit": true, "fee": 2000000})).unwrap();
+    assert_eq!(fee.fee, Some(2_000_000));
+}
+
+#[test]
 fn a_disabled_loan_button_is_refused_with_the_cards_reason() {
     let reason = "De momento não é possível fazer propostas de empréstimo. O Houston não pode receber jogadores por empréstimo fora do período de transferências.";
     let offer = json!({"player": "Harry Milne", "club": "Hearts", "considerations": [reason]});
@@ -1311,4 +1363,50 @@ fn a_disabled_sign_says_nothing_was_sent_and_keeps_the_edits() {
     );
     let other = ToolError::new(Code::BackendError, Backend::GameBridge, "timeout", "retry");
     assert_eq!(disabled_sign(other, None, &reply).message, "timeout");
+}
+
+#[test]
+fn an_open_offer_card_is_matched_to_its_message_by_player_and_club() {
+    let message = |id: &str, body: &str, responded: bool| {
+        json!({"id": id, "title": "Santa Clara make loan approach for Afonso Ferreirinha",
+            "body": body, "responded": responded})
+    };
+    let pending = message(
+        "1970170212:639835",
+        "Santa Clara have made an offer to loan Benfica's Afonso Ferreirinha.",
+        false,
+    );
+    assert!(trade::message_names_offer(
+        &pending,
+        "Afonso Ferreirinha",
+        "Santa Clara"
+    ));
+    // Another club bidding for the same player.
+    assert!(!trade::message_names_offer(
+        &pending,
+        "Afonso Ferreirinha",
+        "Torreense"
+    ));
+    assert!(!trade::message_names_offer(
+        &pending,
+        "João Silva",
+        "Santa Clara"
+    ));
+    let answered = message(
+        "1970170212:639835",
+        "Benfica have decided to negotiate.",
+        true,
+    );
+    assert!(!trade::message_names_offer(
+        &answered,
+        "Afonso Ferreirinha",
+        "Santa Clara"
+    ));
+    let no_id = message("", "Santa Clara have made an offer.", false);
+    assert!(!trade::message_names_offer(
+        &no_id,
+        "Afonso Ferreirinha",
+        "Santa Clara"
+    ));
+    assert!(!trade::message_names_offer(&pending, "", ""));
 }
