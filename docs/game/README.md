@@ -361,6 +361,50 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   folder reuses. With set pieces delegated, `game_set_piece_takers_manage` refuses and names the
   staff member; `game_set_pieces_manage` then reads every field as null, and
   `game_set_piece_routine` fails with "shows no instructions" (live, 2026-12-04).
+  `game_set_pieces_manage` chooses the type through the same menu, opened by pressing the
+  `SIDropdown` that holds the type's label under `SelectBar`. Pressing it toggles the menu, so a
+  menu left open is used as it is; a tooltip is a `FloatingElement` too, so the menu is the one
+  holding `ChildDropdown` folders. The popup opens on the screen's type with that type's
+  takers, but its own dropdown changes the label without always changing the takers: after two
+  removes under Largo, a switch to Cantos showed "Cantos" over Largo's takers, an add went to
+  Largo, and closing and reopening the popup gave back the screen's type. Nor does an open popup
+  follow the screen: left open on Largo while the screen switched to Cantos, it showed Largo's
+  takers under the label Cantos. The label is no evidence of the takers. So every
+  `game_set_piece_takers_manage` call closes an open popup, sets or reads the type on the screen,
+  reopens the popup and checks the type it shows (live, 2026-12-04; the first failure reproduced
+  on master 7656b4f). The screen shows no `taker-button` on throw-in types nor on defending corners
+  and free kicks (Cantos, Longo), and names no taker there; the tool refuses those, naming the
+  type and scenario shown. The popup's own menu still lists the throw-in types, so whether the
+  game keeps throw-in takers is not known.
+- `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
+  instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
+  other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
+  Which player fills each slot comes from the slot's category and the squad's ranking for it
+  (below); the screen moves an instruction between categories by dragging, and the bridge has no
+  drag. The starting-eleven preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
+  `Container-PreviewButton`, and each player's card holds `PlayerName`, `Number`,
+  `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
+  `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
+  aim and taker fields are hidden, so every set-piece tool that opens the screen turns it off
+  first (live 2026-12-04). Throw-ins lay the
+  routine out without the A/C/D rows, and their preview shows no `SetPieceInstruction`.
+- `game_set_piece_priorities` presses a category header (the `SIText` under `OpenCardButton` in
+  `SetPieceInstructions`), which opens `SetPieceInstructionPopupCard`, "Reordenar a sua equipa".
+  Its tabs are `SIButton`s under `ButtonGroup-AtkCategories-1`, the shown one carrying
+  `buttongroup__button--active`. Each row of the ranking and of the category order is an
+  `FMDraggableObject` named `DragObject`; besides dragging, it holds an up and a down `SIButton`
+  (under `upenabled` and `downenabled`) that answer a press, and the move applies at once, with
+  no confirmation. A player row holds the name (`primary-text`), `fm-tactics-shirt-number`,
+  `PositionDetails` ("Titular como MOD", "Suplentes", "Fora da ficha de jogo") and one
+  `badge-text` per rating heading after "Escolha" and "Jogador". "Marcador de Cantos" heads the
+  category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). The
+  ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
+  binds only the rows near its offset (13 at the top, 24 halfway down), so the tool scrolls it
+  and joins the views by name to read the whole squad (30 players), and scrolls until a player's
+  row is bound before pressing its button. A move in the attacking ranking under Cantos showed under Largo too. The footer's
+  `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir para atribuir" all categories or one; the
+  tool does not use it. The tool closes the popup by the button under `close-button` (live,
+  2026-12-04).
 - `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
   `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
   "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not

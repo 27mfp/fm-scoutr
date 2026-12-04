@@ -193,6 +193,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_opposition_report_read",
             "game_data_hub_read",
             "game_set_piece_routine",
+            "game_set_piece_priorities",
             "game_squad_move_player",
             "game_match_report_read",
             "game_match_stats_read",

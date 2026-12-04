@@ -21,6 +21,7 @@ use crate::game::registration;
 use crate::game::roles;
 use crate::game::save_load;
 use crate::game::scouting;
+use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
 use crate::game::tactics;
 use crate::game::team_sheet;
@@ -736,6 +737,14 @@ pub const TOOLS: &[Tool] = &[
         // `remove` deletes a routine and accepts the game's confirmation.
         destructive: true,
         run: set_piece_routines::set_piece_routine,
+    },
+    Tool {
+        name: "game_set_piece_priorities",
+        title: "Rank the squad for set-piece categories",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: set_piece_priorities::set_piece_priorities,
     },
     Tool {
         name: "game_squad_move_player",
