@@ -24,8 +24,11 @@ const MENU: &str = "FloatingElement";
 const VISION_LABELS: [&str; 2] = ["visão do clube", "club vision"];
 const DYNAMICS_LABELS: [&str; 2] = ["dinâmica", "dynamics"];
 const OVERVIEW_LABELS: [&str; 2] = ["visão geral", "overview"];
-const BUDGET_TILE_LABELS: [&str; 2] = ["orçamento para transferências/salários", "adjust budgets"];
-const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
+/// The USS class on the budget tile's `action-icon`. The tile's name is built from game data and
+/// has no label id ("Transfer/Wage Budget" in English), so the icon tells the tiles apart.
+const BUDGET_TILE_ICON: &str = "game-concepts-transfer_large";
+/// The USS class on the responsibilities tile's `action-icon` (the game's own spelling).
+const RESP_TILE_ICON: &str = "game-concepts-responsibilites_large";
 const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 pub(crate) const MODAL_DIALOG: &str = "GenericModalDialog";
@@ -326,9 +329,10 @@ pub fn squad_dynamics_read(_arguments: &Value) -> ToolResult {
     Ok(parse_squad_dynamics(&texts))
 }
 
-/// Press one of the action tiles on `ClubScreen`'s `HumanActionsControlPanelBlock` by matching its
-/// `action-name-large-text` label and pressing the sibling `action-button` inside the same tile.
-fn press_club_action_tile(step: &str, labels: &[&str]) -> Result<(), ToolError> {
+/// Press one of the action tiles on `ClubScreen`'s `HumanActionsControlPanelBlock`: the tile whose
+/// `action-icon` carries the USS class `icon`. Each tile's `item-binding-setter` holds both its
+/// icon and its `action-button`.
+fn press_club_action_tile(step: &str, icon: &str) -> Result<(), ToolError> {
     if !panel_open(CLUB_SCREEN)? {
         bridge::open_tab(Some(CLUB_SCREEN))?;
         wait_for_panel(step, CLUB_SCREEN)?;
@@ -339,27 +343,14 @@ fn press_club_action_tile(step: &str, labels: &[&str]) -> Result<(), ToolError> 
             .into_iter()
             .next())
     })?;
-    let title_el = shown(json!({
-        "name": "action-name-large-text",
-        "under": panel.path,
-        "limit": 10
-    }))?
-    .into_iter()
-    .find(|el| plain(el).as_deref().is_some_and(|l| matches_any(l, labels)))
-    .ok_or_else(|| {
-        not_confirmed(
-            step,
-            format!("no ClubScreen action tile matches {labels:?}"),
-        )
-    })?;
-    // Both `action-name-large-text` and `action-button` sit under the same tile container
-    // (6 segments above `action-name-large-text`).
-    let parts: Vec<&str> = title_el.path.split('/').collect();
-    let tile_root = parts[..parts.len().saturating_sub(6)].join("/");
+    let icons = shown(json!({"name": "action-icon", "under": panel.path, "limit": 20}))?;
+    let tiles = find(json!({"name": "item-binding-setter", "under": panel.path, "limit": 20}))?;
+    let tile = tile_with_icon(&icons, &tiles, icon)
+        .ok_or_else(|| not_confirmed(step, format!("no ClubScreen action tile shows {icon}")))?;
     let btn = find(json!({
         "name": "action-button",
         "type": "SIButton",
-        "under": tile_root,
+        "under": tile.path,
         "limit": 2
     }))?
     .into_iter()
@@ -368,6 +359,14 @@ fn press_club_action_tile(step: &str, labels: &[&str]) -> Result<(), ToolError> 
     press(&btn)?;
     pause();
     Ok(())
+}
+
+/// The tile among `tiles` that holds the `action-icon` carrying `class`.
+fn tile_with_icon<'a>(icons: &[Element], tiles: &'a [Element], class: &str) -> Option<&'a Element> {
+    let icon = icons
+        .iter()
+        .find(|icon| icon.classes.iter().any(|c| c == class))?;
+    tiles.iter().find(|tile| tile.contains(icon))
 }
 
 fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
@@ -403,20 +402,27 @@ fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
 }
 
 fn close_budget_dialog(dlg: &str, confirm: bool) -> Result<String, ToolError> {
-    let want: &[&str] = if confirm {
-        &["entendi", "confirmar", "confirm", "ok"]
+    // "Got It" in English has no label id of its own; the dialog names its two buttons.
+    let button = if confirm {
+        "ConfirmButton"
     } else {
-        &["cancelar", "cancel"]
+        "CancelButton"
     };
     let btn = shown(json!({"name": "label", "under": dlg, "limit": 10}))?
         .into_iter()
-        .find(|el| plain(el).as_deref().is_some_and(|l| matches_any(l, want)))
+        .find(|el| el.under(button))
         .ok_or_else(|| {
             not_confirmed(
                 BUDGET_DIALOG,
-                format!("ClubBudgetAdjustmentDialog shows no button matching {want:?}"),
+                format!("ClubBudgetAdjustmentDialog shows no {button}"),
             )
         })?;
+    if !btn.enabled {
+        return Err(not_confirmed(
+            BUDGET_DIALOG,
+            format!("ClubBudgetAdjustmentDialog's {button} is disabled"),
+        ));
+    }
     let label = plain(&btn).unwrap_or_default();
     press(&btn)?;
     pause();
@@ -443,7 +449,7 @@ pub fn budget_adjust(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     if !panel_open(BUDGET_DIALOG)? {
-        press_club_action_tile(BUDGET_DIALOG, &BUDGET_TILE_LABELS)?;
+        press_club_action_tile(BUDGET_DIALOG, BUDGET_TILE_ICON)?;
         wait_for_panel(BUDGET_DIALOG, BUDGET_DIALOG)?;
         pause();
     }
@@ -493,7 +499,7 @@ fn open_responsibilities_menu() -> Result<String, ToolError> {
     {
         return Ok(menu.path);
     }
-    press_club_action_tile(step, &RESP_TILE_LABELS)?;
+    press_club_action_tile(step, RESP_TILE_ICON)?;
     let menu = wait_for(step, "the Staff Responsibilities menu opening", || {
         let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next() else {
             return Ok(None);
@@ -1235,6 +1241,8 @@ const STAFF_TAB_LABELS: [&str; 2] = ["equipa técnica", "staff"];
 const ALL_STAFF_TAB_LABELS: [&str; 2] = ["todos os funcionários", "all staff"];
 const CONTRACT_TAB_LABELS: [&str; 2] = ["contrato", "contract"];
 const TERMINATE_LABELS: [&str; 2] = ["terminar contrato", "terminate contract"];
+/// The menu builds this entry's text from game data: neither language's text has a label id, and
+/// its `DropdownRow` carries no name or class the other entries lack (#50).
 const MUTUAL_LABELS: [&str; 2] = ["rescisão amigável", "mutual termination"];
 
 /// Whether `text` is the responsibility row's delegate or take-control button.
@@ -1287,7 +1295,7 @@ fn staff_recruitment_menu(step: &str) -> Result<String, ToolError> {
 }
 
 fn open_job_centre() -> Result<String, ToolError> {
-    if !panel_open(JOB_CENTRE_CARD)? {
+    if !panel_open(JOB_CENTRE_CARD)? && !open_by_event(RECRUITMENT_SCREEN, JOB_CENTRE_CARD)? {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(JOB_CENTRE_CARD, RECRUITMENT_SCREEN)?;
         pause();
@@ -1543,6 +1551,29 @@ pub fn staff_advert_place(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// The label path to `ClubAllStaffTool`, behind the event: the Equipa Técnica tab on
+/// `ClubScreen`.
+fn open_all_staff_by_label() -> Result<(), ToolError> {
+    let staff_tab = wait_for(
+        CLUB_ALL_STAFF_TOOL,
+        "Equipa Técnica tab on ClubScreen",
+        || {
+            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|s| matches_any_label(s, &STAFF_TAB_LABELS))
+                }))
+        },
+    )?;
+    press(&staff_tab)?;
+    wait_for_panel(CLUB_ALL_STAFF_TOOL, CLUB_ALL_STAFF_TOOL)?;
+    pause();
+    Ok(())
+}
+
 /// The `game_staff_dismiss` tool: open a club staff member's `NonPlayerReport` via
 /// `ClubScreen` -> Equipa Técnica (`ClubAllStaffTool`) -> Todos os Funcionários, open their
 /// Contrato menu, trigger "Terminar Contrato" (`mode: terminate`) or "Rescisão Amigável"
@@ -1581,23 +1612,9 @@ pub fn staff_dismiss(arguments: &Value) -> ToolResult {
     bridge::open_tab(Some(CLUB_SCREEN))?;
     wait_for_panel(CLUB_ALL_STAFF_TOOL, CLUB_SCREEN)?;
     pause();
-    let staff_tab = wait_for(
-        CLUB_ALL_STAFF_TOOL,
-        "Equipa Técnica tab on ClubScreen",
-        || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                .into_iter()
-                .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|s| matches_any_label(s, &STAFF_TAB_LABELS))
-                }))
-        },
-    )?;
-    press(&staff_tab)?;
-    wait_for_panel(CLUB_ALL_STAFF_TOOL, CLUB_ALL_STAFF_TOOL)?;
-    pause();
+    if !open_by_event(CLUB_SCREEN, CLUB_ALL_STAFF_TOOL)? {
+        open_all_staff_by_label()?;
+    }
 
     let all_staff_root = find(json!({ "name": CLUB_ALL_STAFF_TOOL, "limit": 3 }))?
         .into_iter()
@@ -1624,7 +1641,14 @@ pub fn staff_dismiss(arguments: &Value) -> ToolResult {
         CLUB_ALL_STAFF_TOOL,
         "staff link in StaffContractsTable",
         || {
-            let texts = shown(json!({ "type": "SIText", "under": all_staff_root, "limit": 250 }))?;
+            // Only link texts: the whole tool holds more texts than ui_find returns (200), which
+            // hid the table's later rows.
+            let texts = shown(json!({
+                "type": "SIText",
+                "under": all_staff_root,
+                "text": "link=\"0\"",
+                "limit": 200,
+            }))?;
             let mut best: Option<(u8, String, Element)> = None;
             for el in texts {
                 if !el.under("StaffContractsTable") {
@@ -1700,10 +1724,10 @@ pub fn staff_dismiss(arguments: &Value) -> ToolResult {
 
 const PLAYER_REPORT: &str = "PlayerReport";
 const QUICK_CHAT_CARD: &str = "QuickChatDynamicCard";
-const PERSONAL_DETAILS_LABELS: [&str; 2] = ["dados pessoais", "discuss"];
+const PERSONAL_DETAILS_LABELS: [&str; 1] = ["dados pessoais"];
 const INTERACTION_LABELS: [&str; 2] = ["interacção", "interaction"];
-const QUICK_CHAT_EXIT_LABELS: [&str; 4] =
-    ["terminar conversa", "end conversation", "sair", "leave"];
+/// The container that holds a quick chat's exit button once the player has answered.
+const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
 
 fn open_squad_player_report(player: &str) -> Result<String, ToolError> {
     // Always open from SquadScreen so we pick our own player rather than a namesake from the
@@ -1765,9 +1789,9 @@ fn read_quick_chat_state(
         } else if el.under("SpeakToMeetingAnswerActionButton") && el.name.as_deref() == Some("text")
         {
             choices.push((text, el));
-        } else if el.under("StandardButton")
+        } else if el.under(QUICK_CHAT_EXIT)
+            && el.under("StandardButton")
             && el.name.as_deref() == Some("text")
-            && is_label(&text, &QUICK_CHAT_EXIT_LABELS)
         {
             exit_btn = Some(el);
         } else if (el.under("NPCBubbleFrame")
@@ -2119,7 +2143,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
 const QUICK_CHAT_ROUNDS: usize = 30;
 
 const STAFF_SEARCH_REPORT: &str = "StaffSearchReport";
-const STAFF_DB_LABELS: [&str; 2] = ["base de dados da equipa técnica", "staff search"];
+const STAFF_DB_LABELS: [&str; 1] = ["base de dados da equipa técnica"];
 const APPROACH_SIGN_LABELS: [&str; 3] = [
     "abordar para assinar",
     "approach to sign",
@@ -2159,7 +2183,9 @@ pub fn staff_hire(arguments: &Value) -> ToolResult {
                 pause();
             }
         }
-        if !panel_open(STAFF_SEARCH_REPORT)? {
+        if !panel_open(STAFF_SEARCH_REPORT)?
+            && !open_by_event(RECRUITMENT_SCREEN, STAFF_SEARCH_REPORT)?
+        {
             let sub_menu = staff_recruitment_menu(STAFF_SEARCH_REPORT)?;
             let db_entry = dropdown_rows_under(&sub_menu)?
                 .into_iter()
@@ -2762,21 +2788,9 @@ pub fn captains_manage(arguments: &Value) -> ToolResult {
     let mut changed = false;
     let mut changes: Vec<Value> = Vec::new();
 
-    for (role_name, want_player, trigger_labels) in [
-        (
-            "captain",
-            want_captain,
-            &["Mudar capitão", "Change captain"][..],
-        ),
-        (
-            "vice_captain",
-            want_vice,
-            &[
-                "Mudar subcapitão",
-                "Change vice-captain",
-                "Change vice captain",
-            ][..],
-        ),
+    for (role_name, want_player, trigger_button) in [
+        ("captain", want_captain, "ChangeCaptain"),
+        ("vice_captain", want_vice, "ChangeViceCaptain"),
     ] {
         let Some(target_name) = want_player else {
             continue;
@@ -2787,11 +2801,7 @@ pub fn captains_manage(arguments: &Value) -> ToolResult {
         let under = rhs.as_ref().map(|e| e.path.as_str()).unwrap_or(&card_path);
         let trigger = shown(json!({ "type": "SIText", "under": under, "limit": 40 }))?
             .into_iter()
-            .find(|el| {
-                plain(el)
-                    .as_deref()
-                    .is_some_and(|s| matches_any_label(s, trigger_labels))
-            })
+            .find(|el| el.under(trigger_button) && plain(el).is_some())
             .ok_or_else(|| {
                 not_confirmed(
                     CAPTAINS_CARD,
@@ -3172,7 +3182,7 @@ const DYNAMICS_TAB_LABELS: [&str; 2] = ["Dinâmica", "Dynamics"];
 const PROMISES_LABELS: [&str; 2] = ["Promessas", "Promises"];
 const INTERNATIONALS_LABELS: [&str; 2] = ["Internacionais", "Internationals"];
 const DISCIPLINE_LABELS: [&str; 2] = ["Disciplina", "Discipline"];
-const CALENDAR_TAB_LABELS: [&str; 3] = ["Calendário", "Calendar", "Schedule"];
+const CALENDAR_TAB_LABELS: [&str; 2] = ["Calendário", "Calendar"];
 const HOLIDAY_LABELS: [&str; 2] = ["Ir de Férias", "Go on Holiday"];
 
 /// The `game_supporters_read` tool: open `ClubSupportersCard` (`ClubScreen` -> `Adeptos`) and
@@ -3567,8 +3577,22 @@ pub fn holiday_go(arguments: &Value) -> ToolResult {
 const JOB_MARKET_REPORT: &str = "JobMarketReport";
 const MY_CONTRACT_CARD: &str = "MyCareerMyContractCard";
 const CAREER_TAB_LABELS: [&str; 2] = ["Carreira", "Career"];
-const JOB_MARKET_LABELS: [&str; 3] = ["Vagas para Treinador", "Job Security", "Jobs"];
+const JOB_MARKET_LABELS: [&str; 2] = ["Vagas para Treinador", "Job Security"];
 const MY_CONTRACT_LABELS: [&str; 2] = ["Contrato", "Contract"];
+/// The job market's apply-for-all button sits in this named container.
+const APPLY_ALL_JOBS: &str = "apply-for-all-jobs";
+/// The contract card's buttons. Its children are unnamed `GenericActionButtonDataWidget`s whose
+/// texts have no label id and whose events carry no action id, so the slot tells them apart
+/// (ADR 0012 item 2): slot 0 is hidden, 1 is Resign, 2 is Retire, as recorded in English on
+/// 2026-12-04, where each press opened its own confirmation.
+const CONTRACT_ACTIONS: &str = "action-buttons";
+const CONTRACT_RESIGN_SLOT: usize = 1;
+const CONTRACT_RETIRE_SLOT: usize = 2;
+
+/// Whether `element` sits under child `slot` of the container at `container`.
+fn in_slot(element: &Element, container: &str, slot: usize) -> bool {
+    element.path.starts_with(&format!("{container}/{slot}/"))
+}
 
 fn open_portal_secondary_entry(
     target_panel: &str,
@@ -4026,12 +4050,7 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
             open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
         let btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
             .into_iter()
-            .find(|el| {
-                el.under("GenericActionButtonDataWidget")
-                    && plain(el)
-                        .as_deref()
-                        .is_some_and(|s| contains_label(s, &["candidatar-se", "apply"]))
-            })
+            .find(|el| el.under(APPLY_ALL_JOBS) && plain(el).is_some())
             .ok_or_else(|| {
                 not_confirmed(JOB_MARKET_REPORT, "Apply for all jobs button not found")
             })?;
@@ -4082,9 +4101,9 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         }));
     };
 
-    let btn_labels: &[&str] = match act.to_lowercase().as_str() {
-        "resign" | "demitir-se" => &["Demitir-se", "Resign"],
-        "retire" | "reformar-se" => &["Reformar-se", "Retire"],
+    let slot = match act.to_lowercase().as_str() {
+        "resign" | "demitir-se" => CONTRACT_RESIGN_SLOT,
+        "retire" | "reformar-se" => CONTRACT_RETIRE_SLOT,
         other => {
             return Err(ToolError::invalid(
                 format!("unknown career action {other:?}"),
@@ -4093,14 +4112,15 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
         }
     };
 
+    let buttons = shown(json!({ "name": CONTRACT_ACTIONS, "under": root_path, "limit": 3 }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            not_confirmed(MY_CONTRACT_CARD, "the contract card has no action-buttons")
+        })?;
     let btn = texts
         .into_iter()
-        .find(|el| {
-            el.under("GenericActionButtonDataWidget")
-                && plain(el)
-                    .as_deref()
-                    .is_some_and(|s| matches_any_label(s, btn_labels))
-        })
+        .find(|el| in_slot(el, &buttons.path, slot) && plain(el).is_some())
         .ok_or_else(|| not_confirmed(MY_CONTRACT_CARD, format!("button for {act} not found")))?;
 
     press(&btn)?;
@@ -4498,7 +4518,7 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
 
 const ARRANGE_FRIENDLY_CARD: &str = "ArrangeFriendlyCard";
 const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
-const AGENDA_LABELS: [&str; 3] = ["Agenda", "Fixtures", "Schedule"];
+const AGENDA_LABELS: [&str; 2] = ["Agenda", "Fixtures"];
 
 /// The `game_friendly_arrange` tool: open `ArrangeFriendlyCard` (`PortalScreen` -> `Calendário`
 /// -> `Agenda` -> `ArrangeFriendly`), optionally set `venue` (`home`/`away`), list available
@@ -4537,37 +4557,7 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
         .unwrap_or(true);
 
     if !panel_open(ARRANGE_FRIENDLY_CARD)? {
-        if !panel_open(CALENDAR_FIXTURES_TAB)? {
-            bridge::open_tab(Some(PORTAL_SCREEN))?;
-            wait_for_panel(PORTAL_SCREEN, PORTAL_SCREEN)?;
-            let cal_tab = wait_for(PORTAL_SCREEN, "Calendário tab on PortalScreen", || {
-                Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| {
-                        el.under(SECONDARY_TABS)
-                            && plain(el)
-                                .as_deref()
-                                .is_some_and(|s| matches_any_label(s, &CALENDAR_TAB_LABELS))
-                    }))
-            })?;
-            press(&cal_tab)?;
-            let menu = wait_for(PORTAL_SCREEN, "Calendário dropdown opening", || {
-                Ok(find(json!({ "name": MENU, "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let item = shown(json!({ "type": "SIText", "under": menu.path, "limit": 20 }))?
-                .into_iter()
-                .find(|el| {
-                    plain(el)
-                        .as_deref()
-                        .is_some_and(|s| matches_any_label(s, &AGENDA_LABELS))
-                })
-                .ok_or_else(|| not_confirmed(PORTAL_SCREEN, "Agenda not found in Calendário"))?;
-            press(&item)?;
-            wait_for_panel(CALENDAR_FIXTURES_TAB, CALENDAR_FIXTURES_TAB)?;
-            pause();
-        }
+        open_portal_secondary_entry(CALENDAR_FIXTURES_TAB, &CALENDAR_TAB_LABELS, &AGENDA_LABELS)?;
         let btn = wait_for(
             CALENDAR_FIXTURES_TAB,
             "ArrangeFriendly button showing",
@@ -4778,6 +4768,45 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use super::{Element, in_slot, tile_with_icon};
+
+    fn element(path: &str, name: &str, classes: &[&str]) -> Element {
+        Element::parse(&json!({"path": path, "name": name, "shown": true, "classes": classes}))
+    }
+
+    #[test]
+    fn tile_with_icon_picks_the_tile_holding_that_icon_class() {
+        let tiles = [
+            element("p/0/0/3/0", "item-binding-setter", &[]),
+            element("p/3/0/3/0", "item-binding-setter", &[]),
+        ];
+        let icons = [
+            element(
+                "p/0/0/3/0/0/0/0",
+                "action-icon",
+                &["badge", "game-concepts-advice-dugout_large"],
+            ),
+            element(
+                "p/3/0/3/0/0/0/0",
+                "action-icon",
+                &["badge", "game-concepts-transfer_large"],
+            ),
+        ];
+        let tile = tile_with_icon(&icons, &tiles, "game-concepts-transfer_large").unwrap();
+        assert_eq!(tile.path, "p/3/0/3/0");
+        assert!(tile_with_icon(&icons, &tiles, "game-concepts-jobs_large").is_none());
+    }
+
+    #[test]
+    fn in_slot_matches_only_that_child_of_the_container() {
+        let text = element("c/1/0/0/2", "text", &[]);
+        assert!(in_slot(&text, "c", 1));
+        assert!(!in_slot(&text, "c", 2));
+        assert!(!in_slot(&element("c/10/0", "text", &[]), "c", 1));
+    }
+
     #[test]
     fn offer_row_reads_club_terms_status_and_amount() {
         let n = |name: &str| Some(name.to_owned());
