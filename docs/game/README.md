@@ -525,7 +525,11 @@ The screens, in order:
    contract the wage is set (Lawrence Ennali, 11 000 € asked down from 12 250 €): the first action
    becomes "Sugerir Termos", and sign puts the terms to the agent, who agreed them and offered
    "Finalizar Acordo". `game_contract_negotiate` reports that answer as `proposed` (the card stays on
-   the same stage), not as a stage agreed.
+   the same stage), not as a stage agreed. The answer can be the agent's own terms: offered 7 000 €
+   against 8 000 € asked, João Fonseca's agent came back at 7 750 € with the removed bonuses
+   restored, and "Finalizar Acordo" then agrees what the card shows. Far below the ask (3 000 € or
+   10 000 € against 48 000 €) the game greys "Sugerir Termos" out; sign then answers
+   `precondition_failed` and sends nothing, and the wage and edits stay on the card.
 
    The terms are rows. A row is a `primary-text` label under a section whose name ends in `-term`
    (the main terms) or under `add-on-list` (bonuses and clauses) or `future-playing-times-list`

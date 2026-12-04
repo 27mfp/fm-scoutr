@@ -497,8 +497,10 @@ pub fn list() -> Vec<Value> {
              or cancel. Sign reports the person's answer and leaves the card; a final decision may \
              follow in the inbox. A player's agent negotiates in stages, promises (Finalizar \
              Promessas) before the contract: signing a stage opens the next one and returns its \
-             terms, so call sign again to agree them. On a player's contract, before the action, \
-             set_terms changes a row's amount or option (by the label term_rows shows), promises \
+             terms, so call sign again to agree them. Sign on changed terms proposes them (Sugerir \
+             Termos): the reply's outcome says proposed and gives the person's answer, the card \
+             stays open, and sign again finalises what it then shows. On a player's contract, \
+             before the action, set_terms changes a row's amount or option (by the label term_rows shows), promises \
              (at the promises stage), bonuses and clauses (at the contract stage) add rows from \
              promise_types, bonus_types and clause_types, and remove_terms drops \
              removable rows; each is read back. The card has no undo: an edit that fails lists \
