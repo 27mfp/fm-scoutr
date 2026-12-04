@@ -219,6 +219,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_training_intensity_set",
             "game_training_schedule_set",
             "game_mentoring_manage",
+            "game_mentoring_group_set",
             "game_individual_training_read",
             "game_individual_training_set",
             "game_event_log",

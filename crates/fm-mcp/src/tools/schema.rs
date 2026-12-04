@@ -2321,6 +2321,24 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool_requiring(
+            "game_mentoring_group_set",
+            "Make one mentoring group's players exactly the named ones, through the group's editor \
+             on MentoringCard (select the group, Edit). An editor left open is closed with Cancel \
+             first, which keeps its group as it was. confirm false (default) reads the group's \
+             current players and closes the editor with Cancel; confirm true unticks the players \
+             not named, ticks the named ones, checks the editor selects exactly them, presses \
+             Confirm and reads the group back from a reopened editor. The game caps a group (3 \
+             players in the live check). The editor's table builds only the rows it shows (about \
+             sixteen), so a player it does not list is refused. Undo by setting the players the \
+             reply reports under before.",
+            json!({
+                "group": {"type": "string", "description": "The group's name as game_mentoring_manage lists it."},
+                "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The players the group should hold, by name."},
+                "confirm": {"type": "boolean", "default": false, "description": "true changes the group; false (default) reads it and changes nothing."}
+            }),
+            json!(["group", "players"]),
+        ),
         tool(
             "game_individual_training_read",
             "Open TeamIndividualTrainingTool (TrainingScreen -> Treino Individual -> Resumo) and \
@@ -3331,6 +3349,15 @@ pub fn output(name: &str) -> Value {
             "has_groups": {"type": "boolean"},
             "actions": {"type": "array", "items": {"type": "string"}},
             "texts": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_mentoring_group_set" => json!({
+            "group": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "before": {"type": "array", "items": {"type": "string"}},
+            "after": {"type": "array", "items": {"type": "string"}},
+            "players": {"type": "array", "items": {"type": "string"}},
+            "editor_closed": {"type": "boolean"}
         }),
         "game_individual_training_read" => json!({
             "count": {"type": "integer"},
