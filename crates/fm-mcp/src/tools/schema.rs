@@ -2304,7 +2304,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional day to read or set, YYYY-MM-DD. Not with slot_index."},
                 "slot": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "The day's session slot with date: 1, 2 or 3."},
-                "take_control": {"type": "string", "enum": ["once", "all"], "description": "With date, when the assistant runs general training the game asks to take control first: once takes it for this change only, all takes control of all general training. Without it the question is cancelled and the change refused."},
+                "take_control": {"type": "string", "enum": ["once", "all"], "description": "When the assistant runs general training the game asks, at the card's Confirm, to take control: once takes it for this change only, all takes control of all general training. Without it the question is cancelled and the change refused."},
                 "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
                 "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
                 "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}

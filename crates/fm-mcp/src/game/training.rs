@@ -12,9 +12,9 @@ use crate::game::registration::row_of;
 use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, labels,
-    matches_any, not_confirmed, open_panels, panel_closes, panel_open, panel_opens, pause, plain,
-    poll_for, press, read_until, scan_list, scroll_of, settled, shared_segments, shown,
-    strip_markup, wait_for, wait_for_panel,
+    matches_any, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for,
+    press, read_until, scan_list, scroll_of, settled, shared_segments, shown, strip_markup,
+    wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -1513,7 +1513,7 @@ impl TakeControl {
     }
 }
 
-/// The question the game asks on a slot's press when the assistant runs general training:
+/// The question the game asks at the card's Confirm when the assistant runs general training:
 /// "Do you want to take control of general training?", with "only this once", "all general
 /// training" and Cancel. Answered by `take_control`, or cancelled and refused without it.
 fn answer_take_control(take_control: Option<TakeControl>) -> Result<Value, ToolError> {
@@ -1566,6 +1566,19 @@ fn answer_take_control(take_control: Option<TakeControl>) -> Result<Value, ToolE
         .with_details(json!({ "question": question })));
     }
     Ok(question)
+}
+
+/// With the assistant running general training, the card's Confirm closes the card and asks to
+/// take control (live 2026-12-04: the card opened at once, the question about 3 s later, after
+/// the pick). Answer it as `take_control` says, or cancel it and refuse. `None` when nothing asked.
+fn take_control_if_asked(
+    take_control: Option<TakeControl>,
+) -> Result<Option<&'static str>, ToolError> {
+    if !panel_opens(MODAL_DIALOG, MODAL_TRIES)? {
+        return Ok(None);
+    }
+    answer_take_control(take_control)?;
+    Ok(take_control.map(TakeControl::key))
 }
 
 /// `game_training_schedule_set` with `date`: read, or set, session `slot` (1 to 3) of that day.
@@ -1625,36 +1638,6 @@ fn schedule_by_date(
         .with_details(json!({ "session": before })));
     }
     press(&button)?;
-    // With general training delegated the game asks first, in place of the card.
-    let (_, opened) = read_until(
-        MENU_TRIES,
-        || {
-            let panels = open_panels()?;
-            Ok(if panels.iter().any(|p| p == SESSION_SELECT_CARD) {
-                Some(SESSION_SELECT_CARD)
-            } else if panels.iter().any(|p| p == MODAL_DIALOG) {
-                Some(MODAL_DIALOG)
-            } else {
-                None
-            })
-        },
-        Option::is_some,
-    )?;
-    let took_control = match opened {
-        Some(MODAL_DIALOG) => {
-            answer_take_control(take_control)?;
-            take_control.map(TakeControl::key)
-        }
-        Some(_) => None,
-        None => {
-            return Err(not_confirmed(
-                SESSION_SELECT_CARD,
-                format!(
-                    "pressing slot {slot} of {date_text} opened neither the session card nor a question"
-                ),
-            ));
-        }
-    };
     // A closed card stays in the tree: check it is open before reading it.
     if !panel_opens(SESSION_SELECT_CARD, MODAL_TRIES)? {
         return Err(not_confirmed(
@@ -1693,6 +1676,7 @@ fn schedule_by_date(
     };
     let (matched_session, matched_category, staged) =
         pick_session(&card, &target, session_q, category)?;
+    let took_control = take_control_if_asked(take_control)?;
     // Confirm closes the card; close it when the pick left it open.
     if !(staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)?) {
         close_session_card()?;
@@ -1777,12 +1761,6 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
         })?),
         None => None,
     };
-    if take_control.is_some() && date.is_none() {
-        return Err(ToolError::invalid(
-            "take_control needs a date",
-            "Pass date (YYYY-MM-DD) with take_control.",
-        ));
-    }
     if date.is_some() && arguments.get("slot_index").is_some() {
         return Err(ToolError::invalid(
             "slot_index and date do not go together",
@@ -1855,6 +1833,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     let (before_name, target_btn) = slots[slot_index].clone();
     let (matched_session, matched_category, staged) =
         pick_session(&card, &target_btn, session_q, want_category)?;
+    let took_control = take_control_if_asked(take_control)?;
     // Confirmar closes the card; read the slot back from the card opened afresh.
     let card = if staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)? {
         open_session_card()?
@@ -1894,6 +1873,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
         "before": before_name,
         "after": after_name,
         "changed": after_name != before_name,
+        "took_control": took_control,
     }))
 }
 
@@ -2144,7 +2124,6 @@ mod tests {
             code(json!({"date": "2029-12-10", "take_control": "always"})),
             Code::InvalidArgument
         );
-        assert_eq!(code(json!({"take_control": "once"})), Code::InvalidArgument);
         assert_eq!(TakeControl::parse("once"), Some(TakeControl::Once));
         assert_eq!(
             TakeControl::parse("all").map(TakeControl::frame),
