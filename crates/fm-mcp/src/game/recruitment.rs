@@ -1703,9 +1703,10 @@ fn open_contract_renewal(
     Ok((labels[chosen].clone(), dialog))
 }
 
-/// A sign whose action the game greys out: it takes no proposal on terms this far from the ask
-/// (live, a wage of 3 000 € against 8 000 € asked). Nothing was sent, and the edits made before it
-/// stay on the card, which has no Undo.
+/// A sign whose action the game greys out: seen live with only the wage changed, far below the ask
+/// (3 000 € against 8 000 €, 10 000 € against 48 000 €), though 10 000 € with other terms changed
+/// was taken and answered. Nothing was sent, and the edits made before it stay on the card, which
+/// has no Undo.
 fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolError {
     if !error.message.contains("is disabled") {
         return error;
@@ -1717,7 +1718,7 @@ fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolE
             "the card's {:?} action is disabled, so nothing was sent",
             action.unwrap_or_default()
         ),
-        "The game takes no proposal on these terms; a wage far below the ask disables it. The wage and edits in details stay on the card (it has no Undo): read it, raise the wage or change the terms back, then sign again, or cancel.",
+        "The game takes no proposal on these terms (seen with a wage far below the ask). The wage and edits in details stay on the card (it has no Undo): read it, raise the wage or change the terms back, then sign again, or cancel.",
     )
     .with_details(json!({ "wage": reply["wage"], "terms_set": reply["terms_set"] }))
 }
@@ -1824,11 +1825,21 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     }
     match action {
         "sign" => {
+            let was_promises = contract_terms::on_promises_stage()?;
             let pressed = press_action(&root, 0)
                 .map_err(|error| disabled_sign(error, before["actions"][0].as_str(), &reply))?;
             let (dialog, says, answer) = await_answer(CONTRACT_TOOL, &root, &before)?;
             reply["pressed"] = json!(pressed);
             reply["dialog"] = json!(dialog);
+            // An answer that keeps two actions is a proposal answered on the same stage, unless
+            // the promises gave way to the contract (its clause menu showing) without the
+            // single "Negociar Contrato" step between them.
+            let proposed = match &answer {
+                Answer::Stage(actions) if actions.len() > 1 => {
+                    !(was_promises && !contract_terms::on_promises_stage()?)
+                }
+                _ => false,
+            };
             match answer {
                 Answer::Closed => {
                     reply["outcome"] = json!({ "closed": true, "response": says });
@@ -1836,7 +1847,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
                         "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
                     );
                 }
-                Answer::Stage(actions) if actions.len() > 1 => {
+                Answer::Stage(actions) if proposed => {
                     // Changed terms turn the main action into a proposal (Sugerir Termos): the
                     // person answers it and the card stays on the same stage, now offering to
                     // finalise the terms as they stand.

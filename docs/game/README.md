@@ -527,9 +527,16 @@ The screens, in order:
    "Finalizar Acordo". `game_contract_negotiate` reports that answer as `proposed` (the card stays on
    the same stage), not as a stage agreed. The answer can be the agent's own terms: offered 7 000 €
    against 8 000 € asked, João Fonseca's agent came back at 7 750 € with the removed bonuses
-   restored, and "Finalizar Acordo" then agrees what the card shows. Far below the ask (3 000 € or
-   10 000 € against 48 000 €) the game greys "Sugerir Termos" out; sign then answers
-   `precondition_failed` and sends nothing, and the wage and edits stay on the card.
+   restored, and "Finalizar Acordo" then agrees what the card shows. The game greyed "Sugerir Termos"
+   out when the wage was far below the ask (3 000 € against João Fonseca's 8 000 €, 10 000 € against
+   Dodi Lukébakio's 48 000 €, the wage being the only change in the second), yet took 10 000 €
+   from Dodi with other terms changed and 2 000 € against Miguel Figueiredo's 7 250 € on its own.
+   The agent then answered that the offer was too far off and the talks would end without an
+   acceptable one, and put its terms on the card (Figueiredo's at 6 750 €); why the action greys
+   out was not established. On a
+   greyed-out action sign answers `precondition_failed` and sends nothing, and the wage and edits
+   stay on the card. Changed promises turn "Finalizar Promessas" into "Sugerir Promessas" the
+   same way: the agent answers and the card stays on the promises stage.
 
    The terms are rows. A row is a `primary-text` label under a section whose name ends in `-term`
    (the main terms) or under `add-on-list` (bonuses and clauses) or `future-playing-times-list`
