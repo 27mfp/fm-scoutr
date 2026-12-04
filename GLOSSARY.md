@@ -695,6 +695,14 @@ label as `id:text`, which is how ids are captured.
 _Avoid_: translation key, string id
 _(`crates/fm-mcp/src/game/labels.rs`, ADR 0013)_
 
+**Action tile**:
+One of the large buttons a screen shows for the manager's own actions, such as the club screen's
+transfer and wage budget, responsibilities, board request, advert and advice tiles
+(`HumanActionsControlPanelBlock`). Its name is built from game data and has no **label id**, so a
+flow finds the tile by the USS class on its `action-icon` (`game-concepts-transfer_large`).
+_Avoid_: card, shortcut
+_(`crates/fm-mcp/src/game/club.rs`)_
+
 **Secondary tab**:
 An entry in a primary screen's tab bar (`SecondaryTabsList`) or in the dropdown one of its tabs
 opens, such as Plantel -> Equipa Principal -> Departamento Médico. Each opens a panel through the
