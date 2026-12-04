@@ -743,22 +743,27 @@ fn game_event_log_maps_each_action_to_its_op() {
 
 #[test]
 fn game_event_log_start_asks_only_for_the_streams_named() {
-    for (arguments, ui, writes) in [
-        (json!({"action": "start"}), Value::Null, Value::Null),
-        (
-            json!({"action": "start", "ui": true}),
-            json!(true),
-            Value::Null,
-        ),
+    let (on, off) = (json!(true), Value::Null);
+    for (arguments, ui, writes, contexts) in [
+        (json!({"action": "start"}), &off, &off, &off),
+        (json!({"action": "start", "ui": true}), &on, &off, &off),
         (
             json!({"action": "start", "ui": true, "writes": true}),
-            json!(true),
-            json!(true),
+            &on,
+            &on,
+            &off,
         ),
         (
-            json!({"action": "read", "writes": true}),
-            Value::Null,
-            Value::Null,
+            json!({"action": "start", "contexts": true}),
+            &off,
+            &off,
+            &on,
+        ),
+        (
+            json!({"action": "read", "writes": true, "contexts": true}),
+            &off,
+            &off,
+            &off,
         ),
     ] {
         let server = TestServer::start(|line| {
@@ -771,8 +776,9 @@ fn game_event_log_start_asks_only_for_the_streams_named() {
         let response = call("game_event_log", arguments.clone());
         assert_eq!(response["result"]["isError"], json!(false), "{arguments}");
         let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
-        assert_eq!(request["ui"], ui, "{arguments}");
-        assert_eq!(request["writes"], writes, "{arguments}");
+        assert_eq!(&request["ui"], ui, "{arguments}");
+        assert_eq!(&request["writes"], writes, "{arguments}");
+        assert_eq!(&request["contexts"], contexts, "{arguments}");
     }
 }
 

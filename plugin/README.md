@@ -523,9 +523,10 @@ Read the game state to confirm the panel opened.
 
 ### `event_log_start` / `event_log_read` / `event_log_stop` (diagnostic, passive)
 
-Start with `{"op":"event_log_start","ui":true,"writes":true}`. The two flags default to
-false. Start clears the 256-entry ring and adds the requested hooks. `event_log_read`
-drains the ring. `event_log_stop` removes the hooks and returns the remaining entries.
+Start with `{"op":"event_log_start","ui":true,"writes":true,"contexts":true}`. The three flags
+default to false. Start clears the 512-entry ring and adds the requested hooks. `event_log_read`
+drains the ring. `event_log_stop` removes the hooks and returns the remaining entries. Both
+report `dropped`, the entries the full ring evicted since the last drain.
 The `patched` and `failed` fields show which hooks the current game build accepted.
 
 | Stream | What it records |
@@ -534,12 +535,35 @@ The `patched` and `failed` fields show which hooks the current game build accept
 | `context` | Properties copied into typed events by the tactics and team-selection `EventContext.Serialize` methods. |
 | `ui` | UI event type and available payload properties from `EventSubsystem` and `EventDispatcher`. |
 | `write` | Binding key, property, path and available value from `UpdateChannelData` and `PerformChannelActions`. A batch entry may carry only the target. |
+| `send` | Every event context a screen sends, of any `EventContextBase` subclass (269 in FM.UI and SI.Bindable by an offline count, plus others such as FM.GamePlugin's `EventToPluginContext`): one postfix on `EventContextBase.PrepareToSend`, which is not virtual. The entry names the context's type, its event id and status, the element it was set up on (`target`: name, type, text, USS classes, named ancestors, as `ui_find` reports them), the binding paths of its `SourceKey` and `EventRootKey`, and the event it fills. |
+
+Pointer, mouse, wheel, layout, geometry, focus, blur, tick and idle events are dropped when
+the word starts the type's own name, and hover and tooltip events wherever the word appears. A
+press named `RecruitmentFocus…` is kept.
 
 Each entry includes `seq` and `frame` so you can follow the order of one interaction.
 For a focused capture, drain the log, perform one action, then read the result.
 Navigation events include their typed targets. `OpenPanelEvent` reports the panel asset GUID,
 anchor, binding arguments and rebind mode. `SelectSubtabEvent` reports its panel and object IDs.
 Each hook lets the observed game call proceed.
+
+Before 2026-12-04, the `FillEvent` lookup threw on every call, so each `context` entry had a
+`fill_error` and no payload. The lookup is fixed, and `send` entries carry the filled event. No
+`context` entry has been recorded live since the fix.
+
+On the isolated desktop in English (2026-12-04), with every stream on:
+
+| Press | `send` entry | Also seen |
+|---|---|---|
+| The holiday draft's Cancel | `ClosePanelEventContext`, target `CancelButton` (`SIButton`, class `buttons-button-secondary-default`) | `ClosePanelEvent` |
+| The responsibilities entry that `game_staff_responsibilities_read` presses | `GenericActionEventContext`, target `action-button` (class `control-bar-action-button`) under `item-binding-setter` | three frames later, a write of `SelectedResponsibilityTabId` = 1 under `ControlPanelResponsibilitesFloatingBlock` |
+| The competition's secondary tab (`game_standings_read`) | `SelectSubtabEventContext`, target `SecondaryTabDropdownButton` | `SelectSubtabEvent` for `CompetitionSite`, object 60 |
+
+The game ran through all of them, and a read after stop came back empty. Every `ui` event a
+real press sent had a `send` entry just before it. The ones without (`OpenPrimaryTabEvent`, and
+`SelectSubtabEvent` on the holiday and job-market paths) were dispatched by the plugin's own ops.
+A payload value that is a game object, such as `ClosePanelEventContext`'s `PanelID`, is shown
+as its type name.
 
 On the isolated desktop (2026-12-03), selecting Agenda emitted `FM.UI.SelectSubtabEvent`
 and `SI.Bindable.Events.OpenPanelEvent`. Selecting the next month in the holiday draft
