@@ -1018,32 +1018,57 @@ fn open_job_centre() -> Result<String, ToolError> {
 pub(crate) fn wait_for_modal_and_handle(
     confirm: bool,
 ) -> Result<(Option<String>, Option<String>, bool), ToolError> {
-    let modal_open = panel_opens(MODAL_DIALOG, 10)?;
-    if !modal_open {
+    let Some(modal) = wait_for_modal()? else {
         return Ok((None, None, false));
+    };
+    let closed = answer_modal(&modal, confirm)?;
+    Ok((modal.title, modal.message, closed))
+}
+
+/// A `GenericModalDialog` the game shows: its title, its message, and its texts (the buttons
+/// among them).
+pub(crate) struct Modal {
+    pub(crate) title: Option<String>,
+    pub(crate) message: Option<String>,
+    texts: Vec<Element>,
+}
+
+/// Wait for the game's modal dialog and read it, answering nothing. `None` when no dialog opens.
+pub(crate) fn wait_for_modal() -> Result<Option<Modal>, ToolError> {
+    if !panel_opens(MODAL_DIALOG, 10)? {
+        return Ok(None);
     }
     let Some(modal) = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
         .into_iter()
         .next()
     else {
-        return Ok((None, None, false));
+        return Ok(None);
     };
-    let modal_texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
+    let texts = shown(json!({ "type": "SIText", "under": modal.path, "limit": 30 }))?;
     let mut title = None;
     let mut message = None;
-    for t in &modal_texts {
+    for t in &texts {
         match t.name.as_deref() {
             Some("dialog-title") => title = plain(t),
             Some("dialog-description") => message = plain(t),
             _ => {}
         }
     }
-    let mut closed = false;
-    if let Some(btn) = crate::game::career::dialog_button(&modal_texts, confirm) {
-        press(&btn)?;
-        closed = panel_closes(MODAL_DIALOG, 10)?;
-    }
-    Ok((title, message, closed))
+    Ok(Some(Modal {
+        title,
+        message,
+        texts,
+    }))
+}
+
+/// Answer `modal` with its confirm button (`confirm`) or its cancel button, and return whether
+/// the dialog closed. `false` when the dialog has no such button.
+pub(crate) fn answer_modal(modal: &Modal, confirm: bool) -> Result<bool, ToolError> {
+    let Some(button) = crate::game::career::dialog_button(&modal.texts, confirm) else {
+        return Ok(false);
+    };
+    press(&button)?;
+    panel_closes(MODAL_DIALOG, 10)
 }
 
 /// The `game_staff_advert_place` tool: open `JobCentreCard` (`RecruitmentScreen` -> Mais ->
@@ -3678,6 +3703,13 @@ pub(crate) fn offer_row(texts: &[(Option<String>, String)]) -> Value {
         "status": named("offer-status-text"),
         "amount": amount,
     })
+}
+
+/// Open the transfer clauses card (`RecruitmentScreen` -> Transferências -> Cláusulas) and return
+/// its path. A player's report opened from here lists the buy-back entry of a player the club sold
+/// with a buy-back clause; opened elsewhere it often does not (live 2026-12-04).
+pub(crate) fn open_transfer_clauses_card() -> Result<String, ToolError> {
+    open_recruitment_transfers_entry(&TRANSFER_CLAUSES_LABELS, TRANSFER_CLAUSES_CARD)
 }
 
 /// The `game_transfer_clauses_read` tool: open `RecruitmentClausesCard` (`RecruitmentScreen` ->
