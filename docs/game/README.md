@@ -440,8 +440,9 @@ Undo, the switch between transfer and loan included, because the card keeps its 
 its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
-own player, in `recruitment/trade.rs`) and `game_loan_recall` (recall an own player from his loan, in
-`player_actions.rs`).
+own player, in `recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
+`player_actions.rs`) and `game_player_offer_to_clubs` (offer an own player to other clubs, for a
+transfer or a loan, in `recruitment/offer_to_clubs.rs`).
 `game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
 player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
 lists only while an offer is out, in place of the top-level "Fazer Proposta". The game asks before
@@ -461,6 +462,31 @@ his squad folder offers "Available For Under 23s…", the entry is gone, and the
 termina período de empréstimo" ("… foi chamado de volta da sua cedência por empréstimo ao
 Marítimo"). A save written then lists him among the youth with `on_loan: false`, and 14 players
 out on loan instead of 15. The save's `game_date` did not move.
+`game_player_offer_to_clubs` (in `recruitment/offer_to_clubs.rs`) offers an own player to other
+clubs through the same folder: "Oferecer via TransferRoom" / "Offer via TransferRoom" opens a
+`TransferOfferTool` card with no costs on it. The card holds the director of football's question
+("Quer oferecer X a outros clubes?"), the actions "Oferecer jogador" / "Offer Player" and "Discutir
+criação de interesse no mercado", a transfer and a loan button, and `propose-clubs-button`
+("Objectivos (N)" / "Targets (N)"). That button opens `TransferOfferTargetsBlock`: a
+`SelectionField` ("Escolhe um clube") whose menu lists four categories ("Clubes interessados",
+"Apresentar oportunidades", "Clubes Parceiros", "Clubes humanos" / "Interested Clubs", "Pitch
+Opportunities", "Affiliates", "Human Clubs"; an empty one is disabled). Each category's
+`ChildDropdown` opens its clubs, and a chosen club leaves that list. The block also shows the
+chosen clubs, "N alvos seleccionados" / "N Targets selected", some checkboxes, Cancel and Confirm.
+Switching between transfer and loan drops the targets, so the tool sets the kind first. The card
+keeps its edits and its Undo between visits, so the tool undoes any leftover edit on opening and
+reports it as `earlier_edits_undone`. Undo also takes back the targets, the kind and the
+checkboxes. "Oferecer jogador" sends at once and closes the card, even with no target. With one
+target, the director's note names the club ("será enviada para Pyramids" / "will be sent to
+Pyramids"); with several, it speaks of "os clubes que foram escolhidos como alvo". A loan card ticks
+its loan list checkbox by default, so sending a loan also lists the player for loan, and he stays
+listed after the clubs decline. Live on 2026-12-04, Kamiński's loan status read "Available for
+loan" / "Disponível para empréstimo" right after the send in five runs (its tile not yet "Listed"), and
+in one (the first Portuguese run) only after the next day. The cause is not established. There is no withdrawal. The entry is gone from the folder until the clubs
+answer in the inbox, within five days ("Pyramids rejeita apresentar proposta por Heorhii Sudakov" /
+"Pyramids decline to make offer for Heorhii Sudakov"; for several clubs one message, "Clubes
+recusam apresentar uma proposta por Jakub Kamiński" / "Clubs decline to make an offer for Jakub
+Kamiński"), and then it is back.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
