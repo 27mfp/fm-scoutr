@@ -590,6 +590,13 @@ team. `game_transfer_offer` adds or removes them through `loan_options`.
 _Avoid_: **loan clause**, setting
 _(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
+**Loan recall**:
+Ending early the loan of one of the club's players who is out on loan at another club, through
+"Retornar do Empréstimo" ("Recall From Loan") in his transfer menu. The menu enables it only for
+a loan that allows a recall. The player is back the next day. `game_loan_recall` runs it.
+_Avoid_: cancel loan, terminate loan, return
+_(`crates/fm-mcp/src/game/player_actions.rs`)_
+
 **Director of football's advice**:
 What the director of football says on a **transfer offer** before it is sent: whether the scouts
 rate the player, whether the budget covers him, an opening offer and a ceiling, and suggested

@@ -36,13 +36,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
 | Tactics | 20% | 15 | 11.5 | 77% |
-| Recruitment | 15% | 23 | 17 | 74% |
+| Recruitment | 15% | 23 | 17.5 | 76% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 108 | 88.5 | **83%** |
+| **Total (weighted)** | 100% | 108 | 89 | **84%** |
 
 ## Career and navigation
 
@@ -107,7 +107,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Withdraw an outgoing offer | done | `game_transfer_offer_withdraw` runs the transfer folder's "Cancelar Proposta de Transferência" / "Withdraw Transfer Offer" entry of the player's actions menu, listed only while an offer is out. `confirm: false` presses nothing; `confirm: true` accepts the game's question and reads the menu again until the entry is gone. Proven in Portuguese and English on 2026-12-03: the activity went from one offer to none. The entry has no label id yet, so it matches only in those two languages. A loan offer was withdrawn the same way in both languages on 2026-12-04. While an offer is out, `game_transfer_offer` points at this tool. After a withdrawal the offer card for that player opened locked in every run (why was not established): `game_transfer_offer` reads it with empty `fee_types`, refuses terms, and does not send. |
 | Act on transfer clauses | missing | The clause tool reads them. |
 | Offer players via TransferRoom | missing | No dedicated tool. |
-| Recall or end a loan | missing | No dedicated tool for eligible active loans. |
+| Recall or end a loan | partial | `game_loan_recall` ends the loan of a player out on loan through his transfer menu ("Retornar do Empréstimo" / "Recall From Loan"), enabled only when his loan allows a recall. `confirm: false` presses nothing; `confirm: true` accepts the question, acknowledges the notice that follows, and reads the menu again until the entry is no longer enabled. A disabled entry (no recall option, or already recalled) and a player not out on loan are refused. Proven in Portuguese and English on 2026-12-04 on experiment copies: Mohamed Lecat was recalled from Marítimo, returned the next day (inbox "Lecat termina período de empréstimo"), and a save written then lists 14 players out on loan instead of 15. Gaps: ending a loan in (a player the club borrowed) is not covered, because the save has none; the entry has no label id, so it matches only in Portuguese and English. |
 | Set contract terms beyond wage | partial | `game_contract_negotiate` reads a player's contract card as `term_rows` (each row's amount or choice, its options, whether it can be removed) and, before the action, `set_terms` changes a row's amount or option, `promises` (promises stage) and `bonuses`/`clauses` (contract stage) add rows from the add menus it lists, and `remove_terms` drops rows; every edit is checked before the first one, the wage included, and read back. The card has no Undo: an edit that fails lists the ones it kept, and the way back is to change them or cancel. Sign on changed terms proposes them ("Sugerir Termos") and reports `proposed` with the answer, which may be the agent's own terms; a second sign finalises what the card then shows. When the game greys the action out (seen with a wage far below the ask), sign refuses without sending. Proven live in Portuguese and English on 2026-12-04 (promises added, set and removed; bonus, clause, length, loyalty and wage set; refusals; proposal of promises and of terms, a greyed-out proposal, finalise, cancel; the agent's own terms after a low offer). Gaps: types that ask a further choice in their menu (competition and award bonuses, seasonal landmark goal and assist bonuses, match highest earner clause) are refused; two rows with the same label cannot be told apart; the release clause's expiry date, the main promise rows (playing time, start date), contract type and status are not set; the staff card and an add-on list past 15 rows are unproven; nothing reads the signed contract back, and the inbox decision was not seen. |
 | Scout a specific player | done | `game_player_action` on any player (found through the title bar's global search) runs "Observar jogador (qualquer olheiro - Por 1 Semana)" or "Observar totalmente", or Relatório -> Destacar Olheiro; proven live 2026-12-02 on Erling Haaland (dialog accepted, his menu then shows "Observação em curso") |
 | Offer a player to clubs, loan him out, ask for an MLS trade | partial | `game_player_action` reaches every entry of the report's Transferência folder (Empréstimo, Oferecer a clubes fora da MLS, Pedir para trocar para outras equipas da MLS…); dry run proven live 2026-12-02, none run live yet |
