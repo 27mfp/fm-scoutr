@@ -14,7 +14,9 @@ so they no longer need a Portuguese client.
   a match in progress.
 - English: the same run passed 41 of 44 tools, against 34 before this change. The two tools it
   failed (the player database and the youth tab) passed after the last fix, which only added ids.
-- Write tools were proven live in Portuguese only. Confirmation dialogs are answered by their
+- Write tools were proven live in Portuguese, most of them only there. The ones added on
+  2026-12-04 for a job application, a staff responsibility, a mentoring group, training by date
+  and a release were proven in English only. Confirmation dialogs are answered by their
   primary or secondary button, and the cancel path was run live (`game_career_manage`
   `apply_all` with `confirm: false`).
 
@@ -34,15 +36,15 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
-| Career and navigation | 10% | 15 | 12 | 80% |
+| Career and navigation | 10% | 15 | 13 | 87% |
 | Tactics | 20% | 17 | 14.5 | 85% |
 | Recruitment | 15% | 24 | 19.5 | 81% |
-| Squad | 15% | 22 | 19 | 86% |
+| Squad | 15% | 22 | 19.5 | 89% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
-| Staff | 5% | 6 | 5 | 83% |
-| Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 111 | 94 | **86%** |
+| Staff | 5% | 6 | 6 | 100% |
+| Training | 10% | 9 | 7.5 | 83% |
+| **Total (weighted)** | 100% | 111 | 98 | **90%** |
 
 ## Career and navigation
 
@@ -59,10 +61,10 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Go on holiday | done | `game_holiday_go` opens `GoOnHolidayCard` from `PortalScreen` using `SelectSubtabEvent`, with navigation by label IDs available for older bridges ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), configures days, tactics/selection checkboxes and transfer offer handling, supports dry-run (`confirm: false`) and runs the holiday (`confirm: true`, proven live 2026-12-02) |
 | Manager career, job security and contract | done | `game_job_market_read` reads `JobMarketReport` and `game_career_manage` reads `MyCareerMyContractCard`. Both open via `SelectSubtabEvent` with the manager ID from the Portal tab list ([#50](https://github.com/27mfp/fm-scoutr/issues/50)). Career actions `apply_all`, `resign`, and `retire` support `confirm: false` (proven live 2026-12-02) |
 | Arrange friendlies | done | `game_friendly_arrange` opens `ArrangeFriendlyCard` (`PortalScreen` → `Calendário` → `Agenda` → `Marcar Amigável`), sets optional `venue`, expands opponent categories via `ChildDropdown`, selects `opponent`, and confirms the friendly (proven live 2026-12-02: Houston 2 on 30/3/2026) |
-| Apply for one manager job | missing | Select a specific club rather than applying in bulk. |
+| Apply for one manager job | done | `game_job_apply` selects one club's row on the job market, checks the advert names the club, and presses "Apply For Job" or, with `action: declare_interest`, "Declare Interest In Job"; without `confirm` it only reports which button is enabled. It reads back until the button greys out and, for an application, the header's count drops. Proven live in English on 2026-12-04: previews, an application (Ukraine: "Applied", 26 → 25 jobs), a declaration of interest (France), both refused when repeated, a disabled Apply refused (Fulham) and a club not in the table refused. Gaps: the table builds only about fifteen rows, so a club further down is refused; the game offers no withdrawal; not run in a Portuguese client. `game_job_market_read` now reads each row in its own container. |
 | Advanced career setup | missing | Select leagues, database and start options. |
 | Choose a friendly date | done | `game_friendly_arrange` accepts a date and verifies the calendar read-back. Verified in the isolated game on 31 March 2026 without booking a fixture. |
-| Change or cancel a friendly | missing | Manage an existing friendly. |
+| Change or cancel a friendly | missing | Manage an existing friendly. A friendly arranged in English was absent from the Fixture Schedule ([#88](https://github.com/27mfp/fm-scoutr/issues/88)). |
 
 ## Tactics
 
@@ -139,7 +141,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Set international participation restrictions | missing | International tool reads call-ups. |
 | Change the code of conduct or apply a sanction | missing | Discipline tool reads the code, bans and history. |
 | Every action on a player's report | done | `game_player_action` reads the report's Acções menu (folders and actions, by hover) and runs one by its menu path with `confirm: true`, accepting its dialog; proven live 2026-12-02 by changing a player's agreed playing time and setting it back |
-| Release a player | partial | `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02); immediate termination is not offered for an MLS player outside the transfer window, so it is unverified |
+| Release a player | done | `game_player_release` ends a contract now from the player's contract folder, on a free (`how: free`, "Release On A Free") or by mutual termination (`how: mutual`); without `confirm` it reads the game's question (the compensation it costs) and answers no, and the entry must still be listed. Proven live in English on 2026-12-04: both previews, and a release on a free (Rhys Davies, €3.2M compensation) after which his menu no longer has a contract folder. `game_player_action` with `["Contrato", "Dispensar no final do contracto"]` releases him at the end of his contract (dry run proven live 2026-12-02). Gaps: mutual termination was previewed only (the player answers later in the inbox); not run in a Portuguese client; the refusal after the release names the folder in Portuguese. |
 | Youth intake | partial | `game_youth_candidates_read` reads the Candidatos da formação page: the intake preview (verdict, prospects and grade per position) proven live 2026-12-02; the candidates list after the intake day is parsed (unit test) but not yet seen live, and signing a candidate goes through `game_player_action`, unproven The page opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 
 ## Match day
@@ -179,7 +181,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Advertise a vacancy and search staff | done | `save_staff_search` searches all staff in the save and `game_staff_advert_place` opens `JobCentreCard` (`Colocar Anúncio`), lists roles by department via `ChildDropdown`, and places job adverts with modal confirmation (proven live 2026-12-02 on Fisioterapeuta) |
 | Dismiss staff | done | `game_staff_dismiss` opens a club staff member's `NonPlayerReport` via `ClubAllStaffTool` → `Todos os Funcionários`, triggers `Terminar Contrato` or `Rescisão Amigável`, and confirms or cancels the `GenericModalDialog` (proven live 2026-12-02 on Kenny Bundy) |
 | Staff responsibilities | done | `game_staff_responsibilities_read` and `game_staff_responsibilities_set` read all responsibilities on `ClubScreen` → `Responsabilidades` and toggle `Delegar` / `Assumir controlo` with read-back confirmation (proven live 2026-12-02) |
-| Assign a responsibility to a named person | missing | Existing tool toggles delegation. |
+| Assign a responsibility to a named person | done | `game_staff_responsibility_assign` opens the responsibility's staff dropdown on the Responsibilities popup; without `confirm` it lists who is offered and closes it, with `confirm` it picks the person, presses the popup's Confirm and reads the row back from a reopened popup (Reset undoes a pick that does not show). Proven live in English on 2026-12-04: preview, a name not offered refused, "Hiring and Firing the Director of Football" given to Nuno Catarino, the same person again unchanged, and restored to Rui Costa; `game_staff_responsibilities_read` agreed each time. Gap: not run in a Portuguese client. |
 
 ## Training
 
@@ -189,11 +191,11 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Schedule, intensity and focus | done | `game_training_intensity_read`/`set` manage automatic intensity per condition band on `TrainingIntensityCard` and `game_training_schedule_set` opens future weeks in `TrainingSessionSelectCard` to read and assign individual sessions by category/slot (proven live 2026-12-02) `TrainingIntensityCard` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Individual training | done | `game_individual_training_read` and `game_individual_training_set` on `TeamIndividualTrainingTool` (Resumo tab) read and set in-possession role, out-of-possession role, additional focus and intensity per player (proven live 2026-12-02 on Héctor Herrera) `TeamIndividualTrainingTool` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Mentoring groups | done | `game_mentoring_manage` opens `MentoringCard` (`TrainingScreen` → Orientar), reads mentoring groups and assigns them via `ask_assistant: true` (proven live 2026-12-02) `MentoringCard` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
-| Choose the training date explicitly | missing | Existing tool edits slots from an open card or the first available session. |
+| Choose the training date explicitly | done | `game_training_schedule_set` with `date` (and `slot` 1-3) moves the training calendar to that month, tells the month apart by its days rather than its name, and reads or sets that day's slot, reading it back from the calendar. A slot a match or travel takes and a day already past are refused. With general training delegated, the card's Confirm asks to take control; `take_control: once` or `all` answers it, and without it the question is cancelled and the change refused. Proven live in English on 2026-12-04: reads across three weeks and in the next, the one after and the previous month; refusals of a past day, a travel slot and a delegated change; a change of 11 December's third slot to Recovery ("once"), checked on a screenshot of the calendar, its neighbours unchanged, and restored to Final Third. Later the same day, on a fresh copy: `all` answered the question, a change with no `take_control` then ran with no question, and a `slot_index` change and its restore passed. Gaps: not run in a Portuguese client; the question on the `slot_index` path (refused or answered) was not run live; listing the week with no arguments leaves the session card open (#89). |
 | Manage full training schedules | missing | Existing tool changes individual slots. |
 | Create an empty mentoring group | done | `game_mentoring_manage` with `create_empty_group`, confirmed by a second read in the isolated game. |
 | Delete a named mentoring group | done | `game_mentoring_manage` with `delete_group`, confirmed absent in the isolated game. |
-| Edit mentoring membership manually | missing | Add, remove and move specific players between groups. |
+| Edit mentoring membership manually | partial | `game_mentoring_group_set` makes one group's players exactly the named ones through its editor; without `confirm` it reads them and cancels. Proven live in English on 2026-12-04 on a group made for the test and deleted after: preview, a player not listed refused, three players set, two swapped, two players refused (the game greys Confirm out) and four refused (capped at three), each refusal cancelled. Gaps: moving a player between two groups was not run; the editor lists about sixteen players, so others are refused; not run in a Portuguese client. |
 
 ## Further live inventory
 

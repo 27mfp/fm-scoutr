@@ -9,9 +9,9 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shown, wait_for, wait_for_panel,
+    read_until, shared_segments, shown, wait_for, wait_for_panel,
 };
-use crate::reply::{ToolError, ToolResult};
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const CLUB_SCREEN: &str = "ClubScreen";
 const CLUB_VISION_CARD: &str = "ClubVisionCard";
@@ -28,7 +28,7 @@ const BUDGET_TILE_LABELS: [&str; 2] = ["orçamento para transferências/salário
 const RESP_TILE_LABELS: [&str; 2] = ["responsabilidades", "responsibilities"];
 const MAKE_BOARD_REQUEST_BUTTON: &str = "MakeBoardRequestButton";
 const CHILD_DROPDOWN: &str = "ChildDropdown";
-const MODAL_DIALOG: &str = "GenericModalDialog";
+pub(crate) const MODAL_DIALOG: &str = "GenericModalDialog";
 
 fn is_vision_label(label: &str) -> bool {
     is_label(label, &VISION_LABELS)
@@ -676,6 +676,304 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
         "before_person": before_person,
         "after": after_item,
     }))
+}
+
+const ASSIGNABLE_STAFF: &str = "SIDropdown_AssignableStaff";
+
+/// The responsibility rows whose name matches `want`: the exact name when one row has it, else
+/// every row whose name contains it.
+fn responsibility_matches<'a>(names: &'a [Element], want: &str) -> Vec<&'a Element> {
+    let want = want.trim().to_lowercase();
+    let named = |el: &&Element| plain(el).map(|text| text.to_lowercase());
+    let exact: Vec<&Element> = names
+        .iter()
+        .filter(|el| named(el).is_some_and(|text| text == want))
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    names
+        .iter()
+        .filter(|el| named(el).is_some_and(|text| text.contains(&want)))
+        .collect()
+}
+
+/// The dropdown of the row named by `name`: the one whose path shares the most segments with the
+/// name's. Each row holds its name and its dropdown side by side.
+fn row_dropdown<'a>(name: &Element, dropdowns: &'a [Element]) -> Option<&'a Element> {
+    dropdowns
+        .iter()
+        .max_by_key(|dropdown| shared_segments(&name.path, &dropdown.path))
+}
+
+/// One responsibility row as the popup shows it: its name, its dropdown and who holds it.
+#[derive(Clone, Debug, Default)]
+struct RespRow {
+    name: String,
+    dropdown: Option<Element>,
+    person: Option<String>,
+    job: Option<String>,
+}
+
+fn responsibility_row(menu: &str, want: &str) -> Result<RespRow, ToolError> {
+    let names = shown(json!({ "name": "RespNameText", "under": menu, "limit": 60 }))?;
+    let matches = responsibility_matches(&names, want);
+    let name = match matches.as_slice() {
+        [one] => (*one).clone(),
+        [] => {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no responsibility matches {want:?}"),
+                "Call game_staff_responsibilities_read to see the responsibility names; nothing was pressed.",
+            ));
+        }
+        many => {
+            let names: Vec<String> = many.iter().filter_map(|el| plain(el)).collect();
+            return Err(ToolError::invalid(
+                format!("{want:?} matches {} responsibilities", names.len()),
+                "Pass one of the names exactly; nothing was pressed.",
+            )
+            .with_details(json!({ "matches": names })));
+        }
+    };
+    let dropdowns = shown(json!({ "name": ASSIGNABLE_STAFF, "under": menu, "limit": 60 }))?;
+    let dropdown = row_dropdown(&name, &dropdowns).cloned();
+    let (person, job) = match &dropdown {
+        Some(dropdown) => {
+            let texts = shown(json!({ "type": "SIText", "under": dropdown.path, "limit": 8 }))?;
+            let named = |wanted: &str| {
+                texts
+                    .iter()
+                    .find(|el| el.name.as_deref() == Some(wanted))
+                    .and_then(plain)
+            };
+            (named("PersonName"), named("PersonJob"))
+        }
+        None => (None, None),
+    };
+    Ok(RespRow {
+        name: plain(&name).unwrap_or_default(),
+        dropdown,
+        person,
+        job,
+    })
+}
+
+/// The popup's own element (`FloatingElement`), whose last child is an open dropdown's list.
+fn floating_menu() -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .next())
+}
+
+/// The people an open responsibility dropdown offers: (name, job, the name's text to press).
+fn assignable_options(menu: &Element) -> Result<Vec<(String, Option<String>, Element)>, ToolError> {
+    if menu.children < 2 {
+        return Ok(Vec::new());
+    }
+    let list = format!("{}/{}", menu.path, menu.children - 1);
+    let texts = shown(json!({ "type": "SIText", "under": list, "limit": 120 }))?;
+    let mut options: Vec<(String, Option<String>, Element)> = Vec::new();
+    for el in texts {
+        match el.name.as_deref() {
+            Some("SIText-Person") => {
+                if let Some(name) = plain(&el) {
+                    options.push((name, None, el));
+                }
+            }
+            Some("SIText-Job") => {
+                if let Some(last) = options.last_mut()
+                    && last.1.is_none()
+                {
+                    last.1 = plain(&el)
+                        .map(|job| job.trim_matches(|c| c == '(' || c == ')').to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(options)
+}
+
+/// Close an open dropdown list by pressing the dropdown's own label (`SIDropdown.HideDropdown`).
+fn close_assignable_list(dropdown: &Element) -> Result<bool, ToolError> {
+    let open = |menu: &Option<Element>| menu.as_ref().is_some_and(|menu| menu.children > 1);
+    if !open(&floating_menu()?) {
+        return Ok(true);
+    }
+    if let Some(label) = shown(json!({ "type": "SIText", "under": dropdown.path, "limit": 8 }))?
+        .into_iter()
+        .find(|el| el.name.as_deref() == Some("PersonName"))
+    {
+        press(&label)?;
+    }
+    Ok(read_until(MENU_TRIES, floating_menu, |menu| !open(menu))?.0)
+}
+
+/// The popup's edit-session button under `anchor` ("ConfirmEnabled", "ResetEnabled").
+fn edit_session_button(menu: &str, anchor: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": menu, "limit": 200 }))?
+            .into_iter()
+            .find(|el| el.under("TeamSettingsEditSessionActionsButtons") && el.under(anchor)),
+    )
+}
+
+/// The `game_staff_responsibility_assign` tool: give one responsibility to a named member of
+/// staff through the row's dropdown in the Responsibilities popup, then Confirm the popup's edit.
+pub fn staff_responsibility_assign(arguments: &Value) -> ToolResult {
+    let text_arg = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let want = text_arg("responsibility").ok_or_else(|| {
+        ToolError::invalid(
+            "responsibility is required",
+            "Pass a responsibility's name from game_staff_responsibilities_read.",
+        )
+    })?;
+    let person = text_arg("person").ok_or_else(|| {
+        ToolError::invalid(
+            "person is required",
+            "Pass the staff member's name; without confirm the tool lists who the dropdown offers.",
+        )
+    })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let step = "assign responsibility";
+
+    let menu = open_responsibilities_menu()?;
+    let row = responsibility_row(&menu, want)?;
+    let before = json!({ "person": row.person, "job": row.job });
+    let Some(dropdown) = row.dropdown.clone() else {
+        return Err(not_confirmed(
+            step,
+            format!("{:?} shows no staff dropdown", row.name),
+        ));
+    };
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{:?} cannot be reassigned: its dropdown is disabled", row.name),
+            "The game fixes who holds it (for example the team selection of a side the manager does not run); nothing was pressed.",
+        )
+        .with_details(json!({ "responsibility": row.name, "before": before })));
+    }
+    if row
+        .person
+        .as_deref()
+        .is_some_and(|held| same_name(held, person))
+    {
+        return Ok(json!({
+            "responsibility": row.name,
+            "confirmed": confirm,
+            "changed": false,
+            "before": before,
+            "after": before,
+        }));
+    }
+
+    press(&dropdown)?;
+    let opened = poll_for(MENU_TRIES, || {
+        Ok(floating_menu()?.filter(|menu| menu.children > 1))
+    })?
+    .ok_or_else(|| not_confirmed(step, format!("the dropdown of {:?} did not open", row.name)))?;
+    let options = assignable_options(&opened)?;
+    let offered: Vec<Value> = options
+        .iter()
+        .map(|(name, job, _)| json!({ "name": name, "job": job }))
+        .collect();
+    let choice = options
+        .iter()
+        .find(|(name, _, _)| same_name(name, person))
+        .map(|(_, _, el)| el.clone());
+    let Some(choice) = choice.filter(|_| confirm) else {
+        let closed = close_assignable_list(&dropdown)?;
+        if choice_missing(&options, person) {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("the dropdown of {:?} does not offer {person:?}", row.name),
+                "Pass one of the offered names; nothing was changed.",
+            )
+            .with_details(json!({ "offered": offered, "list_closed": closed })));
+        }
+        return Ok(json!({
+            "responsibility": row.name,
+            "confirmed": false,
+            "changed": false,
+            "before": before,
+            "offered": offered,
+            "list_closed": closed,
+        }));
+    };
+    press(&choice)?;
+    let (picked, after) = read_until(
+        READ_BACK_TRIES,
+        || responsibility_row(&menu, &row.name).map(Some),
+        |after: &Option<RespRow>| {
+            after
+                .as_ref()
+                .and_then(|after| after.person.as_deref())
+                .is_some_and(|held| same_name(held, person))
+        },
+    )?;
+    close_assignable_list(&dropdown)?;
+    if !picked {
+        // Undo whatever the press did before reporting it.
+        if let Some(reset) = edit_session_button(&menu, "ResetEnabled")? {
+            press(&reset)?;
+        }
+        return Err(not_confirmed(
+            step,
+            format!(
+                "picking {person:?} for {:?} did not show in the row; Reset was pressed",
+                row.name
+            ),
+        )
+        .with_details(
+            json!({ "after": after.map(|a| json!({ "person": a.person, "job": a.job })) }),
+        ));
+    }
+    let confirm_button = edit_session_button(&menu, "ConfirmEnabled")?
+        .ok_or_else(|| not_confirmed(step, "the popup shows no Confirm button"))?;
+    press(&confirm_button)?;
+    // Confirm closes the popup; read the row back from a fresh one.
+    read_until(MENU_TRIES, floating_menu, |menu| {
+        menu.as_ref().is_none_or(|menu| menu.children == 0)
+    })?;
+    let reopened = open_responsibilities_menu()?;
+    let after = responsibility_row(&reopened, &row.name)?;
+    let held = after
+        .person
+        .as_deref()
+        .is_some_and(|held| same_name(held, person));
+    let after = json!({ "person": after.person, "job": after.job });
+    if !held {
+        return Err(not_confirmed(
+            step,
+            format!("after Confirm, {:?} is not held by {person:?}", row.name),
+        )
+        .with_details(json!({ "before": before, "after": after })));
+    }
+    Ok(json!({
+        "responsibility": row.name,
+        "confirmed": true,
+        "changed": true,
+        "before": before,
+        "after": after,
+    }))
+}
+
+fn choice_missing(options: &[(String, Option<String>, Element)], person: &str) -> bool {
+    !options.iter().any(|(name, _, _)| same_name(name, person))
 }
 
 fn match_label_score(label: &str, query: &str) -> Option<u8> {
@@ -3321,6 +3619,128 @@ fn open_portal_secondary_entry(
     Ok(root.path)
 }
 
+/// One row of the job market table, read inside its own row container so a long table cannot
+/// cut the last row (live 2026-12-04: a 160-text read lost Chile, the fifteenth row).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct JobRow {
+    /// The row's `SelectionCell`: pressing it selects the row (`StreamedListView.SetListSelection`);
+    /// pressing a text in the row does not.
+    cell: String,
+    /// Whether the row's radio toggle reads "true", the row whose advert the screen shows.
+    selected: bool,
+    club: String,
+    competition: Option<String>,
+    manager: Option<String>,
+    reputation: Option<String>,
+    nation: Option<String>,
+    position: Option<String>,
+    /// "Available", "Applied", or the manager's job security.
+    security: Option<String>,
+    finances: Option<String>,
+}
+
+impl JobRow {
+    fn available(&self) -> bool {
+        self.manager.as_deref() == Some("-")
+            || self
+                .security
+                .as_deref()
+                .is_some_and(|s| contains_label(s, &["disponível", "available"]))
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "club": self.club,
+            "competition": self.competition,
+            "manager": self.manager,
+            "available": self.available(),
+            "reputation": self.reputation,
+            "nation": self.nation,
+            "position": self.position,
+            "security": self.security,
+            "finances": self.finances,
+        })
+    }
+}
+
+/// Parse one row from the texts under its container, in tree order: the manager ("-" when
+/// vacant) and the reputation sit under `container`, club and competition are the two
+/// `primary-text`s under `content-container`, the nation under `NationLink`, the league position
+/// is named `Position`, and the two texts under none of these are the status and the finances.
+fn parse_job_row(cell: &str, selected: bool, texts: &[Element]) -> Option<JobRow> {
+    let mut row = JobRow {
+        cell: cell.to_string(),
+        selected,
+        ..JobRow::default()
+    };
+    let mut names: Vec<String> = Vec::new();
+    for el in texts.iter().filter(|el| el.shown) {
+        let Some(text) = plain(el) else { continue };
+        if el.name.as_deref() == Some("primary-text") && el.under("content-container") {
+            names.push(text);
+        } else if el.under("NationLink") {
+            row.nation = Some(text);
+        } else if el.name.as_deref() == Some("Position") {
+            row.position = Some(text);
+        } else if el.under("container") {
+            if names.is_empty() && row.manager.is_none() {
+                row.manager = Some(text);
+            } else if row.reputation.is_none() {
+                row.reputation = Some(text);
+            }
+        } else if row.security.is_none() {
+            row.security = Some(text);
+        } else if row.finances.is_none() {
+            row.finances = Some(text);
+        }
+    }
+    let mut names = names.into_iter();
+    row.club = names.next()?;
+    row.competition = names.next();
+    Some(row)
+}
+
+/// The rows the job market table shows. The table is virtualised: about fifteen rows are built
+/// at a time, so a club further down the list is not among them until the list scrolls.
+fn job_rows(root: &str) -> Result<Vec<JobRow>, ToolError> {
+    let cells = shown(json!({ "type": "SelectionCell", "under": root, "limit": 60 }))?;
+    let toggles = shown(json!({ "type": "Toggle", "under": root, "limit": 60 }))?;
+    let mut rows = Vec::new();
+    for cell in cells {
+        let Some((row_path, _)) = cell.path.rsplit_once('/') else {
+            continue;
+        };
+        let selected = toggles
+            .iter()
+            .any(|toggle| cell.contains(toggle) && toggle.value.as_deref() == Some("true"));
+        let texts = find(json!({ "type": "SIText", "under": row_path, "limit": 40 }))?;
+        if let Some(row) = parse_job_row(&cell.path, selected, &texts) {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// The table header's "26 Available Jobs".
+fn job_market_summary(root: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": root, "name": "text", "limit": 40 }))?
+            .iter()
+            .find(|el| el.under("header") && el.under("JobMarketTableBlock"))
+            .and_then(plain),
+    )
+}
+
+/// The leading number of the header summary, the count of jobs still open to an application.
+fn leading_count(summary: Option<&str>) -> Option<u32> {
+    let digits: String = summary?
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
 /// The `game_job_market_read` tool: open `JobMarketReport` (`PortalScreen` -> `Carreira` ->
 /// `Vagas para Treinador`) and read the job security / available manager positions table.
 pub fn job_market_read(arguments: &Value) -> ToolResult {
@@ -3331,90 +3751,258 @@ pub fn job_market_read(arguments: &Value) -> ToolResult {
 
     let root_path =
         open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
-    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
-
-    let summary = texts
+    let summary = job_market_summary(&root_path)?;
+    let jobs: Vec<Value> = job_rows(&root_path)?
         .iter()
-        .find(|el| el.under("header") && el.name.as_deref() == Some("text"))
-        .and_then(plain);
-
-    let mut jobs: Vec<Value> = Vec::new();
-    let mut i = 0;
-    while i < texts.len() {
-        let el = &texts[i];
-        // Each row's club name is a `primary-text` under `content-container` followed by the
-        // competition name (also `primary-text` under `content-container`).
-        if el.name.as_deref() == Some("primary-text")
-            && el.under("content-container")
-            && texts.get(i + 1).is_some_and(|n| {
-                n.name.as_deref() == Some("primary-text") && n.under("content-container")
-            })
-        {
-            let club = plain(el).unwrap_or_default();
-            let competition = plain(&texts[i + 1]);
-            // Preceding text in the row is the current manager (or "-" when vacant).
-            let manager = i
-                .checked_sub(1)
-                .and_then(|prev| texts.get(prev))
-                .filter(|p| p.under("container"))
-                .and_then(plain);
-            let mut reputation = None;
-            let mut nation = None;
-            let mut position = None;
-            let mut security = None;
-            let mut finances = None;
-            let mut j = i + 2;
-            while j < texts.len() && j <= i + 8 {
-                let cur = &texts[j];
-                if cur.name.as_deref() == Some("primary-text") && cur.under("content-container") {
-                    break;
-                }
-                if let Some(txt) = plain(cur) {
-                    if cur.under("NationLink") {
-                        nation = Some(txt);
-                    } else if cur.name.as_deref() == Some("Position") {
-                        position = Some(txt);
-                    } else if cur.under("container") && reputation.is_none() {
-                        reputation = Some(txt);
-                    } else if cur.under("container") {
-                        // Next row's manager ("-" or manager name) starts here.
-                        break;
-                    } else if security.is_none() {
-                        security = Some(txt);
-                    } else if finances.is_none() {
-                        finances = Some(txt);
-                    }
-                }
-                j += 1;
-            }
-            let is_available = manager.as_deref() == Some("-")
-                || security
-                    .as_deref()
-                    .is_some_and(|s| contains_label(s, &["disponível", "available"]));
-            if !available_only || is_available {
-                jobs.push(json!({
-                    "club": club,
-                    "competition": competition,
-                    "manager": manager,
-                    "available": is_available,
-                    "reputation": reputation,
-                    "nation": nation,
-                    "position": position,
-                    "security": security,
-                    "finances": finances,
-                }));
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
+        .filter(|row| !available_only || row.available())
+        .map(JobRow::to_json)
+        .collect();
 
     Ok(json!({
         "summary": summary,
         "available_only": available_only,
         "count": jobs.len(),
         "jobs": jobs,
+    }))
+}
+
+/// What `game_job_apply` does to a vacancy: the advert's two buttons. Both act at once, with no
+/// question and no withdraw seen (live 2026-12-04).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JobAction {
+    Apply,
+    DeclareInterest,
+}
+
+impl JobAction {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "apply" => Some(Self::Apply),
+            "declare_interest" | "interest" => Some(Self::DeclareInterest),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Apply => "apply",
+            Self::DeclareInterest => "declare_interest",
+        }
+    }
+
+    /// The advert button's ancestor, the same in every language.
+    fn anchor(self) -> &'static str {
+        match self {
+            Self::Apply => "CanApplyForJob",
+            Self::DeclareInterest => "CanDeclareInterest",
+        }
+    }
+}
+
+/// The advert beside the table: whose job it shows and whether each button is enabled.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct JobAdvert {
+    /// "Fulham Managerial Position".
+    title: Option<String>,
+    apply: Option<Element>,
+    declare_interest: Option<Element>,
+}
+
+impl JobAdvert {
+    fn button(&self, action: JobAction) -> Option<&Element> {
+        match action {
+            JobAction::Apply => self.apply.as_ref(),
+            JobAction::DeclareInterest => self.declare_interest.as_ref(),
+        }
+    }
+
+    /// Whether the advert names `club`: its title starts with the club's name.
+    fn names(&self, club: &str) -> bool {
+        self.title
+            .as_deref()
+            .is_some_and(|title| title.to_lowercase().starts_with(&club.to_lowercase()))
+    }
+}
+
+fn job_advert(root: &str) -> Result<JobAdvert, ToolError> {
+    let title = shown(json!({ "type": "SIText", "under": root, "name": "TeamName", "limit": 40 }))?
+        .iter()
+        .find(|el| el.under("job-advert-container"))
+        .and_then(plain);
+    let buttons = shown(json!({ "type": "SIButton", "under": root, "limit": 120 }))?;
+    let button = |action: JobAction| {
+        buttons
+            .iter()
+            .find(|el| el.under(action.anchor()) && el.under("job-advert-container"))
+            .cloned()
+    };
+    Ok(JobAdvert {
+        title,
+        apply: button(JobAction::Apply),
+        declare_interest: button(JobAction::DeclareInterest),
+    })
+}
+
+/// Whether two names the game shows are the same, ignoring case and surrounding space.
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Select the row of `club` and wait until its toggle and the advert both name it. Rows move
+/// (an application lifts its row to the top), so the row is always found again by name.
+fn select_job(root: &str, club: &str) -> Result<(JobRow, JobAdvert), ToolError> {
+    let rows = job_rows(root)?;
+    let Some(row) = rows.iter().find(|row| same_name(&row.club, club)).cloned() else {
+        let shown: Vec<&str> = rows.iter().map(|row| row.club.as_str()).collect();
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the job market table shows no row for {club:?}"),
+            "Pass the club exactly as game_job_market_read names it. The table builds only the rows it shows (about fifteen), so a club further down is not reachable; nothing was pressed.",
+        )
+        .with_details(json!({ "shown": shown })));
+    };
+    if !row.selected {
+        bridge::ui_press(&row.cell, None, false)?;
+    }
+    let (held, (row, advert)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let row = job_rows(root)?
+                .into_iter()
+                .find(|row| same_name(&row.club, club))
+                .unwrap_or_default();
+            Ok((row, job_advert(root)?))
+        },
+        |(row, advert): &(JobRow, JobAdvert)| row.selected && advert.names(club),
+    )?;
+    if !held {
+        return Err(not_confirmed(
+            JOB_MARKET_REPORT,
+            format!(
+                "selecting {club:?} did not show its advert; the advert reads {:?}",
+                advert.title
+            ),
+        ));
+    }
+    Ok((row, advert))
+}
+
+/// The `game_job_apply` tool: apply for a vacancy on the job market, or declare interest in it.
+/// Without `confirm` it selects the row and reports which of the two buttons is enabled.
+pub fn job_apply(arguments: &Value) -> ToolResult {
+    let club = arguments
+        .get("club")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "club is required",
+                "Pass the club as game_job_market_read names it.",
+            )
+        })?;
+    let action_text = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("apply");
+    let action = JobAction::parse(action_text).ok_or_else(|| {
+        ToolError::invalid(
+            format!("unknown job action {action_text:?}"),
+            "Pass action: apply or declare_interest.",
+        )
+    })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let root =
+        open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
+    let summary = job_market_summary(&root)?;
+    let (row, advert) = select_job(&root, club)?;
+    let enabled =
+        |advert: &JobAdvert, action: JobAction| advert.button(action).map(|button| button.enabled);
+    let state = |row: &JobRow, advert: &JobAdvert| {
+        json!({
+            "club": row.club,
+            "status": row.security,
+            "advert": advert.title,
+            "apply_enabled": enabled(advert, JobAction::Apply),
+            "declare_interest_enabled": enabled(advert, JobAction::DeclareInterest),
+        })
+    };
+    let before = state(&row, &advert);
+    let Some(button) = advert.button(action).cloned() else {
+        return Err(not_confirmed(
+            JOB_MARKET_REPORT,
+            format!(
+                "the advert of {} shows no {} button",
+                row.club,
+                action.key()
+            ),
+        ));
+    };
+    if !button.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {} button is disabled for {}", action.key(), row.club),
+            "The manager has already done this, or the board does not take applications from him; nothing was pressed.",
+        )
+        .with_details(before));
+    }
+    if !confirm {
+        return Ok(json!({
+            "action": action.key(),
+            "confirmed": false,
+            "changed": false,
+            "summary": summary,
+            "before": before,
+        }));
+    }
+
+    press(&button)?;
+    // The button turns disabled at once; an application also takes the job off the header's
+    // count and lifts the row to the top (live 2026-12-04, "26 Available Jobs" -> "25").
+    let count_before = leading_count(summary.as_deref());
+    let (held, (after_summary, after)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let (row, advert) = select_job(&root, &row.club)?;
+            Ok((job_market_summary(&root)?, Some((row, advert))))
+        },
+        |(after_summary, after): &(Option<String>, Option<(JobRow, JobAdvert)>)| {
+            let disabled = after
+                .as_ref()
+                .is_some_and(|(_, advert)| enabled(advert, action) == Some(false));
+            let counted = action != JobAction::Apply
+                || match (count_before, leading_count(after_summary.as_deref())) {
+                    (Some(before), Some(after)) => after < before,
+                    _ => true,
+                };
+            disabled && counted
+        },
+    )?;
+    let after = after.map(|(row, advert)| state(&row, &advert));
+    if !held {
+        return Err(not_confirmed(
+            JOB_MARKET_REPORT,
+            format!(
+                "after pressing {} for {} the button is still enabled or the job count did not drop",
+                action.key(),
+                row.club
+            ),
+        )
+        .with_details(json!({ "before": before, "after": after, "summary": after_summary })));
+    }
+    Ok(json!({
+        "action": action.key(),
+        "confirmed": true,
+        "changed": true,
+        "summary": after_summary,
+        "before": before,
+        "after": after,
     }))
 }
 
@@ -4254,6 +4842,172 @@ mod tests {
                 "importance": "Exigido",
                 "progress": "Agradados",
             }])
+        );
+    }
+
+    fn el(name: Option<&str>, text: &str, ancestors: &[&str]) -> super::Element {
+        super::Element {
+            path: String::new(),
+            name: name.map(str::to_owned),
+            text: Some(text.to_owned()),
+            value: None,
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: ancestors.iter().map(|a| (*a).to_owned()).collect(),
+            classes: Vec::new(),
+        }
+    }
+
+    /// The texts of the Fulham row as the live table showed them (2026-12-04), in tree order.
+    fn fulham_row() -> Vec<super::Element> {
+        let mut tooltip = el(
+            Some("TeamName"),
+            "",
+            &["HeaderFrame", "TeamExpect", "tooltip"],
+        );
+        tooltip.shown = false;
+        vec![
+            el(None, "-", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                "<color=\"#FFFFFF\"><link=\"0\"><style=\"Norml\">Fulham</style></link></color>",
+                &["content-container", "root", "View"],
+            ),
+            el(
+                Some("primary-text"),
+                "<link=\"0\">Premier League</link>",
+                &["content-container", "root", "View"],
+            ),
+            el(None, "National", &["container", "View"]),
+            el(
+                Some("primary-text"),
+                "ENG",
+                &["NationLink", "not-null", "View"],
+            ),
+            el(Some("Position"), "19th", &["PositionValid-Switch", "View"]),
+            tooltip,
+            el(None, "Available", &["View", "unity-content-container"]),
+            el(None, "Okay", &["View", "unity-content-container"]),
+        ]
+    }
+
+    #[test]
+    fn a_job_row_reads_its_own_texts_only() {
+        let row = super::parse_job_row("cell", true, &fulham_row()).unwrap();
+        assert_eq!(row.club, "Fulham");
+        assert_eq!(row.competition.as_deref(), Some("Premier League"));
+        assert_eq!(row.manager.as_deref(), Some("-"));
+        assert_eq!(row.reputation.as_deref(), Some("National"));
+        assert_eq!(row.nation.as_deref(), Some("ENG"));
+        assert_eq!(row.position.as_deref(), Some("19th"));
+        assert_eq!(row.security.as_deref(), Some("Available"));
+        assert_eq!(row.finances.as_deref(), Some("Okay"));
+        assert!(row.selected && row.available());
+
+        let mut managed = fulham_row();
+        managed[0] = el(None, "Marco Silva", &["container", "View"]);
+        managed[7] = el(None, "Secure", &["View", "unity-content-container"]);
+        let row = super::parse_job_row("cell", false, &managed).unwrap();
+        assert_eq!(row.manager.as_deref(), Some("Marco Silva"));
+        assert!(!row.available());
+
+        assert_eq!(
+            super::parse_job_row("cell", false, &fulham_row()[3..]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_action_and_the_job_count_parse() {
+        use super::JobAction;
+        assert_eq!(JobAction::parse("apply"), Some(JobAction::Apply));
+        assert_eq!(
+            JobAction::parse("Declare Interest"),
+            Some(JobAction::DeclareInterest)
+        );
+        assert_eq!(
+            JobAction::parse("declare-interest"),
+            Some(JobAction::DeclareInterest)
+        );
+        assert_eq!(JobAction::parse("withdraw"), None);
+        assert_eq!(super::leading_count(Some("26 Available Jobs")), Some(26));
+        assert_eq!(super::leading_count(Some("Jobs")), None);
+        assert_eq!(super::leading_count(None), None);
+    }
+
+    #[test]
+    fn the_advert_names_a_club_by_its_title() {
+        let advert = super::JobAdvert {
+            title: Some("Fulham Managerial Position".to_owned()),
+            ..super::JobAdvert::default()
+        };
+        assert!(advert.names("fulham"));
+        assert!(!advert.names("Ipswich"));
+        assert!(!super::JobAdvert::default().names("Fulham"));
+    }
+
+    #[test]
+    fn job_apply_checks_its_arguments_before_the_game() {
+        let code = |args: serde_json::Value| super::job_apply(&args).unwrap_err().code;
+        assert_eq!(
+            code(serde_json::json!({})),
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            code(serde_json::json!({ "club": "Fulham", "action": "withdraw" })),
+            crate::reply::Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn a_responsibility_finds_its_own_dropdown_and_an_exact_name_first() {
+        let at = |path: &str, text: &str| super::Element {
+            path: path.to_owned(),
+            ..el(Some("RespNameText"), text, &[])
+        };
+        let base = "0/19/0/0/1/0/0/1/0/0/0/0/0/0/0/1/0/0/0";
+        let names = vec![
+            at(
+                &format!("{base}/0/0/0/0/0"),
+                "Handles Team Selection (Benfica)",
+            ),
+            at(
+                &format!("{base}/1/0/0/0/0"),
+                "Handles Team Selection (Benfica B)",
+            ),
+        ];
+        let dropdowns: Vec<super::Element> = (0..2)
+            .map(|row| at(&format!("{base}/{row}/0/0/1/0/0/0/0/0/0"), ""))
+            .collect();
+        let found = super::responsibility_matches(&names, "handles team selection (benfica b)");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            super::row_dropdown(found[0], &dropdowns).map(|d| d.path.clone()),
+            Some(dropdowns[1].path.clone())
+        );
+        assert_eq!(
+            super::responsibility_matches(&names, "Handles Team Selection (Benfica)").len(),
+            1
+        );
+        assert_eq!(
+            super::responsibility_matches(&names, "team selection").len(),
+            2
+        );
+        assert!(super::responsibility_matches(&names, "scouting").is_empty());
+    }
+
+    #[test]
+    fn a_responsibility_assignment_checks_its_arguments_before_the_game() {
+        let code =
+            |args: serde_json::Value| super::staff_responsibility_assign(&args).unwrap_err().code;
+        assert_eq!(
+            code(serde_json::json!({ "person": "Rui Costa" })),
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            code(serde_json::json!({ "responsibility": "Director of Football" })),
+            crate::reply::Code::InvalidArgument
         );
     }
 }
