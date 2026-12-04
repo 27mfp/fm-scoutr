@@ -6,15 +6,14 @@ use serde_json::{Value, json};
 
 use crate::game::bridge;
 use crate::game::club::MODAL_DIALOG;
-use crate::game::labels;
 use crate::game::recruitment::same_player;
 use crate::game::registration::row_of;
 use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, labels,
-    matches_any, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for,
-    press, read_until, scan_list, scroll_of, settled, shared_segments, shown, strip_markup,
-    wait_for, wait_for_panel,
+    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
+    read_until, scan_list, scroll_of, settled, shared_segments, shown, shown_labelled,
+    strip_markup, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -23,31 +22,34 @@ const INTENSITY_CARD: &str = "TrainingIntensityCard";
 const MENTORING_CARD: &str = "MentoringCard";
 const INDIVIDUAL_TOOL: &str = "TeamIndividualTrainingTool";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
-const INTENSITY_TABS: [&str; 2] = ["intensidade de treino", "training intensity"];
-const MENTORING_TABS: [&str; 2] = ["orientar", "mentoring"];
-const INDIVIDUAL_TABS: [&str; 2] = ["treino individual", "individual training"];
-const SUMMARY_SUBTABS: [&str; 2] = ["resumo", "overview"];
-const ASK_ASSISTANT_PREFIXES: [&str; 2] = ["pedir a ", "ask "];
-const ASK_ASSISTANT_KEYWORDS: [&str; 2] = ["mentoria", "mentoring"];
+const INTENSITY_TAB: &str = "intensidade de treino";
+const MENTORING_TAB: &str = "orientar";
+const INDIVIDUAL_TAB: &str = "treino individual";
+const DETAILED_VIEW_TABS: &str = "DetailedViewTabs";
+const SUMMARY_TAB_ANCHOR: &str = "TabList";
+const MENTORING_GROUPS_BLOCK: &str = "MentoringGroupsBlock";
+const GROUPS_LIST: &str = "groups-list";
+const COUNT_FRAME: &str = "CountFrame";
+const CREATE_GROUP_BUTTON: &str = "button-base-trailing-icon-label";
+const CREATE_GROUP_CLASS: &str = "anchor-mentoringgroupsblock";
+const ASK_ASSISTANT_ANCHOR: &str = "ask-assistant-to-assign";
 
-/// Open a child card from `TrainingScreen`'s secondary tabs (`TrainingIntensityCard` or
-/// `MentoringCard`).
-fn open_training_card(card_panel: &str, tab_labels: &[&str]) -> Result<String, ToolError> {
-    if !panel_open(card_panel)? && !open_by_event(TRAINING_SCREEN, card_panel)? {
+/// Open a child card from `TrainingScreen`'s secondary tabs (`TrainingIntensityCard`,
+/// `MentoringCard` or `TeamIndividualTrainingTool`). Uses `SelectSubtabEvent` first, falling back
+/// to the translated secondary tab label on older bridges.
+fn open_training_card(card_panel: &str, tab_label: &str) -> Result<String, ToolError> {
+    if !open_by_event(TRAINING_SCREEN, card_panel)? {
         if !panel_open(TRAINING_SCREEN)? {
             bridge::open_tab(Some(TRAINING_SCREEN))?;
             wait_for_panel(card_panel, TRAINING_SCREEN)?;
             pause();
         }
         let tab = wait_for(card_panel, "the training secondary tab showing", || {
-            Ok(shown(json!({"type": "SIText", "limit": 80}))?
-                .into_iter()
-                .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|l| matches_any(l, tab_labels))
-                }))
+            Ok(
+                shown_labelled(json!({"type": "SIText", "limit": 20}), &[tab_label])?
+                    .into_iter()
+                    .find(|el| el.under(SECONDARY_TABS)),
+            )
         })?;
         press(&tab)?;
         wait_for_panel(card_panel, card_panel)?;
@@ -84,7 +86,7 @@ fn read_intensity_bands(card: &str) -> Result<Vec<(String, Element, String)>, To
 /// The `game_training_intensity_read` tool: open `TrainingIntensityCard` and read the automatic
 /// training intensity for each physical condition band.
 pub fn training_intensity_read(_arguments: &Value) -> ToolResult {
-    let card = open_training_card(INTENSITY_CARD, &INTENSITY_TABS)?;
+    let card = open_training_card(INTENSITY_CARD, INTENSITY_TAB)?;
     let bands = read_intensity_bands(&card)?;
     let rows: Vec<Value> = bands
         .into_iter()
@@ -134,7 +136,7 @@ pub fn training_intensity_set(arguments: &Value) -> ToolResult {
         ));
     }
 
-    let card = open_training_card(INTENSITY_CARD, &INTENSITY_TABS)?;
+    let card = open_training_card(INTENSITY_CARD, INTENSITY_TAB)?;
     let bands = read_intensity_bands(&card)?;
     let chosen_idx = match (index, condition_arg) {
         (Some(i), _) if i < bands.len() => i,
@@ -256,39 +258,60 @@ pub fn training_intensity_set(arguments: &Value) -> ToolResult {
     }))
 }
 
-/// Whether `text` is the mentoring card's "ask the assistant" button in the client's language: it
-/// starts with one of the prefixes (a whole word) and names the mentoring.
-fn is_ask_assistant(text: &str) -> bool {
-    let lower = labels::norm(text);
-    labels::localized(&ASK_ASSISTANT_PREFIXES).iter().any(|p| {
-        lower
-            .strip_prefix(p.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    }) && labels::contains_label(&lower, &ASK_ASSISTANT_KEYWORDS)
+/// The group-name `SIText` elements under `groups-list`, skipping each row's `CountFrame`
+/// (`"0/3"`, `"3/3"`).
+fn mentoring_group_elements(texts: &[Element]) -> Vec<&Element> {
+    texts
+        .iter()
+        .filter(|el| el.shown && el.under(GROUPS_LIST) && !el.under(COUNT_FRAME))
+        .collect()
 }
 
-const CREATE_MENTORING_GROUP: &[&str] = &["criar novo grupo de mentoria"];
+/// The "Create New Mentoring Group" `SIButton` under `MentoringGroupsBlock`.
+fn find_create_group_button(buttons: &[Element]) -> Option<&Element> {
+    buttons.iter().find(|el| {
+        el.shown
+            && el.enabled
+            && el.under(MENTORING_GROUPS_BLOCK)
+            && (el.name.as_deref() == Some(CREATE_GROUP_BUTTON)
+                || el.classes.iter().any(|c| c == CREATE_GROUP_CLASS))
+    })
+}
+
+/// The "Ask <assistant> to assign mentoring groups" `SIButton` under `ask-assistant-to-assign`.
+fn find_ask_assistant_button(buttons: &[Element]) -> Option<&Element> {
+    buttons
+        .iter()
+        .find(|el| el.shown && el.enabled && el.under(ASK_ASSISTANT_ANCHOR))
+}
+
+/// The shown action button labels on `MentoringCard` (create group and ask assistant).
+fn mentoring_action_labels(texts: &[Element]) -> Vec<String> {
+    texts
+        .iter()
+        .filter(|el| {
+            el.shown
+                && ((el.under(CREATE_GROUP_BUTTON) && el.under(MENTORING_GROUPS_BLOCK))
+                    || el.under(ASK_ASSISTANT_ANCHOR))
+        })
+        .filter_map(plain)
+        .collect()
+}
 
 fn mentoring_groups(card: &str) -> Result<Vec<String>, ToolError> {
-    Ok(
-        shown(json!({"type": "SIText", "under": card, "limit": 200}))?
-            .iter()
-            .filter(|element| element.under("groups-list"))
-            .filter_map(plain)
-            .collect(),
-    )
+    let texts = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
+    Ok(mentoring_group_elements(&texts)
+        .into_iter()
+        .filter_map(plain)
+        .collect())
 }
 
 fn create_mentoring_group(card: &str) -> ToolResult {
     let before = mentoring_groups(card)?;
-    let create = shown(json!({"type": "SIText", "under": card, "limit": 80}))?
-        .into_iter()
-        .find(|element| {
-            element.enabled
-                && plain(element).is_some_and(|text| matches_any(&text, CREATE_MENTORING_GROUP))
-        })
+    let buttons = shown(json!({"type": "SIButton", "under": card, "limit": 50}))?;
+    let create = find_create_group_button(&buttons)
         .ok_or_else(|| not_confirmed(MENTORING_CARD, "Create mentoring group is unavailable"))?;
-    press(&create)?;
+    press(create)?;
     let group = wait_for(MENTORING_CARD, "a new group listed by the game", || {
         Ok(mentoring_groups(card)?
             .into_iter()
@@ -299,9 +322,9 @@ fn create_mentoring_group(card: &str) -> ToolResult {
 
 fn delete_mentoring_group(card: &str, name: &str) -> ToolResult {
     let labels = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
-    let mut matching = labels
-        .iter()
-        .filter(|element| element.under("groups-list") && plain(element).as_deref() == Some(name));
+    let mut matching = mentoring_group_elements(&labels)
+        .into_iter()
+        .filter(|element| plain(element).as_deref() == Some(name));
     let group = matching
         .next()
         .filter(|group| group.enabled)
@@ -358,7 +381,7 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
             "Pass only one mentoring action.",
         ));
     }
-    let card = open_training_card(MENTORING_CARD, &MENTORING_TABS)?;
+    let card = open_training_card(MENTORING_CARD, MENTORING_TAB)?;
     if create {
         return create_mentoring_group(&card);
     }
@@ -369,39 +392,31 @@ pub fn mentoring_manage(arguments: &Value) -> ToolResult {
 
     let mut asked = None;
     if ask_assistant {
-        let btn = shown(json!({"type": "SIText", "under": card, "limit": 80}))?
-            .into_iter()
-            .find(|el| plain(el).is_some_and(|text| is_ask_assistant(&text)))
-            .ok_or_else(|| {
-                not_confirmed(
-                    MENTORING_CARD,
-                    "MentoringCard shows no ask-assistant button to assign mentoring groups",
-                )
-            })?;
-        let label = plain(&btn).unwrap_or_default();
-        press(&btn)?;
+        let buttons = shown(json!({"type": "SIButton", "under": card, "limit": 50}))?;
+        let btn = find_ask_assistant_button(&buttons).ok_or_else(|| {
+            not_confirmed(
+                MENTORING_CARD,
+                "MentoringCard shows no ask-assistant button to assign mentoring groups",
+            )
+        })?;
+        let label = shown(json!({"type": "SIText", "under": btn.path, "limit": 5}))?
+            .iter()
+            .find_map(plain)
+            .unwrap_or_default();
+        press(btn)?;
         pause();
         pause();
         asked = Some(label);
     }
 
-    let raw = shown(json!({"type": "SIText", "under": card, "limit": 120}))?;
-    let texts: Vec<String> = raw.into_iter().filter_map(|el| plain(&el)).collect();
-    let empty_notice = texts.iter().any(|t| {
-        labels::contains_label(t, &["não tens grupos de mentoria", "no mentoring groups"])
-    });
-    let actions: Vec<String> = texts
-        .iter()
-        .filter(|t| {
-            labels::contains_label(t, &["criar novo grupo", "create new mentoring"])
-                || is_ask_assistant(t)
-        })
-        .cloned()
-        .collect();
+    let raw = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
+    let has_groups = !mentoring_group_elements(&raw).is_empty();
+    let actions = mentoring_action_labels(&raw);
+    let texts: Vec<String> = raw.iter().filter_map(plain).collect();
 
     Ok(json!({
         "asked_assistant": asked,
-        "has_groups": !empty_notice,
+        "has_groups": has_groups,
         "actions": actions,
         "texts": texts,
     }))
@@ -481,9 +496,9 @@ fn cancel_editor(card: &str) -> Result<bool, ToolError> {
 /// Select the group named `name` in the groups list and open its editor with Edit.
 fn edit_mentoring_group(card: &str, name: &str) -> Result<(), ToolError> {
     let labels = shown(json!({"type": "SIText", "under": card, "limit": 200}))?;
-    let mut matching = labels
-        .iter()
-        .filter(|el| el.under("groups-list") && plain(el).as_deref() == Some(name));
+    let mut matching = mentoring_group_elements(&labels)
+        .into_iter()
+        .filter(|el| plain(el).as_deref() == Some(name));
     let group = matching
         .next()
         .filter(|_| matching.next().is_none())
@@ -561,7 +576,7 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let card = open_training_card(MENTORING_CARD, &MENTORING_TABS)?;
+    let card = open_training_card(MENTORING_CARD, MENTORING_TAB)?;
     // An editor left open (create_empty_group opens one) belongs to whichever group it edits;
     // Cancel keeps that group as it was.
     if editor_open(&card)? && !cancel_editor(&card)? {
@@ -673,19 +688,20 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
     }))
 }
 
-/// Open `TeamIndividualTrainingTool` on its "Resumo" / "Overview" tab and return `(card, scroll)`.
+/// The summary list subtab (`TabList` under `DetailedViewTabs`) on `TeamIndividualTrainingTool`.
+fn find_summary_tab(tabs: &[Element]) -> Option<&Element> {
+    tabs.iter().find(|el| {
+        el.shown && el.enabled && el.under(SUMMARY_TAB_ANCHOR) && el.under(DETAILED_VIEW_TABS)
+    })
+}
+
+/// Open `TeamIndividualTrainingTool` on its summary list tab (`TabList` under `DetailedViewTabs`)
+/// and return `(card, scroll)`.
 fn open_individual_summary() -> Result<(String, String), ToolError> {
-    let card = open_training_card(INDIVIDUAL_TOOL, &INDIVIDUAL_TABS)?;
-    if let Some(tab) =
-        shown(json!({"name": "navigation-tab-title-text", "under": card, "limit": 10}))?
-            .into_iter()
-            .find(|el| {
-                plain(el)
-                    .as_deref()
-                    .is_some_and(|l| matches_any(l, &SUMMARY_SUBTABS))
-            })
-    {
-        press(&tab)?;
+    let card = open_training_card(INDIVIDUAL_TOOL, INDIVIDUAL_TAB)?;
+    let tabs = shown(json!({"name": "navigation-tab-title-text", "under": card, "limit": 10}))?;
+    if let Some(tab) = find_summary_tab(&tabs) {
+        press(tab)?;
         pause();
     }
     let scroll = wait_for(
@@ -2192,5 +2208,436 @@ mod tests {
 
         let missing_val = individual_training_set(&json!({"player": "Artur"})).unwrap_err();
         assert_eq!(missing_val.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn summary_tab_is_found_by_tab_list_anchor_in_any_language() {
+        let detailed = element(
+            "0/6/1/0",
+            Some("navigation-tab-title-text"),
+            "Details",
+            None,
+            &[
+                "navigation-tab-default-default",
+                "TabDetailed",
+                DETAILED_VIEW_TABS,
+            ],
+        );
+        let summary = element(
+            "0/6/2/0",
+            Some("navigation-tab-title-text"),
+            "Übersicht",
+            None,
+            &[
+                "navigation-tab-default-default",
+                SUMMARY_TAB_ANCHOR,
+                DETAILED_VIEW_TABS,
+            ],
+        );
+        let tabs = [detailed.clone(), summary.clone()];
+        let hit = find_summary_tab(&tabs).unwrap();
+        assert_eq!(hit.path, "0/6/2/0");
+
+        // Disabled, hidden or outside DetailedViewTabs are skipped.
+        let mut disabled = summary.clone();
+        disabled.enabled = false;
+        assert!(find_summary_tab(&[detailed.clone(), disabled]).is_none());
+
+        let mut hidden = summary;
+        hidden.shown = false;
+        assert!(find_summary_tab(&[detailed, hidden]).is_none());
+
+        let stray = element(
+            "0/6/3/0",
+            Some("navigation-tab-title-text"),
+            "Übersicht",
+            None,
+            &["navigation-tab-default-default", SUMMARY_TAB_ANCHOR],
+        );
+        assert!(find_summary_tab(&[stray]).is_none());
+    }
+
+    #[test]
+    fn mentoring_locators_ignore_count_frame_and_match_by_structure() {
+        let texts = vec![
+            element(
+                "0/6/0/0",
+                Some("text"),
+                "Mentoring-Gruppe 1",
+                None,
+                &["unity-radio-button-group__container", GROUPS_LIST],
+            ),
+            element(
+                "0/6/0/1",
+                Some("text"),
+                "3/3",
+                None,
+                &[
+                    COUNT_FRAME,
+                    "unity-radio-button-group__container",
+                    GROUPS_LIST,
+                ],
+            ),
+            element(
+                "0/6/0/2",
+                Some("label"),
+                "Neue Mentoring-Gruppe erstellen",
+                None,
+                &[CREATE_GROUP_BUTTON, "button", MENTORING_GROUPS_BLOCK],
+            ),
+            element(
+                "0/6/0/3",
+                None,
+                "Co-Trainer bitten, Mentoring-Gruppen zuzuweisen",
+                None,
+                &[
+                    "GenericActionButtonDataWidget",
+                    "SimpleButton",
+                    ASK_ASSISTANT_ANCHOR,
+                ],
+            ),
+            element(
+                "0/6/0/4",
+                Some("text"),
+                "Du hast derzeit keine Mentoring-Gruppen",
+                None,
+                &["hasGroupsSwitch", MENTORING_GROUPS_BLOCK],
+            ),
+        ];
+        let groups: Vec<String> = mentoring_group_elements(&texts)
+            .into_iter()
+            .filter_map(plain)
+            .collect();
+        assert_eq!(groups, ["Mentoring-Gruppe 1"]);
+        assert_eq!(
+            mentoring_action_labels(&texts),
+            [
+                "Neue Mentoring-Gruppe erstellen",
+                "Co-Trainer bitten, Mentoring-Gruppen zuzuweisen",
+            ]
+        );
+
+        let mut create_by_name = element(
+            "0/6/0/create",
+            Some(CREATE_GROUP_BUTTON),
+            "",
+            None,
+            &["button", MENTORING_GROUPS_BLOCK],
+        );
+        let mut create_by_class = element(
+            "0/6/0/create-cls",
+            None,
+            "",
+            None,
+            &["button", MENTORING_GROUPS_BLOCK],
+        );
+        create_by_class.classes = vec![CREATE_GROUP_CLASS.to_owned()];
+        let mut ask_btn = element(
+            "0/6/0/ask",
+            None,
+            "",
+            None,
+            &["SimpleButton", ASK_ASSISTANT_ANCHOR, MENTORING_GROUPS_BLOCK],
+        );
+
+        assert_eq!(
+            find_create_group_button(&[ask_btn.clone(), create_by_name.clone()])
+                .unwrap()
+                .path,
+            "0/6/0/create"
+        );
+        assert_eq!(
+            find_create_group_button(&[ask_btn.clone(), create_by_class])
+                .unwrap()
+                .path,
+            "0/6/0/create-cls"
+        );
+        assert_eq!(
+            find_ask_assistant_button(&[create_by_name.clone(), ask_btn.clone()])
+                .unwrap()
+                .path,
+            "0/6/0/ask"
+        );
+
+        // When the group editor is open, both sidebar buttons are disabled and skipped.
+        create_by_name.enabled = false;
+        ask_btn.enabled = false;
+        assert!(find_create_group_button(&[create_by_name]).is_none());
+        assert!(find_ask_assistant_button(&[ask_btn]).is_none());
+    }
+
+    #[test]
+    fn open_training_card_falls_back_to_translated_secondary_tab_on_older_bridge() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        crate::game::labels::testing::set(&[]);
+        crate::game::labels::testing::translate("orientar", "Mentoring-DE");
+
+        let card_open = Arc::new(AtomicBool::new(false));
+        let card_open_srv = card_open.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let panels = if card_open_srv.load(Ordering::SeqCst) {
+                        json!([TRAINING_SCREEN, MENTORING_CARD])
+                    } else {
+                        json!([TRAINING_SCREEN])
+                    };
+                    json!({"id": id, "ok": true, "result": {"phase": "in_game", "open_panels": panels}})
+                        .to_string()
+                }
+                "open_tab" => json!({"id": id, "ok": true, "result": {"opened": true}}).to_string(),
+                "open_bound_secondary_tab" => {
+                    assert_eq!(req["panel"], json!(MENTORING_CARD));
+                    json!({
+                        "id": id,
+                        "ok": false,
+                        "error": "NotSupportedException: unknown op 'open_bound_secondary_tab'"
+                    })
+                    .to_string()
+                }
+                "ui_find" => {
+                    let matches = if req["name"].as_str() == Some(MENTORING_CARD) {
+                        json!([{
+                            "path": "0/6/0", "name": MENTORING_CARD, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else if req["text"].as_str() == Some("mentoring-de") {
+                        json!([{
+                            "path": "0/3/tab-mentor", "name": null, "type": "SIText",
+                            "text": "Mentoring-DE", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["ButtonOrDropdownSwitch", SECONDARY_TABS],
+                            "classes": []
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({"id": id, "ok": true, "result": {"matches": matches}}).to_string()
+                }
+                "ui_press" => {
+                    assert_eq!(req["path"], json!("0/3/tab-mentor"));
+                    card_open_srv.store(true, Ordering::SeqCst);
+                    json!({"id": id, "ok": true, "result": {"pressed": true}}).to_string()
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let path = open_training_card(MENTORING_CARD, MENTORING_TAB).unwrap();
+        assert_eq!(path, "0/6/0");
+        crate::game::labels::testing::set(&[]);
+    }
+
+    #[test]
+    fn mentoring_manage_creates_reads_and_asks_assistant_by_structure() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        // 0 = no groups, 1 = group created, 2 = assistant assigned second group.
+        let stage = Arc::new(AtomicU8::new(0));
+        let stage_srv = stage.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let st = stage_srv.load(Ordering::SeqCst);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": [TRAINING_SCREEN, MENTORING_CARD]
+                }),
+                "ui_find" => {
+                    let matches = if req["name"].as_str() == Some(MENTORING_CARD) {
+                        json!([{
+                            "path": "0/6/0", "name": MENTORING_CARD, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIButton") {
+                        json!([
+                            {
+                                "path": "0/6/0/create", "name": CREATE_GROUP_BUTTON,
+                                "type": "SIButton", "text": "", "shown": true, "enabled": true,
+                                "children": 1, "ancestors": ["button", MENTORING_GROUPS_BLOCK],
+                                "classes": ["sibutton", CREATE_GROUP_CLASS]
+                            },
+                            {
+                                "path": "0/6/0/ask", "name": null,
+                                "type": "SIButton", "text": "", "shown": true, "enabled": true,
+                                "children": 1, "ancestors": ["SimpleButton", ASK_ASSISTANT_ANCHOR, MENTORING_GROUPS_BLOCK],
+                                "classes": ["sibutton"]
+                            }
+                        ])
+                    } else if req["under"].as_str() == Some("0/6/0/ask") {
+                        json!([{
+                            "path": "0/6/0/ask/label", "name": null, "type": "SIText",
+                            "text": "Co-Trainer bitten", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["SimpleButton", ASK_ASSISTANT_ANCHOR],
+                            "classes": []
+                        }])
+                    } else {
+                        let mut texts = vec![
+                            json!({
+                                "path": "0/6/0/create/lbl", "name": "label", "type": "SIText",
+                                "text": "Neue Gruppe", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [CREATE_GROUP_BUTTON, "button", MENTORING_GROUPS_BLOCK],
+                                "classes": []
+                            }),
+                            json!({
+                                "path": "0/6/0/ask/label", "name": null, "type": "SIText",
+                                "text": "Co-Trainer bitten", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["SimpleButton", ASK_ASSISTANT_ANCHOR],
+                                "classes": []
+                            }),
+                        ];
+                        if st == 0 {
+                            texts.push(json!({
+                                "path": "0/6/0/empty", "name": null, "type": "SIText",
+                                "text": "Keine Mentoring-Gruppen", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["hasGroupsSwitch", MENTORING_GROUPS_BLOCK],
+                                "classes": []
+                            }));
+                        } else {
+                            // Put CountFrame BEFORE the group name to prove it is filtered out.
+                            texts.push(json!({
+                                "path": "0/6/0/g1/count", "name": "text", "type": "SIText",
+                                "text": "0/3", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [COUNT_FRAME, GROUPS_LIST],
+                                "classes": []
+                            }));
+                            texts.push(json!({
+                                "path": "0/6/0/g1/name", "name": "text", "type": "SIText",
+                                "text": "Gruppe 1", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["unity-radio-button-group__container", GROUPS_LIST],
+                                "classes": []
+                            }));
+                        }
+                        if st >= 2 {
+                            texts.push(json!({
+                                "path": "0/6/0/g2/count", "name": "text", "type": "SIText",
+                                "text": "3/3", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [COUNT_FRAME, GROUPS_LIST],
+                                "classes": []
+                            }));
+                            texts.push(json!({
+                                "path": "0/6/0/g2/name", "name": "text", "type": "SIText",
+                                "text": "Gruppe 2", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["unity-radio-button-group__container", GROUPS_LIST],
+                                "classes": []
+                            }));
+                        }
+                        Value::Array(texts)
+                    };
+                    json!({"matches": matches})
+                }
+                "ui_press" => {
+                    match req["path"].as_str().unwrap() {
+                        "0/6/0/create" => stage_srv.store(1, Ordering::SeqCst),
+                        "0/6/0/ask" => stage_srv.store(2, Ordering::SeqCst),
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({"pressed": true})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id, "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Empty state in German: has_groups is false without any string-matching notice.
+        let empty = mentoring_manage(&json!({})).unwrap();
+        assert_eq!(empty["has_groups"], json!(false));
+        assert_eq!(
+            empty["actions"],
+            json!(["Neue Gruppe", "Co-Trainer bitten"])
+        );
+
+        // 2. Create empty group presses button-base-trailing-icon-label and ignores CountFrame.
+        let created = mentoring_manage(&json!({"create_empty_group": true})).unwrap();
+        assert_eq!(created["created"], json!(true));
+        assert_eq!(created["group"], json!("Gruppe 1"));
+
+        // 3. Read with 1 group: has_groups is true.
+        let with_one = mentoring_manage(&json!({})).unwrap();
+        assert_eq!(with_one["has_groups"], json!(true));
+
+        // 4. Ask assistant presses ask-assistant-to-assign and reports its button label.
+        let asked = mentoring_manage(&json!({"ask_assistant": true})).unwrap();
+        assert_eq!(asked["asked_assistant"], json!("Co-Trainer bitten"));
+        assert_eq!(asked["has_groups"], json!(true));
+    }
+
+    #[test]
+    fn open_individual_summary_presses_tab_list_not_tab_detailed() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let on_summary = Arc::new(AtomicBool::new(false));
+        let on_summary_srv = on_summary.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": [TRAINING_SCREEN, INDIVIDUAL_TOOL]
+                }),
+                "ui_find" => {
+                    let matches = if req["name"].as_str() == Some(INDIVIDUAL_TOOL) {
+                        json!([{
+                            "path": "0/6/0", "name": INDIVIDUAL_TOOL, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else if req["name"].as_str() == Some("navigation-tab-title-text") {
+                        json!([
+                            {
+                                "path": "0/6/0/1/0", "name": "navigation-tab-title-text",
+                                "type": "SIText", "text": "Details", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["navigation-tab-default-default", "TabDetailed", DETAILED_VIEW_TABS],
+                                "classes": []
+                            },
+                            {
+                                "path": "0/6/0/2/0", "name": "navigation-tab-title-text",
+                                "type": "SIText", "text": "Übersicht", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["navigation-tab-default-default", SUMMARY_TAB_ANCHOR, DETAILED_VIEW_TABS],
+                                "classes": []
+                            }
+                        ])
+                    } else if req["type"].as_str() == Some("SIDropdown") {
+                        if on_summary_srv.load(Ordering::SeqCst) {
+                            json!([{
+                                "path": "0/6/0/scroll/row0/dd0", "name": null, "type": "SIDropdown",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            }])
+                        } else {
+                            json!([])
+                        }
+                    } else if req["type"].as_str() == Some("SIScrollView") {
+                        json!([{
+                            "path": "0/6/0/scroll", "name": null, "type": "SIScrollView",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({"matches": matches})
+                }
+                "ui_press" => {
+                    assert_eq!(req["path"], json!("0/6/0/2/0"));
+                    on_summary_srv.store(true, Ordering::SeqCst);
+                    json!({"pressed": true})
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({"id": id, "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let (card, scroll) = open_individual_summary().unwrap();
+        assert_eq!(card, "0/6/0");
+        assert_eq!(scroll, "0/6/0/scroll");
     }
 }
