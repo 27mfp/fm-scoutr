@@ -2298,10 +2298,13 @@ pub fn list() -> Vec<Value> {
              calendar to that month instead, and reads (no `session`) or sets session `slot` (1 \
              to 3, default 1) of that day, reading it back from the calendar. The month shown is \
              told apart by its days, not by its name. A slot a match or event takes, or a day \
-             already past, is refused.",
+             already past, is refused. When the assistant runs general training the game asks to \
+             take control first; `take_control` answers it, and without it the question is \
+             cancelled and the change refused.",
             json!({
                 "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional day to read or set, YYYY-MM-DD. Not with slot_index."},
                 "slot": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "The day's session slot with date: 1, 2 or 3."},
+                "take_control": {"type": "string", "enum": ["once", "all"], "description": "With date, when the assistant runs general training the game asks to take control first: once takes it for this change only, all takes control of all general training. Without it the question is cancelled and the change refused."},
                 "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
                 "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
                 "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
