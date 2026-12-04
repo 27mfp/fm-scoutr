@@ -719,7 +719,9 @@ _(`crates/fm-mcp/src/game/opposition.rs`)_
 **Set-piece routine**:
 One numbered routine on the set-piece screen ("Jogada N"): the instruction it gives each slot,
 A1-A4 in the box, C1-C2 creators and D1-D3 defensive recoverers (each with a fallback). Distinct
-from the set-piece takers (`game_set_pieces_manage`), who take the kick.
+from the set-piece takers (`game_set_pieces_manage`), who take the kick. Which player fills a
+slot is not chosen per slot: the game takes it from the tactic and the slot's category, shown in
+the **starting-eleven preview**.
 _Avoid_: set-piece plan
 _(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
@@ -734,10 +736,17 @@ _(`crates/fm-mcp/src/game/tactics.rs`)_
 
 **Set-piece type**:
 What a list of **set-piece takers** is for: "Cantos", or a type inside the "Livres" or
-"Lançamentos" folder of the takers popup's menu ("Largo", "Terço central"). Named alone or as
-"Folder / Type".
+"Lançamentos" folder of the set-piece type menu ("Largo", "Terço central"), the same on the takers
+popup and the set-piece screen. Named alone or as "Folder / Type".
 _Avoid_: set-piece category, set-piece kind
 _(`crates/fm-mcp/src/game/tactics.rs`)_
+
+**Starting-eleven preview**:
+The set-piece screen's "Mostrar 11 titular" view: the current routine played by the tactic's
+starting eleven, each player beside the instruction given to that player, and the taker. While it
+is on, the routine's rows and the delivery, aim and taker fields are hidden. Read, never written.
+_Avoid_: lineup preview
+_(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the

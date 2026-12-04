@@ -1994,9 +1994,15 @@ pub fn list() -> Vec<Value> {
              piece and scenario first (as game_set_pieces_manage does), create a routine from a \
              template, duplicate or remove the current one, or set one of its slots' \
              instruction (or, with secondary, its fallback) and confirm it by reading the row \
-             back. A wrong instruction or template returns the options. Edits apply to the \
-             current routine; switching to another one is not supported (the game's routine \
-             toggles answer only a pointer click).",
+             back. A wrong instruction or template returns the options; an instruction the menu \
+             greys out, because another slot holds one only a single slot may hold, is refused \
+             with the slots holding it and the menu closed. Edits apply to the current \
+             routine; switching to another one is not supported (the game's routine toggles \
+             answer only a pointer click). With preview, also read the starting-eleven preview: \
+             which player takes each instruction, with number and position, and the taker; \
+             the preview is turned off again. Which player fills a slot follows from the \
+             tactic and the slot's category; the game moves instructions between categories \
+             only by dragging, which this tool cannot do.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional: Cantos, Livres or Lançamentos, chosen first."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
@@ -2004,7 +2010,8 @@ pub fn list() -> Vec<Value> {
                 "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
                 "slot": {"type": "string", "description": "Slot code to change, e.g. A1, C2, D3."},
                 "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
-                "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."}
+                "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."},
+                "preview": {"type": "boolean", "default": false, "description": "true to also read the starting-eleven preview (player, number, position, instruction; taker)."}
             }),
         ),
         tool_requiring(
@@ -3143,7 +3150,9 @@ pub fn output(name: &str) -> Value {
             "current_routine": {"type": ["string", "null"]},
             "slots": {"type": "array", "items": {"type": "object"}, "description": "{slot, area, category, instruction, secondary} per slot."},
             "changed": {"type": ["object", "null"], "description": "{slot, before, after} when a slot was set."},
-            "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."}
+            "action": {"type": ["object", "null"], "description": "{action, routines_before, routines_after} when an action ran."},
+            "preview": {"type": ["object", "null"], "description": "With preview: {players: [{player, number, position, instruction}], taker}."},
+            "note": {"type": ["string", "null"], "description": "Set when no instruction rows were read, as with throw-ins."}
         }),
         "game_data_hub_read" => json!({
             "tab": {"type": "string"},
