@@ -374,7 +374,9 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   `Container-PreviewButton`, and each player's card holds `PlayerName`, `Number`,
   `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
   `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
-  aim and taker fields are hidden, so every set-piece tool turns it off first. Throw-ins lay the
+  aim and taker fields are hidden, so every set-piece tool that opens the screen turns it off
+  first. `game_set_piece_takers_manage` with its popup already open skips the screen and leaves the
+  switch as it was; the popup reads the same either way (live 2026-12-04). Throw-ins lay the
   routine out without the A/C/D rows, and their preview shows no `SetPieceInstruction`.
 - `game_set_piece_priorities` presses a category header (the `SIText` under `OpenCardButton` in
   `SetPieceInstructions`), which opens `SetPieceInstructionPopupCard`, "Reordenar a sua equipa".

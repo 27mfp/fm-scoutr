@@ -1328,7 +1328,32 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
     })?;
 
     let chosen_type = match want_type {
-        Some(sp_type) => Some(choose_set_piece_type(&popup.path, sp_type)?),
+        Some(sp_type) => {
+            let type_before = shown_set_piece_type(&popup.path)?;
+            let names = || -> Result<Vec<Vec<String>>, ToolError> {
+                (0..2)
+                    .map(|side| {
+                        Ok(read_set_piece_takers_side(&popup.path, side)?
+                            .into_iter()
+                            .map(|(_, player, _)| player)
+                            .collect())
+                    })
+                    .collect()
+            };
+            let lists_before = names()?;
+            let chosen = choose_set_piece_type(&popup.path, sp_type)?;
+            // The type's label changes before the lists rebind (live 2026-12-04: a remove right
+            // after switching from Largo to Cantos read Largo's takers). Give the lists the
+            // read-back window to change; two types can rank the same takers, so no change is
+            // not an error.
+            if !type_before
+                .as_deref()
+                .is_some_and(|before| same_label(before, &chosen))
+            {
+                read_until(READ_BACK_TRIES, &names, |now| *now != lists_before)?;
+            }
+            Some(chosen)
+        }
         None => None,
     };
 
