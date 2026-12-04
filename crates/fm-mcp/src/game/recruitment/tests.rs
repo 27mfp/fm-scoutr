@@ -828,13 +828,16 @@ fn the_whole_name_wins_over_an_abbreviated_reading() {
 #[test]
 fn offer_terms_requests_read_fees_and_clauses() {
     use offer_terms::{Section, TermRequest, parse_requests};
-    let requests = parse_requests(&json!({
-        "fees": [{"type": " Prestações (a cada 12 meses) ", "amount": 6_000_000, "option": 2}],
-        "clauses": [
-            {"type": "Percentagem do lucro de venda futura", "options": [1, null]},
-            {"type": "Preço de recompra", "amount": 90_000_000}
-        ]
-    }));
+    let requests = parse_requests(
+        &json!({
+            "fees": [{"type": " Prestações (a cada 12 meses) ", "amount": 6_000_000, "option": 2}],
+            "clauses": [
+                {"type": "Percentagem do lucro de venda futura", "options": [1, null]},
+                {"type": "Preço de recompra", "amount": 90_000_000}
+            ]
+        }),
+        &Section::TRANSFER,
+    );
     let requests = requests.unwrap();
     assert_eq!(
         requests,
@@ -844,28 +847,39 @@ fn offer_terms_requests_read_fees_and_clauses() {
                 kind: "Prestações (a cada 12 meses)".into(),
                 amount: Some(6_000_000),
                 options: vec![Some(2)],
+                remove: false,
             },
             TermRequest {
                 section: Section::Clauses,
                 kind: "Percentagem do lucro de venda futura".into(),
                 amount: None,
                 options: vec![Some(1), None],
+                remove: false,
             },
             TermRequest {
                 section: Section::Clauses,
                 kind: "Preço de recompra".into(),
                 amount: Some(90_000_000),
                 options: Vec::new(),
+                remove: false,
             },
         ]
     );
-    assert!(parse_requests(&json!({})).unwrap().is_empty());
-    assert!(parse_requests(&json!({"fees": null})).unwrap().is_empty());
+    assert!(
+        parse_requests(&json!({}), &Section::TRANSFER)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        parse_requests(&json!({"fees": null}), &Section::TRANSFER)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
 fn offer_terms_requests_refuse_what_cannot_be_set() {
-    use offer_terms::parse_requests;
+    use offer_terms::{Section, parse_requests};
     for bad in [
         json!({"fees": {"type": "x"}}),
         json!({"fees": [{"amount": 1}]}),
@@ -878,14 +892,17 @@ fn offer_terms_requests_refuse_what_cannot_be_set() {
         json!({"clauses": [{"type": "A", "options": 1}]}),
         json!({"clauses": [{"type": "A", "options": ["1"]}]}),
     ] {
-        let error = parse_requests(&bad).unwrap_err();
+        let error = parse_requests(&bad, &Section::TRANSFER).unwrap_err();
         assert_eq!(error.code, Code::InvalidArgument, "{bad}");
     }
     // The same type may sit in both sections; each section keeps its own rows.
     assert_eq!(
-        parse_requests(&json!({"fees": [{"type": "A"}], "clauses": [{"type": "A"}]}))
-            .unwrap()
-            .len(),
+        parse_requests(
+            &json!({"fees": [{"type": "A"}], "clauses": [{"type": "A"}]}),
+            &Section::TRANSFER
+        )
+        .unwrap()
+        .len(),
         2
     );
 }
@@ -957,15 +974,84 @@ fn offer_terms_row_reads_type_chosen_options_and_amount() {
 }
 
 #[test]
-fn a_loan_offer_refuses_fees_and_clauses_before_touching_the_game() {
+fn offer_terms_loan_requests_read_terms_clauses_and_removals() {
+    use offer_terms::{Section, TermRequest, parse_requests};
+    let requests = parse_requests(
+        &json!({
+            "loan_terms": [{"type": "Taxa mensal por utilização", "amount": 20_000}],
+            "clauses": [{"type": "Tempo de jogo acordado", "option": 3}],
+            "loan_options": [{"type": "Pode disputar jogos da taça", "remove": true}]
+        }),
+        &Section::LOAN,
+    )
+    .unwrap();
+    assert_eq!(
+        requests,
+        vec![
+            TermRequest {
+                section: Section::LoanTerms,
+                kind: "Taxa mensal por utilização".into(),
+                amount: Some(20_000),
+                options: Vec::new(),
+                remove: false,
+            },
+            TermRequest {
+                section: Section::LoanClauses,
+                kind: "Tempo de jogo acordado".into(),
+                amount: None,
+                options: vec![Some(3)],
+                remove: false,
+            },
+            TermRequest {
+                section: Section::LoanOptions,
+                kind: "Pode disputar jogos da taça".into(),
+                amount: None,
+                options: Vec::new(),
+                remove: true,
+            },
+        ]
+    );
+    for bad in [
+        // A loan's own terms are always on the card: they are set, never removed.
+        json!({"loan_terms": [{"type": "Duração", "remove": true}]}),
+        json!({"loan_options": [{"type": "A", "remove": true, "option": 1}]}),
+        json!({"clauses": [{"type": "A", "remove": "yes"}]}),
+    ] {
+        let error = parse_requests(&bad, &Section::LOAN).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument, "{bad}");
+    }
+    // Removing is a loan's: a transfer's terms go back with Undo.
+    let error = parse_requests(
+        &json!({"clauses": [{"type": "A", "remove": true}]}),
+        &Section::TRANSFER,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+}
+
+#[test]
+fn an_offer_refuses_the_other_kinds_terms_before_touching_the_game() {
     let error = transfer_offer(&json!({
         "name": "Salis Abdul Samed",
         "kind": "loan",
-        "clauses": [{"type": "Preço de recompra", "amount": 1_000_000}]
+        "fees": [{"type": "Prestações", "amount": 1_000_000}]
     }))
     .unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
-    assert!(error.message.contains("transfer offer only"));
+    assert!(
+        error
+            .message
+            .contains("fees is set on a transfer offer only")
+    );
+    for key in ["loan_terms", "loan_options"] {
+        let error = transfer_offer(&json!({
+            "name": "Salis Abdul Samed",
+            key: [{"type": "Duração"}]
+        }))
+        .unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert!(error.message.contains("on a loan offer only"), "{key}");
+    }
 }
 
 #[test]
