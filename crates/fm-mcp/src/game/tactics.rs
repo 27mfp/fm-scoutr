@@ -952,6 +952,7 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
         .filter(|s| !s.is_empty());
 
     let root = open_set_pieces_tool()?;
+    refuse_delegated_set_pieces(&root)?;
     let before = read_set_pieces_state(&root)?;
 
     if want_type.is_none()
@@ -1963,28 +1964,95 @@ fn add_set_piece_taker(
     }))
 }
 
-/// Refuse when a staff member is responsible for set pieces: the screen then shows who instead of
-/// the routines and the taker button. Its `TakeControlSetter` ("Assumir Controlo") takes control
-/// and opens the set-piece wizard, which `game_set_pieces_setup` walks; no tool presses it.
-pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
-    let Some(view) = shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 2 }))?
+/// What the Bolas Paradas screen shows: the view naming the staff member responsible for set
+/// pieces, the set-piece wizard, or the editor with a set piece type.
+pub(crate) enum SetPiecesScreen {
+    /// Set pieces are delegated: who to, and the Take Control button when shown.
+    Delegated {
+        staff: Option<String>,
+        take_control: Option<Element>,
+    },
+    /// Control was taken and the wizard is not finished (live 2026-12-04: it stays open, on the
+    /// same step, after leaving the screen and coming back).
+    Wizard,
+    /// The editor, with its state as `game_set_pieces_manage` reads it.
+    Editor(Value),
+}
+
+/// The wizard that taking control of set pieces opens.
+pub(crate) const SET_PIECE_WIZARD: &str = "SetPieceWizard";
+const TAKE_CONTROL: &str = "TakeControlSetter";
+
+fn read_set_pieces_screen(root: &str) -> Result<Option<SetPiecesScreen>, ToolError> {
+    if let Some(view) =
+        shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 3 }))?
+            .into_iter()
+            .next()
+    {
+        let staff = shown(json!({ "type": "SIText", "under": view.path }))?
+            .into_iter()
+            .find(|text| text.under(ASSIGNABLE_STAFF) && text.name.as_deref() == Some("Name"))
+            .and_then(|text| plain(&text));
+        let take_control = shown(json!({ "type": "SIButton", "under": view.path }))?
+            .into_iter()
+            .find(|button| button.under(TAKE_CONTROL));
+        return Ok(Some(SetPiecesScreen::Delegated {
+            staff,
+            take_control,
+        }));
+    }
+    if let Some(wizard) = shown(json!({ "name": SET_PIECE_WIZARD, "limit": 3 }))?
         .into_iter()
         .next()
-    else {
-        return Ok(());
-    };
-    let staff = shown(json!({ "type": "SIText", "under": view.path, "limit": 40 }))?
-        .into_iter()
-        .find(|text| text.under(ASSIGNABLE_STAFF) && text.name.as_deref() == Some("Name"))
-        .and_then(|text| plain(&text));
-    Err(refused(
-        format!(
-            "set pieces are delegated to {}, so the screen shows no routines or takers",
-            staff.as_deref().unwrap_or("a staff member")
-        ),
-        "Take control first: press TakeControlSetter (\"Assumir Controlo\" / \"Take Control\") with game_ui_find and game_ui_press, which hands set pieces to you and opens the set-piece wizard, then run game_set_pieces_setup to finish it.",
-    )
-    .with_details(json!({ "responsible": staff })))
+    {
+        // After the last step the wizard stays on screen for a few seconds with only "Creating
+        // Set Piece Routines" and no button, then hides (live 2026-12-04): not a state yet. No
+        // limit: the find counts the wizard's hidden buttons and radios (three of each then).
+        let choices = !shown(json!({ "type": "SIRadioButton", "under": wizard.path }))?.is_empty();
+        let buttons = shown(json!({ "type": "SIButton", "under": wizard.path }))?
+            .iter()
+            .any(|button| button.enabled);
+        return Ok((choices || buttons).then_some(SetPiecesScreen::Wizard));
+    }
+    let state = read_set_pieces_state(root)?;
+    Ok(state["set_piece_type"]
+        .is_string()
+        .then_some(SetPiecesScreen::Editor(state)))
+}
+
+/// Wait until the Bolas Paradas screen shows one of its three states. Each is told by what it
+/// shows, never by the others missing: just after the wizard the screen showed no type for a
+/// moment (live 2026-12-04).
+pub(crate) fn wait_set_pieces_screen(root: &str) -> Result<SetPiecesScreen, ToolError> {
+    poll_for(WAIT_TRIES, || read_set_pieces_screen(root))?.ok_or_else(|| {
+        not_confirmed(
+            SET_PIECES_TOOL,
+            "the Bolas Paradas screen shows neither the editor, the set-piece wizard nor the staff member responsible",
+        )
+    })
+}
+
+/// Refuse unless the Bolas Paradas screen shows the editor: while a staff member is responsible
+/// for set pieces it shows who instead of the routines and the taker button, and after taking
+/// control it shows the wizard until that is finished. `game_set_pieces_setup` takes control
+/// and walks the wizard.
+pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
+    match wait_set_pieces_screen(root)? {
+        SetPiecesScreen::Editor(_) => Ok(()),
+        SetPiecesScreen::Delegated { staff, .. } => Err(refused(
+            format!(
+                "set pieces are delegated to {}, so the screen shows no routines or takers",
+                staff.as_deref().unwrap_or("a staff member")
+            ),
+            "Take control first: game_set_pieces_setup without confirm says what it would do; with confirm: true it presses Take Control (TakeControlSetter) and walks the set-piece wizard with the staff's suggestions.",
+        )
+        .with_details(json!({ "responsible": staff }))),
+        SetPiecesScreen::Wizard => Err(refused(
+            "the set-piece wizard is open: control of set pieces was taken and the wizard not finished, so the screen shows no routines or takers".to_string(),
+            "Run game_set_pieces_setup to finish the wizard.",
+        )
+        .with_details(json!({ "wizard_open": true }))),
+    }
 }
 
 /// The text the takers popup shows for its set piece type.

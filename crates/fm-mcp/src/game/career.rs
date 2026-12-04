@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 
 use crate::game::bridge;
 use crate::game::labels::localized;
+use crate::game::tactics::{
+    SET_PIECE_WIZARD, SetPiecesScreen, open_set_pieces_tool, wait_set_pieces_screen,
+};
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -73,7 +76,6 @@ const IN_POSSESSION_NEXT: &str = "oop-vis";
 const OUT_OF_POSSESSION_OPTIONS: &str = "oop-formation";
 const TACTIC_CONFIRM: &str = "confirm-vis";
 const RADIO_TITLE: &str = "title";
-const SET_PIECE_WIZARD: &str = "SetPieceWizard";
 /// The game's "are you sure" dialog, which some message actions open ("Usar equipa sugerida").
 const CONFIRM_DIALOG: &str = "GenericModalDialog";
 const DIALOG_TITLE: &str = "dialog-title";
@@ -128,6 +130,9 @@ const SET_PIECE_NEXT: [&str; 2] = ["seguinte", "next"];
 const SET_PIECE_CONFIRM: [&str; 2] = ["confirmar", "confirm"];
 /// The badge on the option the staff suggests ("Sug. da Eq. Técnica"): any text starting so.
 const SUGGESTION_PREFIX: &str = "sug";
+/// Where the staff-suggestion badge sits in an option, in any language (live 2026-12-04: the
+/// English badge reads "Staff Preference", under `StaffPreference` and `SIVisibleStaffPreference`).
+const STAFF_PREFERENCE: &str = "StaffPreference";
 /// The meeting's closing option ("Terminar conversa"), by label: the only anchor seen for it.
 const MEETING_END: [&str; 3] = ["terminar conversa", "end conversation", "end meeting"];
 
@@ -2134,8 +2139,13 @@ fn parse_step(text: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn is_suggestion(text: &str) -> bool {
-    starts_with_label(text, &[SUGGESTION_PREFIX])
+/// The staff-suggestion badge: a text under `StaffPreference`, or one starting with "sug".
+fn is_suggestion(text: &Element) -> bool {
+    text.under(STAFF_PREFERENCE)
+        || text
+            .text
+            .as_deref()
+            .is_some_and(|text| starts_with_label(text, &[SUGGESTION_PREFIX]))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2147,7 +2157,7 @@ struct SetPieceOption {
 
 /// The step counter and the options of the wizard page, from the wizard's texts and the radios
 /// shown in it. An option's label is its first text that is not the staff-suggestion badge; it
-/// is suggested when the badge is one of its texts.
+/// is suggested when the badge is one of its texts, found by its place in any language.
 fn read_page(texts: &[Element], radios: &[Element]) -> (Option<(u32, u32)>, Vec<SetPieceOption>) {
     let counter = texts
         .iter()
@@ -2157,18 +2167,18 @@ fn read_page(texts: &[Element], radios: &[Element]) -> (Option<(u32, u32)>, Vec<
         .iter()
         .enumerate()
         .map(|(position, radio)| {
-            let inside: Vec<&str> = texts
+            let inside: Vec<&Element> = texts
                 .iter()
                 .filter(|text| radio.contains(text))
-                .filter_map(|text| text.text.as_deref())
-                .filter(|text| !text.trim().is_empty())
+                .filter(|text| text.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
                 .collect();
             SetPieceOption {
                 element: radio.clone(),
-                label: inside.iter().find(|text| !is_suggestion(text)).map_or_else(
-                    || format!("option {}", position + 1),
-                    |text| text.to_string(),
-                ),
+                label: inside
+                    .iter()
+                    .find(|text| !is_suggestion(text))
+                    .and_then(|text| text.text.clone())
+                    .unwrap_or_else(|| format!("option {}", position + 1)),
                 suggested: inside.iter().any(|text| is_suggestion(text)),
             }
         })
@@ -2218,18 +2228,84 @@ fn find_label<'a>(texts: &'a [Element], labels: &[&str]) -> Option<&'a Element> 
 }
 
 /// The `game_set_pieces_setup` tool: take the staff's suggested set-piece setup through the
-/// wizard, six steps, and confirm. Nothing is pressed in the editor that follows.
-pub fn set_pieces_setup(_: &Value) -> ToolResult {
-    if first_named(SET_PIECE_WIZARD)?.is_none() {
-        if !open_panels()?.iter().any(|panel| panel == SET_PIECES_TOOL) {
-            bridge::open_tab(Some(SET_PIECES_TOOL))?;
-            wait_for_panel("set_pieces", SET_PIECES_TOOL)?;
+/// wizard, six steps, and confirm. Nothing is pressed in the editor that follows. While a staff
+/// member is responsible for set pieces it first takes control, only with `confirm`: once taken,
+/// the screen showed no way to hand them back, and the wizard stays open until finished (live
+/// 2026-12-04).
+pub fn set_pieces_setup(arguments: &Value) -> ToolResult {
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = open_set_pieces_tool()?;
+    let staff = match wait_set_pieces_screen(&root)? {
+        SetPiecesScreen::Wizard => None,
+        SetPiecesScreen::Editor(state) => {
+            return Ok(json!({
+                "changed": false,
+                "confirmed": false,
+                "state": state,
+                "next_step": "Set pieces are under your control and the wizard is finished; nothing was pressed. game_set_pieces_manage, game_set_piece_routine and game_set_piece_takers_manage edit them.",
+            }));
         }
-        wait_for("set_pieces", "the set-piece wizard appearing", || {
-            Ok(first_named(SET_PIECE_WIZARD)?.map(|_| ()))
-        })?;
-    }
+        SetPiecesScreen::Delegated {
+            staff,
+            take_control,
+        } => {
+            let enabled = take_control.as_ref().is_some_and(|button| button.enabled);
+            if !confirm {
+                return Ok(json!({
+                    "changed": false,
+                    "delegated_to": staff,
+                    "take_control_enabled": enabled,
+                    "next_step": format!(
+                        "Pass confirm: true to take control of set pieces from {}: it presses Take Control and walks the six-step wizard with the staff's suggestions. Once in control the screen showed no way to hand set pieces back, and the wizard's choices are known only as it runs.",
+                        staff.as_deref().unwrap_or("the staff member")
+                    ),
+                }));
+            }
+            let button = take_control.filter(|button| button.enabled).ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the screen shows no enabled Take Control button",
+                    "Nothing was pressed; the club may not let the manager take control of set pieces.",
+                )
+                .with_details(json!({ "responsible": staff }))
+            })?;
+            press(&button)?;
+            wait_for(
+                "set_pieces",
+                "the set-piece wizard appearing after Take Control",
+                || Ok(first_named(SET_PIECE_WIZARD)?.map(|_| ())),
+            )?;
+            Some(staff.unwrap_or_else(|| "the staff member".to_string()))
+        }
+    };
+    let mut reply = walk_set_piece_wizard().map_err(|error| match &staff {
+        Some(name) => error.next(format!(
+            "Control of set pieces was taken from {name}, and the wizard stays open until it is finished. Run game_set_pieces_setup again: it resumes the wizard."
+        )),
+        None => error,
+    })?;
+    // Read back: the editor shows a set piece type, and no staff member is named.
+    let state = match wait_set_pieces_screen(&open_set_pieces_tool()?)? {
+        SetPiecesScreen::Editor(state) => state,
+        _ => {
+            return Err(not_confirmed(
+                "set_pieces",
+                "confirmed the set-piece wizard, but the screen does not show the editor",
+            ));
+        }
+    };
+    reply["took_control_from"] = json!(staff);
+    reply["state"] = state;
+    Ok(reply)
+}
 
+/// Walk the set-piece wizard from where it stands: the start page, then each step with the
+/// staff's suggestion, then confirm.
+fn walk_set_piece_wizard() -> ToolResult {
     let mut steps: Vec<Value> = Vec::new();
     let mut page = read_set_piece_page()?;
     if page.counter.is_none() {
