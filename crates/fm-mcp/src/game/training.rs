@@ -12,7 +12,8 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, labels,
     matches_any, not_confirmed, panel_closes, panel_open, pause, plain, poll_for, press,
-    read_until, scan_list, scroll_of, settled, shown, strip_markup, wait_for, wait_for_panel,
+    read_until, scan_list, scroll_of, settled, shared_segments, shown, strip_markup, wait_for,
+    wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -976,68 +977,16 @@ fn open_session_card() -> Result<String, ToolError> {
     Ok(card)
 }
 
-/// The `game_training_schedule_set` tool: open an editable future week in
-/// `TrainingSessionSelectCard` (from `TrainingScreen` -> `TrainingOverviewCalendar`), read its
-/// editable session slots and categories (when `session` is omitted), or assign `session` (and
-/// optional `category`) to a slot (`slot_index`, 0-based among editable slots in the week, default
-/// 0) and confirm by reading the slot back.
-pub fn training_schedule_set(arguments: &Value) -> ToolResult {
-    let want_session = arguments
-        .get("session")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let want_category = arguments
-        .get("category")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let slot_index = arguments
-        .get("slot_index")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
-
-    let card = open_session_card()?;
-
-    // The card binds in stages; a slot path read before it settles no longer resolves.
-    let slots = settled(READ_BACK_TRIES, || read_card_session_names(&card))?;
-    if slots.is_empty() {
-        return Err(not_confirmed(
-            SESSION_SELECT_CARD,
-            "no editable session slots found in TrainingSessionSelectCard",
-        ));
-    }
-
-    let Some(session_q) = want_session else {
-        let slots_out: Vec<Value> = slots
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| json!({ "slot_index": i, "session": name }))
-            .collect();
-        // Also read currently visible category options.
-        let visible_options: Vec<String> =
-            shown(json!({ "type": "SIText", "under": card, "limit": 120 }))?
-                .into_iter()
-                .filter(|t| t.under("unity-radio-button-group__container"))
-                .filter_map(|t| plain(&t))
-                .collect();
-        return Ok(json!({
-            "confirmed": false,
-            "editable_slots_count": slots_out.len(),
-            "slots": slots_out,
-            "visible_sessions": visible_options,
-            "note": "Pass `session` (and optionally `category` and `slot_index`) to change a training session.",
-        }));
-    };
-
-    if slot_index >= slots.len() {
-        return Err(ToolError::invalid(
-            format!("slot_index {slot_index} out of range (0..{})", slots.len()),
-            "Call game_training_schedule_set with no arguments to see editable slots.",
-        ));
-    }
-    let (before_name, target_btn) = slots[slot_index].clone();
-    press(&target_btn)?;
+/// Press `target_btn`, a session slot of `TrainingSessionSelectCard`, and pick the session
+/// matching `session_q` (in `want_category` when given). Returns the session and category as the
+/// card names them and whether the pick went through the card's Confirm, which closes the card.
+fn pick_session(
+    card: &str,
+    target_btn: &Element,
+    session_q: &str,
+    want_category: Option<&str>,
+) -> Result<(String, Option<String>, bool), ToolError> {
+    press(target_btn)?;
 
     // The card lists its categories either in TrainingCategoryDropdown or, in a wider window,
     // as a row of tabs (live 2026-12-02 at 1896x1030). The session picker binds over a few frames
@@ -1182,6 +1131,547 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
         press(&confirm)?;
         staged = true;
     }
+    Ok((matched_session, matched_category, staged))
+}
+
+const MONTH_DROPDOWN: &str = "MonthDropdown";
+
+/// The day number a calendar header starts with: "1 Dec" and "27" read 1 and 27.
+fn day_number(text: &str) -> Option<u32> {
+    let digits: String = text
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The weekday of a date, Monday 0 to Sunday 6: the calendar's columns, which open on Monday
+/// (live 2026-12-04: its first column showed Monday 26 November 2029).
+fn weekday(year: u32, month: u32, day: u32) -> u32 {
+    const OFFSETS: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year - 1 } else { year };
+    let sunday0 = (y + y / 4 - y / 100 + y / 400 + OFFSETS[month as usize - 1] + day) % 7;
+    (sunday0 + 6) % 7
+}
+
+/// One day of the training calendar or of the session card's week: the number its header
+/// shows, its column (0 is Monday) and its session slots by number (1 to 3). A slot holding a
+/// match or another event has no session button and is absent.
+#[derive(Clone, Debug, Default)]
+struct CalendarDay {
+    number: Option<u32>,
+    column: usize,
+    header: String,
+    slots: Vec<(u32, Element)>,
+}
+
+/// Group session buttons under the day headers they belong to. `weeks` holds each week's
+/// headers in order. A button belongs to the header it shares the most path segments with, and
+/// its slot is the segment where a day's slots part, plus one.
+fn calendar_days(weeks: &[Vec<Element>], buttons: &[Element]) -> Vec<CalendarDay> {
+    let mut days: Vec<CalendarDay> = weeks
+        .iter()
+        .flat_map(|headers| {
+            headers
+                .iter()
+                .enumerate()
+                .map(|(column, header)| CalendarDay {
+                    number: plain(header).as_deref().and_then(day_number),
+                    column,
+                    header: header.path.clone(),
+                    slots: Vec::new(),
+                })
+        })
+        .collect();
+    let mut grouped: Vec<Vec<&Element>> = vec![Vec::new(); days.len()];
+    for button in buttons {
+        if let Some((index, _)) = days.iter().enumerate().max_by_key(|(index, day)| {
+            (
+                shared_segments(&day.header, &button.path),
+                usize::MAX - index,
+            )
+        }) {
+            grouped[index].push(button);
+        }
+    }
+    let depth = grouped.iter().find_map(|group| {
+        let first: Vec<&str> = group.first()?.path.split('/').collect();
+        group
+            .iter()
+            .skip(1)
+            .find_map(|other| other.path.split('/').zip(&first).position(|(a, b)| a != *b))
+    });
+    for (day, group) in days.iter_mut().zip(grouped) {
+        for (order, button) in group.into_iter().enumerate() {
+            let slot = depth
+                .and_then(|depth| button.path.split('/').nth(depth))
+                .and_then(|segment| segment.parse::<u32>().ok())
+                .map_or(order as u32 + 1, |segment| segment + 1);
+            day.slots.push((slot, button.clone()));
+        }
+    }
+    days
+}
+
+/// Which month of `year` a calendar grid shows, when its days tell it apart: the column of its
+/// first "1", its length up to the next "1", and the last day of the month before it.
+fn month_shown(days: &[CalendarDay], year: u32) -> Option<u32> {
+    let lead = days.iter().position(|day| day.number == Some(1))?;
+    let length = days[lead + 1..]
+        .iter()
+        .position(|day| day.number == Some(1))
+        .map_or(days.len() - lead, |next| next + 1) as u32;
+    let previous = lead.checked_sub(1).and_then(|before| days[before].number);
+    let column = days[lead].column as u32;
+    let mut candidates = (1..=12).filter(|&month| {
+        let (before_year, before_month) = if month == 1 {
+            (year - 1, 12)
+        } else {
+            (year, month - 1)
+        };
+        weekday(year, month, 1) == column
+            && days_in_month(year, month) == length
+            && previous.is_none_or(|last| last == days_in_month(before_year, before_month))
+    });
+    let month = candidates.next()?;
+    candidates.next().is_none().then_some(month)
+}
+
+/// The day `day` of the month a grid shows: counted from its first "1".
+fn month_day(days: &[CalendarDay], day: u32) -> Option<&CalendarDay> {
+    let lead = days.iter().position(|cell| cell.number == Some(1))?;
+    days[lead..].iter().find(|cell| cell.number == Some(day))
+}
+
+/// The four-digit year in the calendar's month label ("December 2029").
+fn label_year(label: &str) -> Option<u32> {
+    label
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|part| part.len() == 4)
+        .and_then(|part| part.parse().ok())
+}
+
+fn header_texts(under: &str) -> Result<Vec<Element>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": under, "limit": 200 }))?
+            .into_iter()
+            .filter(|el| el.ancestors.first().map(String::as_str) == Some("Header"))
+            .collect(),
+    )
+}
+
+fn session_buttons(under: &str, limit: u32) -> Result<Vec<Element>, ToolError> {
+    Ok(
+        find(json!({ "type": "SIButton", "under": under, "limit": limit }))?
+            .into_iter()
+            .filter(|el| el.shown && el.under(SESSION_ITEM_ANCHOR))
+            .collect(),
+    )
+}
+
+/// The calendar's month label and its days. The calendar holds more texts than one read
+/// returns, so each week's headers are read under that week.
+fn read_calendar(cal: &str) -> Result<(Option<String>, Vec<CalendarDay>), ToolError> {
+    let label = match find(json!({ "name": MONTH_DROPDOWN, "under": cal, "limit": 3 }))?
+        .into_iter()
+        .next()
+    {
+        Some(dropdown) => shown(json!({ "type": "SIText", "under": dropdown.path, "limit": 5 }))?
+            .iter()
+            .find_map(plain),
+        None => None,
+    };
+    let buttons = session_buttons(cal, 200)?;
+    let Some(first) = buttons.first() else {
+        return Ok((label, Vec::new()));
+    };
+    let common = buttons
+        .iter()
+        .map(|button| shared_segments(&first.path, &button.path))
+        .min()
+        .unwrap_or(0);
+    let segments: Vec<&str> = first.path.split('/').collect();
+    let base = segments[..common.min(segments.len())].join("/");
+    let mut weeks: Vec<String> = Vec::new();
+    for button in &buttons {
+        let week = button
+            .path
+            .split('/')
+            .take(common + 1)
+            .collect::<Vec<_>>()
+            .join("/");
+        if !weeks.contains(&week) {
+            weeks.push(week);
+        }
+    }
+    if weeks.len() < 2 {
+        // One week's slots only: the week segment is unknown, read the grid at once.
+        return Ok((label, calendar_days(&[header_texts(&base)?], &buttons)));
+    }
+    let mut headers = Vec::new();
+    for week in &weeks {
+        headers.push(header_texts(week)?);
+    }
+    Ok((label, calendar_days(&headers, &buttons)))
+}
+
+fn calendar_path() -> Result<String, ToolError> {
+    if !panel_open(TRAINING_SCREEN)? {
+        bridge::open_tab(Some(TRAINING_SCREEN))?;
+        wait_for_panel(TRAINING_CALENDAR, TRAINING_SCREEN)?;
+        pause();
+    }
+    Ok(wait_for(
+        TRAINING_CALENDAR,
+        "TrainingOverviewCalendar showing",
+        || {
+            Ok(find(json!({ "name": TRAINING_CALENDAR, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown))
+        },
+    )?
+    .path)
+}
+
+/// Press the calendar's button under `anchor` ("Prev", "Next", "Today") and wait for the month
+/// label to change. False when the button is absent or disabled.
+fn calendar_step(cal: &str, anchor: &str) -> Result<bool, ToolError> {
+    let Some(button) = find(json!({ "type": "SIButton", "under": cal, "limit": 60 }))?
+        .into_iter()
+        .find(|el| el.shown && el.enabled && el.under(anchor) && !el.under(SESSION_ITEM_ANCHOR))
+    else {
+        return Ok(false);
+    };
+    let (before, _) = read_calendar(cal)?;
+    press(&button)?;
+    let (changed, _) = read_until(
+        MENU_TRIES,
+        || Ok(read_calendar(cal)?.0),
+        |label: &Option<String>| *label != before,
+    )?;
+    Ok(changed)
+}
+
+/// Show the month of `date` on the calendar and return its days. The month shown is told apart
+/// by its days, not by the month's name, which is in the client's language.
+fn show_month(cal: &str, (year, month): (u32, u32)) -> Result<Vec<CalendarDay>, ToolError> {
+    calendar_step(cal, "Today")?;
+    let step = "the training calendar's month";
+    let target = (year * 12 + month) as i64;
+    for _ in 0..3 {
+        let (label, days) = read_calendar(cal)?;
+        let shown_year = label.as_deref().and_then(label_year);
+        let shown = shown_year.and_then(|y| month_shown(&days, y).map(|m| (y, m)));
+        let Some((shown_year, shown_month)) = shown else {
+            // A rare month whose days match another one of the year: look one month on.
+            if !calendar_step(cal, "Next")? {
+                break;
+            }
+            continue;
+        };
+        let delta = target - (shown_year * 12 + shown_month) as i64;
+        if delta == 0 {
+            return Ok(days);
+        }
+        let anchor = if delta > 0 { "Next" } else { "Prev" };
+        for _ in 0..delta.unsigned_abs() {
+            if !calendar_step(cal, anchor)? {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!("the training calendar does not go to {year:04}-{month:02}"),
+                    "Its Prev or Next button is disabled there; pass a date the calendar reaches.",
+                ));
+            }
+        }
+    }
+    let (label, days) = read_calendar(cal)?;
+    let shown = label
+        .as_deref()
+        .and_then(label_year)
+        .filter(|&y| y == year)
+        .and_then(|y| month_shown(&days, y));
+    if shown == Some(month) {
+        return Ok(days);
+    }
+    Err(not_confirmed(
+        step,
+        format!("the calendar does not show {year:04}-{month:02}; its label reads {label:?}"),
+    ))
+}
+
+fn slot_name(button: &Element) -> Result<String, ToolError> {
+    Ok(
+        shown(json!({ "name": "Name", "under": button.path, "limit": 3 }))?
+            .iter()
+            .find_map(plain)
+            .unwrap_or_default(),
+    )
+}
+
+fn close_session_card() -> Result<(), ToolError> {
+    if !panel_open(SESSION_SELECT_CARD)? {
+        return Ok(());
+    }
+    let card = find(json!({ "name": SESSION_SELECT_CARD, "limit": 3 }))?
+        .into_iter()
+        .next();
+    if let Some(close) = match card {
+        Some(card) => find(json!({ "type": "SIButton", "under": card.path, "limit": 10 }))?
+            .into_iter()
+            .find(|b| b.shown && b.under("close-button")),
+        None => None,
+    } {
+        press(&close)?;
+    }
+    if !panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)? {
+        return Err(not_confirmed(
+            SESSION_SELECT_CARD,
+            "TrainingSessionSelectCard did not close",
+        ));
+    }
+    Ok(())
+}
+
+/// `game_training_schedule_set` with `date`: read, or set, session `slot` (1 to 3) of that day.
+fn schedule_by_date(
+    date: (u32, u32, u32),
+    slot: u32,
+    session: Option<&str>,
+    category: Option<&str>,
+) -> ToolResult {
+    let (year, month, day) = date;
+    let date_text = format!("{year:04}-{month:02}-{day:02}");
+    close_session_card()?;
+    let cal = calendar_path()?;
+    let days = show_month(&cal, (year, month))?;
+    let cell = month_day(&days, day).cloned().ok_or_else(|| {
+        not_confirmed(
+            TRAINING_CALENDAR,
+            format!("{date_text} is not on the calendar"),
+        )
+    })?;
+    let Some((_, button)) = cell
+        .slots
+        .iter()
+        .find(|(number, _)| *number == slot)
+        .cloned()
+    else {
+        let mut names = Vec::new();
+        for (number, button) in &cell.slots {
+            names.push(json!({ "slot": number, "session": slot_name(button)? }));
+        }
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{date_text} has no training session in slot {slot}"),
+            "A match or another event takes that slot; pass a slot the day lists.",
+        )
+        .with_details(json!({ "slots": names })));
+    };
+    let before = slot_name(&button)?;
+    let Some(session_q) = session else {
+        return Ok(json!({
+            "date": date_text,
+            "slot": slot,
+            "session": before,
+            "editable": button.enabled,
+            "confirmed": false,
+        }));
+    };
+    if !button.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("slot {slot} of {date_text} cannot be changed"),
+            "The calendar disables days already past; pass a later date.",
+        )
+        .with_details(json!({ "session": before })));
+    }
+    press(&button)?;
+    wait_for_panel(SESSION_SELECT_CARD, SESSION_SELECT_CARD)?;
+    let card = wait_for(
+        SESSION_SELECT_CARD,
+        "TrainingSessionSelectCard showing",
+        || {
+            Ok(find(json!({ "name": SESSION_SELECT_CARD, "limit": 3 }))?
+                .into_iter()
+                .next())
+        },
+    )?
+    .path;
+    // The card shows the pressed day's week; find the day by its number in that week.
+    let week = settled(READ_BACK_TRIES, || {
+        Ok(
+            calendar_days(&[header_texts(&card)?], &session_buttons(&card, 60)?)
+                .into_iter()
+                .filter(|cell| cell.number == Some(day))
+                .flat_map(|cell| cell.slots)
+                .filter(|(number, _)| *number == slot)
+                .map(|(_, button)| button)
+                .collect::<Vec<_>>(),
+        )
+    })?;
+    let Some(target) = week.into_iter().next() else {
+        close_session_card()?;
+        return Err(not_confirmed(
+            SESSION_SELECT_CARD,
+            format!("the session card does not show slot {slot} of day {day}"),
+        ));
+    };
+    let (matched_session, matched_category, staged) =
+        pick_session(&card, &target, session_q, category)?;
+    // Confirm closes the card; close it when the pick left it open.
+    if !(staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)?) {
+        close_session_card()?;
+    }
+
+    let wanted = matched_session.to_lowercase();
+    let (confirmed, after) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let (_, days) = read_calendar(&cal)?;
+            let found = month_day(&days, day)
+                .and_then(|cell| cell.slots.iter().find(|(number, _)| *number == slot))
+                .map(|(_, button)| button.clone());
+            match found {
+                Some(button) => slot_name(&button),
+                None => Ok(String::new()),
+            }
+        },
+        |after: &String| {
+            let after = after.to_lowercase();
+            !after.is_empty() && (after.contains(&wanted) || wanted.contains(&after))
+        },
+    )?;
+    if !confirmed {
+        return Err(not_confirmed(
+            TRAINING_CALENDAR,
+            format!("slot {slot} of {date_text} reads {after:?}, not {matched_session:?}"),
+        )
+        .with_details(json!({ "before": before })));
+    }
+    Ok(json!({
+        "date": date_text,
+        "slot": slot,
+        "confirmed": true,
+        "category": matched_category,
+        "session": matched_session,
+        "before": before,
+        "after": after,
+        "changed": after != before,
+    }))
+}
+
+/// The `game_training_schedule_set` tool: open an editable future week in
+/// `TrainingSessionSelectCard` (from `TrainingScreen` -> `TrainingOverviewCalendar`), read its
+/// editable session slots and categories (when `session` is omitted), or assign `session` (and
+/// optional `category`) to a slot (`slot_index`, 0-based among editable slots in the week, default
+/// 0) and confirm by reading the slot back.
+pub fn training_schedule_set(arguments: &Value) -> ToolResult {
+    let date = match arguments.get("date").and_then(Value::as_str).map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            Some(super::profile::parse_date(text).ok_or_else(|| {
+                ToolError::invalid(
+                    format!("date {text:?} is not a calendar date"),
+                    "Pass date as YYYY-MM-DD, e.g. 2029-12-10.",
+                )
+            })?)
+        }
+        _ => None,
+    };
+    let slot = arguments.get("slot").and_then(Value::as_u64);
+    if let Some(slot) = slot
+        && !(1..=3).contains(&slot)
+    {
+        return Err(ToolError::invalid(
+            format!("slot {slot} is not a session slot"),
+            "Pass slot 1, 2 or 3: the day's first, second or third session.",
+        ));
+    }
+    if slot.is_some() && date.is_none() {
+        return Err(ToolError::invalid(
+            "slot needs a date",
+            "Pass date (YYYY-MM-DD) with slot, or slot_index without a date.",
+        ));
+    }
+    if date.is_some() && arguments.get("slot_index").is_some() {
+        return Err(ToolError::invalid(
+            "slot_index and date do not go together",
+            "With date, pick the day's session with slot (1 to 3).",
+        ));
+    }
+    let want_session = arguments
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_category = arguments
+        .get("category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(date) = date {
+        return schedule_by_date(date, slot.unwrap_or(1) as u32, want_session, want_category);
+    }
+    let slot_index = arguments
+        .get("slot_index")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let card = open_session_card()?;
+
+    // The card binds in stages; a slot path read before it settles no longer resolves.
+    let slots = settled(READ_BACK_TRIES, || read_card_session_names(&card))?;
+    if slots.is_empty() {
+        return Err(not_confirmed(
+            SESSION_SELECT_CARD,
+            "no editable session slots found in TrainingSessionSelectCard",
+        ));
+    }
+
+    let Some(session_q) = want_session else {
+        let slots_out: Vec<Value> = slots
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| json!({ "slot_index": i, "session": name }))
+            .collect();
+        // Also read currently visible category options.
+        let visible_options: Vec<String> =
+            shown(json!({ "type": "SIText", "under": card, "limit": 120 }))?
+                .into_iter()
+                .filter(|t| t.under("unity-radio-button-group__container"))
+                .filter_map(|t| plain(&t))
+                .collect();
+        return Ok(json!({
+            "confirmed": false,
+            "editable_slots_count": slots_out.len(),
+            "slots": slots_out,
+            "visible_sessions": visible_options,
+            "note": "Pass `session` (and optionally `category` and `slot_index`) to change a training session.",
+        }));
+    };
+
+    if slot_index >= slots.len() {
+        return Err(ToolError::invalid(
+            format!("slot_index {slot_index} out of range (0..{})", slots.len()),
+            "Call game_training_schedule_set with no arguments to see editable slots.",
+        ));
+    }
+    let (before_name, target_btn) = slots[slot_index].clone();
+    let (matched_session, matched_category, staged) =
+        pick_session(&card, &target_btn, session_q, want_category)?;
     // Confirmar closes the card; read the slot back from the card opened afresh.
     let card = if staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)? {
         open_session_card()?
@@ -1292,6 +1782,118 @@ mod tests {
             &selected_names(&rows),
             &["Anatolii Trubin".to_owned(), "Zé Lucas".to_owned()]
         ));
+    }
+
+    /// A calendar grid laid out as the game's: week `w`, day column `c`, header under
+    /// `G/w/1/c/0` and session slot `s` under `G/w/1/c/1/0/s`.
+    fn grid(numbers: &[u32], events: &[(usize, u32)]) -> (Vec<Vec<Element>>, Vec<Element>) {
+        let mut weeks = Vec::new();
+        let mut buttons = Vec::new();
+        for (w, week) in numbers.chunks(7).enumerate() {
+            let mut headers = Vec::new();
+            for (c, number) in week.iter().enumerate() {
+                let text = if *number == 1 {
+                    "1 Dec".to_owned()
+                } else {
+                    number.to_string()
+                };
+                headers.push(element(
+                    &format!("G/{w}/1/{c}/0/0"),
+                    None,
+                    &text,
+                    None,
+                    &["Header"],
+                ));
+                for s in 0..3 {
+                    if !events.contains(&(w * 7 + c, s + 1)) {
+                        buttons.push(element(
+                            &format!("G/{w}/1/{c}/1/0/{s}/b"),
+                            None,
+                            "",
+                            None,
+                            &[],
+                        ));
+                    }
+                }
+            }
+            weeks.push(headers);
+        }
+        (weeks, buttons)
+    }
+
+    fn december_2029() -> Vec<u32> {
+        (26..=30).chain(1..=31).chain(1..=6).collect()
+    }
+
+    #[test]
+    fn the_calendar_reads_dates_by_their_weekday_and_length() {
+        assert_eq!(day_number("1 Dec"), Some(1));
+        assert_eq!(day_number(" 27 "), Some(27));
+        assert_eq!(day_number("Dec"), None);
+        assert_eq!(label_year("December 2029"), Some(2029));
+        assert_eq!(label_year("Dezembro de 2029"), Some(2029));
+        // Live: the calendar's first column was Monday 26 November 2029.
+        assert_eq!(weekday(2029, 11, 26), 0);
+        assert_eq!(weekday(2029, 12, 1), 5);
+        assert_eq!(weekday(2030, 1, 1), 1);
+        assert_eq!(days_in_month(2028, 2), 29);
+        assert_eq!(days_in_month(2029, 2), 28);
+    }
+
+    #[test]
+    fn a_calendar_grid_tells_its_month_and_its_slots() {
+        let (weeks, buttons) = grid(&december_2029(), &[(15, 1)]);
+        let days = calendar_days(&weeks, &buttons);
+        assert_eq!(days.len(), 42);
+        assert_eq!(month_shown(&days, 2029), Some(12));
+        assert_eq!(month_shown(&days, 2030), None);
+
+        let tenth = month_day(&days, 10).unwrap();
+        assert_eq!(tenth.column, 0);
+        let slots: Vec<(u32, &str)> = tenth
+            .slots
+            .iter()
+            .map(|(n, b)| (*n, b.path.as_str()))
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                (1, "G/2/1/0/1/0/0/b"),
+                (2, "G/2/1/0/1/0/1/b"),
+                (3, "G/2/1/0/1/0/2/b")
+            ]
+        );
+        // The 11th's first slot holds a match: its other slots keep their numbers.
+        let eleventh: Vec<u32> = month_day(&days, 11)
+            .unwrap()
+            .slots
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(eleventh, [2, 3]);
+        // The month's own days, not November's 26th to 30th before it.
+        assert_eq!(month_day(&days, 28).unwrap().column, 4);
+        assert_eq!(month_day(&days, 28).unwrap().header, "G/4/1/4/0/0");
+    }
+
+    #[test]
+    fn training_schedule_set_checks_its_date_arguments_before_the_game() {
+        let code = |args: Value| training_schedule_set(&args).unwrap_err().code;
+        assert_eq!(code(json!({"date": "2029-13-01"})), Code::InvalidArgument);
+        assert_eq!(code(json!({"date": "10/12/2029"})), Code::InvalidArgument);
+        assert_eq!(
+            code(json!({"date": "2029-12-10", "slot": 4})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"date": "2029-12-10", "slot": 0})),
+            Code::InvalidArgument
+        );
+        assert_eq!(code(json!({"slot": 2})), Code::InvalidArgument);
+        assert_eq!(
+            code(json!({"date": "2029-12-10", "slot_index": 1})),
+            Code::InvalidArgument
+        );
     }
 
     #[test]
