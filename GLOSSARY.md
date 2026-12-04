@@ -719,7 +719,9 @@ _(`crates/fm-mcp/src/game/opposition.rs`)_
 **Set-piece routine**:
 One numbered routine on the set-piece screen ("Jogada N"): the instruction it gives each slot,
 A1-A4 in the box, C1-C2 creators and D1-D3 defensive recoverers (each with a fallback). Distinct
-from the set-piece takers (`game_set_pieces_manage`), who take the kick.
+from the set-piece takers (`game_set_pieces_manage`), who take the kick. Which player fills a
+slot is not chosen per slot: the game takes it from the slot's category and the **set-piece
+priorities**, and the **starting-eleven preview** shows the result.
 _Avoid_: set-piece plan
 _(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
@@ -728,16 +730,35 @@ A player ranked to take one **set-piece type**, in a left-foot and a right-foot 
 taker is ranked in the single list on the penalties screen. Added from the squad list beside the
 takers, and reordered or removed in place (`game_set_piece_takers_manage`,
 `game_penalties_manage`). While set pieces are delegated to a staff member the screen shows no
-takers until the manager takes control.
+takers until the manager takes control. The set-piece screen shows takers only on attacking corners
+and free kicks, none on throw-ins or when defending.
 _Avoid_: kicker, set-piece specialist
 _(`crates/fm-mcp/src/game/tactics.rs`)_
 
 **Set-piece type**:
-What a list of **set-piece takers** is for: "Cantos", or a type inside the "Livres" or
-"Lançamentos" folder of the takers popup's menu ("Largo", "Terço central"). Named alone or as
-"Folder / Type".
+What a set piece's routine and **set-piece takers** belong to: "Cantos", or a type
+inside the "Livres" or "Lançamentos" folder of the set-piece type menu ("Largo", "Terço central"),
+the same menu on the takers popup and the set-piece screen. Named alone or as "Folder / Type".
 _Avoid_: set-piece category, set-piece kind
 _(`crates/fm-mcp/src/game/tactics.rs`)_
+
+**Set-piece priorities**:
+The squad ranked once per set-piece category (attacking: Ameaças Aéreas, Ameaças na Grande Área,
+Criadores, Recuperadores Defensivos; defending has its own) in the "Reordenar a sua equipa" popup,
+and the order of the categories, which decides where a player ranked in several goes; that order
+starts with the set piece's taker, fixed. The attacking ranking was seen shared by corners and wide
+free kicks. The game's tooltip says a category's instructions go to its best-ranked available
+players, the first instruction to the best, and a move swapped two players' instructions in the
+starting-eleven preview (`game_set_piece_priorities`).
+_Avoid_: set-piece assignments, set-piece roles
+_(`crates/fm-mcp/src/game/set_piece_priorities.rs`)_
+
+**Starting-eleven preview**:
+The set-piece screen's "Mostrar 11 titular" view: the current routine played by the tactic's
+starting eleven, each player beside the instruction given to that player, and the taker. While it
+is on, the routine's rows and the delivery, aim and taker fields are hidden. Read, never written.
+_Avoid_: lineup preview
+_(`crates/fm-mcp/src/game/set_piece_routines.rs`)_
 
 **Transfer status**:
 Whether one of the club's own players is on the transfer list ("Na lista de transferências") or the

@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 
 use crate::game::club::wait_for_modal_and_handle;
 use crate::game::labels::is_label;
-use crate::game::tactics::{open_set_pieces_tool, set_pieces_manage};
+use crate::game::tactics::{open_set_pieces_tool, set_pieces_manage, set_preview};
 use crate::game::ui::{
-    Element, MENU_TRIES, READ_BACK_TRIES, find, not_confirmed, plain, poll_for, press, read_until,
-    shown,
+    Element, MENU_TRIES, READ_BACK_TRIES, find, not_confirmed, parent, plain, poll_for, press,
+    read_until, shown, strip_markup,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -89,6 +89,18 @@ fn read_slots(root: &str) -> Result<Vec<Slot>, ToolError> {
     )?))
 }
 
+/// Press a category header ("Criadores", "Ameaças aéreas"…), which opens the popup ranking the
+/// squad for each category (`SetPieceInstructionPopupCard`).
+pub(crate) fn press_category_header() -> Result<(), ToolError> {
+    let root = instructions_root()?;
+    let header = shown(json!({ "type": "SIText", "under": root, "limit": 150 }))?
+        .into_iter()
+        .find(|el| el.under("OpenCardButton"))
+        .ok_or_else(|| not_confirmed(STEP, "the instructions show no category header to open"))?;
+    press(&header)?;
+    Ok(())
+}
+
 /// The routine bar: one numbered toggle button per routine ("1", "2"…), and the current
 /// routine's label ("Jogada 2").
 fn routine_bar(tool: &str) -> Result<(Vec<(String, Element)>, Option<String>), ToolError> {
@@ -128,9 +140,19 @@ fn slot_json(slot: &Slot) -> Value {
     })
 }
 
+/// What became of a choice in a slot's menu.
+#[derive(Debug, PartialEq)]
+enum Choice {
+    Picked,
+    /// No option matched.
+    Missing,
+    /// The option is greyed out: another slot already holds an instruction only one may hold.
+    Disabled(String),
+}
+
 /// Open the dropdown whose label sits at `label_path`, choose `want` from its menu, and return
-/// the options it offered.
-fn choose(label_path: &str, want: &str, current: &str) -> Result<(bool, Vec<String>), ToolError> {
+/// the options it offered. A greyed-out option is not pressed; the menu is closed instead.
+fn choose(label_path: &str, want: &str, current: &str) -> Result<(Choice, Vec<String>), ToolError> {
     let label = Element::parse(&json!({ "path": label_path, "shown": true }));
     press(&label)?;
     let options = poll_for(MENU_TRIES, || {
@@ -158,19 +180,82 @@ fn choose(label_path: &str, want: &str, current: &str) -> Result<(bool, Vec<Stri
                 .iter()
                 .find(|(t, _)| t.to_lowercase().contains(&lower))
         });
-    match pick {
-        Some((_, el)) => {
-            press(el)?;
-            Ok((true, labels))
-        }
-        None => {
-            // Close the menu by choosing what the row already holds.
-            if let Some((_, el)) = options.iter().find(|(t, _)| t == current) {
-                press(el)?;
-            }
-            Ok((false, labels))
-        }
+    if let Some((_, el)) = pick.filter(|(_, el)| el.enabled) {
+        press(el)?;
+        return Ok((Choice::Picked, labels));
     }
+    // Close the menu by choosing what the row already holds.
+    if let Some((_, el)) = options.iter().find(|(t, _)| t == current) {
+        press(el)?;
+    }
+    let choice = match pick {
+        Some((t, _)) => Choice::Disabled(t.clone()),
+        None => Choice::Missing,
+    };
+    Ok((choice, labels))
+}
+
+/// The players the starting-eleven preview shows, each with the instruction it gives them.
+fn preview_players(tool: &str) -> Result<Vec<Value>, ToolError> {
+    let names = shown(json!({ "name": "PlayerName", "under": tool, "limit": 30 }))?;
+    let fields = |name: &str| shown(json!({ "name": name, "under": tool, "limit": 30 }));
+    let (instructions, positions, numbers) = (
+        fields("SetPieceInstruction")?,
+        fields("ActualPosition")?,
+        fields("Number")?,
+    );
+    Ok(names
+        .iter()
+        .filter_map(|name| {
+            let player = plain(name).filter(|t| !t.is_empty())?;
+            // The player's card is two levels above the name.
+            let card = parent(parent(&name.path)).to_string();
+            let inside = |els: &[Element]| {
+                els.iter()
+                    .find(|el| el.path.starts_with(&format!("{card}/")))
+                    .and_then(plain)
+            };
+            Some(json!({
+                "player": player,
+                "number": inside(&numbers),
+                "position": inside(&positions),
+                "instruction": inside(&instructions),
+            }))
+        })
+        .collect())
+}
+
+/// The taker the preview shows beside the players.
+fn preview_taker(tool: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": tool, "limit": 400 }))?
+            .into_iter()
+            .filter(|el| el.under("SetPieceTakerPreviewVisible"))
+            .find(|el| el.text.as_deref().is_some_and(|t| t.contains("<link")))
+            .and_then(|el| el.text.as_deref().map(strip_markup)),
+    )
+}
+
+/// Turn the starting-eleven preview on, read who plays each instruction, and turn it off again
+/// whatever the read gave.
+fn read_preview(tool: &str) -> Result<Value, ToolError> {
+    set_preview(tool, true)?;
+    let read = read_until(
+        READ_BACK_TRIES,
+        || preview_players(tool),
+        |players: &Vec<Value>| !players.is_empty(),
+    )
+    .and_then(|(_, players)| Ok((players, preview_taker(tool)?)));
+    let off = set_preview(tool, false);
+    let (players, taker) = read?;
+    off?;
+    if players.is_empty() {
+        return Err(not_confirmed(
+            STEP,
+            "the starting-eleven preview showed no players",
+        ));
+    }
+    Ok(json!({ "players": players, "taker": taker }))
 }
 
 /// Open the dropdown named `menu` under the tool, press the entry labelled one of `labels`, and
@@ -392,15 +477,37 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
         } else {
             slot.instruction.clone()
         };
-        let (picked, options) = choose(&path, want, &current)?;
-        if !picked {
-            return Err(ToolError::new(
-                Code::InvalidArgument,
-                Backend::GameBridge,
-                format!("{want:?} is not an option for slot {}", slot.code),
-                "Pass one of the listed options.",
-            )
-            .with_details(json!({ "options": options })));
+        let (choice, options) = choose(&path, want, &current)?;
+        match choice {
+            Choice::Picked => {}
+            Choice::Missing => {
+                return Err(ToolError::new(
+                    Code::InvalidArgument,
+                    Backend::GameBridge,
+                    format!("{want:?} is not an option for slot {}", slot.code),
+                    "Pass one of the listed options.",
+                )
+                .with_details(json!({ "options": options })));
+            }
+            Choice::Disabled(label) => {
+                let holders: Vec<&str> = before
+                    .iter()
+                    .filter(|s| s.code != slot.code && s.instruction == label)
+                    .map(|s| s.code.as_str())
+                    .collect();
+                let next_step = if holders.is_empty() {
+                    "The game does not offer this instruction to this slot now; pass one of the other options."
+                } else {
+                    "Another slot holds this instruction and only one may: change that slot first."
+                };
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!("{label:?} is greyed out for slot {}", slot.code),
+                    next_step,
+                )
+                .with_details(json!({ "options": options, "held_by": holders })));
+            }
         }
         let lower = want.to_lowercase();
         let (confirmed, after) = read_until(
@@ -433,7 +540,28 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
 
     let slots = read_slots(&root)?;
     let (numbers, current) = routine_bar(&tool)?;
+    let preview = if arguments
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        // The set piece and scenario the preview plays; the side (Esquerdo / Direito) is not read.
+        let state = set_pieces_manage(&json!({}))?;
+        let mut preview = read_preview(&tool)?;
+        preview["set_piece_type"] = state["state"]["set_piece_type"].clone();
+        preview["scenario"] = state["state"]["scenario"].clone();
+        Some(preview)
+    } else {
+        None
+    };
+    // Throw-ins lay their routine out without the A/C/D rows (live 2026-12-04: no slots, and
+    // the preview's players showed no instruction); say so rather than return a bare empty list.
+    let note = slots.is_empty().then_some(
+        "No instruction rows were read: this set piece's layout (seen with throw-ins) is not supported.",
+    );
     Ok(json!({
+        "note": note,
+        "preview": preview,
         "routines": numbers.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
         "current_routine": current,
         "slots": slots.iter().map(slot_json).collect::<Vec<_>>(),

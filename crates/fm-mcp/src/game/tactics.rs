@@ -817,11 +817,63 @@ pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
         wait_for_panel(SET_PIECES_TOOL, SET_PIECES_TOOL)?;
         pause();
     }
-    find(json!({ "name": SET_PIECES_TOOL, "limit": 3 }))?
+    let tool = find(json!({ "name": SET_PIECES_TOOL, "limit": 3 }))?
         .into_iter()
         .next()
         .map(|el| el.path)
-        .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "OnThePitchSetPiecesTool not found"))
+        .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "OnThePitchSetPiecesTool not found"))?;
+    // The starting-eleven preview hides the instruction rows and the delivery, aim and taker
+    // fields (live 2026-12-04: the readers returned no slots and nulls), so turn it off first.
+    set_preview(&tool, false)?;
+    Ok(tool)
+}
+
+/// The "Mostrar 11 titular" / "Show Starting XI" switch above the pitch.
+const PREVIEW_SWITCH: &str = "inputs-switch-toggle-default";
+const PREVIEW_HOST: &str = "Container-PreviewButton";
+
+fn preview_switch(tool: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        // A generic template name: look past the hidden ones before filtering.
+        find(json!({ "name": PREVIEW_SWITCH, "under": tool, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.shown && el.under(PREVIEW_HOST)),
+    )
+}
+
+/// Whether the starting-eleven preview is on.
+pub(crate) fn preview_on(tool: &str) -> Result<bool, ToolError> {
+    Ok(preview_switch(tool)?.is_some_and(|el| el.value.as_deref() == Some("true")))
+}
+
+/// Turn the starting-eleven preview on or off and read the switch back. With no switch on
+/// screen there is no preview to turn off.
+pub(crate) fn set_preview(tool: &str, on: bool) -> Result<(), ToolError> {
+    let Some(switch) = preview_switch(tool)? else {
+        return if on {
+            Err(not_confirmed(
+                SET_PIECES_TOOL,
+                "the Bolas Paradas screen shows no starting-eleven preview switch",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if (switch.value.as_deref() == Some("true")) == on {
+        return Ok(());
+    }
+    press(&switch)?;
+    let (confirmed, _) = read_until(READ_BACK_TRIES, || preview_on(tool), |now| *now == on)?;
+    if !confirmed {
+        return Err(not_confirmed(
+            SET_PIECES_TOOL,
+            format!(
+                "pressed the starting-eleven preview switch but it did not turn {}",
+                if on { "on" } else { "off" }
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
@@ -873,7 +925,7 @@ fn read_set_pieces_state(root: &str) -> Result<Value, ToolError> {
 
 /// The `game_set_pieces_manage` tool: open `OnThePitchSetPiecesTool` (Bolas Paradas), read the
 /// active set-piece type, scenario, delivery, taker and aim target, and optionally change
-/// `set_piece_type` (Cantos/Livres/Lançamentos), `scenario` (attacking/defending), `delivery`
+/// `set_piece_type` (a type of the folder menu, as `choose_type_in` takes it), `scenario` (attacking/defending), `delivery`
 /// (inswinging/outswinging) and/or `aim_for` (Misto, Curto, 1º Poste, 2º Poste, Centro, etc.).
 pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
     let want_type = arguments
@@ -914,39 +966,21 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
     }
 
     if let Some(sp_type) = want_type {
-        let dd = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
+        // The type's label sits inside its dropdown; pressing the dropdown itself opens the
+        // menu (live 2026-12-04: pressing the label after a folder was left open closed it).
+        let label = shown(json!({ "type": "SIText", "under": root, "limit": 80 }))?
             .into_iter()
             .find(|t| t.under("SelectBar") && t.under("SelectionField"))
             .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "set piece type dropdown not found"))?;
-        press(&dd)?;
-        let menu = wait_for(SET_PIECES_TOOL, "set piece type dropdown opening", || {
-            Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown && el.children > 0))
-        })?;
-        let target_menu = format!("{}/{}", menu.path, menu.children - 1);
-        let q = sp_type.to_lowercase();
-        let opt = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?
+        let dropdown = shown(json!({ "type": "SIDropdown", "under": root, "limit": 20 }))?
             .into_iter()
-            .find(|t| {
-                t.text.as_deref().map(strip_markup).is_some_and(|s| {
-                    let l = s.to_lowercase();
-                    l == q
-                        || l.contains(&q)
-                        || (q == "corners" && labels::is_label(&s, &["cantos", "corners"]))
-                        || (q == "free kicks" && labels::is_label(&s, &["livres", "free kicks"]))
-                        || (q == "throw-ins"
-                            && labels::contains_label(&s, &["lançamentos", "throw-ins"]))
-                })
-            })
-            .ok_or_else(|| {
-                ToolError::invalid(
-                    format!("unknown set_piece_type {sp_type:?}"),
-                    "Pass Cantos/Corners, Livres/Free Kicks or Lançamentos/Throw-ins.",
-                )
-            })?;
-        press(&opt)?;
-        pause();
+            .find(|dd| dd.contains(&label))
+            .ok_or_else(|| not_confirmed(SET_PIECES_TOOL, "set piece type dropdown not found"))?;
+        choose_type_in(&dropdown, sp_type, || {
+            Ok(read_set_pieces_state(&root)?["set_piece_type"]
+                .as_str()
+                .map(str::to_string))
+        })?;
     }
 
     if let Some(ref scen) = want_scenario {
@@ -1246,6 +1280,67 @@ fn read_set_piece_takers_side(
     Ok(out)
 }
 
+/// Open `SetPieceTakerPopupCard` from the Bolas Paradas screen, unless it is already open.
+fn open_taker_popup() -> Result<Element, ToolError> {
+    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
+        let sp_root = open_set_pieces_tool()?;
+        refuse_delegated_set_pieces(&sp_root)?;
+        let taker_btn = poll_for(READ_BACK_TRIES, || {
+            Ok(
+                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
+            )
+        })?;
+        // Live 2026-12-04 the screen showed no takers button on throw-ins, nor on defending
+        // corners and free kicks; there it shows no taker either, while an attacking corner or
+        // free kick names one. A missing button with a taker shown is a screen not yet drawn.
+        let Some(taker_btn) = taker_btn else {
+            let state = read_set_pieces_state(&sp_root)?;
+            if !state["taker"].is_null() {
+                return Err(not_confirmed(
+                    SET_PIECES_TOOL,
+                    format!(
+                        "the Bolas Paradas screen names the taker {} but shows no takers button",
+                        state["taker"]
+                    ),
+                ));
+            }
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "the Bolas Paradas screen shows no takers for {} ({})",
+                    state["set_piece_type"].as_str().unwrap_or("this set piece"),
+                    state["scenario"].as_str().unwrap_or("scenario not read"),
+                ),
+                "Pass set_piece_type as a corner or free kick type; throw-ins have no takers here.",
+            )
+            .with_details(
+                json!({ "set_piece_type": state["set_piece_type"], "scenario": state["scenario"] }),
+            ));
+        };
+        press(&taker_btn)?;
+        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
+        pause();
+    }
+    wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
+        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
+    })
+}
+
+/// Close the takers popup by its close button and wait for the panel to go.
+fn close_taker_popup(popup: &str) -> Result<(), ToolError> {
+    let button = shown(json!({ "type": "SIButton", "under": popup, "limit": 200 }))?
+        .into_iter()
+        .find(|el| el.under("close-button"))
+        .ok_or_else(|| not_confirmed(TAKER_POPUP_CARD, "the takers popup shows no close button"))?;
+    press(&button)?;
+    wait_for_panel_closed(TAKER_POPUP_CARD, TAKER_POPUP_CARD)
+}
+
 /// The `game_set_piece_takers_manage` tool: open `SetPieceTakerPopupCard` (from
 /// `OnThePitchSetPiecesTool` -> `taker-button`), optionally switch `set_piece_type`, read left
 /// and right foot takers, and optionally reorder or remove a taker (`move_up`, `move_down`,
@@ -1272,31 +1367,61 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
-        let sp_root = open_set_pieces_tool()?;
-        refuse_delegated_set_pieces(&sp_root)?;
-        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
-            Ok(
-                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
-            )
-        })?;
-        press(&taker_btn)?;
-        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
-        pause();
+    // The popup's takers do not follow a type change made while it is open: live 2026-12-04,
+    // its own dropdown switched to Cantos showed "Cantos" over Largo's takers and an add went to
+    // Largo, and with the popup left open on Largo a switch of the Bolas Paradas screen to Cantos
+    // showed Largo's takers under the label Cantos. The popup opens on the screen's type with
+    // that type's takers, so every call closes an open popup, sets or reads the type on the
+    // screen, reopens the popup and checks it shows that type.
+    if let Some(open) = find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+    {
+        close_taker_popup(&open.path)?;
     }
-
-    let popup = wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
-        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
+    let sp_root = open_set_pieces_tool()?;
+    refuse_delegated_set_pieces(&sp_root)?;
+    // Live 2026-12-04, just after taking control through the set-piece wizard, the screen read
+    // no type at first and showed it a moment later.
+    let screen_type = poll_for(WAIT_TRIES, || {
+        Ok(read_set_pieces_state(&sp_root)?["set_piece_type"]
+            .as_str()
+            .map(str::to_string))
     })?;
-
-    let chosen_type = match want_type {
-        Some(sp_type) => Some(choose_set_piece_type(&popup.path, sp_type)?),
-        None => None,
-    };
+    let chosen = match want_type {
+        // Takers belong to the attacking side; the defending screen shows none.
+        Some(sp_type) if screen_type.is_some() => {
+            let screen =
+                set_pieces_manage(&json!({ "set_piece_type": sp_type, "scenario": "attacking" }))?;
+            screen
+                .get("after")
+                .unwrap_or(&screen["state"])
+                .get("set_piece_type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        _ => screen_type,
+    }
+    .ok_or_else(|| {
+        not_confirmed(
+            TYPE_STEP,
+            "the Bolas Paradas screen shows no set piece type",
+        )
+    })?;
+    let popup = open_taker_popup()?;
+    let shown_type = shown_set_piece_type(&popup.path)?;
+    if !shown_type
+        .as_deref()
+        .is_some_and(|s| same_label(s, &chosen))
+    {
+        return Err(not_confirmed(
+            TYPE_STEP,
+            format!(
+                "the takers popup opened on {shown_type:?} with the screen on {chosen:?}; nothing was changed"
+            ),
+        ));
+    }
+    let chosen_type = want_type.map(|_| chosen);
 
     let current_type = shown_set_piece_type(&popup.path)?;
 
@@ -1328,7 +1453,7 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
                 format!(
                     "the popup shows {current_type:?} after asking for set piece type {wanted:?}; nothing was added"
                 ),
-                "Pass set_piece_type as the popup's type dropdown words it (Cantos, Livres, Lançamentos…).",
+                "Pass set_piece_type as one of the types the menu lists, e.g. Cantos or Livres / Largo.",
             ));
         }
         let takers = SetPieceTakers {
@@ -1369,7 +1494,12 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
         return Err(ToolError::invalid(
             format!("no set piece taker matching {player_q:?}"),
             "Call game_set_piece_takers_manage without action to list current left/right takers.",
-        ));
+        )
+        .with_details(json!({
+            "set_piece_type": current_type,
+            "left_foot": to_json(&left_before),
+            "right_foot": to_json(&right_before),
+        })));
     };
 
     let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
@@ -1836,7 +1966,7 @@ fn add_set_piece_taker(
 /// Refuse when a staff member is responsible for set pieces: the screen then shows who instead of
 /// the routines and the taker button. Its `TakeControlSetter` ("Assumir Controlo") takes control
 /// and opens the set-piece wizard, which `game_set_pieces_setup` walks; no tool presses it.
-fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
+pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
     let Some(view) = shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 2 }))?
         .into_iter()
         .next()
@@ -1857,8 +1987,7 @@ fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
     .with_details(json!({ "responsible": staff })))
 }
 
-/// The popup's set piece type dropdown, and the text it shows for the type chosen.
-const TYPE_DROPDOWN: &str = "SetPieceTypeDropdown";
+/// The text the takers popup shows for its set piece type.
 const TYPE_TEXT: &str = "SetPieceTypeDropdownText";
 /// A menu row holding a nested list: "Livres" and "Lançamentos" are folders of types.
 const TYPE_FOLDER: &str = "ChildDropdown";
@@ -1888,10 +2017,18 @@ fn shown_set_piece_type(popup: &str) -> Result<Option<String>, ToolError> {
 }
 
 /// The type menu, while it is open.
+/// The open set piece type menu: the floating element holding the type folders. A tooltip is a
+/// floating element too (live 2026-12-04: the Criadores header's tip was taken for the menu).
 fn open_type_menu() -> Result<Option<Element>, ToolError> {
-    Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown && el.children > 0))
+    for host in find(json!({ "name": "FloatingElement", "limit": 5 }))? {
+        if host.shown
+            && host.children > 0
+            && !shown(json!({ "name": TYPE_FOLDER, "under": host.path, "limit": 20 }))?.is_empty()
+        {
+            return Ok(Some(host));
+        }
+    }
+    Ok(None)
 }
 
 /// One row of a menu level: its label, the text to press, and its folder toggle when it is one.
@@ -1962,27 +2099,29 @@ fn find_type(
     Ok(Err(options))
 }
 
-/// Make the popup show the set piece type `want`: a type of the menu ("Cantos") or of one of its
-/// folders ("Largo", or "Livres / Largo"). A folder opens its nested list in the menu's next
-/// level, which each folder reuses. Returns the type the popup then shows. A type the menu lacks
-/// closes the menu and is refused with every type seen.
-fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
+/// Make the set piece type `dropdown` show `want`, reading what it shows with `shown_type`. The
+/// menu holds types and folders of types; the takers popup has the same menu, but its takers do
+/// not always follow it, so `set_piece_takers_manage` chooses on the screen.
+fn choose_type_in(
+    dropdown: &Element,
+    want: &str,
+    shown_type: impl Fn() -> Result<Option<String>, ToolError>,
+) -> Result<String, ToolError> {
     let (folder_q, leaf_q) = split_type(want);
-    if let Some(shown_now) = shown_set_piece_type(popup)?
+    if let Some(shown_now) = shown_type()?
         && same_label(&shown_now, leaf_q)
     {
         return Ok(shown_now);
     }
-    let dropdown = find(json!({ "name": TYPE_DROPDOWN, "under": popup, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown)
-        .ok_or_else(|| not_confirmed(TYPE_STEP, "the popup shows no set piece type dropdown"))?;
-    press(&dropdown)?;
+    // Pressing the dropdown toggles its menu, so a menu left open is used as it is.
+    if open_type_menu()?.is_none() {
+        press(dropdown)?;
+    }
     let host = wait_for(TYPE_STEP, "the set piece type menu opening", open_type_menu)?;
     let found = find_type(&host, folder_q, leaf_q);
     // Close the menu on every way out but a pick, so the next call finds the popup as it was.
     let closed = matches!(found, Ok(Ok(_))) || {
-        press(&dropdown)?;
+        press(dropdown)?;
         read_until(READ_BACK_TRIES, || Ok(open_type_menu()?.is_none()), |c| *c)?.0
     };
     let (label, text) = match found {
@@ -1990,7 +2129,7 @@ fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
         Err(error) => return Err(error),
         Ok(Err(options)) => {
             return Err(ToolError::invalid(
-                format!("{TYPE_STEP}: {want:?} is not one of the types the popup's menu shows"),
+                format!("{TYPE_STEP}: {want:?} is not one of the types the menu shows"),
                 "Pass set_piece_type as one of the listed options, either the whole \"Folder / Type\" or just the type.",
             )
             .with_details(json!({
@@ -2001,15 +2140,13 @@ fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
         }
     };
     press(&text)?;
-    let (done, shown_now) = read_until(
-        READ_BACK_TRIES,
-        || shown_set_piece_type(popup),
-        |s| s.as_deref().is_some_and(|s| same_label(s, &label)),
-    )?;
+    let (done, shown_now) = read_until(READ_BACK_TRIES, &shown_type, |s| {
+        s.as_deref().is_some_and(|s| same_label(s, &label))
+    })?;
     if !done {
         return Err(not_confirmed(
             TYPE_STEP,
-            format!("the popup shows {shown_now:?} after choosing set piece type {label:?}"),
+            format!("the screen shows {shown_now:?} after choosing set piece type {label:?}"),
         ));
     }
     Ok(label)
