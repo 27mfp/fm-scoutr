@@ -1292,10 +1292,20 @@ fn open_taker_popup() -> Result<Element, ToolError> {
                     .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
             )
         })?;
-        // Live 2026-12-04 the screen showed no takers button on throw-ins, nor on a defending
-        // set piece.
+        // Live 2026-12-04 the screen showed no takers button on throw-ins, nor on defending
+        // corners and free kicks; there it shows no taker either, while an attacking corner or
+        // free kick names one. A missing button with a taker shown is a screen not yet drawn.
         let Some(taker_btn) = taker_btn else {
             let state = read_set_pieces_state(&sp_root)?;
+            if !state["taker"].is_null() {
+                return Err(not_confirmed(
+                    SET_PIECES_TOOL,
+                    format!(
+                        "the Bolas Paradas screen names the taker {} but shows no takers button",
+                        state["taker"]
+                    ),
+                ));
+            }
             return Err(ToolError::new(
                 Code::PreconditionFailed,
                 Backend::GameBridge,

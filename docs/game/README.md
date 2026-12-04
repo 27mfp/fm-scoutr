@@ -372,8 +372,10 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   takers under the label Cantos. The label is no evidence of the takers. So every
   `game_set_piece_takers_manage` call closes an open popup, sets or reads the type on the screen,
   reopens the popup and checks the type it shows (live, 2026-12-04; the first failure reproduced
-  on master 7656b4f). The screen shows no `taker-button` on throw-in types nor on the defending
-  scenario, and the tool refuses those, naming the type and scenario shown.
+  on master 7656b4f). The screen shows no `taker-button` on throw-in types nor on defending corners
+  and free kicks (Cantos, Longo), and names no taker there; the tool refuses those, naming the
+  type and scenario shown. The popup's own menu still lists the throw-in types, so whether the
+  game keeps throw-in takers is not known.
 - `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
   instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
   other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
