@@ -1348,7 +1348,7 @@ fn read_calendar(cal: &str) -> Result<(Option<String>, Vec<CalendarDay>), ToolEr
         headers.push(header_texts(week)?);
     }
     let days = calendar_days(&headers, &buttons);
-    if days.len() % 7 != 0 {
+    if !days.len().is_multiple_of(7) {
         return Err(not_confirmed(
             TRAINING_CALENDAR,
             format!(
