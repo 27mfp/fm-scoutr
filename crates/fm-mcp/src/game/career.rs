@@ -306,7 +306,7 @@ fn decide(flow: &Flow, presses_left: u64) -> Move {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
     pub(crate) index: i64,
-    id: Option<String>,
+    pub(crate) id: Option<String>,
     pub(crate) title: String,
     read: bool,
     can_respond: bool,
@@ -334,6 +334,35 @@ fn parse_messages(list: &Value) -> Vec<Message> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The inbox message with game id `id` as the inbox lists it now (title, body, responded), or
+/// `None` once it is gone. Indices shift as messages arrive; the id does not.
+/// The inbox message at `index`, as the list reads it: {id, title, body, responded}.
+pub(crate) fn message_at(index: i64) -> Result<Option<Value>, ToolError> {
+    let list = bridge::inbox_list(false, false)?;
+    Ok(list["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().find(|message| message["index"] == index))
+        .map(|message| {
+            json!({"id": message["id"], "title": message["title"],
+                "body": message["body"], "responded": message["responded"]})
+        }))
+}
+
+pub(crate) fn message_by_id(id: &str) -> Result<Option<Value>, ToolError> {
+    let list = bridge::inbox_list(false, false)?;
+    Ok(list["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().find(|message| message["id"] == id))
+        .map(|message| {
+            json!({
+                "index": message["index"],
+                "title": message["title"],
+                "body": message["body"],
+                "responded": message["responded"],
+            })
+        }))
 }
 
 fn same_message(left: &Message, right: &Message) -> bool {

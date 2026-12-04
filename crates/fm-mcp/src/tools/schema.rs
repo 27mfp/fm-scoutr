@@ -553,10 +553,43 @@ pub fn list() -> Vec<Value> {
              gives) or a cash offer (TransferOfferTool, kind transfer: the club, the player, the \
              terms and the costs), with the Director of Football's advice and the actions; \
              optionally answer it. accept and reject cannot be taken back; advice, on a trade only, \
-             asks the Director of Football first and keeps the offer open.",
+             asks the Director of Football first and keeps the offer open. counter, on a cash or \
+             loan offer only, edits its terms (the kind is the card's: a loan's loan_terms, \
+             clauses and loan_options, a transfer's fee, fees and clauses; or the Director of \
+             Football's suggestion), reads them back, and with submit true sends them with \
+             \"Negociar Proposta\", then checks the card closed and the message reads responded. Edits \
+             that leave the terms as the offer has them are undone and refused. \
+             submit false undoes every edit and keeps the card open with its original actions; \
+             an edit that fails is undone the same way. A counteroffer cannot be taken back.",
             json!({
-                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open."},
-                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice"], "description": "read (default), accept or reject the offer, or advice to ask the Director of Football."}
+                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Required with counter."},
+                "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, or counter to send other terms back."},
+                "submit": {"type": "boolean", "description": "counter only, required: true sends the counteroffer, false reads the edited terms back and undoes them."},
+                "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
+                "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
+                "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string"},
+                    "amount": {"type": "integer", "minimum": 0},
+                    "option": {"type": "integer", "minimum": 0},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}}
+                }}, "description": "counter on a transfer only: additional fees to add or update, as in game_transfer_offer."},
+                "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string"},
+                    "amount": {"type": "integer", "minimum": 0},
+                    "option": {"type": "integer", "minimum": 0},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}},
+                    "remove": {"type": "boolean"}
+                }}, "description": "counter only: clauses to add, update or (loans) remove, as in game_transfer_offer."},
+                "loan_terms": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string"},
+                    "amount": {"type": "integer", "minimum": 0},
+                    "option": {"type": "integer", "minimum": 0},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}}
+                }}, "description": "counter on a loan only: the loan's rows to set, as loan_terms lists them; a loan with an option to buy lists its future fee and add-ons here too."},
+                "loan_options": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string"},
+                    "remove": {"type": "boolean"}
+                }}, "description": "counter on a loan only: options to add or remove, as in game_transfer_offer."}
             }),
         ),
         tool(
@@ -2522,7 +2555,7 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_trade_offer" => json!({
-            "kind": {"type": "string", "enum": ["trade", "transfer"], "description": "trade (TradeOfferTool) or a cash offer (transfer, TransferOfferTool)."},
+            "kind": {"type": "string", "enum": ["trade", "transfer", "loan"], "description": "trade (TradeOfferTool) or a cash or loan offer (transfer, TransferOfferTool); counter replies transfer or loan, after the card's terms."},
             "title": {"type": ["string", "null"]},
             "speaker": {"type": ["string", "null"]},
             "role": {"type": ["string", "null"]},
@@ -2540,6 +2573,18 @@ pub fn output(name: &str) -> Value {
             "dialog": {"type": ["object", "null"]},
             "offer": {"type": "object", "description": "After an answer: the offer as it was read before it."},
             "closed": {"type": "boolean", "description": "After an answer: whether the card closed."},
+            "offered": {"type": "array", "description": "counter: the offer's terms as the card opened."},
+            "used_suggestion": {"type": ["string", "null"], "description": "counter: the suggestion action pressed."},
+            "fee": {"type": ["object", "null"], "description": "counter: the fee set and the amount the card shows."},
+            "terms_set": {"type": "array", "items": {"type": "object"}, "description": "counter: each requested term as read back."},
+            "loan_terms": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the loan's rows after the edits."},
+            "clauses": {"type": "array", "items": {"type": "object"}, "description": "counter: the clauses after the edits."},
+            "loan_options": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the options after the edits."},
+            "fees": {"type": "array", "items": {"type": "object"}, "description": "counter on a transfer: the additional fees after the edits."},
+            "submitted": {"type": "boolean", "description": "counter: whether the counteroffer was sent."},
+            "undone": {"type": "integer", "description": "counter with submit false: the Undo presses that restored the offer's terms."},
+            "actions_restored": {"type": "array", "items": {"type": "string"}, "description": "counter with submit false: the card's actions after the undo, the ones it opened with."},
+            "message": {"type": ["object", "null"], "description": "counter sent: the offer's message read again, {index, title, body, responded}."},
             "next_step": {"type": "string"}
         }),
         "game_meeting" => json!({

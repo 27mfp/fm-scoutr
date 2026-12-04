@@ -34,6 +34,14 @@ const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
 const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
 const ADVICE: &[&str] = &["Pedir opinião"];
 const ANSWERS: [(&str, &[&str]); 3] = [("accept", ACCEPT), ("reject", REJECT), ("advice", ADVICE)];
+/// The action that sends the edited terms back as a counteroffer. It shows once the card's terms
+/// differ from the offer's (live 2026-12-04, in Portuguese and English); the labels have no
+/// translation id, so both are given.
+const NEGOTIATE: &[&str] = &["Negociar Proposta", "Negotiate Offer"];
+/// Reads while the card closes after a counteroffer.
+const COUNTER_READS: u32 = 20;
+/// Reads while the offer's message turns answered after a counteroffer.
+const MESSAGE_READS: u32 = 10;
 /// Reads after an answer while the card closes or a confirmation opens.
 const ANSWER_READS: u32 = 15;
 
@@ -152,13 +160,24 @@ pub(crate) fn parse_incoming_transfer(texts: &[Element]) -> Value {
     })
 }
 
-/// Whether a `TransferOfferTool` card's actions answer another club's offer rather than send ours.
+/// Whether a `TransferOfferTool` card's actions answer another club's offer rather than send ours:
+/// accept or reject on the card as it opened, "Negociar Proposta" once its terms are edited (the
+/// card then drops the Portuguese accept and reject) or on the club's reply to a counteroffer.
 pub(crate) fn is_incoming(actions: &[String]) -> bool {
     actions.iter().any(|action| {
         ANSWERS[..2]
             .iter()
             .any(|(_, labels)| action_starts_with(action, labels))
+            || action_starts_with(action, NEGOTIATE)
     })
+}
+
+/// Whether an action is the Director of Football's suggestion, which embeds his name: "Usar
+/// sugestão de Mário Branco", "Use Mário Branco's Suggestion".
+pub(crate) fn is_suggestion(action: &str) -> bool {
+    let action = crate::game::labels::norm(action);
+    action.starts_with("usar sugestão")
+        || (action.starts_with("use ") && action.ends_with("suggestion"))
 }
 
 fn action_starts_with(text: &str, labels: &[&str]) -> bool {
@@ -194,8 +213,9 @@ fn trade_root() -> Result<Option<(Card, String)>, ToolError> {
     Ok(None)
 }
 
-/// Open the offer of the inbox message at `index` through its "Ver Prop." action.
-fn open_trade(index: i64) -> Result<(Card, String), ToolError> {
+/// Open the offer of the inbox message at `index` through its "Ver Prop." action. Returns the
+/// card, its root and the message's id.
+fn open_trade(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
     let (message, actions) = open_message(Some(index))?;
     let labels: Vec<String> = actions.iter().filter_map(plain).collect();
     let view = actions
@@ -215,7 +235,8 @@ fn open_trade(index: i64) -> Result<(Card, String), ToolError> {
             error
         })?;
     press(view)?;
-    wait_for("trade", "the offer card", trade_root)
+    let (card, root) = wait_for("trade", "the offer card", trade_root)?;
+    Ok((card, root, message.id))
 }
 
 /// The `game_trade_offer` tool: read the incoming offer that is open, or the one an inbox message
@@ -225,6 +246,9 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("read");
+    if action == "counter" {
+        return counter(arguments);
+    }
     let answer = match action {
         "read" => None,
         _ => Some(
@@ -234,8 +258,8 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 .map(|(_, label)| *label)
                 .ok_or_else(|| {
                     ToolError::invalid(
-                        format!("action {action:?} is not read, accept, reject or advice"),
-                        "Pass action read, accept, reject or advice.",
+                        format!("action {action:?} is not read, accept, reject, advice or counter"),
+                        "Pass action read, accept, reject, advice or counter.",
                     )
                 })?,
         ),
@@ -244,7 +268,10 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         trade_root()?,
         arguments.get("index").and_then(Value::as_i64),
     ) {
-        (_, Some(index)) => open_trade(index)?,
+        (_, Some(index)) => {
+            let (card, root, _) = open_trade(index)?;
+            (card, root)
+        }
         (Some(root), None) => root,
         (None, None) => {
             return Err(ToolError::new(
@@ -263,7 +290,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 "Call again with action accept or reject to answer, or advice to ask the Director of Football first."
             }
             Card::Transfer => {
-                "Call again with action accept or reject to answer; the Director of Football's advice is already in advice and notes."
+                "Call again with action accept or reject to answer, or counter with submit false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
             }
         });
         return Ok(reply);
@@ -328,5 +355,374 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
             "The card answered and is still open: read its advice, then call again with action accept or reject."
         );
     }
+    Ok(reply)
+}
+
+/// What a counteroffer call asks for, read before the card opens.
+#[derive(Debug, PartialEq)]
+pub(crate) struct CounterRequest {
+    pub(crate) index: i64,
+    pub(crate) submit: bool,
+    pub(crate) suggestion: bool,
+    pub(crate) fee: Option<i64>,
+}
+
+/// Read a counteroffer's arguments. `submit` has no default: a counteroffer cannot be taken back.
+pub(crate) fn counter_request(arguments: &Value) -> Result<CounterRequest, ToolError> {
+    let index = arguments
+        .get("index")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "a counteroffer needs index, the inbox message holding the offer",
+                "Pass index (game_inbox_list): the counteroffer is checked on that message once sent.",
+            )
+        })?;
+    let submit = arguments
+        .get("submit")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "a counteroffer needs submit",
+                "Pass submit false to shape the terms and read them back with nothing sent, or true to send them.",
+            )
+        })?;
+    let suggestion = arguments
+        .get("use_suggestion")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let fee = match arguments.get("fee") {
+        None | Some(Value::Null) => None,
+        Some(fee) => Some(fee.as_i64().filter(|fee| *fee >= 0).ok_or_else(|| {
+            ToolError::invalid(
+                "fee must be a whole number of euros, not negative",
+                "Pass the fee in euros.",
+            )
+        })?),
+    };
+    if fee.is_some() && suggestion {
+        return Err(ToolError::invalid(
+            "fee and use_suggestion exclude each other",
+            "Pass a fee, or use_suggestion to take the Director of Football's terms.",
+        ));
+    }
+    Ok(CounterRequest {
+        index,
+        submit,
+        suggestion,
+        fee,
+    })
+}
+
+/// Whether an inbox message (as `message_at` reads it) is the offer an open card shows: it names
+/// the card's player and club, has an id, and still waits for an answer.
+pub(crate) fn message_names_offer(message: &Value, player: &str, club: &str) -> bool {
+    let names = |part: &str| {
+        !part.is_empty()
+            && [&message["title"], &message["body"]]
+                .iter()
+                .any(|text| text.as_str().is_some_and(|text| text.contains(part)))
+    };
+    message["id"].as_str().is_some_and(|id| !id.is_empty())
+        && message["responded"] != json!(true)
+        && names(player)
+        && names(club)
+}
+
+/// The id of the inbox message at `index`, once it is the one the open offer card came from.
+fn open_card_message(root: &str, index: i64) -> Result<String, ToolError> {
+    let offer = parse_incoming_transfer(&card_texts(root)?);
+    let message = crate::game::career::message_at(index)?;
+    let player = offer["player"].as_str().unwrap_or_default();
+    let club = offer["club"].as_str().unwrap_or_default();
+    match message {
+        Some(message) if message_names_offer(&message, player, club) => {
+            Ok(message["id"].as_str().unwrap_or_default().to_string())
+        }
+        _ => Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "message {index} is not {club:?}'s open offer for {player:?}, waiting for an answer"
+            ),
+            "Pass the index of the message the open offer came from (game_inbox_list), or close the card first.",
+        )
+        .with_details(json!({ "message": message, "player": player, "club": club }))),
+    }
+}
+
+/// The labels of the card's actions, in screen order.
+fn action_labels(root: &str) -> Result<Vec<String>, ToolError> {
+    Ok(action_texts(&card_texts(root)?)
+        .into_iter()
+        .filter_map(plain)
+        .collect())
+}
+
+/// Undo this call's edits and keep the card open, then report `error`; when the undo fails too,
+/// its error comes first, since the card then still holds the edits.
+fn undo_counter(before: &Value, error: ToolError) -> ToolError {
+    match offer_terms::restore(before) {
+        Ok(_) => error,
+        Err(undo) => {
+            let mut details = undo
+                .details
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            details["cause"] = json!(error.message);
+            undo.with_details(details)
+        }
+    }
+}
+
+/// Press the Director of Football's suggestion, found by its label: on the incoming card a
+/// position could be accept or reject.
+fn press_suggestion(root: &str) -> Result<String, ToolError> {
+    let texts = card_texts(root)?;
+    let actions = action_texts(&texts);
+    let button = actions
+        .iter()
+        .find(|text| plain(text).is_some_and(|label| is_suggestion(&label)))
+        .ok_or_else(|| {
+            let labels: Vec<String> = actions.iter().copied().filter_map(plain).collect();
+            ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the offer card shows no suggestion from the Director of Football",
+                "Leave use_suggestion out and name the terms; the card drops the suggestion once its terms hold it.",
+            )
+            .with_details(json!({ "actions": labels }))
+        })?;
+    let label = plain(button);
+    press(button)?;
+    pause();
+    Ok(label.unwrap_or_default())
+}
+
+/// What a counteroffer set on the card, each as read back.
+struct Countered {
+    used_suggestion: Option<String>,
+    fee_set: Option<Value>,
+    terms_set: Vec<Value>,
+}
+
+fn shape_counter(
+    root: &str,
+    request: &CounterRequest,
+    requests: &[offer_terms::TermRequest],
+) -> Result<Countered, ToolError> {
+    let used_suggestion = if request.suggestion {
+        Some(press_suggestion(root)?)
+    } else {
+        None
+    };
+    let fee_set = match request.fee {
+        Some(fee) => Some(set_money(root, fee, true)?),
+        None => None,
+    };
+    let mut terms_set = Vec::new();
+    for term in requests {
+        let mut set = offer_terms::apply(term)?;
+        set["section"] = json!(term.section.key());
+        terms_set.push(set);
+    }
+    Ok(Countered {
+        used_suggestion,
+        fee_set,
+        terms_set,
+    })
+}
+
+/// `game_trade_offer` with action counter: edit the terms of another club's cash or loan offer
+/// and send them back with "Negociar Proposta", or read them back and undo them.
+fn counter(arguments: &Value) -> ToolResult {
+    let request = counter_request(arguments)?;
+    let (card, root, id) = match trade_root()? {
+        // Reopening the message from an open card fails (the inbox cannot be reached behind it,
+        // live 2026-12-04): the open card is used when the message names its player.
+        Some((Card::Transfer, root)) => {
+            let id = open_card_message(&root, request.index)?;
+            (Card::Transfer, root, Some(id))
+        }
+        _ => open_trade(request.index)?,
+    };
+    if card == Card::Trade {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "a trade offer is not countered here",
+            "Answer it with action accept, reject or advice; counter works on a cash or loan offer's card.",
+        ));
+    }
+    let opened = parse_incoming_transfer(&card_texts(&root)?);
+    let actions_before = action_labels(&root)?;
+    let before = offer_terms::snapshot()?;
+    // The kind is the card's: its loan and transfer buttons are never pressed here.
+    let loan = before["texts"]["loan"].is_array();
+    let (sections, other): (&[offer_terms::Section], &[&str]) = if loan {
+        (&offer_terms::Section::LOAN, &["fees", "fee"])
+    } else {
+        (
+            &offer_terms::Section::TRANSFER,
+            &["loan_terms", "loan_options"],
+        )
+    };
+    if let Some(key) = other
+        .iter()
+        .find(|key| arguments.get(**key).is_some_and(|value| !value.is_null()))
+    {
+        return Err(ToolError::invalid(
+            format!(
+                "{key} does not apply: the offer is a {}",
+                if loan { "loan" } else { "transfer" }
+            ),
+            "Leave it out; read the offer (action read) to see its terms.",
+        ));
+    }
+    let requests = offer_terms::parse_requests(arguments, sections)?;
+    if requests.is_empty() && request.fee.is_none() && !request.suggestion {
+        return Err(ToolError::invalid(
+            "a counteroffer changes at least one term",
+            "Pass the terms to change, a fee, or use_suggestion.",
+        ));
+    }
+    let types = match offer_terms::types(sections) {
+        Ok(types) => types,
+        Err(error) => return Err(undo_counter(&before, error)),
+    };
+    if let Err(error) = offer_terms::validate(&requests, &types) {
+        return Err(undo_counter(&before, error));
+    }
+    let shaped = match shape_counter(&root, &request, &requests) {
+        Ok(shaped) => shaped,
+        Err(error) => return Err(undo_counter(&before, error)),
+    };
+    pause();
+    let read = offer_terms::read_all(sections)
+        .and_then(|read| Ok((read, card_texts(&root)?, action_labels(&root)?)));
+    let (read, texts, actions) = match read {
+        Ok(read) => read,
+        Err(error) => return Err(undo_counter(&before, error)),
+    };
+    let offer = parse_incoming_transfer(&texts);
+    // The club's reply to a counteroffer shows "Negociar Proposta" before any edit (live
+    // 2026-12-04), so the action alone does not tell the terms changed: the terms must differ.
+    let unchanged = match offer_terms::snapshot() {
+        Ok(after) => after["texts"] == before["texts"],
+        Err(error) => return Err(undo_counter(&before, error)),
+    };
+    if unchanged {
+        let error = ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the edits leave the offer's terms as they were, so nothing can be sent",
+            "Change a term to something else, or answer the offer with accept or reject.",
+        );
+        return Err(undo_counter(&before, error));
+    }
+    if !actions
+        .iter()
+        .any(|action| action_starts_with(action, NEGOTIATE))
+    {
+        let error = ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the card shows no Negociar Proposta after the edits, so nothing can be sent",
+            "The edits leave the offer's terms as they were: change a term to something else, or answer the offer with accept or reject.",
+        )
+        .with_details(json!({ "actions": actions }));
+        return Err(undo_counter(&before, error));
+    }
+    let mut reply = json!({
+        "kind": if loan { "loan" } else { "transfer" },
+        "club": offer["club"],
+        "player": offer["player"],
+        "offered": opened["terms"],
+        "advice": opened["advice"],
+        "used_suggestion": shaped.used_suggestion,
+        "fee": shaped.fee_set,
+        "terms": offer["terms"],
+        "terms_set": shaped.terms_set,
+        "transfer_cost": offer["transfer_cost"],
+        "total_cost": offer["total_cost"],
+        "notes": offer["notes"],
+        "actions": actions,
+    });
+    for section in sections {
+        reply[section.key()] = read[section.key()].clone();
+    }
+    if !request.submit {
+        let undone = offer_terms::restore(&before)?;
+        let now = action_labels(&root)?;
+        if now != actions_before {
+            return Err(not_confirmed(
+                "counter",
+                "the offer's terms were undone but its actions are not the ones it opened with",
+            )
+            .with_details(json!({ "before": actions_before, "now": now })));
+        }
+        reply["submitted"] = json!(false);
+        reply["undone"] = json!(undone);
+        reply["actions_restored"] = json!(now);
+        reply["next_step"] = json!(
+            "Nothing was sent: the card's terms are undone to the offer's and the card is still open. Call again with submit true to send the counteroffer."
+        );
+        return Ok(reply);
+    }
+
+    let texts = card_texts(&root)?;
+    let button = action_texts(&texts)
+        .into_iter()
+        .find(|text| plain(text).is_some_and(|label| action_starts_with(&label, NEGOTIATE)))
+        .ok_or_else(|| not_confirmed("counter", "the Negociar Proposta action went away"))?;
+    let pressed = plain(button);
+    press(button)?;
+    let mut dialog = None;
+    let closed = wait_tries("counter", "the offer card closing", COUNTER_READS, || {
+        if dialog.is_none() && panel_open(CONFIRM_DIALOG)? {
+            dialog = Some(answer_dialog(true)?);
+            return Ok(None);
+        }
+        Ok((!panel_open(OFFER_TOOL)?).then_some(()))
+    });
+    // The message is read either way, so a card that stayed open still tells whether the
+    // counteroffer went out.
+    let id = id.unwrap_or_default();
+    let mut message = None;
+    let responded = wait_tries(
+        "counter",
+        "the offer's message reading as answered",
+        MESSAGE_READS,
+        || {
+            message = crate::game::career::message_by_id(&id)?;
+            Ok(message
+                .as_ref()
+                .is_some_and(|message| message["responded"] == json!(true))
+                .then_some(()))
+        },
+    );
+    if let Err(error) = closed.and(responded) {
+        return Err(not_confirmed(
+            "counter",
+            format!(
+                "Negociar Proposta was pressed but {}",
+                error.message.trim_start_matches("counter: ")
+            ),
+        )
+        .with_details(json!({
+            "pressed": pressed,
+            "dialog": dialog,
+            "card_open": panel_open(OFFER_TOOL).unwrap_or(true),
+            "message": message,
+        })));
+    }
+    reply["submitted"] = json!(true);
+    reply["pressed"] = json!(pressed);
+    reply["dialog"] = json!(dialog);
+    reply["message"] = json!(message);
+    reply["next_step"] = json!(
+        "The counteroffer is sent: game_transfer_activity_read shows the offer as negotiated, and the club's reply arrives in the inbox (game_advance, then game_inbox_list). The reply is a new offer card, answered with this tool."
+    );
     Ok(reply)
 }
