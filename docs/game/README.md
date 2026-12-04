@@ -434,9 +434,10 @@ Six tools in `crates/fm-mcp/src/game/recruitment.rs` compose these screens on th
 `game_player_read` (a player report by name, found on screen, in the scout reports, through the
 player database or, for the club's own players, on the squad screen), `game_transfer_offer` (a fee,
 the director of football's suggestion, or a loan; on a transfer, additional fees and transfer
-clauses in `recruitment/offer_terms.rs`; `submit: false` reads the card and leaves by
-`BackButton`, after undoing a transfer's edits with the card's Undo, because the card keeps its edit
-session between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
+clauses, on a loan its loan terms, clauses and options, in `recruitment/offer_terms.rs`;
+`submit: false` reads the card and leaves by `BackButton`, after undoing every edit with the card's
+Undo, the switch between transfer and loan included, because the card keeps its edit session and
+its offer type between visits), `game_contract_negotiate` (read, set the wage, sign or cancel the open negotiation)
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`) and `game_trade_offer` (read, accept or reject an incoming offer for an
 own player, in `recruitment/trade.rs`).
@@ -522,7 +523,11 @@ The screens, in order:
    selector ("Sem Prazo de Expiração"). Undo takes back each edit one press at a time, the press on
    the loan button too, after which the card is a transfer offer again with Undo disabled.
    `game_transfer_activity_read` lists the sent loan as "Empréstimo", "7 meses", "Pode ser chamado
-   de volta", with a monthly amount of 28,5m € for a 20m € fee and a 2 000 € p/s wage share.
+   de volta", with a monthly amount of 28,5m € for a 20m € fee and a 2 000 € p/s wage share. A card
+   left as a loan offer opens as one the next time, without the transfer costs; "Proposta de
+   transferência" turns it back. After a loan offer was withdrawn the card opened as that loan,
+   locked: every loan row disabled, both add menus empty and the transfer button disabled. Once,
+   the competition bonus showed greyed out after the duration was changed; why was not established.
 4. **`ContractNegotiationTool`, for staff.** A staff advice card's "Abordar Para Assinar"
    (`SuggestionActionButtonLabel` in `PortalMessagesTool`) opens it. It shows the person and job,
    "Finalizar Acordo" and "Cancelar negociações", the role and secondary role, the contract type,

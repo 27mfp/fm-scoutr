@@ -503,6 +503,14 @@ pub(crate) fn editable(types: &Value) -> bool {
     })
 }
 
+/// Whether a loan card can be edited: after an offer for the player was withdrawn it opened with
+/// every loan term disabled and its add menus empty (seen 2026-12-04).
+pub(crate) fn loan_editable() -> Result<bool, ToolError> {
+    Ok(rows(Section::LoanTerms)?
+        .iter()
+        .any(|row| row.element.enabled))
+}
+
 /// A section whose add dropdown is disabled, as on a card that shows an offer already made.
 fn locked(section: Section) -> ToolError {
     ToolError::new(

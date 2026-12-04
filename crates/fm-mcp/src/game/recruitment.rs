@@ -108,6 +108,7 @@ const TERM_VALUE_FRAMES: [&str; 3] = ["SelectionField", "combobox", "fixed-text"
 const MONEY_FIELD: &str = "SILongField";
 const BACK_BUTTON: &str = "BackButton";
 const LOAN_BUTTON: &str = "loan-offer-button-text";
+const TRANSFER_BUTTON: &str = "transfer-offer-button-text";
 const TRANSFER_COST: &str = "Text_TransferCostValue";
 const TOTAL_COST: &str = "Text_TotalCostValue";
 const BUDGETS: &str = "RecruitmentBudgets";
@@ -1324,14 +1325,18 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
     };
     press(&entries[chosen])?;
     wait_for_panel("offer", OFFER_TOOL)?;
-    wait_for("offer", "the offer's costs showing", || {
-        element_named(TOTAL_COST)
+    // A transfer offer shows its costs; a card left as a loan offer shows the loan terms instead.
+    wait_for("offer", "the offer's costs or loan terms showing", || {
+        Ok(element_named(TOTAL_COST)?.or(element_named(offer_terms::LOAN_FRAME)?))
     })?;
     Ok(labels[chosen].clone())
 }
 
 fn offer_root() -> Result<String, ToolError> {
-    card_root(OFFER_TOOL, TOTAL_COST)
+    match element_named(TOTAL_COST)? {
+        Some(_) => card_root(OFFER_TOOL, TOTAL_COST),
+        None => card_root(OFFER_TOOL, offer_terms::LOAN_FRAME),
+    }
 }
 
 /// The refusal for a loan the card does not allow: the game disables its loan button (outside
@@ -1427,6 +1432,33 @@ fn abandon(before: &Value, error: ToolError) -> ToolError {
     }
 }
 
+/// The refusal for an offer card the game has locked.
+fn locked_card() -> ToolError {
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        "the offer card cannot be edited, so no offer was sent",
+        "Read the card with submit false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
+    )
+}
+
+/// Switch a card that opened as a loan offer back to a transfer offer.
+fn switch_to_transfer(root: &str) -> Result<(), ToolError> {
+    let button = shown(json!({ "name": TRANSFER_BUTTON, "under": root }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed("offer", "the offer card shows no transfer button"))?;
+    if !button.enabled {
+        return Err(locked_card());
+    }
+    press(&button)?;
+    wait_for(OFFER_TOOL, "the transfer terms showing", || {
+        element_named(TOTAL_COST)
+    })?;
+    pause();
+    Ok(())
+}
+
 /// Switch the open card to a loan offer, unless the game disables its loan button.
 fn switch_to_loan(root: &str, advice: &Value) -> Result<(), ToolError> {
     let button = shown(json!({ "name": LOAN_BUTTON, "under": root }))?
@@ -1458,7 +1490,14 @@ fn offer_with_terms(
     loan: bool,
 ) -> ToolResult {
     let before = offer_terms::snapshot()?;
-    if loan && let Err(error) = switch_to_loan(root, advice) {
+    // The card keeps its offer type between visits, like its terms; the switch is one more edit.
+    let opened_as_loan = before["texts"]["loan"].is_array();
+    let switched = match (loan, opened_as_loan) {
+        (true, false) => switch_to_loan(root, advice),
+        (false, true) => switch_to_transfer(root),
+        _ => Ok(()),
+    };
+    if let Err(error) = switched {
         return Err(abandon(&before, error));
     }
     let sections: &[offer_terms::Section] = if loan {
@@ -1473,15 +1512,16 @@ fn offer_with_terms(
     if let Err(error) = offer_terms::validate(requests, &types) {
         return Err(abandon(&before, error));
     }
-    if submit && !loan && !offer_terms::editable(&types) {
+    let editable = if loan {
+        offer_terms::loan_editable()
+    } else {
+        Ok(offer_terms::editable(&types))
+    };
+    match editable {
         // Its only action leaves the card; pressing it would report an offer that was never made.
-        leave_card(OFFER_TOOL)?;
-        return Err(ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            "the offer card cannot be edited, so no offer was sent",
-            "Read the card with submit false: it opened this way after an offer for the player was withdrawn, and the game then takes no new offer on it.",
-        ));
+        Ok(false) if submit => return Err(abandon(&before, locked_card())),
+        Ok(_) => {}
+        Err(error) => return Err(abandon(&before, error)),
     }
     let shaped = match shape_transfer(root, fee, suggestion, requests) {
         Ok(shaped) => shaped,
