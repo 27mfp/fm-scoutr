@@ -735,6 +735,16 @@ and free kicks, none on throw-ins or when defending.
 _Avoid_: kicker, set-piece specialist
 _(`crates/fm-mcp/src/game/tactics.rs`)_
 
+**Set-piece wizard**:
+The six steps the game asks after the manager takes control of set pieces (aim, delivery, how
+high to stay, marking, posts, the defensive transition), each with the staff's suggestion marked
+("Sug. da Eq. Técnica" / "Staff Preference"); confirmed, it builds the default routines. While a
+staff member is responsible, the set-piece screen names that person instead and shows "Assumir Controlo"
+/ "Take Control"; once pressed the wizard has no way out, stays on its step until finished, and
+the screen showed no way to hand set pieces back (`game_set_pieces_setup`).
+_Avoid_: set-piece setup screen, delegation wizard
+_(`crates/fm-mcp/src/game/career.rs`)_
+
 **Set-piece type**:
 What a set piece's routine and **set-piece takers** belong to: "Cantos", or a type
 inside the "Livres" or "Lançamentos" folder of the set-piece type menu ("Largo", "Terço central"),
