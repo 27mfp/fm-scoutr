@@ -341,6 +341,25 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
   suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
   follows.
+  A fresh career may leave set pieces delegated: the set-piece screen then shows
+  `SetPieceResponsibilitiesSelection` with the staff member's name under `AssignableStaff` and a
+  `TakeControlSetter` ("Assumir Controlo" / "Take Control"); pressing it opens this wizard, and
+  `game_set_pieces_setup` finishes it (live, 2026-12-04, both languages). In English no option
+  carried a suggestion badge the tool recognises, so it chose each step's first option.
+- `game_penalties_manage` and `game_set_piece_takers_manage` add a taker (`action: add`). The
+  squad list beside the takers (`LHSPanel`) is a streamed table: each `streamed-table__row` holds
+  a `SelectionCell` and the player's name. Pressing the cell selects that row alone; pressing it
+  again keeps it selected, so a selection cannot be cleared, and it adds nothing by itself. The
+  add buttons stay disabled until a row is selected: one `SIButton` under `Buttons` for
+  penalties; `AddToLeftFootTakersButton`, `AddToRightFootTakersButton` and the both-feet button
+  under `CanAddToBothEnabled` in `SetPieceTakerPopupCard`. Without `confirm` the tool stops after
+  the selection and reports whether the button is enabled. A new taker joins at the bottom, and
+  survives leaving and reopening the screen. Takers belong to the set piece type the popup shows,
+  and its `SetPieceTypeDropdown` nests types: "Livres" / "Free Kicks" and "Lançamentos" /
+  "Throw-Ins" are folders (`ChildDropdown`) whose types open in the menu's next level, which each
+  folder reuses. With set pieces delegated, `game_set_piece_takers_manage` refuses and names the
+  staff member; `game_set_pieces_manage` then reads every field as null, and
+  `game_set_piece_routine` fails with "shows no instructions" (live, 2026-12-04).
 - `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
   `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
   "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not

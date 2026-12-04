@@ -35,14 +35,14 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Area | Weight | Rows | Points | Coverage |
 |---|---|---|---|---|
 | Career and navigation | 10% | 15 | 12 | 80% |
-| Tactics | 20% | 15 | 11.5 | 77% |
+| Tactics | 20% | 16 | 13.5 | 84% |
 | Recruitment | 15% | 24 | 19.5 | 81% |
 | Squad | 15% | 22 | 19 | 86% |
 | Match day | 15% | 10 | 10 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 5 | 83% |
 | Training | 10% | 9 | 6 | 67% |
-| **Total (weighted)** | 100% | 109 | 91 | **84%** |
+| **Total (weighted)** | 100% | 110 | 93 | **86%** |
 
 ## Career and navigation
 
@@ -75,14 +75,15 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Tactical roles, both phases, position or player scope | done | `game_roles_read`, `game_role_set` (#35) |
 | Team instructions | done | `game_team_instructions_read` and `game_team_instructions_set` read and set all 18 in-possession and 9 out-of-possession team instruction tiles on `TeamInstructionsBlock` (proven live 2026-12-02) |
 | Set pieces | done | `game_set_pieces_setup` takes the staff suggestion; `game_set_pieces_manage` opens `OnThePitchSetPiecesTool` (Bolas Paradas), reads/sets set-piece type (Cantos/Livres/Lançamentos), scenario (attacking/defending), delivery (inswinging/outswinging) and aim target (proven live 2026-12-02) |
-| Set piece and penalty takers | done | `game_penalties_manage` opens `OnThePitchPenaltiesTool` (Penáltis) and reads/reorders/removes penalty takers (`move_up`/`move_down`/`remove`); `game_set_piece_takers_manage` opens `SetPieceTakerPopupCard` and reads/reorders/removes left- and right-foot set-piece takers by type (both proven live 2026-12-02) |
+| Set piece and penalty takers | done | `game_penalties_manage` opens `OnThePitchPenaltiesTool` (Penáltis) and reads/reorders/removes penalty takers (`move_up`/`move_down`/`remove`); `game_set_piece_takers_manage` opens `SetPieceTakerPopupCard` and reads/reorders/removes left- and right-foot set-piece takers by type (both proven live 2026-12-02). Types inside the menu's folders (Livres / Largo, Lançamentos / Terço central) are reached since 2026-12-04; before, asking for one pressed the folder and nothing changed. While set pieces are delegated it refuses and names the staff member (live 2026-12-04) |
 | Set-piece routines | partial | `game_set_piece_routine` reads each slot's instruction (A in the box, C creators, D recoverers with their fallback), sets one with read-back, creates a routine from a template, duplicates or removes the current one (all proven live 2026-12-03 and reverted); switching to another routine is not supported, since its numbered toggles answer only a pointer click |
 | Analyse the team's performance (Data Hub) | done | `game_data_hub_read` opens Tácticas -> Central de Dados and parses the key conclusions (summary, radars, highlight cards per player and role); the last match (with xG), team, player, formation, goals and set-piece analyses come back as their texts (proven live 2026-12-03) |
 | Player instructions | done | `game_player_instructions_read` and `game_player_instructions_set` on `PlayerInstructionsCard`, both phases (`in_possession` and `out_of_possession`), proven live 2026-12-02 |
 | Opposition instructions | done | `game_opposition_instructions_read` and `game_opposition_instructions_set` on `OnThePitchOppositionInstructionsTool` read opponent rows and set `tight_marking`, `trigger_press`, `tackling` or `show_onto_foot` per player (proven live 2026-12-02 on Juan Mosquera) |
-| Add a penalty taker | missing | The tool only reorders/removes existing takers. |
-| Add a set-piece taker | missing | The tool only reorders/removes existing takers. |
+| Add a penalty taker | done | `game_penalties_manage` with `action: add` selects the player's row in the squad list and, with `confirm: true`, presses the add button and reads the takers back; without it, previews. A player already a taker, or a name the list does not show in full, is refused; `remove` undoes it. Proven live 2026-12-04 in Portuguese and English, including after leaving and reopening the screen. Not proven: a list long enough to scroll, a full takers list |
+| Add a set-piece taker | done | `game_set_piece_takers_manage` with `action: add` and `side` left, right or both, per set-piece type, with the same preview, refusals and read-back as penalties. Proven live 2026-12-04 in Portuguese and English on Cantos / Corners and Livres / Largo (Free Kicks / Wide), Cantos unchanged by the add in Largo, after closing and reopening the popup. Not proven: a list long enough to scroll, a full takers list, a filtered squad list |
 | Edit set-piece player assignments | missing | The routine tool only sets type, scenario, delivery and aim. |
+| Take control of delegated set pieces | missing | [#83](https://github.com/27mfp/fm-scoutr/issues/83): no tool presses `TakeControlSetter` ("Assumir Controlo"). Pressed with `game_ui_press`, it opens the set-piece wizard, which `game_set_pieces_setup` finishes (live 2026-12-04, both languages); until then `game_set_pieces_manage` reads every field as null and `game_set_piece_routine` fails |
 
 ## Recruitment
 
