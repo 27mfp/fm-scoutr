@@ -1703,6 +1703,25 @@ fn open_contract_renewal(
     Ok((labels[chosen].clone(), dialog))
 }
 
+/// A sign whose action the game greys out: it takes no proposal on terms this far from the ask
+/// (live, a wage of 3 000 € against 8 000 € asked). Nothing was sent, and the edits made before it
+/// stay on the card, which has no Undo.
+fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolError {
+    if !error.message.contains("is disabled") {
+        return error;
+    }
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        format!(
+            "the card's {:?} action is disabled, so nothing was sent",
+            action.unwrap_or_default()
+        ),
+        "The game takes no proposal on these terms; a wage far below the ask disables it. The wage and edits in details stay on the card (it has no Undo): read it, raise the wage or change the terms back, then sign again, or cancel.",
+    )
+    .with_details(json!({ "wage": reply["wage"], "terms_set": reply["terms_set"] }))
+}
+
 /// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation,
 /// optionally opening a renewal from a player's report first.
 pub fn contract_negotiate(arguments: &Value) -> ToolResult {
@@ -1805,7 +1824,8 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
     }
     match action {
         "sign" => {
-            let pressed = press_action(&root, 0)?;
+            let pressed = press_action(&root, 0)
+                .map_err(|error| disabled_sign(error, before["actions"][0].as_str(), &reply))?;
             let (dialog, says, answer) = await_answer(CONTRACT_TOOL, &root, &before)?;
             reply["pressed"] = json!(pressed);
             reply["dialog"] = json!(dialog);

@@ -1202,3 +1202,27 @@ fn contract_terms_an_added_row_is_the_label_that_gained_a_row() {
         vec!["Bónus por Presença".to_string()]
     );
 }
+
+#[test]
+fn a_disabled_sign_says_nothing_was_sent_and_keeps_the_edits() {
+    let reply = json!({"wage": {"euros": 3000}, "terms_set": [{"term": "Ordenado"}]});
+    let disabled = ToolError::new(
+        Code::BackendError,
+        Backend::GameBridge,
+        "InvalidOperationException: the button is disabled",
+        "Call game_state to see where the game is, then retry.",
+    );
+    let error = disabled_sign(disabled, Some("Sugerir Termos"), &reply);
+    assert_eq!(error.code, Code::PreconditionFailed);
+    assert!(
+        error
+            .message
+            .contains("\"Sugerir Termos\" action is disabled")
+    );
+    assert_eq!(
+        error.details.as_deref().unwrap()["wage"]["euros"],
+        json!(3000)
+    );
+    let other = ToolError::new(Code::BackendError, Backend::GameBridge, "timeout", "retry");
+    assert_eq!(disabled_sign(other, None, &reply).message, "timeout");
+}
