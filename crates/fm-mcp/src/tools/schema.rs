@@ -451,9 +451,12 @@ pub fn list() -> Vec<Value> {
              transfer status and the answer to the submission. With submit false the card is \
              read and left without sending. A transfer can also carry additional fees \
              (instalments, appearance and goal bonuses) and clauses (sell-on percentages, \
-             buy-back price and others); each is added or updated, set and read back. On a \
-             transfer, submit false undoes every edit before the card is left; a loan preview \
-             leaves its suggestion on the card.",
+             buy-back price and others); each is added or updated, set and read back. A loan \
+             sets its terms (loan_terms: monthly fees, wage shares, duration), adds or sets loan \
+             clauses (agreed playing time, preferred position and role, bonuses) and adds or \
+             removes loan options (cup games, recall…), each read back. submit false undoes \
+             every edit, the switch to a loan included, before the card is left, and an edit \
+             that fails is undone the same way.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it."},
                 "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},
@@ -468,11 +471,22 @@ pub fn list() -> Vec<Value> {
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
                 }}, "description": "Additional fees to add or update, one per type; transfers only."},
                 "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
-                    "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from a submit false call)."},
+                    "type": {"type": "string", "description": "The type exactly as a row on the card or the add menu shows it (clauses and clause_types from a submit false call)."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
-                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
-                }}, "description": "Additional clauses to add or update, one per type; transfers only."}
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."},
+                    "remove": {"type": "boolean", "description": "Loans only: drop the row with its remove button; excludes amount and options."}
+                }}, "description": "Clauses to add or update, one per type, in the order given: a transfer's additional clauses, or a loan's clauses (a preferred role after its preferred position)."},
+                "loan_terms": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string", "description": "The row's label as loan_terms lists it from a submit false call."},
+                    "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for a monthly fee."},
+                    "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's option list (wage share, duration)."},
+                    "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row; excludes option."}
+                }}, "description": "Loans only: the loan's own terms to set; they are on the card already and cannot be added or removed."},
+                "loan_options": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+                    "type": {"type": "string", "description": "The option as a row or option_types shows it."},
+                    "remove": {"type": "boolean", "description": "Drop the option's row instead of adding it."}
+                }}, "description": "Loans only: options to add (from option_types) or remove (rows on the card)."}
             }),
         ),
         tool_requiring(
@@ -2442,10 +2456,13 @@ pub fn output(name: &str) -> Value {
             "player_info": {"type": "array", "items": {"type": "object"}},
             "considerations": {"type": "array", "items": {"type": "string"}},
             "fees": {"type": "array", "items": {"type": "object"}, "description": "Additional fee rows as the card shows them: {type, chosen, options, amount {euros, text}}."},
-            "clauses": {"type": "array", "items": {"type": "object"}, "description": "Additional clause rows, as fees."},
+            "clauses": {"type": "array", "items": {"type": "object"}, "description": "Clause rows, as fees: a transfer's additional clauses, or a loan's clauses with enabled."},
             "fee_types": {"type": "array", "items": {"type": "string"}, "description": "Fee types the add menu offers."},
-            "clause_types": {"type": "array", "items": {"type": "string"}, "description": "Clause types the add menu offers."},
-            "terms_set": {"type": "array", "items": {"type": "object"}, "description": "Each requested fee or clause as read back after it was set, with section and added."},
+            "clause_types": {"type": "array", "items": {"type": "string"}, "description": "Clause types the add menu offers; on a loan, only those it can still add."},
+            "loan_terms": {"type": "array", "items": {"type": "object"}, "description": "Loan only: the loan's own rows (monthly fees, wage shares, duration), as fees, with enabled."},
+            "loan_options": {"type": "array", "items": {"type": "object"}, "description": "Loan only: the loan option rows, as fees, with enabled."},
+            "option_types": {"type": "array", "items": {"type": "string"}, "description": "Loan only: options the add menu can still add."},
+            "terms_set": {"type": "array", "items": {"type": "object"}, "description": "Each requested term as read back after it was set, with section and added, or {type, removed}."},
             "undone": {"type": "integer", "description": "With submit false: edits undone before leaving the card."},
             "submitted": {"type": "boolean"},
             "pressed": {"type": "string"},
