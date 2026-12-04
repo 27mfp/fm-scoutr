@@ -97,8 +97,8 @@ pub fn list() -> Vec<Value> {
              game cannot clear a selection. A player already on that side is refused, and so is \
              an add when the popup does not show the type asked for. Takers belong to the type \
              shown: Livres and Lançamentos are folders of types (Largo, Terço central…), opened \
-             to find the type named, and an unknown type is refused with every type the menu \
-             holds. `remove` with `side` takes an added taker out again. Refused while a staff \
+             to find the type named; an unknown type closes the menu and is refused with the \
+             types it offers. `remove` with `side` takes an added taker out again. Refused while a staff \
              member is responsible for set pieces: taking control in the game starts a six-step \
              tutorial the tool does not run.",
             json!({
