@@ -5,7 +5,14 @@ Run these only against the isolated test game (see
 
 - `experiment-session.py` opens an experiment save on the nested desktop, runs the probe command,
   and restores the last-saved preferences and any requested language or plugin override on exit.
-  Use it for live action proofs.
+  Pass `--languages english,portuguese` to run both languages sequentially while reusing the same
+  nested Hyprland and Steam instance (restarting only FM 27 with a fresh experiment save per
+  language; `FM_EXPERIMENT_LANGUAGE` and `{language}` name the active language). On shutdown it
+  closes FM 27 before asking Steam to quit (`steam -shutdown`) and sweeps unmapped orphaned
+  `u<uid>-Shm_*` files in `/dev/shm`. Use it for live action proofs.
+- `mcp_client.py` provides `McpSession` (one persistent `fm-mcp` stdio process per probe, keeping
+  the `translations` cache warm across calls) and `Bridge` / `bridge_request` (short-lived TCP
+  requests compatible with FmAgent's single-client bridge).
 - `isolated-session.sh` starts the nested Hyprland and Steam inside it, with the BepInEx override
   and the test bridge port, and records the session's variables for the scripts below.
 - `mcp-call.sh TOOL [JSON]` calls one `fm-mcp` tool and prints its text. It sources the isolated
