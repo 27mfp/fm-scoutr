@@ -231,4 +231,9 @@ it on its own. `game_event_log` and the `game_debug_*` tools are instruments for
 screen works. `game_event_log` also records UI events and binding writes when requested
 ([#50](https://github.com/27mfp/fm-scoutr/issues/50)). Live on 2026-12-03, the Agenda subtab
 emitted `SelectSubtabEvent` and a dropdown in the holiday draft wrote
-`ReturnDateDropdownSelectedOption`. The draft was cancelled. Twenty-three Club, Squad, Recruitment and Training panels (club vision, facilities, affiliates, supporters, dynamics, promises, captains, medical, internationals, discipline, youth candidates, transfer activity, history and clauses, recruitment focus, scout assignments, scouting range, scout priorities, shortlist, squad planner, training intensity, mentoring, individual training) now open by `SelectSubtabEvent` with the club's id from the screen's tab list, before any label navigation (`crates/fm-mcp/src/game/secondary_tabs.rs`). Each was proven live in Portuguese and English on 2026-12-03. `desktop_*` is the fallback driver.
+`ReturnDateDropdownSelectedOption`. The draft was cancelled. With `contexts`, it records every
+event context a screen sends, with the element it was set up on. Live in English on 2026-12-04,
+the holiday draft's Cancel sent `ClosePanelEventContext` from `CancelButton`. The
+responsibilities entry sent `GenericActionEventContext` from a `control-bar-action-button`, and
+three frames later `SelectedResponsibilityTabId` was written under
+`ControlPanelResponsibilitesFloatingBlock`. Twenty-three Club, Squad, Recruitment and Training panels (club vision, facilities, affiliates, supporters, dynamics, promises, captains, medical, internationals, discipline, youth candidates, transfer activity, history and clauses, recruitment focus, scout assignments, scouting range, scout priorities, shortlist, squad planner, training intensity, mentoring, individual training) now open by `SelectSubtabEvent` with the club's id from the screen's tab list, before any label navigation (`crates/fm-mcp/src/game/secondary_tabs.rs`). Each was proven live in Portuguese and English on 2026-12-03. `desktop_*` is the fallback driver.
