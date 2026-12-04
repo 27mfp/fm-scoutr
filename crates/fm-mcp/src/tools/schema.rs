@@ -524,6 +524,24 @@ pub fn list() -> Vec<Value> {
             json!(["name"]),
         ),
         tool_requiring(
+            "game_player_release",
+            "End an own player's contract now, through his report's contract folder: on a free \
+             (\"Release On A Free\": the club pays up his contract) or by mutual termination. \
+             confirm false (default) presses the entry, reads the game's question (what the \
+             release costs) and answers no, then reads the menu back to check the entry is still \
+             listed; confirm true answers yes and acknowledges any notice. On a free it then \
+             reads the menu back until the entry is gone; mutual termination only offers it to \
+             the player, who answers later in the inbox. A question that does not name the player is never \
+             accepted. A release cannot be undone. Releasing him when his contract ends is \
+             game_player_action with the contract folder's own entry.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_squad_list."},
+                "how": {"type": "string", "enum": ["free", "mutual"], "default": "free", "description": "free: Release On A Free (the club pays up his contract); mutual: Mutual Termination."},
+                "confirm": {"type": "boolean", "default": false, "description": "true releases him; false (default) reads the game's question and answers no."}
+            }),
+            json!(["name"]),
+        ),
+        tool_requiring(
             "game_loan_recall",
             "End the loan of a player the club has out on loan, through his report's transfer \
              menu (\"Retornar do Empréstimo\" / \"Recall From Loan\"), enabled only when his \
@@ -1882,6 +1900,22 @@ pub fn list() -> Vec<Value> {
             json!(["responsibility"]),
         ),
         tool_requiring(
+            "game_staff_responsibility_assign",
+            "Give one staff responsibility (ClubScreen -> Responsibilities popup) to a named \
+             person through the row's staff dropdown. confirm false (default) opens the dropdown, \
+             lists who it offers and closes it again, changing nothing; confirm true picks the \
+             person, presses the popup's Confirm and reads the row back from a reopened popup. A \
+             pick that does not show is undone with the popup's Reset. A disabled dropdown and \
+             a name the dropdown does not offer are refused. Undo by assigning the previous \
+             holder, which the reply reports under before.",
+            json!({
+                "responsibility": {"type": "string", "description": "The responsibility's name from game_staff_responsibilities_read; an exact name wins, else a substring that matches one row."},
+                "person": {"type": "string", "description": "The staff member's name as the dropdown shows it."},
+                "confirm": {"type": "boolean", "default": false, "description": "true assigns and confirms; false (default) lists the offered people."}
+            }),
+            json!(["responsibility", "person"]),
+        ),
+        tool_requiring(
             "game_staff_hire",
             "Search for a staff member in StaffSearchReport (RecruitmentScreen -> Mais -> \
              Recrutamento de Equipa Técnica -> Base de dados da equipa técnica), open their \
@@ -2163,6 +2197,23 @@ pub fn list() -> Vec<Value> {
                 "available_only": {"type": "boolean", "default": false, "description": "When true, return only currently vacant/available manager positions."}
             }),
         ),
+        tool_requiring(
+            "game_job_apply",
+            "Apply for one vacancy on the job market (JobMarketReport), or declare interest in \
+             it. Selects the club's row by its name and checks the advert names the club. \
+             confirm false (default) presses nothing and reports which of the advert's two \
+             buttons is enabled; confirm true presses the button and reads back until it is \
+             disabled and, for an application, the header's job count has dropped. The game asks \
+             nothing and offers no withdraw, so an application or a declaration cannot be undone. \
+             The table builds only the rows it shows (about fifteen); a club further down is \
+             refused. A disabled button is refused.",
+            json!({
+                "club": {"type": "string", "description": "The club as game_job_market_read names it."},
+                "action": {"type": "string", "enum": ["apply", "declare_interest"], "default": "apply", "description": "apply: Apply For Job; declare_interest: Declare Interest In Job."},
+                "confirm": {"type": "boolean", "default": false, "description": "true presses the button; false (default) only reports its state."}
+            }),
+            json!(["club"]),
+        ),
         tool(
             "game_career_manage",
             "Open MyCareerMyContractCard (PortalScreen -> Carreira -> Contrato) to read the \
@@ -2243,8 +2294,17 @@ pub fn list() -> Vec<Value> {
             "Open an editable future week in TrainingSessionSelectCard (TrainingScreen -> \
              TrainingOverviewCalendar), read editable slots and visible sessions (when `session` \
              is omitted), or assign `session` (and optional `category` and 0-based `slot_index`) \
-             and confirm by reading the slot back.",
+             and confirm by reading the slot back. With `date` (YYYY-MM-DD) the tool moves the \
+             calendar to that month instead, and reads (no `session`) or sets session `slot` (1 \
+             to 3, default 1) of that day, reading it back from the calendar. The month shown is \
+             told apart by its days, not by its name. A slot a match or event takes, or a day \
+             already past, is refused. When the assistant runs general training the game asks to \
+             take control first; `take_control` answers it, and without it the question is \
+             cancelled and the change refused.",
             json!({
+                "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional day to read or set, YYYY-MM-DD. Not with slot_index."},
+                "slot": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "The day's session slot with date: 1, 2 or 3."},
+                "take_control": {"type": "string", "enum": ["once", "all"], "description": "When the assistant runs general training the game asks, at the card's Confirm, to take control: once takes it for this change only, all takes control of all general training. Without it the question is cancelled and the change refused."},
                 "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
                 "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
                 "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
@@ -2269,6 +2329,24 @@ pub fn list() -> Vec<Value> {
                     "description": "Ask the assistant manager to assign mentoring groups automatically (default false)."
                 }
             }),
+        ),
+        tool_requiring(
+            "game_mentoring_group_set",
+            "Make one mentoring group's players exactly the named ones, through the group's editor \
+             on MentoringCard (select the group, Edit). An editor left open is closed with Cancel \
+             first, which keeps its group as it was. confirm false (default) reads the group's \
+             current players and closes the editor with Cancel; confirm true unticks the players \
+             not named, ticks the named ones, checks the editor selects exactly them, presses \
+             Confirm and reads the group back from a reopened editor. The game caps a group (3 \
+             players in the live check). The editor's table builds only the rows it shows (about \
+             sixteen), so a player it does not list is refused. Undo by setting the players the \
+             reply reports under before.",
+            json!({
+                "group": {"type": "string", "description": "The group's name as game_mentoring_manage lists it."},
+                "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The players the group should hold, by name."},
+                "confirm": {"type": "boolean", "default": false, "description": "true changes the group; false (default) reads it and changes nothing."}
+            }),
+            json!(["group", "players"]),
         ),
         tool(
             "game_individual_training_read",
@@ -2650,6 +2728,16 @@ pub fn output(name: &str) -> Value {
             "activated": {"type": "boolean"},
             "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after the call."},
             "offer_out": {"type": ["boolean", "null"], "description": "For a buy-back, whether the transfer menu lists an offer to withdraw."},
+            "next_step": {"type": "string"}
+        }),
+        "game_player_release" => json!({
+            "player": {"type": "string"},
+            "how": {"type": "string"},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "question": {"type": "object", "description": "The game's question, {title, message, answered, closed}."},
+            "notice": {"type": ["object", "null"], "description": "A notice the game showed after the answer, {title, message, closed}."},
+            "released": {"type": "boolean"},
+            "entry_listed": {"type": ["boolean", "null"], "description": "Whether his contract folder still lists the entry after the call; null when his menu has no contract folder."},
             "next_step": {"type": "string"}
         }),
         "game_loan_recall" => json!({
@@ -3062,6 +3150,14 @@ pub fn output(name: &str) -> Value {
             "count": {"type": "integer"},
             "jobs": {"type": "array", "items": {"type": "object"}}
         }),
+        "game_job_apply" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "summary": {"type": ["string", "null"], "description": "The header's count of available jobs, after the call."},
+            "before": {"type": "object", "description": "{club, status, advert, apply_enabled, declare_interest_enabled} before the press."},
+            "after": {"type": ["object", "null"], "description": "The same, read back after the press."}
+        }),
         "game_career_manage" => json!({
             "action": {"type": ["string", "null"]},
             "confirmed": {"type": "boolean"}
@@ -3147,6 +3243,15 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "before_person": {},
             "after": {}
+        }),
+        "game_staff_responsibility_assign" => json!({
+            "responsibility": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "before": {"type": "object", "description": "{person, job} holding it before the call."},
+            "after": {"type": "object", "description": "{person, job} read back from a reopened popup."},
+            "offered": {"type": "array", "items": {"type": "object"}, "description": "Without confirm, the {name, job} the dropdown offers."},
+            "list_closed": {"type": "boolean"}
         }),
         "game_staff_advert_place" => json!({
             "placed": {"type": "boolean"}
@@ -3253,6 +3358,15 @@ pub fn output(name: &str) -> Value {
             "has_groups": {"type": "boolean"},
             "actions": {"type": "array", "items": {"type": "string"}},
             "texts": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_mentoring_group_set" => json!({
+            "group": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "before": {"type": "array", "items": {"type": "string"}},
+            "after": {"type": "array", "items": {"type": "string"}},
+            "players": {"type": "array", "items": {"type": "string"}},
+            "editor_closed": {"type": "boolean"}
         }),
         "game_individual_training_read" => json!({
             "count": {"type": "integer"},

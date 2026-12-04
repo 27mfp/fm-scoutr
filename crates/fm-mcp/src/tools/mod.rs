@@ -258,6 +258,14 @@ pub const TOOLS: &[Tool] = &[
         run: player_actions::loan_recall,
     },
     Tool {
+        name: "game_player_release",
+        title: "Release a player now",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: player_actions::player_release,
+    },
+    Tool {
         name: "game_clause_activate",
         title: "Use a contract extension or buy-back clause",
         backend: Backend::GameBridge,
@@ -658,6 +666,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::staff_responsibilities_set,
     },
     Tool {
+        name: "game_staff_responsibility_assign",
+        title: "Give a responsibility to a staff member",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::staff_responsibility_assign,
+    },
+    Tool {
         name: "game_staff_advert_place",
         title: "Place a staff job advert",
         backend: Backend::GameBridge,
@@ -851,6 +867,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::job_market_read,
     },
     Tool {
+        name: "game_job_apply",
+        title: "Apply for a job or declare interest",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::job_apply,
+    },
+    Tool {
         name: "game_career_manage",
         title: "Read contract or manage career",
         backend: Backend::GameBridge,
@@ -921,6 +945,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::mentoring_manage,
+    },
+    Tool {
+        name: "game_mentoring_group_set",
+        title: "Set a mentoring group's players",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::mentoring_group_set,
     },
     Tool {
         name: "game_individual_training_read",

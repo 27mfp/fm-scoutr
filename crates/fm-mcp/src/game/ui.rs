@@ -108,6 +108,14 @@ impl Element {
     }
 }
 
+/// The number of leading path segments two paths share.
+pub(crate) fn shared_segments(a: &str, b: &str) -> usize {
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
 /// A small deterministic generator (xorshift64*), so a run can be replayed from its seed.
 pub(crate) struct Rng(u64);
 
