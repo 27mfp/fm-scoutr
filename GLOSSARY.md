@@ -536,8 +536,9 @@ _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
 **Transfer offer**:
 A bid for another club's player, made on `TransferOfferTool` from the player report's transfer menu:
-a fee or the **director of football's advice**, as a transfer or a loan, and on a transfer any
-**additional fees** and **transfer clauses**. `game_transfer_offer` sends one; the other club
+a fee or the **director of football's advice**, as a transfer or a loan: on a transfer any
+**additional fees** and **transfer clauses**, on a loan its **loan terms**, **loan clauses** and
+**loan options**. `game_transfer_offer` sends one; the other club
 answers in the inbox days later. While it is out the club can **withdraw** it.
 _Avoid_: bid (in tool names), deal, proposal
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
@@ -566,6 +567,27 @@ back.
 Proposed on a **transfer offer** (the card's clauses section; `game_transfer_offer` sets them
 through `clauses`), and once the deal is done, read with `game_transfer_clauses_read`.
 _Avoid_: **contract clause** (that is the player's contract), condition
+_(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
+
+**Loan term**:
+One of the rows every loan offer carries: the monthly fee while the player is used and while he is
+not, the share of his wage paid in each case, and the loan's duration. They are set, never added or
+removed; `game_transfer_offer` sets them through `loan_terms`.
+_Avoid_: loan fee (one kind of it), wage contribution (that is a **transfer clause**)
+_(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
+
+**Loan clause**:
+A condition of a loan in its "Cláusulas de Empréstimo" section: the agreed playing time, the
+preferred positions and roles with and without the ball, and what its add menu offers (an option to
+buy, competition and award bonuses). `game_transfer_offer` sets them through `clauses` on a loan.
+_Avoid_: **transfer clause** (that is a permanent transfer's)
+_(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
+
+**Loan option**:
+A yes-or-no permission of a loan in its "Opções de empréstimo" section, present as a row or not:
+cup games, recall by the parent club, no early termination, games against the parent club's B
+team. `game_transfer_offer` adds or removes them through `loan_options`.
+_Avoid_: **loan clause**, setting
 _(`crates/fm-mcp/src/game/recruitment/offer_terms.rs`)_
 
 **Director of football's advice**:

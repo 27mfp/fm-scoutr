@@ -1427,8 +1427,27 @@ fn abandon(before: &Value, error: ToolError) -> ToolError {
     }
 }
 
-/// A transfer (not a loan) offer on the open card: shape it, then submit it or undo the edits.
-fn transfer_with_terms(
+/// Switch the open card to a loan offer, unless the game disables its loan button.
+fn switch_to_loan(root: &str, advice: &Value) -> Result<(), ToolError> {
+    let button = shown(json!({ "name": LOAN_BUTTON, "under": root }))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_confirmed("offer", "the offer card shows no loan button"))?;
+    if let Some(refusal) = loan_refused(&button, advice) {
+        return Err(refusal);
+    }
+    press(&button)?;
+    wait_for(OFFER_TOOL, "the loan terms showing", || {
+        Ok(element_named(offer_terms::LOAN_FRAME)?.map(|_| ()))
+    })?;
+    pause();
+    Ok(())
+}
+
+/// The offer on the open card, a transfer or a loan: shape it, then submit it or undo the edits.
+/// A loan's switch is one of the edits, so a loan preview leaves the card as it opened.
+#[allow(clippy::too_many_arguments)]
+fn offer_with_terms(
     root: &str,
     menu_entry: String,
     advice: &Value,
@@ -1436,14 +1455,27 @@ fn transfer_with_terms(
     suggestion: bool,
     submit: bool,
     requests: &[offer_terms::TermRequest],
+    loan: bool,
 ) -> ToolResult {
     let before = offer_terms::snapshot()?;
-    let types = offer_terms::types()?;
-    if let Err(error) = offer_terms::validate(requests, &types) {
-        leave_card(OFFER_TOOL)?;
-        return Err(error);
+    if loan {
+        if let Err(error) = switch_to_loan(root, advice) {
+            return Err(abandon(&before, error));
+        }
     }
-    if submit && !offer_terms::editable(&types) {
+    let sections: &[offer_terms::Section] = if loan {
+        &offer_terms::Section::LOAN
+    } else {
+        &offer_terms::Section::TRANSFER
+    };
+    let types = match offer_terms::types(sections) {
+        Ok(types) => types,
+        Err(error) => return Err(abandon(&before, error)),
+    };
+    if let Err(error) = offer_terms::validate(requests, &types) {
+        return Err(abandon(&before, error));
+    }
+    if submit && !loan && !offer_terms::editable(&types) {
         // Its only action leaves the card; pressing it would report an offer that was never made.
         leave_card(OFFER_TOOL)?;
         return Err(ToolError::new(
@@ -1458,7 +1490,7 @@ fn transfer_with_terms(
         Err(error) => return Err(abandon(&before, error)),
     };
     pause();
-    let read = offer_terms::read_all().and_then(|read| Ok((read, card_texts(root)?)));
+    let read = offer_terms::read_all(sections).and_then(|read| Ok((read, card_texts(root)?)));
     let (read, offer) = match read {
         Ok((read, texts)) => (read, parse_offer(&texts)),
         Err(error) => return Err(abandon(&before, error)),
@@ -1467,15 +1499,11 @@ fn transfer_with_terms(
         "player": offer["player"],
         "club": offer["club"],
         "menu_entry": menu_entry,
-        "kind": "transfer",
+        "kind": if loan { "loan" } else { "transfer" },
         "director_advice": advice["says"],
         "used_suggestion": shaped.used_suggestion,
         "fee": shaped.fee_set,
         "terms": offer["terms"],
-        "fees": read["fees"],
-        "clauses": read["clauses"],
-        "fee_types": types["fees"],
-        "clause_types": types["clauses"],
         "terms_set": shaped.terms_set,
         "transfer_cost": offer["transfer_cost"],
         "total_cost": offer["total_cost"],
@@ -1484,12 +1512,18 @@ fn transfer_with_terms(
         "player_info": offer["player_info"],
         "considerations": offer["considerations"],
     });
+    for section in sections {
+        reply[section.key()] = read[section.key()].clone();
+        if *section != offer_terms::Section::LoanTerms {
+            reply[section.types_key()] = types[section.key()].clone();
+        }
+    }
     if !submit {
         let undone = undo_and_leave(&before)?;
         reply["submitted"] = json!(false);
         reply["undone"] = json!(undone);
         reply["next_step"] = json!(
-            "Nothing was sent, and the card's terms were undone to what they were. Call again with submit true to bid with these terms."
+            "Nothing was sent, and the card's terms were undone to what they were. Call again with submit true to make this offer."
         );
         return Ok(reply);
     }
@@ -1500,8 +1534,8 @@ fn transfer_with_terms(
     reply["dialog"] = json!(dialog);
     reply["response"] = says;
     reply["next_step"] = json!(
-        "game_transfer_activity_read shows the offer as sent, with its fees and clauses. The club \
-         answers over the next days: call game_advance, then read its reply with game_inbox_list."
+        "game_transfer_activity_read shows the offer as sent. The club answers over the next days: \
+         call game_advance, then read its reply with game_inbox_list."
     );
     Ok(reply)
 }
@@ -1548,87 +1582,34 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         ));
     }
     let entry = arguments.get("entry").and_then(Value::as_str);
-    let requests = offer_terms::parse_requests(arguments)?;
-    if loan && !requests.is_empty() {
+    let (sections, other): (&[offer_terms::Section], &[&str]) = if loan {
+        (&offer_terms::Section::LOAN, &["fees"])
+    } else {
+        (
+            &offer_terms::Section::TRANSFER,
+            &["loan_terms", "loan_options"],
+        )
+    };
+    if let Some(key) = other
+        .iter()
+        .find(|key| arguments.get(**key).is_some_and(|value| !value.is_null()))
+    {
         return Err(ToolError::invalid(
-            "fees and clauses are set on a transfer offer only",
-            "Leave fees and clauses out for a loan; a loan's terms are not driven yet.",
+            format!(
+                "{key} is set on a {} offer only",
+                if loan { "transfer" } else { "loan" }
+            ),
+            "Leave it out, or pass the kind it belongs to.",
         ));
     }
+    let requests = offer_terms::parse_requests(arguments, sections)?;
 
     let menu_entry = open_offer(&name, entry)?;
     let root = offer_root()?;
     let advice = parse_offer(&card_texts(&root)?);
-    if !loan {
-        return transfer_with_terms(
-            &root, menu_entry, &advice, fee, suggestion, submit, &requests,
-        );
-    }
-    {
-        let button = shown(json!({ "name": LOAN_BUTTON, "under": root }))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| not_confirmed("offer", "the offer card shows no loan button"))?;
-        if let Some(refusal) = loan_refused(&button, &advice) {
-            leave_card(OFFER_TOOL)?;
-            return Err(refusal);
-        }
-        press(&button)?;
-        pause();
-    }
-    let used_suggestion = if suggestion {
-        // The card keeps the terms it last showed: once the suggestion is in them (an earlier
-        // read pressed it), the card drops its third action.
-        if action_texts(&card_texts(&root)?).len() == SUGGESTION_ACTION {
-            Some(SUGGESTION_IN_PLACE.to_string())
-        } else {
-            let label = press_action(&root, SUGGESTION_ACTION)?;
-            pause();
-            Some(label)
-        }
-    } else {
-        None
-    };
-    let fee_set = match fee {
-        Some(fee) => Some(set_money(&root, fee, false)?),
-        None => None,
-    };
-    pause();
-    let offer = parse_offer(&card_texts(&root)?);
-    let mut reply = json!({
-        "player": offer["player"],
-        "club": offer["club"],
-        "menu_entry": menu_entry,
-        "kind": if loan { "loan" } else { "transfer" },
-        "director_advice": advice["says"],
-        "used_suggestion": used_suggestion,
-        "fee": fee_set,
-        "terms": offer["terms"],
-        "transfer_cost": offer["transfer_cost"],
-        "total_cost": offer["total_cost"],
-        "budgets": offer["budgets"],
-        "transfer_status": offer["transfer_status"],
-        "player_info": offer["player_info"],
-        "considerations": offer["considerations"],
-    });
-    if !submit {
-        leave_card(OFFER_TOOL)?;
-        reply["submitted"] = json!(false);
-        reply["next_step"] = json!(
-            "Nothing was sent. Call again with submit true (and a fee or use_suggestion) to bid."
-        );
-        return Ok(reply);
-    }
-    let pressed = press_action(&root, 0)?;
-    let (dialog, says, _) = await_answer(OFFER_TOOL, &root, &offer)?;
-    reply["submitted"] = json!(true);
-    reply["pressed"] = json!(pressed);
-    reply["dialog"] = json!(dialog);
-    reply["response"] = says;
-    reply["next_step"] = json!(
-        "The club answers over the next days: call game_advance, then read its reply with game_inbox_list."
-    );
-    Ok(reply)
+    offer_with_terms(
+        &root, menu_entry, &advice, fee, suggestion, submit, &requests, loan,
+    )
 }
 
 /// Open a player's contract renewal from his report's "Contrato" menu, answering its

@@ -506,6 +506,23 @@ The screens, in order:
    `Text_TotalCostValue`) and the budgets still available. The player panel and the director's key
    considerations close the screen; for the MLS these include roster rules. The title bar's
    `BackButton` leaves without sending.
+   "Proposta de empréstimo" turns the card into a loan offer (seen 2026-12-04 on Salis Abdul
+   Samed): its rows sit under `loan-offer-scroll`, built like the transfer's
+   (`frames-contract-terms`). The loan's own rows come first: two monthly fees (an `SILongField`;
+   20 000 € shows as "20m €"), two wage shares whose dropdown lists "Não Especificado", "0% (N/D)"
+   and each tenth with its weekly amount ("20% (2 000 € p/s)"), and the duration (months up to 12,
+   or "Final da Época"). "Cláusulas de Empréstimo" (`loan-clauses-template`) holds the agreed
+   playing time and the preferred positions and roles with and without the ball; a role row is
+   disabled until its position is chosen. Its add menu (`Frame_AddDropdown`) offers an option to
+   buy, which adds sections of its own ("Taxas de empréstimo-para-comprar", future fees and
+   clauses), a buy-back price (greyed out here) and competition and award bonuses, which open a
+   submenu. "Opções de empréstimo" (`loan-options-template`) holds yes-or-no rows with a remove
+   button; its add menu greys out the options on the card and those the deal does not allow, and
+   a removed option comes back enabled. "Pode ser chamado de volta" carries an expiry date
+   selector ("Sem Prazo de Expiração"). Undo takes back each edit one press at a time, the press on
+   the loan button too, after which the card is a transfer offer again with Undo disabled.
+   `game_transfer_activity_read` lists the sent loan as "Empréstimo", "7 meses", "Pode ser chamado
+   de volta", with a monthly amount of 28,5m € for a 20m € fee and a 2 000 € p/s wage share.
 4. **`ContractNegotiationTool`, for staff.** A staff advice card's "Abordar Para Assinar"
    (`SuggestionActionButtonLabel` in `PortalMessagesTool`) opens it. It shows the person and job,
    "Finalizar Acordo" and "Cancelar negociações", the role and secondary role, the contract type,
