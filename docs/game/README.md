@@ -361,6 +361,21 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   folder reuses. With set pieces delegated, `game_set_piece_takers_manage` refuses and names the
   staff member; `game_set_pieces_manage` then reads every field as null, and
   `game_set_piece_routine` fails with "shows no instructions" (live, 2026-12-04).
+  `game_set_pieces_manage` chooses the type through the same menu, opened by pressing the
+  `SIDropdown` that holds the type's label under `SelectBar`. Pressing it toggles the menu, so a
+  menu left open is used as it is; a tooltip is a `FloatingElement` too, so the menu is the one
+  holding `ChildDropdown` folders.
+- `game_set_piece_routine` sets a slot's instruction from the slot's `FloatingElement` menu. An
+  instruction only one slot may hold ("Esperar ao 1º Poste", "Marcar GR") is greyed out in the
+  other slots' menus: its `SIText` is not `enabled`, and the tool refuses it and closes the menu.
+  Which player fills each slot comes from the tactic and the slot's category; the screen moves an
+  instruction between categories by dragging, and the bridge has no drag. The starting-eleven
+  preview shows the result: the switch is the `SICheckBox` `inputs-switch-toggle-default` under
+  `Container-PreviewButton`, and each player's card holds `PlayerName`, `Number`,
+  `ActualPosition` and `SetPieceInstruction` two levels below the card; the taker sits under
+  `SetPieceTakerPreviewVisible`. While the preview is on, the routine's rows and the delivery,
+  aim and taker fields are hidden, so every set-piece tool turns it off first. Throw-ins lay the
+  routine out without the A/C/D rows, and their preview shows no `SetPieceInstruction`.
 - `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
   `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
   "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not
