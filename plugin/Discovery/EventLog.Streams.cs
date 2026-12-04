@@ -288,20 +288,23 @@ internal static partial class EventLog
             // The context's own proxy type declares FillEvent with its event type; the base proxy
             // the hook receives does not.
             var own = FindLoadedType(name);
-            if (own != null && own != __instance.GetType())
+            if (own == null)
+            {
+                entry["fill_error"] = "no managed proxy for " + name;
+            }
+            else
             {
                 try
                 {
-                    AddFilledPayload(entry, Activator.CreateInstance(own, __instance.Pointer));
+                    var context = own == __instance.GetType()
+                        ? __instance
+                        : Activator.CreateInstance(own, __instance.Pointer);
+                    AddFilledPayload(entry, context);
                 }
                 catch (Exception error)
                 {
                     entry["fill_error"] = error.GetType().Name + ": " + error.Message;
                 }
-            }
-            else if (own == null)
-            {
-                entry["fill_error"] = "no managed proxy for " + name;
             }
             Enqueue(entry);
         }
