@@ -44,6 +44,12 @@ const WITHDRAW_STEP: &str = "withdraw transfer offer";
 /// and gone once he is back (live 2026-12-04). No label id is generated for it yet (ADR 0013).
 pub(crate) const RECALL_ENTRY: [&str; 2] = ["Retornar do Empréstimo", "Recall From Loan"];
 const RECALL_STEP: &str = "recall from loan";
+/// The transfer folder's entry that opens the transfer offer card as an offer of the player to
+/// other clubs. It is gone from the folder while an earlier offer of him awaits the clubs' answers,
+/// and back once they answered (live 2026-12-04). No label id is generated for it yet (ADR 0013).
+pub(crate) const OFFER_TO_CLUBS_ENTRY: [&str; 2] =
+    ["Oferecer via TransferRoom", "Offer via TransferRoom"];
+const OFFER_TO_CLUBS_STEP: &str = "offer to clubs";
 
 /// One open level of the menu: its entries, each with its label.
 struct Level {
@@ -689,6 +695,65 @@ fn dialog_value(dialog: &Dialog) -> Value {
         (None, None, _) => Value::Null,
         (title, message, closed) => json!({ "title": title, "message": message, "closed": closed }),
     }
+}
+
+/// Open the offer card that offers `name` to other clubs, through his transfer folder. Returns
+/// the name the report shows and the entry pressed. A missing or disabled entry is a refusal,
+/// with the entries the folder offered.
+pub(crate) fn open_offer_to_clubs(name: &str) -> Result<(String, String), ToolError> {
+    let shown_name = open_player(name)?;
+    let folder = open_transfer_folder(&shown_name)?;
+    let Some((label, entry)) = entry_named(&folder, &OFFER_TO_CLUBS_ENTRY).cloned() else {
+        let offered = folder.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the transfer menu of {shown_name} lists no entry offering him to clubs that this tool recognises"
+            ),
+            "The entry is gone while an earlier offer of him awaits the clubs' answers (they come in the inbox within days), and is matched by its Portuguese or English label.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "The game does not let him be offered to clubs now.",
+        ));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            OFFER_TO_CLUBS_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    Ok((shown_name, label))
+}
+
+/// Whether `player`'s transfer menu still lists the entry offering him to clubs, read afresh up
+/// to [`READ_BACK_TRIES`] times until it is gone. The menu is closed after each read.
+pub(crate) fn offer_to_clubs_listed(player: &str) -> Result<bool, ToolError> {
+    for _ in 0..READ_BACK_TRIES {
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        let shown_name = open_player(player)?;
+        let folder = open_transfer_folder(&shown_name)?;
+        close_menu()?;
+        if entry_named(&folder, &OFFER_TO_CLUBS_ENTRY).is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
