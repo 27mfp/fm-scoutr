@@ -845,8 +845,11 @@ Text the game builds from data has no id, and is still matched by its Portuguese
 words:
 
 - role and mentality names (`roles.rs`, `tactics.rs`), which are read and reported as shown;
-- the action tiles' names on the club and recruitment screens, for example "Orçamento para
-  Transferências/Salários" ("Adjust Budgets" in English);
+- the action tiles' names on the recruitment screen. The club screen's tiles are found by the USS
+  class on their icon instead (`game-concepts-transfer_large` for "Orçamento para
+  Transferências/Salários", "Transfer/Wage Budget" in English);
+- the "Rescisão Amigável" / "Mutual Termination" and "Abordar Para Assinar" entries in a staff
+  member's Contract menu, whose rows carry no name, class or action id the other entries lack;
 - some report fields read by their section heading (medical, squad dynamics, club vision,
   transfer history), whose values are reported as shown;
 - the `radars[].stats` keys of the opposition report, which are the labels as shown.
