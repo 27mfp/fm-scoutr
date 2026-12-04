@@ -1900,6 +1900,22 @@ pub fn list() -> Vec<Value> {
             json!(["responsibility"]),
         ),
         tool_requiring(
+            "game_staff_responsibility_assign",
+            "Give one staff responsibility (ClubScreen -> Responsibilities popup) to a named \
+             person through the row's staff dropdown. confirm false (default) opens the dropdown, \
+             lists who it offers and closes it again, changing nothing; confirm true picks the \
+             person, presses the popup's Confirm and reads the row back from a reopened popup. A \
+             pick that does not show is undone with the popup's Reset. A disabled dropdown and \
+             a name the dropdown does not offer are refused. Undo by assigning the previous \
+             holder, which the reply reports under before.",
+            json!({
+                "responsibility": {"type": "string", "description": "The responsibility's name from game_staff_responsibilities_read; an exact name wins, else a substring that matches one row."},
+                "person": {"type": "string", "description": "The staff member's name as the dropdown shows it."},
+                "confirm": {"type": "boolean", "default": false, "description": "true assigns and confirms; false (default) lists the offered people."}
+            }),
+            json!(["responsibility", "person"]),
+        ),
+        tool_requiring(
             "game_staff_hire",
             "Search for a staff member in StaffSearchReport (RecruitmentScreen -> Mais -> \
              Recrutamento de Equipa Técnica -> Base de dados da equipa técnica), open their \
@@ -3200,6 +3216,15 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "before_person": {},
             "after": {}
+        }),
+        "game_staff_responsibility_assign" => json!({
+            "responsibility": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"},
+            "before": {"type": "object", "description": "{person, job} holding it before the call."},
+            "after": {"type": "object", "description": "{person, job} read back from a reopened popup."},
+            "offered": {"type": "array", "items": {"type": "object"}, "description": "Without confirm, the {name, job} the dropdown offers."},
+            "list_closed": {"type": "boolean"}
         }),
         "game_staff_advert_place" => json!({
             "placed": {"type": "boolean"}

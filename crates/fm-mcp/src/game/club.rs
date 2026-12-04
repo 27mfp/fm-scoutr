@@ -678,6 +678,312 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
     }))
 }
 
+const ASSIGNABLE_STAFF: &str = "SIDropdown_AssignableStaff";
+
+/// The number of leading path segments two paths share.
+fn shared_segments(a: &str, b: &str) -> usize {
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// The responsibility rows whose name matches `want`: the exact name when one row has it, else
+/// every row whose name contains it.
+fn responsibility_matches<'a>(names: &'a [Element], want: &str) -> Vec<&'a Element> {
+    let want = want.trim().to_lowercase();
+    let named = |el: &&Element| plain(el).map(|text| text.to_lowercase());
+    let exact: Vec<&Element> = names
+        .iter()
+        .filter(|el| named(el).is_some_and(|text| text == want))
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    names
+        .iter()
+        .filter(|el| named(el).is_some_and(|text| text.contains(&want)))
+        .collect()
+}
+
+/// The dropdown of the row named by `name`: the one whose path shares the most segments with the
+/// name's. Each row holds its name and its dropdown side by side.
+fn row_dropdown<'a>(name: &Element, dropdowns: &'a [Element]) -> Option<&'a Element> {
+    dropdowns
+        .iter()
+        .max_by_key(|dropdown| shared_segments(&name.path, &dropdown.path))
+}
+
+/// One responsibility row as the popup shows it: its name, its dropdown and who holds it.
+#[derive(Clone, Debug, Default)]
+struct RespRow {
+    name: String,
+    dropdown: Option<Element>,
+    person: Option<String>,
+    job: Option<String>,
+}
+
+fn responsibility_row(menu: &str, want: &str) -> Result<RespRow, ToolError> {
+    let names = shown(json!({ "name": "RespNameText", "under": menu, "limit": 60 }))?;
+    let matches = responsibility_matches(&names, want);
+    let name = match matches.as_slice() {
+        [one] => (*one).clone(),
+        [] => {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no responsibility matches {want:?}"),
+                "Call game_staff_responsibilities_read to see the responsibility names; nothing was pressed.",
+            ));
+        }
+        many => {
+            let names: Vec<String> = many.iter().filter_map(|el| plain(el)).collect();
+            return Err(ToolError::invalid(
+                format!("{want:?} matches {} responsibilities", names.len()),
+                "Pass one of the names exactly; nothing was pressed.",
+            )
+            .with_details(json!({ "matches": names })));
+        }
+    };
+    let dropdowns = shown(json!({ "name": ASSIGNABLE_STAFF, "under": menu, "limit": 60 }))?;
+    let dropdown = row_dropdown(&name, &dropdowns).cloned();
+    let (person, job) = match &dropdown {
+        Some(dropdown) => {
+            let texts = shown(json!({ "type": "SIText", "under": dropdown.path, "limit": 8 }))?;
+            let named = |wanted: &str| {
+                texts
+                    .iter()
+                    .find(|el| el.name.as_deref() == Some(wanted))
+                    .and_then(plain)
+            };
+            (named("PersonName"), named("PersonJob"))
+        }
+        None => (None, None),
+    };
+    Ok(RespRow {
+        name: plain(&name).unwrap_or_default(),
+        dropdown,
+        person,
+        job,
+    })
+}
+
+/// The popup's own element (`FloatingElement`), whose last child is an open dropdown's list.
+fn floating_menu() -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": MENU, "limit": 3 }))?
+        .into_iter()
+        .next())
+}
+
+/// The people an open responsibility dropdown offers: (name, job, the name's text to press).
+fn assignable_options(menu: &Element) -> Result<Vec<(String, Option<String>, Element)>, ToolError> {
+    if menu.children < 2 {
+        return Ok(Vec::new());
+    }
+    let list = format!("{}/{}", menu.path, menu.children - 1);
+    let texts = shown(json!({ "type": "SIText", "under": list, "limit": 120 }))?;
+    let mut options: Vec<(String, Option<String>, Element)> = Vec::new();
+    for el in texts {
+        match el.name.as_deref() {
+            Some("SIText-Person") => {
+                if let Some(name) = plain(&el) {
+                    options.push((name, None, el));
+                }
+            }
+            Some("SIText-Job") => {
+                if let Some(last) = options.last_mut()
+                    && last.1.is_none()
+                {
+                    last.1 = plain(&el)
+                        .map(|job| job.trim_matches(|c| c == '(' || c == ')').to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(options)
+}
+
+/// Close an open dropdown list by pressing the dropdown's own label (`SIDropdown.HideDropdown`).
+fn close_assignable_list(dropdown: &Element) -> Result<bool, ToolError> {
+    let open = |menu: &Option<Element>| menu.as_ref().is_some_and(|menu| menu.children > 1);
+    if !open(&floating_menu()?) {
+        return Ok(true);
+    }
+    if let Some(label) = shown(json!({ "type": "SIText", "under": dropdown.path, "limit": 8 }))?
+        .into_iter()
+        .find(|el| el.name.as_deref() == Some("PersonName"))
+    {
+        press(&label)?;
+    }
+    Ok(read_until(MENU_TRIES, floating_menu, |menu| !open(menu))?.0)
+}
+
+/// The popup's edit-session button under `anchor` ("ConfirmEnabled", "ResetEnabled").
+fn edit_session_button(menu: &str, anchor: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        shown(json!({ "type": "SIText", "under": menu, "limit": 200 }))?
+            .into_iter()
+            .find(|el| el.under("TeamSettingsEditSessionActionsButtons") && el.under(anchor)),
+    )
+}
+
+/// The `game_staff_responsibility_assign` tool: give one responsibility to a named member of
+/// staff through the row's dropdown in the Responsibilities popup, then Confirm the popup's edit.
+pub fn staff_responsibility_assign(arguments: &Value) -> ToolResult {
+    let text_arg = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let want = text_arg("responsibility").ok_or_else(|| {
+        ToolError::invalid(
+            "responsibility is required",
+            "Pass a responsibility's name from game_staff_responsibilities_read.",
+        )
+    })?;
+    let person = text_arg("person").ok_or_else(|| {
+        ToolError::invalid(
+            "person is required",
+            "Pass the staff member's name; without confirm the tool lists who the dropdown offers.",
+        )
+    })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let step = "assign responsibility";
+
+    let menu = open_responsibilities_menu()?;
+    let row = responsibility_row(&menu, want)?;
+    let before = json!({ "person": row.person, "job": row.job });
+    let Some(dropdown) = row.dropdown.clone() else {
+        return Err(not_confirmed(
+            step,
+            format!("{:?} shows no staff dropdown", row.name),
+        ));
+    };
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{:?} cannot be reassigned: its dropdown is disabled", row.name),
+            "The game fixes who holds it (for example the team selection of a side the manager does not run); nothing was pressed.",
+        )
+        .with_details(json!({ "responsibility": row.name, "before": before })));
+    }
+    if row
+        .person
+        .as_deref()
+        .is_some_and(|held| same_name(held, person))
+    {
+        return Ok(json!({
+            "responsibility": row.name,
+            "confirmed": confirm,
+            "changed": false,
+            "before": before,
+            "after": before,
+        }));
+    }
+
+    press(&dropdown)?;
+    let opened = poll_for(MENU_TRIES, || {
+        Ok(floating_menu()?.filter(|menu| menu.children > 1))
+    })?
+    .ok_or_else(|| not_confirmed(step, format!("the dropdown of {:?} did not open", row.name)))?;
+    let options = assignable_options(&opened)?;
+    let offered: Vec<Value> = options
+        .iter()
+        .map(|(name, job, _)| json!({ "name": name, "job": job }))
+        .collect();
+    let choice = options
+        .iter()
+        .find(|(name, _, _)| same_name(name, person))
+        .map(|(_, _, el)| el.clone());
+    let Some(choice) = choice.filter(|_| confirm) else {
+        let closed = close_assignable_list(&dropdown)?;
+        if choice_missing(&options, person) {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("the dropdown of {:?} does not offer {person:?}", row.name),
+                "Pass one of the offered names; nothing was changed.",
+            )
+            .with_details(json!({ "offered": offered, "list_closed": closed })));
+        }
+        return Ok(json!({
+            "responsibility": row.name,
+            "confirmed": false,
+            "changed": false,
+            "before": before,
+            "offered": offered,
+            "list_closed": closed,
+        }));
+    };
+    press(&choice)?;
+    let (picked, after) = read_until(
+        READ_BACK_TRIES,
+        || responsibility_row(&menu, &row.name).map(Some),
+        |after: &Option<RespRow>| {
+            after
+                .as_ref()
+                .and_then(|after| after.person.as_deref())
+                .is_some_and(|held| same_name(held, person))
+        },
+    )?;
+    close_assignable_list(&dropdown)?;
+    if !picked {
+        // Undo whatever the press did before reporting it.
+        if let Some(reset) = edit_session_button(&menu, "ResetEnabled")? {
+            press(&reset)?;
+        }
+        return Err(not_confirmed(
+            step,
+            format!(
+                "picking {person:?} for {:?} did not show in the row; Reset was pressed",
+                row.name
+            ),
+        )
+        .with_details(
+            json!({ "after": after.map(|a| json!({ "person": a.person, "job": a.job })) }),
+        ));
+    }
+    let confirm_button = edit_session_button(&menu, "ConfirmEnabled")?
+        .ok_or_else(|| not_confirmed(step, "the popup shows no Confirm button"))?;
+    press(&confirm_button)?;
+    // Confirm closes the popup; read the row back from a fresh one.
+    read_until(MENU_TRIES, floating_menu, |menu| {
+        menu.as_ref().is_none_or(|menu| menu.children == 0)
+    })?;
+    let reopened = open_responsibilities_menu()?;
+    let after = responsibility_row(&reopened, &row.name)?;
+    let held = after
+        .person
+        .as_deref()
+        .is_some_and(|held| same_name(held, person));
+    let after = json!({ "person": after.person, "job": after.job });
+    if !held {
+        return Err(not_confirmed(
+            step,
+            format!("after Confirm, {:?} is not held by {person:?}", row.name),
+        )
+        .with_details(json!({ "before": before, "after": after })));
+    }
+    Ok(json!({
+        "responsibility": row.name,
+        "confirmed": true,
+        "changed": true,
+        "before": before,
+        "after": after,
+    }))
+}
+
+fn choice_missing(options: &[(String, Option<String>, Element)], person: &str) -> bool {
+    !options.iter().any(|(name, _, _)| same_name(name, person))
+}
+
 fn match_label_score(label: &str, query: &str) -> Option<u8> {
     let l = label.trim().to_lowercase();
     let q = query.trim().to_lowercase();
@@ -3545,7 +3851,8 @@ fn job_advert(root: &str) -> Result<JobAdvert, ToolError> {
     })
 }
 
-fn same_club(a: &str, b: &str) -> bool {
+/// Whether two names the game shows are the same, ignoring case and surrounding space.
+fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
@@ -3553,7 +3860,7 @@ fn same_club(a: &str, b: &str) -> bool {
 /// (an application lifts its row to the top), so the row is always found again by name.
 fn select_job(root: &str, club: &str) -> Result<(JobRow, JobAdvert), ToolError> {
     let rows = job_rows(root)?;
-    let Some(row) = rows.iter().find(|row| same_club(&row.club, club)).cloned() else {
+    let Some(row) = rows.iter().find(|row| same_name(&row.club, club)).cloned() else {
         let shown: Vec<&str> = rows.iter().map(|row| row.club.as_str()).collect();
         return Err(ToolError::new(
             Code::PreconditionFailed,
@@ -3571,7 +3878,7 @@ fn select_job(root: &str, club: &str) -> Result<(JobRow, JobAdvert), ToolError> 
         || {
             let row = job_rows(root)?
                 .into_iter()
-                .find(|row| same_club(&row.club, club))
+                .find(|row| same_name(&row.club, club))
                 .unwrap_or_default();
             Ok((row, job_advert(root)?))
         },
@@ -4657,6 +4964,57 @@ mod tests {
         );
         assert_eq!(
             code(serde_json::json!({ "club": "Fulham", "action": "withdraw" })),
+            crate::reply::Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn a_responsibility_finds_its_own_dropdown_and_an_exact_name_first() {
+        let at = |path: &str, text: &str| super::Element {
+            path: path.to_owned(),
+            ..el(Some("RespNameText"), text, &[])
+        };
+        let base = "0/19/0/0/1/0/0/1/0/0/0/0/0/0/0/1/0/0/0";
+        let names = vec![
+            at(
+                &format!("{base}/0/0/0/0/0"),
+                "Handles Team Selection (Benfica)",
+            ),
+            at(
+                &format!("{base}/1/0/0/0/0"),
+                "Handles Team Selection (Benfica B)",
+            ),
+        ];
+        let dropdowns: Vec<super::Element> = (0..2)
+            .map(|row| at(&format!("{base}/{row}/0/0/1/0/0/0/0/0/0"), ""))
+            .collect();
+        let found = super::responsibility_matches(&names, "handles team selection (benfica b)");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            super::row_dropdown(found[0], &dropdowns).map(|d| d.path.clone()),
+            Some(dropdowns[1].path.clone())
+        );
+        assert_eq!(
+            super::responsibility_matches(&names, "Handles Team Selection (Benfica)").len(),
+            1
+        );
+        assert_eq!(
+            super::responsibility_matches(&names, "team selection").len(),
+            2
+        );
+        assert!(super::responsibility_matches(&names, "scouting").is_empty());
+    }
+
+    #[test]
+    fn a_responsibility_assignment_checks_its_arguments_before_the_game() {
+        let code =
+            |args: serde_json::Value| super::staff_responsibility_assign(&args).unwrap_err().code;
+        assert_eq!(
+            code(serde_json::json!({ "person": "Rui Costa" })),
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            code(serde_json::json!({ "responsibility": "Director of Football" })),
             crate::reply::Code::InvalidArgument
         );
     }
