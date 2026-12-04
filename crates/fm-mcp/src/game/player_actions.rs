@@ -65,8 +65,9 @@ pub(crate) const EXTENSION_ENTRY: [&str; 2] = [
 /// The transfer folder's entry that offers another club the buy-back price of a player the club
 /// sold with a buy-back clause. It asks first ("Tem a certeza que quer recomprar … ao … por
 /// 2,5M €?"); once accepted the offer is out and the folder lists the withdraw entry instead. The
-/// folder listed it only when the report was opened from the transfer clauses card, and not after
-/// the offer was withdrawn (live 2026-12-04). No label id is generated for it yet (ADR 0013).
+/// folder listed it when the report was opened from the transfer clauses card, again after the
+/// offer was withdrawn, and often not when opened elsewhere (live 2026-12-04). No label id is
+/// generated for it yet (ADR 0013).
 pub(crate) const BUY_BACK_ENTRY: [&str; 2] = ["Fazer Proposta de Recompra", "Make Buy Back Offer"];
 const CLAUSE_STEP: &str = "activate clause";
 
@@ -930,7 +931,7 @@ pub fn clause_activate(arguments: &Value) -> ToolResult {
                 "His contract holds no extension clause the club can trigger now, or it was already triggered; the entry is matched by its Portuguese or English label."
             }
             Clause::BuyBack => {
-                "The club holds no buy-back clause on him that can be used now (game_transfer_clauses_read lists the clauses), an offer for him is already out, or one was withdrawn; the entry is matched by its Portuguese or English label."
+                "The club holds no buy-back clause on him that can be used now (game_transfer_clauses_read lists the clauses), or an offer for him is already out; the entry is matched by its Portuguese or English label."
             }
         };
         return Err(ToolError::new(
@@ -1053,7 +1054,7 @@ pub fn clause_activate(arguments: &Value) -> ToolResult {
             "His contract now runs on by the years the question named; save_squad_list reads contract_end once the career is saved."
         }
         (Clause::BuyBack, true) => {
-            "The offer is out: game_transfer_activity_read lists it and game_transfer_offer_withdraw takes it back (after a withdrawal the menu stopped offering the buy-back). The club answers in the inbox."
+            "The offer is out: game_transfer_activity_read lists it and game_transfer_offer_withdraw takes it back. The club answers in the inbox."
         }
     };
     Ok(json!({

@@ -527,9 +527,9 @@ pub fn list() -> Vec<Value> {
              player and the years or the price. confirm false (default) presses the entry, reads \
              the question and answers no, then checks the entry is still listed. confirm true \
              answers yes, only when the question names the player, and reads the menu back \
-             until the entry is gone; a buy-back must then show an offer to withdraw. An \
-             extension cannot be undone; a buy-back offer can be withdrawn with \
-             game_transfer_offer_withdraw, after which the menu stopped offering the buy-back.",
+             until the entry is gone; a buy-back must then show an offer to withdraw. The menu \
+             offers no undo for an extension; a buy-back offer can be withdrawn with \
+             game_transfer_offer_withdraw, and the buy-back is offered again after.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_clauses_read."},
                 "clause": {"type": "string", "enum": ["contract_extension", "buy_back"], "description": "The clause to use."},
