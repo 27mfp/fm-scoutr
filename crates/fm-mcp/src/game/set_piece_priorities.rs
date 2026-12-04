@@ -1,9 +1,10 @@
 //! Set-piece priorities: the "Reordenar a sua equipa" popup (`SetPieceInstructionPopupCard`),
 //! opened from a category header on the set-piece screen. The squad is ranked once per category
-//! (Ameaças Aéreas, Ameaças na Grande Área, Criadores, Recuperadores Defensivos); on match day a
-//! category's instructions go to its best-ranked available players, the first instruction to the
-//! best. A second list ranks the categories, which decides where a player ranked in several
-//! categories goes.
+//! (attacking: Ameaças Aéreas, Ameaças na Grande Área, Criadores, Recuperadores Defensivos;
+//! defending has its own). The game's tooltip says a category's instructions go to its
+//! best-ranked available players on match day, the first instruction to the best, and a move
+//! swapped two players' instructions in the starting-eleven preview. A second list ranks the
+//! categories, which decides where a player ranked in several categories goes.
 //!
 //! Each row is an `FMDraggableObject` named `DragObject`. Rows move by dragging, or by the up and
 //! down `SIButton`s inside them (under `upenabled` / `downenabled`), which answer a press.

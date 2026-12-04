@@ -1280,6 +1280,39 @@ fn read_set_piece_takers_side(
     Ok(out)
 }
 
+/// Open `SetPieceTakerPopupCard` from the Bolas Paradas screen, or take the one open.
+fn open_taker_popup() -> Result<Element, ToolError> {
+    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
+        let sp_root = open_set_pieces_tool()?;
+        refuse_delegated_set_pieces(&sp_root)?;
+        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
+            Ok(
+                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
+                    .into_iter()
+                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
+            )
+        })?;
+        press(&taker_btn)?;
+        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
+        pause();
+    }
+    wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
+        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
+    })
+}
+
+/// Close the takers popup by its close button and wait for the panel to go.
+fn close_taker_popup(popup: &str) -> Result<(), ToolError> {
+    let button = shown(json!({ "type": "SIButton", "under": popup, "limit": 200 }))?
+        .into_iter()
+        .find(|el| el.under("close-button"))
+        .ok_or_else(|| not_confirmed(TAKER_POPUP_CARD, "the takers popup shows no close button"))?;
+    press(&button)?;
+    wait_for_panel_closed(TAKER_POPUP_CARD, TAKER_POPUP_CARD)
+}
+
 /// The `game_set_piece_takers_manage` tool: open `SetPieceTakerPopupCard` (from
 /// `OnThePitchSetPiecesTool` -> `taker-button`), optionally switch `set_piece_type`, read left
 /// and right foot takers, and optionally reorder or remove a taker (`move_up`, `move_down`,
@@ -1306,55 +1339,46 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
-        let sp_root = open_set_pieces_tool()?;
-        refuse_delegated_set_pieces(&sp_root)?;
-        let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
-            Ok(
-                shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
-                    .into_iter()
-                    .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
-            )
-        })?;
-        press(&taker_btn)?;
-        wait_for_panel(TAKER_POPUP_CARD, TAKER_POPUP_CARD)?;
-        pause();
-    }
-
-    let popup = wait_for(TAKER_POPUP_CARD, "SetPieceTakerPopupCard showing", || {
-        Ok(find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
-    })?;
-
-    let chosen_type = match want_type {
+    // The popup's own type dropdown changes its label but not always its takers (live
+    // 2026-12-04: after two removes under Largo, a switch to Cantos showed "Cantos" over Largo's
+    // takers and an add went to Largo; reopened, it kept the screen's type). The popup opens on
+    // the Bolas Paradas screen's type with that type's takers, so a type is chosen there, with
+    // the popup closed, and checked on the popup that opens.
+    let (popup, chosen_type) = match want_type {
         Some(sp_type) => {
-            let type_before = shown_set_piece_type(&popup.path)?;
-            let names = || -> Result<Vec<Vec<String>>, ToolError> {
-                (0..2)
-                    .map(|side| {
-                        Ok(read_set_piece_takers_side(&popup.path, side)?
-                            .into_iter()
-                            .map(|(_, player, _)| player)
-                            .collect())
-                    })
-                    .collect()
-            };
-            let lists_before = names()?;
-            let chosen = choose_set_piece_type(&popup.path, sp_type)?;
-            // The type's label changes before the lists rebind (live 2026-12-04: a remove right
-            // after switching from Largo to Cantos read Largo's takers). Give the lists the
-            // read-back window to change; two types can rank the same takers, so no change is
-            // not an error.
-            if !type_before
-                .as_deref()
-                .is_some_and(|before| same_label(before, &chosen))
+            if let Some(open) = find(json!({ "name": TAKER_POPUP_CARD, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
             {
-                read_until(READ_BACK_TRIES, &names, |now| *now != lists_before)?;
+                close_taker_popup(&open.path)?;
             }
-            Some(chosen)
+            refuse_delegated_set_pieces(&open_set_pieces_tool()?)?;
+            let screen = set_pieces_manage(&json!({ "set_piece_type": sp_type }))?;
+            let chosen = screen
+                .get("after")
+                .unwrap_or(&screen["state"])
+                .get("set_piece_type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    not_confirmed(
+                        TYPE_STEP,
+                        "the Bolas Paradas screen shows no set piece type",
+                    )
+                })?;
+            let popup = open_taker_popup()?;
+            let shown = shown_set_piece_type(&popup.path)?;
+            if !shown.as_deref().is_some_and(|s| same_label(s, &chosen)) {
+                return Err(not_confirmed(
+                    TYPE_STEP,
+                    format!(
+                        "the takers popup opened on {shown:?} with the screen on {chosen:?}; nothing was changed"
+                    ),
+                ));
+            }
+            (popup, Some(chosen))
         }
-        None => None,
+        None => (open_taker_popup()?, None),
     };
 
     let current_type = shown_set_piece_type(&popup.path)?;
@@ -1428,7 +1452,12 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
         return Err(ToolError::invalid(
             format!("no set piece taker matching {player_q:?}"),
             "Call game_set_piece_takers_manage without action to list current left/right takers.",
-        ));
+        )
+        .with_details(json!({
+            "set_piece_type": current_type,
+            "left_foot": to_json(&left_before),
+            "right_foot": to_json(&right_before),
+        })));
     };
 
     let row_btns = shown(json!({ "type": "SIButton", "under": row_path, "limit": 10 }))?;
@@ -1916,8 +1945,7 @@ pub(crate) fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
     .with_details(json!({ "responsible": staff })))
 }
 
-/// The popup's set piece type dropdown, and the text it shows for the type chosen.
-const TYPE_DROPDOWN: &str = "SetPieceTypeDropdown";
+/// The text the takers popup shows for its set piece type.
 const TYPE_TEXT: &str = "SetPieceTypeDropdownText";
 /// A menu row holding a nested list: "Livres" and "Lançamentos" are folders of types.
 const TYPE_FOLDER: &str = "ChildDropdown";
@@ -2029,20 +2057,9 @@ fn find_type(
     Ok(Err(options))
 }
 
-/// Make the popup show the set piece type `want`: a type of the menu ("Cantos") or of one of its
-/// folders ("Largo", or "Livres / Largo"). A folder opens its nested list in the menu's next
-/// level, which each folder reuses. Returns the type the popup then shows. A type the menu lacks
-/// closes the menu and is refused with every type seen.
-fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
-    let dropdown = find(json!({ "name": TYPE_DROPDOWN, "under": popup, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown)
-        .ok_or_else(|| not_confirmed(TYPE_STEP, "the popup shows no set piece type dropdown"))?;
-    choose_type_in(&dropdown, want, || shown_set_piece_type(popup))
-}
-
 /// Make the set piece type `dropdown` show `want`, reading what it shows with `shown_type`. The
-/// takers popup and the Bolas Paradas screen share the menu: types and folders of types.
+/// menu holds types and folders of types; the takers popup has the same menu, but its takers do
+/// not always follow it, so `set_piece_takers_manage` chooses on the screen.
 fn choose_type_in(
     dropdown: &Element,
     want: &str,
