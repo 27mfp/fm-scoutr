@@ -714,8 +714,18 @@ troca com o Houston", "… faz oferta de … por …") and opened by "Ver Prop."
 `TradeOfferTool`: what each club gives, and the director of football's verdict. In the MLS it is
 often a trade of players, draft picks and General Allocation Money. A cash offer opens
 `TransferOfferTool`, the **transfer offer** card: the fee, the **additional fees** and **transfer clauses**, and the
-director's notes. `game_trade_offer` reads, accepts or rejects either.
+director's notes; a loan offer opens the same card with its **loan terms**. `game_trade_offer`
+reads, accepts or rejects either, and answers a cash or loan offer with a **counteroffer**.
 _Avoid_: bid (that is our **transfer offer**), proposal, trade proposal
+_(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
+
+**Counteroffer**:
+Our answer to an **incoming offer** that sends other terms back instead of accepting or
+rejecting it: the terms are edited on the offer's own card and sent with "Negociar Proposta"
+("Negotiate Offer"). The offer is then "Negociada" in the transfer activity, and the club replies
+with a new incoming offer. `game_trade_offer` with `action: counter`.
+_Avoid_: counter-proposal, negotiation (that is the contract's), suggest terms (that is the
+director's own terms, "Sugerir Termos")
 _(`crates/fm-mcp/src/game/recruitment/trade.rs`)_
 
 **Desktop fallback**:
