@@ -94,7 +94,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|
 | Search transfer targets in the save | done | `save_transfers_search` |
 | Read the recruitment screen and scout reports | done | `game_recruitment_read` |
-| Read a player's report | done | `game_player_read` |
+| Read a player's report | done | `game_player_read`; when falling back to `PlayerSearchReport` (the player database), opens it by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)) with label-id fallback for older bridges |
 | Make a transfer offer | done | `game_transfer_offer` |
 | Negotiate a contract that is open | done | `game_contract_negotiate` |
 | Answer an offer for one of your players | done | `game_trade_offer`; reads a cash or loan offer (`TransferOfferTool`, `kind: transfer`: club, player, fee, total, instalments, add-ons, notes) as well as a trade, and answers it (accept/reject proven live). It also reads a card whose terms were edited and the club's reply to a counteroffer, which show "Negociar Proposta" instead of accept (proven live 2026-12-04); that reply shows no accept on the card in either language; its message offers "Aceitar" / "Accept" (not run). |
@@ -123,7 +123,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 |---|---|---|
 | List and analyse the squad | done | `save_squad_list`, `save_squad_analyze` |
 | Pick the eleven and the bench | done | `game_quick_pick`, `game_lineup_set`, `game_lineup_clear`, `game_lineup_read` (#38), `game_team_sheet` (#37), `game_people` |
-| Transfer and loan listing, asking price | done | `game_transfer_status` |
+| Transfer and loan listing, asking price | done | `game_transfer_status` opens `TransferStatus` from `PlayerReport` by `SelectSubtabEvent` with the viewed player's id ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), falling back to the transfer menu on older bridges |
 | Team meeting | done | `game_meeting` |
 | Squad registration | done | `game_squad_register` ticks/clears players or delegates via `ask_assistant: true` (`Pedir ao Adjunto para Escolher`), confirms the modal dialog, and handles both modal inbox blockers and `DontCloseOnConfirm` squad-screen registrations (proven live 2026-12-02) |
 | Squad numbers | done | `game_squad_numbers_set` assigns numbers individually or delegates via `ask_assistant: true` (`Pedir a adjunto para atribuir`) and confirms the modal dialog (proven live 2026-12-02) |

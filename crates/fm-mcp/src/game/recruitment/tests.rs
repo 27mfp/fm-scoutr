@@ -1410,3 +1410,416 @@ fn an_open_offer_card_is_matched_to_its_message_by_player_and_club() {
     ));
     assert!(!trade::message_names_offer(&pending, "", ""));
 }
+
+#[test]
+fn player_database_opens_by_select_subtab_event() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    let mut db_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec![RECRUITMENT];
+                if db_open {
+                    panels.push(PLAYER_DATABASE);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(RECRUITMENT));
+                json!({"dispatched": true})
+            }
+            "open_bound_secondary_tab" => {
+                assert_eq!(request["panel"], json!(PLAYER_DATABASE));
+                assert_eq!(
+                    request["asset_guid"],
+                    json!("bfe5117deac3c454f8970018733ac664")
+                );
+                db_open = true;
+                json!({"dispatched": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_player_database().unwrap();
+}
+
+#[test]
+fn player_database_falls_back_to_label_id_on_older_bridges() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    labels::testing::set(&[]);
+    labels::testing::translate("base de dados de jogadores", "Spielerdatenbank");
+    let mut db_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let op = request["op"].as_str().unwrap();
+        if op == "open_bound_secondary_tab" {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'open_bound_secondary_tab'"
+            })
+            .to_string();
+        }
+        let result = match op {
+            "game_state" => {
+                let mut panels = vec![RECRUITMENT];
+                if db_open {
+                    panels.push(PLAYER_DATABASE);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => json!({"dispatched": true}),
+            "ui_find" => match request["name"].as_str() {
+                Some(SCOUT_BLOCK) => json!({"matches": [
+                    {"path": "0/5/block", "name": SCOUT_BLOCK, "shown": true, "enabled": true}
+                ]}),
+                None => json!({"matches": [
+                    {"path": "0/3/db", "type": "SIText", "text": "Spielerdatenbank", "shown": true, "enabled": true, "ancestors": [SECONDARY_TABS]}
+                ]}),
+                other => panic!("unexpected ui_find name {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/3/db"));
+                db_open = true;
+                json!({"pressed": true})
+            }
+            _ => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let outcome = open_player_database();
+    labels::testing::set(&[]);
+    outcome.unwrap();
+}
+
+#[test]
+fn transfer_status_opens_by_select_subtab_event_from_player_report() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    let mut status_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec![PLAYER_REPORT];
+                if status_open {
+                    panels.push("TransferStatus");
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_bound_secondary_tab" => {
+                assert_eq!(request["panel"], json!("TransferStatus"));
+                assert_eq!(
+                    request["asset_guid"],
+                    json!("4e92c72ee28a583469674458c2a78141")
+                );
+                status_open = true;
+                json!({"dispatched": true})
+            }
+            "ui_find" => match request["name"].as_str() {
+                Some(TITLE_PLAYER_NAME) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "Heorhii Sudakov", "shown": true, "enabled": true}
+                ]}),
+                Some("TransferStatus") => json!({"matches": [
+                    {"path": "0/8/0", "name": "TransferStatus", "type": "Panel", "shown": status_open, "enabled": true}
+                ]}),
+                Some("transfer-status-tab") => json!({"matches": [
+                    {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": status_open, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    assert_eq!(selling::open_status("Heorhii Sudakov").unwrap(), "0/8/0");
+}
+
+#[test]
+fn transfer_status_dispatches_when_hidden_behind_same_players_report() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    // PlayerReport is already on Heorhii Sudakov while TransferStatus remains in open_panels
+    // behind it (not visibly in front).
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dispatched);
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let in_front = seen.load(Ordering::SeqCst);
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                json!({"phase": "in_game", "open_panels": [PLAYER_REPORT, "TransferStatus"]})
+            }
+            "open_bound_secondary_tab" => {
+                assert_eq!(request["panel"], json!("TransferStatus"));
+                seen.store(true, Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            "ui_find" => match request["name"].as_str() {
+                Some(TITLE_PLAYER_NAME) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "Heorhii Sudakov", "shown": true, "enabled": true}
+                ]}),
+                Some("TransferStatus") => json!({"matches": [
+                    {"path": "0/8/0", "name": "TransferStatus", "type": "Panel", "shown": in_front, "enabled": true}
+                ]}),
+                Some("transfer-status-tab") => json!({"matches": [
+                    {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": in_front, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    assert_eq!(selling::open_status("Heorhii Sudakov").unwrap(), "0/8/0");
+    assert!(dispatched.load(Ordering::SeqCst));
+}
+
+#[test]
+fn transfer_status_rebinds_when_open_for_another_player() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    // TransferStatus is open for Vangelis Pavlidis; asking for Heorhii Sudakov opens Sudakov's
+    // PlayerReport (hiding TransferStatus) and dispatches open_bound_secondary_tab to rebind it.
+    let mut current_player = "Vangelis Pavlidis";
+    let mut status_in_front = true;
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dispatched);
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                json!({"phase": "in_game", "open_panels": [PLAYER_REPORT, "TransferStatus"]})
+            }
+            "open_bound_secondary_tab" => {
+                assert_eq!(request["panel"], json!("TransferStatus"));
+                seen.store(true, Ordering::SeqCst);
+                status_in_front = true;
+                json!({"dispatched": true})
+            }
+            "ui_find" => match request["name"].as_str() {
+                Some(TITLE_PLAYER_NAME) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": current_player, "shown": true, "enabled": true}
+                ]}),
+                Some("TransferStatus") => json!({"matches": [
+                    {"path": "0/8/0", "name": "TransferStatus", "type": "Panel", "shown": status_in_front, "enabled": true}
+                ]}),
+                Some("transfer-status-tab") => json!({"matches": [
+                    {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": status_in_front, "enabled": true}
+                ]}),
+                None if request["text"] == json!("sudakov") => json!({"matches": [
+                    {"path": "0/5/link", "type": "SIText", "text": "<link=\"71108249\">Heorhii Sudakov</link>", "shown": true, "enabled": true}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/5/link"));
+                current_player = "Heorhii Sudakov";
+                status_in_front = false;
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    assert_eq!(selling::open_status("Heorhii Sudakov").unwrap(), "0/8/0");
+    assert!(dispatched.load(Ordering::SeqCst));
+}
+
+#[test]
+fn transfer_status_falls_back_to_transfer_menu_on_older_bridges() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    labels::testing::set(&[]);
+    labels::testing::translate("transferência", "Transfers");
+    let mut menu_open = false;
+    let mut status_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let op = request["op"].as_str().unwrap();
+        if op == "open_bound_secondary_tab" {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'open_bound_secondary_tab'"
+            })
+            .to_string();
+        }
+        let result = match op {
+            "game_state" => {
+                let mut panels = vec![PLAYER_REPORT];
+                if status_open {
+                    panels.push("TransferStatus");
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(TITLE_PLAYER_NAME), _) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "Heorhii Sudakov", "shown": true, "enabled": true}
+                ]}),
+                (None, None) => json!({"matches": [
+                    {"path": "0/3/tr", "type": "SIText", "text": "Transfers", "shown": true, "enabled": true, "ancestors": [SECONDARY_TABS]}
+                ]}),
+                (Some(MENU), _) => json!({"matches": if menu_open {
+                    vec![json!({"path": "0/19", "name": MENU, "shown": true, "enabled": true})]
+                } else {
+                    vec![]
+                }}),
+                (Some("NavEntry"), Some("0/19")) => json!({"matches": [
+                    {"path": "0/19/nav", "name": "NavEntry", "shown": true, "enabled": true}
+                ]}),
+                (Some("TransferStatus"), _) => json!({"matches": [
+                    {"path": "0/8/0", "name": "TransferStatus", "type": "Panel", "shown": status_open, "enabled": true}
+                ]}),
+                (Some("transfer-status-tab"), Some("0/8/0")) => json!({"matches": [
+                    {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": status_open, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                match request["path"].as_str() {
+                    Some("0/3/tr") => menu_open = true,
+                    Some("0/19/nav") => status_open = true,
+                    other => panic!("unexpected press {other:?}"),
+                }
+                json!({"pressed": true})
+            }
+            _ => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let outcome = selling::open_status("Heorhii Sudakov");
+    labels::testing::set(&[]);
+    assert_eq!(outcome.unwrap(), "0/8/0");
+}
+
+#[test]
+fn transfer_status_falls_back_when_event_not_dispatched() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    labels::testing::set(&[]);
+    labels::testing::translate("transferência", "Transfers");
+    let mut menu_open = false;
+    let mut status_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "open_bound_secondary_tab" => json!({"dispatched": false}),
+            "game_state" => {
+                let mut panels = vec![PLAYER_REPORT];
+                if status_open {
+                    panels.push("TransferStatus");
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(TITLE_PLAYER_NAME), _) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "Heorhii Sudakov", "shown": true, "enabled": true}
+                ]}),
+                (None, None) => json!({"matches": [
+                    {"path": "0/3/tr", "type": "SIText", "text": "Transfers", "shown": true, "enabled": true, "ancestors": [SECONDARY_TABS]}
+                ]}),
+                (Some(MENU), _) => json!({"matches": if menu_open {
+                    vec![json!({"path": "0/19", "name": MENU, "shown": true, "enabled": true})]
+                } else {
+                    vec![]
+                }}),
+                (Some("NavEntry"), Some("0/19")) => json!({"matches": [
+                    {"path": "0/19/nav", "name": "NavEntry", "shown": true, "enabled": true}
+                ]}),
+                (Some("TransferStatus"), _) => json!({"matches": [
+                    {"path": "0/8/0", "name": "TransferStatus", "type": "Panel", "shown": status_open, "enabled": true}
+                ]}),
+                (Some("transfer-status-tab"), Some("0/8/0")) => json!({"matches": [
+                    {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": status_open, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                match request["path"].as_str() {
+                    Some("0/3/tr") => menu_open = true,
+                    Some("0/19/nav") => status_open = true,
+                    other => panic!("unexpected press {other:?}"),
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let outcome = selling::open_status("Heorhii Sudakov");
+    labels::testing::set(&[]);
+    assert_eq!(outcome.unwrap(), "0/8/0");
+}
+
+#[test]
+fn contract_renewal_resolves_contract_tab_via_label_id() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    labels::testing::set(&[]);
+    labels::testing::translate("contrato", "Vertrag");
+    let mut menu_open = false;
+    let mut contract_open = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec![PLAYER_REPORT];
+                if contract_open {
+                    panels.push(CONTRACT_TOOL);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(TITLE_PLAYER_NAME), _) => json!({"matches": [
+                    {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "Heorhii Sudakov", "shown": true, "enabled": true}
+                ]}),
+                (None, None) => json!({"matches": [
+                    {"path": "0/3/ct", "type": "SIText", "text": "Vertrag", "shown": true, "enabled": true, "ancestors": [SECONDARY_TABS]}
+                ]}),
+                (Some(MENU), _) => json!({"matches": if menu_open {
+                    vec![json!({"path": "0/19", "name": MENU, "shown": true, "enabled": true})]
+                } else {
+                    vec![]
+                }}),
+                (None, Some("0/19")) => json!({"matches": [
+                    {"path": "0/19/entry", "type": "SIText", "text": "Vertragsverhandlungen aufnehmen", "shown": true, "enabled": true, "ancestors": [MENU_ACTION]}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                match request["path"].as_str() {
+                    Some("0/3/ct") => menu_open = true,
+                    Some("0/19/entry") => contract_open = true,
+                    other => panic!("unexpected press {other:?}"),
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let outcome = open_contract_renewal("Heorhii Sudakov", Some("Vertragsverhandlungen aufnehmen"));
+    labels::testing::set(&[]);
+    let (entry, dialog) = outcome.unwrap();
+    assert_eq!(entry, "Vertragsverhandlungen aufnehmen");
+    assert!(dialog.is_none());
+}
