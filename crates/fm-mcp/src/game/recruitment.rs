@@ -1458,10 +1458,8 @@ fn offer_with_terms(
     loan: bool,
 ) -> ToolResult {
     let before = offer_terms::snapshot()?;
-    if loan {
-        if let Err(error) = switch_to_loan(root, advice) {
-            return Err(abandon(&before, error));
-        }
+    if loan && let Err(error) = switch_to_loan(root, advice) {
+        return Err(abandon(&before, error));
     }
     let sections: &[offer_terms::Section] = if loan {
         &offer_terms::Section::LOAN
