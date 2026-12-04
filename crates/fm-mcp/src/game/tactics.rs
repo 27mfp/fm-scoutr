@@ -1922,33 +1922,21 @@ fn type_rows(level: &str) -> Result<Vec<TypeRow>, ToolError> {
     )
 }
 
-/// Make the popup show the set piece type `want`: a type of the menu ("Cantos") or of one of its
-/// folders ("Largo", or "Livres / Largo"). A folder opens its nested list in the menu's next
-/// level, which each folder reuses. Returns the type the popup then shows. A type the menu lacks
-/// closes the menu and is refused with every type seen.
-fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
-    let (folder_q, leaf_q) = split_type(want);
-    if let Some(shown_now) = shown_set_piece_type(popup)?
-        && same_label(&shown_now, leaf_q)
-    {
-        return Ok(shown_now);
-    }
-    let dropdown = find(json!({ "name": TYPE_DROPDOWN, "under": popup, "limit": 3 }))?
-        .into_iter()
-        .find(|el| el.shown)
-        .ok_or_else(|| not_confirmed(TYPE_STEP, "the popup shows no set piece type dropdown"))?;
-    press(&dropdown)?;
-    let host = wait_for(TYPE_STEP, "the set piece type menu opening", open_type_menu)?;
+/// In the open type menu `host`, find the type `leaf_q` (inside `folder_q` when named): its label
+/// and text to press, or every option seen, folders not opened listed as "Folder / …".
+fn find_type(
+    host: &Element,
+    folder_q: Option<&str>,
+    leaf_q: &str,
+) -> Result<Result<(String, Element), Vec<String>>, ToolError> {
     let nested = format!("{}/1", host.path);
     let mut options: Vec<String> = Vec::new();
-    let mut pick: Option<(String, Element)> = None;
     let mut last: Vec<String> = Vec::new();
     for row in type_rows(&format!("{}/0", host.path))? {
         let Some(toggle) = row.folder else {
             options.push(row.label.clone());
             if folder_q.is_none() && same_label(&row.label, leaf_q) {
-                pick = Some((row.label, row.text));
-                break;
+                return Ok(Ok((row.label, row.text)));
             }
             continue;
         };
@@ -1967,26 +1955,50 @@ fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
         for sub in subs {
             options.push(format!("{} / {}", row.label, sub.label));
             if same_label(&sub.label, leaf_q) {
-                pick = Some((sub.label, sub.text));
-                break;
+                return Ok(Ok((sub.label, sub.text)));
             }
         }
-        if pick.is_some() {
-            break;
-        }
     }
-    let Some((label, text)) = pick else {
+    Ok(Err(options))
+}
+
+/// Make the popup show the set piece type `want`: a type of the menu ("Cantos") or of one of its
+/// folders ("Largo", or "Livres / Largo"). A folder opens its nested list in the menu's next
+/// level, which each folder reuses. Returns the type the popup then shows. A type the menu lacks
+/// closes the menu and is refused with every type seen.
+fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
+    let (folder_q, leaf_q) = split_type(want);
+    if let Some(shown_now) = shown_set_piece_type(popup)?
+        && same_label(&shown_now, leaf_q)
+    {
+        return Ok(shown_now);
+    }
+    let dropdown = find(json!({ "name": TYPE_DROPDOWN, "under": popup, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(TYPE_STEP, "the popup shows no set piece type dropdown"))?;
+    press(&dropdown)?;
+    let host = wait_for(TYPE_STEP, "the set piece type menu opening", open_type_menu)?;
+    let found = find_type(&host, folder_q, leaf_q);
+    // Close the menu on every way out but a pick, so the next call finds the popup as it was.
+    let closed = matches!(found, Ok(Ok(_))) || {
         press(&dropdown)?;
-        let (closed, _) = read_until(READ_BACK_TRIES, || Ok(open_type_menu()?.is_none()), |c| *c)?;
-        return Err(ToolError::invalid(
-            format!("{TYPE_STEP}: {want:?} is not one of the types the popup's menu shows"),
-            "Pass set_piece_type as one of the listed options, either the whole \"Folder / Type\" or just the type.",
-        )
-        .with_details(json!({
-            "step": TYPE_STEP,
-            "options": options,
-            "menu_left_open": !closed,
-        })));
+        read_until(READ_BACK_TRIES, || Ok(open_type_menu()?.is_none()), |c| *c)?.0
+    };
+    let (label, text) = match found {
+        Ok(Ok(pick)) => pick,
+        Err(error) => return Err(error),
+        Ok(Err(options)) => {
+            return Err(ToolError::invalid(
+                format!("{TYPE_STEP}: {want:?} is not one of the types the popup's menu shows"),
+                "Pass set_piece_type as one of the listed options, either the whole \"Folder / Type\" or just the type.",
+            )
+            .with_details(json!({
+                "step": TYPE_STEP,
+                "options": options,
+                "menu_left_open": !closed,
+            })));
+        }
     };
     press(&text)?;
     let (done, shown_now) = read_until(
