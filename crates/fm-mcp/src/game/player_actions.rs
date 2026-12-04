@@ -39,6 +39,11 @@ pub(crate) const WITHDRAW_ENTRY: [&str; 2] = [
     "Withdraw Transfer Offer",
 ];
 const WITHDRAW_STEP: &str = "withdraw transfer offer";
+/// The transfer folder's entry that ends a loan out early. It is listed for a player out on loan,
+/// enabled only when his loan lets the club recall him, disabled from the moment he is recalled
+/// and gone once he is back (live 2026-12-04). No label id is generated for it yet (ADR 0013).
+pub(crate) const RECALL_ENTRY: [&str; 2] = ["Retornar do Empréstimo", "Recall From Loan"];
+const RECALL_STEP: &str = "recall from loan";
 
 /// One open level of the menu: its entries, each with its label.
 struct Level {
@@ -508,6 +513,184 @@ pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// The transfer folder's entry named one of `wanted`, if the folder lists one.
+fn entry_named<'a>(folder: &'a Level, wanted: &[&str]) -> Option<&'a (String, Element)> {
+    folder
+        .entries
+        .iter()
+        .find(|(label, _)| labels::is_label(label, wanted))
+}
+
+/// Whether `player`'s transfer menu lists the recall entry enabled, read afresh up to
+/// [`READ_BACK_TRIES`] times until it is not. The menu is closed after each read.
+fn still_recallable(player: &str) -> Result<bool, ToolError> {
+    for _ in 0..READ_BACK_TRIES {
+        if menu()?.is_some() {
+            close_menu()?;
+        }
+        let shown_name = open_player(player)?;
+        let folder = open_transfer_folder(&shown_name)?;
+        close_menu()?;
+        if !entry_named(&folder, &RECALL_ENTRY).is_some_and(|(_, entry)| entry.enabled) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The `game_loan_recall` tool: end the loan of a player the club has out on loan, through his
+/// report's transfer menu ("Retornar do Empréstimo"). `confirm: false` (the default) only checks
+/// the loan can be ended, pressing nothing; `confirm: true` runs the entry, accepts the game's
+/// question, acknowledges its notice, and reads the menu again until the entry is no longer
+/// enabled.
+pub fn loan_recall(arguments: &Value) -> ToolResult {
+    let name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "name is required",
+                "Pass the player's name, for example from save_youth_and_loans_list (loaned_out).",
+            )
+        })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let shown_name = open_player(name)?;
+    let folder = open_transfer_folder(&shown_name)?;
+    let Some((label, entry)) = entry_named(&folder, &RECALL_ENTRY).cloned() else {
+        let offered = folder.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the transfer menu of {shown_name} lists no recall entry it recognises, so he is not out on loan or the entry reads in another language"
+            ),
+            "Check the players out on loan with save_youth_and_loans_list; the entry is matched by its Portuguese or English label.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "His loan cannot be ended now: it has no recall option, the recall date has not come, or he was already recalled.",
+        ));
+    }
+    if !confirm {
+        close_menu()?;
+        return Ok(json!({
+            "player": shown_name,
+            "entry": label,
+            "recallable": true,
+            "recalled": false,
+            "note": "Dry run: he is out on loan and can be recalled. Call again with confirm: true to end the loan.",
+        }));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            RECALL_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    // From here the entry was run: every failure says so, with what the game showed.
+    let pressed = |message: String, question: &Dialog, notice: &Dialog| {
+        ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            message,
+            "The entry was pressed. Read his transfer menu (game_player_action) before trying again: a recalled player's entry is disabled.",
+        )
+        .with_details(json!({
+            "step": RECALL_STEP,
+            "pressed": label,
+            "question": dialog_value(question),
+            "notice": dialog_value(notice),
+        }))
+    };
+    let none: Dialog = (None, None, false);
+    // The question ("Fazer Retornar …?") is answered, and the game at once replaces it with a
+    // notice ("Anulação de empréstimo"), so the dialog panel never reads as closed in between.
+    let question = wait_for_modal_and_handle(true).map_err(|error| {
+        pressed(
+            format!("answering the game's question failed: {}", error.message),
+            &none,
+            &none,
+        )
+    })?;
+    if question.0.is_none() {
+        return Err(pressed(
+            "the game asked nothing after the entry".into(),
+            &question,
+            &none,
+        ));
+    }
+    let notice = wait_for_modal_and_handle(true).map_err(|error| {
+        pressed(
+            format!("acknowledging the game's notice failed: {}", error.message),
+            &question,
+            &none,
+        )
+    })?;
+    if notice.0.is_some() && !notice.2 {
+        return Err(pressed(
+            "the game's notice did not close after it was acknowledged".into(),
+            &question,
+            &notice,
+        ));
+    }
+    match still_recallable(&shown_name) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(pressed(
+                format!(
+                    "after {label:?} the transfer menu of {shown_name} still offers it, so the loan was not ended"
+                ),
+                &question,
+                &notice,
+            ));
+        }
+        Err(error) => {
+            return Err(pressed(
+                format!("reading the transfer menu back failed: {}", error.message),
+                &question,
+                &notice,
+            ));
+        }
+    }
+    Ok(json!({
+        "player": shown_name,
+        "entry": label,
+        "recallable": false,
+        "recalled": true,
+        "question": dialog_value(&question),
+        "notice": dialog_value(&notice),
+        "next_step": "He returns to the club over the next days (game_advance); his report then lists no recall entry and the squad holds him.",
+    }))
+}
+
+/// A dialog the game showed: its title, its message, and whether it closed once answered.
+type Dialog = (Option<String>, Option<String>, bool);
+
+fn dialog_value(dialog: &Dialog) -> Value {
+    match dialog {
+        (None, None, _) => Value::Null,
+        (title, message, closed) => json!({ "title": title, "message": message, "closed": closed }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,6 +708,32 @@ mod tests {
                 entry("Oferecer Novo Contrato"),
             ],
         }
+    }
+
+    #[test]
+    fn the_recall_entry_is_found_by_its_label_in_either_language() {
+        for label in ["Retornar do Empréstimo", "Recall From Loan"] {
+            let folder = Level {
+                entries: vec![entry("Empréstimo"), entry(label), entry("Ver cláusulas")],
+            };
+            assert_eq!(
+                entry_named(&folder, &RECALL_ENTRY).map(|(found, _)| found.as_str()),
+                Some(label)
+            );
+        }
+        let folder = Level {
+            entries: vec![entry("Empréstimo"), entry("Oferecer via TransferRoom")],
+        };
+        assert!(entry_named(&folder, &RECALL_ENTRY).is_none());
+    }
+
+    #[test]
+    fn a_dialog_that_never_showed_is_null() {
+        assert_eq!(dialog_value(&(None, None, false)), Value::Null);
+        assert_eq!(
+            dialog_value(&(Some("Anulação de empréstimo".into()), None, true)),
+            json!({"title": "Anulação de empréstimo", "message": null, "closed": true})
+        );
     }
 
     #[test]
