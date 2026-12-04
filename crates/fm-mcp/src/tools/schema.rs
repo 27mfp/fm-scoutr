@@ -2020,14 +2020,18 @@ pub fn list() -> Vec<Value> {
             "On the Bolas Paradas screen, open the Reordenar a sua equipa popup \
              (SetPieceInstructionPopupCard) from a category header and read how the squad is \
              ranked for one set-piece category (Ameaças Aéreas, Ameaças na Grande Área, \
-             Criadores, Recuperadores Defensivos): rank, player, shirt number, status in the \
-             team selection and the ratings the game shows for that category; and the order of \
-             the categories, which decides where a player ranked in several goes (Marcador de \
-             Cantos is fixed first). On match day a category's instructions go to its \
-             best-ranked available players, the first instruction to the best. With player and \
+             Criadores, Recuperadores Defensivos; defending has categories of its own): rank, \
+             player, shirt number, status in the team selection and the ratings the game shows \
+             for that category; and the order of the categories, which decides where a player \
+             ranked in several goes (its first entry is the set piece's taker, fixed). The \
+             attacking ranking was seen shared by corners and wide free kicks; throw-ins have no \
+             category header and are refused. The game's tooltip says a category's \
+             instructions go to its best-ranked available players, the first to the best; a \
+             move swapped two players' instructions in the starting-eleven preview. With player and \
              action move_up or move_down, move that player one place; without confirm: true \
              only the move is reported. The ranking is read back, and the popup is closed again. \
-             Only the rows the popup shows are reached; the category order is read, not changed.",
+             The ranking is virtualised; the whole squad is read by scrolling it, and a player \
+             anywhere in it can be moved. The category order is read, not changed.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional: chosen first, as in game_set_pieces_manage."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
@@ -3186,7 +3190,9 @@ pub fn output(name: &str) -> Value {
             "rank_after": {"type": "integer"},
             "after": {"type": "object", "description": "With a confirmed move: the lists read back."},
             "note": {"type": "string"},
-            "popup_closed": {"type": "boolean"}
+            "popup_closed": {"type": "boolean"},
+            "set_piece_type": {"type": ["string", "null"], "description": "The set piece shown when the popup opened. The attacking ranking was seen shared by corners and wide free kicks."},
+            "scenario": {"type": ["string", "null"], "description": "Attacking or defending, as shown; each has its own categories."}
         }),
         "game_data_hub_read" => json!({
             "tab": {"type": "string"},

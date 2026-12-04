@@ -10,12 +10,13 @@
 
 use serde_json::{Value, json};
 
+use crate::game::bridge;
 use crate::game::recruitment::same_player;
 use crate::game::set_piece_routines::press_category_header;
 use crate::game::tactics::{open_set_pieces_tool, refuse_delegated_set_pieces, set_pieces_manage};
 use crate::game::ui::{
-    Element, READ_BACK_TRIES, common_prefix, find, not_confirmed, plain, press, read_until, shown,
-    wait_for,
+    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, common_prefix, find, not_confirmed, plain,
+    press, read_until, scan_list, shown, wait_for,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -67,7 +68,7 @@ fn open_popup() -> Result<String, ToolError> {
 
 /// Close the popup by its close button and wait for it to go.
 fn close_popup(root: &str) -> Result<bool, ToolError> {
-    let Some(button) = shown(json!({ "type": "SIButton", "under": root, "limit": 10 }))?
+    let Some(button) = shown(json!({ "type": "SIButton", "under": root, "limit": 200 }))?
         .into_iter()
         .find(|el| el.under(CLOSE))
     else {
@@ -90,7 +91,7 @@ fn tabs(root: &str) -> Result<Vec<(String, Element, bool)>, ToolError> {
         .collect();
     let mut out = Vec::new();
     for button in buttons {
-        let label = shown(json!({ "type": "SIText", "under": button.path, "limit": 3 }))?
+        let label = shown(json!({ "type": "SIText", "under": button.path, "limit": 20 }))?
             .iter()
             .find_map(plain)
             .unwrap_or_default();
@@ -144,7 +145,7 @@ fn read_lists(root: &str) -> Result<Lists, ToolError> {
             });
         } else {
             // A category row: its label is the text right under the row, its rank sits deeper.
-            let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?;
+            let texts = shown(json!({ "type": "SIText", "under": row.path, "limit": 40 }))?;
             let Some(label) = texts
                 .iter()
                 .find(|t| t.ancestors.first().is_some_and(|a| a == ROW))
@@ -182,6 +183,92 @@ fn read_lists(root: &str) -> Result<Lists, ToolError> {
         players,
         order,
     })
+}
+
+/// The scroll view the ranking lives in: the deepest one holding a player's name. The ranking is
+/// virtualised (live 2026-12-04: 13 of the squad's rows bound at a time, the rest reached by
+/// scrolling), so only the rows near its offset exist.
+fn ranking_scroll(root: &str) -> Result<Option<String>, ToolError> {
+    let names = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
+    Ok(
+        shown(json!({ "type": "SIScrollView", "under": root, "limit": 20 }))?
+            .into_iter()
+            .filter(|scroll| names.iter().any(|n| inside(&scroll.path, n)))
+            .max_by_key(|scroll| scroll.path.len())
+            .map(|scroll| scroll.path),
+    )
+}
+
+/// Add one view's rows to the ranking read so far. Views overlap: the view's first row must
+/// already be in `merged`, and the rows they share must agree, or the reads do not line up.
+fn merge_view(merged: &mut Vec<Row>, view: Vec<Row>) -> Result<(), ToolError> {
+    let Some(first) = view.first() else {
+        return Ok(());
+    };
+    let start = match merged.iter().position(|r| r.label == first.label) {
+        Some(start) => start,
+        None if merged.is_empty() => 0,
+        None => {
+            return Err(not_confirmed(
+                STEP,
+                format!(
+                    "the ranking's view at {:?} did not overlap the rows read before",
+                    first.label
+                ),
+            ));
+        }
+    };
+    for (offset, row) in view.into_iter().enumerate() {
+        match merged.get(start + offset) {
+            Some(known) if known.label == row.label => {}
+            Some(known) => {
+                return Err(not_confirmed(
+                    STEP,
+                    format!(
+                        "two views of the ranking disagree: {:?} and {:?} at one place",
+                        known.label, row.label
+                    ),
+                ));
+            }
+            None => merged.push(row),
+        }
+    }
+    Ok(())
+}
+
+/// Read the whole ranking by scrolling it from the top, then scroll back to the top. The tabs,
+/// columns and category order come from the first view.
+fn read_full(root: &str) -> Result<Lists, ToolError> {
+    let Some(scroll) = ranking_scroll(root)? else {
+        return read_lists(root);
+    };
+    let mut first: Option<Lists> = None;
+    let mut merged = Vec::new();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
+        let mut view = read_lists(root)?;
+        merge_view(&mut merged, std::mem::take(&mut view.players))?;
+        first.get_or_insert(view);
+        Ok(None::<()>)
+    })?;
+    bridge::ui_set_value(&scroll, json!(0))?;
+    let mut lists = first.unwrap_or_default();
+    lists.players = merged;
+    Ok(lists)
+}
+
+/// Scroll the ranking until `label`'s row is bound and return it, its buttons good for a press
+/// at the offset left.
+fn bind_row(root: &str, label: &str) -> Result<Option<Row>, ToolError> {
+    let find_row = || -> Result<Option<Row>, ToolError> {
+        Ok(read_lists(root)?
+            .players
+            .into_iter()
+            .find(|r| r.label == label))
+    };
+    match ranking_scroll(root)? {
+        Some(scroll) => scan_list(&scroll, LIST_STEP, LIST_VIEWS, find_row),
+        None => find_row(),
+    }
 }
 
 fn lists_json(lists: &Lists) -> Value {
@@ -244,15 +331,15 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
         .enumerate()
         .filter(|(_, p)| same_player(&p.label, player))
         .collect();
-    let (index, row) = match hits.as_slice() {
+    let (index, listed) = match hits.as_slice() {
         [one] => *one,
         _ => {
             return Err(ToolError::invalid(
                 format!(
-                    "{STEP}: {} rows match {player:?} in the ranking the popup shows",
+                    "{STEP}: {} rows match {player:?} in the ranking",
                     hits.len()
                 ),
-                "Pass the player's full name as listed; a player below the rows the popup shows is not reached.",
+                "Pass the player's full name as the ranking lists it.",
             )
             .with_details(json!({
                 "ranking": before.players.iter().map(|p| &p.label).collect::<Vec<_>>(),
@@ -260,6 +347,12 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
         }
     };
     let action = if up { "move_up" } else { "move_down" };
+    let Some(row) = bind_row(root, &listed.label)? else {
+        return Err(not_confirmed(
+            STEP,
+            format!("scrolled the ranking but found no row for {}", listed.label),
+        ));
+    };
     let button = if up { &row.up } else { &row.down };
     let Some(button) = button.as_ref().filter(|b| b.enabled) else {
         return Err(ToolError::new(
@@ -274,7 +367,19 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
             "Move the player the other way, or another player.",
         ));
     };
-    let want = if up { index - 1 } else { index + 1 };
+    let Some(want) = (if up {
+        index.checked_sub(1)
+    } else {
+        Some(index + 1)
+    }) else {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "{} heads the ranking yet shows an enabled up button",
+                row.label
+            ),
+        ));
+    };
     if !confirm {
         return Ok(json!({
             "changed": false,
@@ -288,7 +393,7 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
     press(button)?;
     let (done, after) = read_until(
         READ_BACK_TRIES,
-        || read_lists(root),
+        || read_full(root),
         |l: &Lists| l.players.get(want).is_some_and(|p| p.label == row.label),
     )?;
     if !done {
@@ -314,15 +419,6 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
 /// the categories, and move a player one place up or down. The popup is closed again on every
 /// way out.
 pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
-    if arguments.get("set_piece_type").is_some() || arguments.get("scenario").is_some() {
-        let mut switch = serde_json::Map::new();
-        for key in ["set_piece_type", "scenario"] {
-            if let Some(value) = arguments.get(key) {
-                switch.insert(key.into(), value.clone());
-            }
-        }
-        set_pieces_manage(&Value::Object(switch))?;
-    }
     let text = |key: &str| {
         arguments
             .get(key)
@@ -356,12 +452,21 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
 
     let tool = open_set_pieces_tool()?;
     refuse_delegated_set_pieces(&tool)?;
+    // Show the asked set piece and scenario (or read what is shown) before the popup covers them.
+    let mut switch = serde_json::Map::new();
+    for key in ["set_piece_type", "scenario"] {
+        if let Some(value) = arguments.get(key) {
+            switch.insert(key.into(), value.clone());
+        }
+    }
+    let shown = set_pieces_manage(&Value::Object(switch))?;
+    let state = shown.get("after").unwrap_or(&shown["state"]).clone();
     let root = open_popup()?;
     let result = (|| {
         if let Some(category) = text("category") {
             choose_category(&root, category)?;
         }
-        let before = read_lists(&root)?;
+        let before = read_full(&root)?;
         match (up, player) {
             (Some(up), Some(player)) => move_player(&root, &before, player, up, confirm),
             _ => Ok(json!({ "changed": false, "lists": lists_json(&before) })),
@@ -370,5 +475,7 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let closed = close_popup(&root);
     let mut reply = result?;
     reply["popup_closed"] = json!(closed?);
+    reply["set_piece_type"] = state["set_piece_type"].clone();
+    reply["scenario"] = state["scenario"].clone();
     Ok(reply)
 }

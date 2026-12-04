@@ -385,9 +385,14 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   no confirmation. A player row holds the name (`primary-text`), `fm-tactics-shirt-number`,
   `PositionDetails` ("Titular como MOD", "Suplentes", "Fora da ficha de jogo") and one
   `badge-text` per rating heading after "Escolha" and "Jogador". "Marcador de Cantos" heads the
-  category order greyed out. The footer's `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir
-  para atribuir" all categories or one; the tool does not use it. The tool closes the popup by
-  the button under `close-button` (live, 2026-12-04).
+  category order greyed out (the set piece's taker; "Marcador de Livres" on free kicks). The
+  ranking is a virtualised list: its `SIScrollView` (the deepest one holding a player name)
+  binds about 13 rows at a time, so the tool scrolls it and joins the views by name to read the
+  whole squad (30 players), and scrolls until a player's row is bound before pressing its
+  button. A move in the attacking ranking under Cantos showed under Largo too. The footer's
+  `SIDropdown_AskSetPieceCoachToAssign` offers "Pedir para atribuir" all categories or one; the
+  tool does not use it. The tool closes the popup by the button under `close-button` (live,
+  2026-12-04).
 - `game_meeting` reads the `TeamSpeakToDynamicCard` options (`StandardButton` texts grouped by
   `GroupTitle` under `NewsResponseOptionalButtons`), picks one per round, and leaves through
   "Terminar conversa" or `continue-text`. Leaving by `continue-text` ("Sair da reunião") does not

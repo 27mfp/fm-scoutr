@@ -742,10 +742,13 @@ _Avoid_: set-piece category, set-piece kind
 _(`crates/fm-mcp/src/game/tactics.rs`)_
 
 **Set-piece priorities**:
-The squad ranked once per set-piece category (Ameaças Aéreas, Ameaças na Grande Área, Criadores,
-Recuperadores Defensivos) in the "Reordenar a sua equipa" popup, and the order of the categories,
-which decides where a player ranked in several goes. On match day a category's instructions go to
-its best-ranked available players, the first instruction to the best (`game_set_piece_priorities`).
+The squad ranked once per set-piece category (attacking: Ameaças Aéreas, Ameaças na Grande Área,
+Criadores, Recuperadores Defensivos; defending has its own) in the "Reordenar a sua equipa" popup,
+and the order of the categories, which decides where a player ranked in several goes; that order
+starts with the set piece's taker, fixed. The attacking ranking was seen shared by corners and wide
+free kicks. The game's tooltip says a category's instructions go to its best-ranked available
+players, the first instruction to the best, and a move swapped two players' instructions in the
+starting-eleven preview (`game_set_piece_priorities`).
 _Avoid_: set-piece assignments, set-piece roles
 _(`crates/fm-mcp/src/game/set_piece_priorities.rs`)_
 
