@@ -585,14 +585,17 @@ fn set_piece_server(stuck: bool) -> ScriptedServer {
 
 /// [`set_piece_server`] from step -1: set pieces delegated to a staff member, the view naming
 /// him and its Take Control button, which opens the wizard. After the confirmation the wizard
-/// stays on screen with no button for two finds ("Creating Set Piece Routines"), then the editor.
+/// stays on screen with no button for two state reads ("Creating Set Piece Routines"), then the
+/// editor.
 fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
     let (mut step, mut chosen, mut creating) = (start, false, 0);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let wizard = ["SetPieceWizard"];
         let mut elements = vec![el("0/0", "SIElement", "OnThePitchSetPiecesTool", "", &[])];
-        if step == 7 {
+        // Only the read-back's state reads count, so the wizard's own closing wait cannot use
+        // them up and the read-back meets the page with no button.
+        if step == 7 && request["name"] == json!("SetPieceResponsibilitiesSelection") {
             creating += 1;
             if creating > 2 {
                 step = 8;
