@@ -339,14 +339,25 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   picker it opens the tactics screen from the menu bar's `ClubTacticsButton` and leaves that open.
   Either way the choice is confirmed by the picker's header showing the slot and its label.
 - `game_set_pieces_setup` walks `SetPieceWizard`: six steps, each the radio holding the staff
-  suggestion ("Sug. da Eq. Técnica"), then "Confirmar"; it presses nothing in the editor that
-  follows.
+  suggestion, then "Confirmar"; it presses nothing in the editor that follows. The badge reads
+  "Sug. da Eq. Técnica" in Portuguese and "Staff Preference" in English, where it sits under
+  `StaffPreference` and `SIVisibleStaffPreference`; the tool knows it by that place, or by a text
+  starting with "sug" (live 2026-12-04; before, English runs took each step's first option).
   A fresh career may leave set pieces delegated: the set-piece screen then shows
   `SetPieceResponsibilitiesSelection` with the staff member's name under `AssignableStaff` and a
-  `TakeControlSetter` ("Assumir Controlo" / "Take Control"); pressing the `SIButton` inside it
-  opens this wizard, and `game_set_pieces_setup` finishes it (live, 2026-12-04, both languages).
-  In English no option carried a suggestion badge the tool recognises, so it chose each step's
-  first option.
+  segmented pair, `TakeControlSetter` ("Assumir Controlo" / "Take Control") and a disabled
+  `DelegateSetter` ("Delegate"). Pressing the `SIButton` inside `TakeControlSetter` hands set
+  pieces to the manager and opens the wizard at its start page, which has no way out: left
+  halfway and reopened, the screen shows the wizard on the same step, and no longer the
+  responsibility view. Once the wizard is confirmed, the screen showed no `DelegateSetter` or
+  other way to hand set pieces back (live 2026-12-04, both languages). After the confirmation the wizard
+  stays on screen for a few seconds with only "Creating Set Piece Routines" and no button, then
+  hides and the editor shows.
+  `game_set_pieces_setup` tells the three states apart by what each shows (the responsibility
+  view, the wizard with a choice or an enabled button, or the editor with a set piece type) and
+  waits for one: on the delegated
+  view it says who is responsible and presses nothing unless `confirm` is true; with it, it
+  presses Take Control and walks the wizard, and reads the editor back.
 - `game_penalties_manage` and `game_set_piece_takers_manage` add a taker (`action: add`). The
   squad list beside the takers (`LHSPanel`) is a streamed table: each `streamed-table__row` holds
   a `SelectionCell` and the player's name. Pressing the cell selects that row alone; pressing it
@@ -358,9 +369,11 @@ labels' rich text) are in `crates/fm-mcp/src/game/ui.rs`.
   survives leaving and reopening the screen. Takers belong to the set piece type the popup shows,
   and its `SetPieceTypeDropdown` nests types: "Livres" / "Free Kicks" and "Lançamentos" /
   "Throw-Ins" are folders (`ChildDropdown`) whose types open in the menu's next level, which each
-  folder reuses. With set pieces delegated, `game_set_piece_takers_manage` refuses and names the
-  staff member; `game_set_pieces_manage` then reads every field as null, and
-  `game_set_piece_routine` fails with "shows no instructions" (live, 2026-12-04).
+  folder reuses. With set pieces delegated, `game_set_pieces_manage`, `game_set_piece_routine`,
+  `game_set_piece_takers_manage` and `game_set_piece_priorities` refuse and name the staff
+  member; with the wizard left open they refuse and point at `game_set_pieces_setup`. Before,
+  `game_set_pieces_manage` read every field as null there and `game_set_piece_routine` failed
+  with "shows no instructions" (live, 2026-12-04).
   `game_set_pieces_manage` chooses the type through the same menu, opened by pressing the
   `SIDropdown` that holds the type's label under `SelectBar`. Pressing it toggles the menu, so a
   menu left open is used as it is; a tooltip is a `FloatingElement` too, so the menu is the one
