@@ -504,9 +504,10 @@ Proposta de Transferência", and `game_transfer_activity_read` lists it as "Prop
 Made" at the price. Casa Pia accepted within days ("André Gomes certo no Benfica" / "André Gomes
 set to sign for Benfica"). After `game_transfer_offer_withdraw`, the buy-back is offered again.
 Without `confirm`, the tool reads the question, answers no and checks the entry is still listed. A
-question that does not name the player is answered no and reported as an error. Release clauses and
-options to buy were not seen in a menu, and the entries match only their Portuguese or English
-label.
+question that does not name the player is answered no and reported as an error (a guard, not seen
+live). The report is opened by the player's link on the clauses card; a player out of its view is
+opened elsewhere, where the entry was often missing (#81). Release clauses and options to buy were
+not seen in a menu, and the entries match only their Portuguese or English label.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
