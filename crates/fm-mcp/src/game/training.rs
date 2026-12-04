@@ -1548,8 +1548,18 @@ fn answer_take_control(take_control: Option<TakeControl>) -> Result<Value, ToolE
             )
             .with_details(json!({ "question": question }))
         })?;
-    press(&button)?;
-    if !panel_closes(MODAL_DIALOG, MODAL_TRIES)? {
+    // A press while the question still binds is lost (live: Cancel pressed at once left it
+    // open); press again only while it stays open.
+    let mut closed = false;
+    for _ in 0..3 {
+        pause();
+        press(&button)?;
+        if panel_closes(MODAL_DIALOG, MODAL_TRIES)? {
+            closed = true;
+            break;
+        }
+    }
+    if !closed {
         return Err(
             not_confirmed(MODAL_DIALOG, "the take-control question did not close")
                 .with_details(json!({ "question": question })),
