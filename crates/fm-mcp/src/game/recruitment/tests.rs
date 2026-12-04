@@ -427,6 +427,16 @@ fn a_rounded_amount_is_close_to_the_one_set() {
 }
 
 #[test]
+fn an_old_amount_within_the_rounding_is_not_the_one_set() {
+    // Live: a wage of 48 000 € set to 50 000 € first read back as the old amount.
+    assert!(!shows_set(48_000, 50_000, &[48_000]));
+    assert!(shows_set(50_000, 50_000, &[48_000]));
+    assert!(shows_set(50_000, 50_000, &[50_000]));
+    assert!(shows_set(1_900_000, 1_920_000, &[1_800_000]));
+    assert!(!shows_set(1_600_000, 1_900_000, &[]));
+}
+
+#[test]
 fn the_name_condition_field_is_the_one_in_its_row() {
     let labels = [
         text("0/8/1/4/0/0", Some("condition-name-text"), "Posição", &[]),
@@ -967,4 +977,252 @@ fn offer_terms_a_card_is_editable_while_either_add_menu_lists_a_type() {
     let locked = json!({"fees": [], "clauses": []});
     assert!(!offer_terms::editable(&locked));
     assert!(!offer_terms::editable(&json!({})));
+}
+
+fn control(path: &str, name: &str, shown: bool, enabled: bool) -> Element {
+    let mut element = text(path, Some(name), "", &[]);
+    element.text = None;
+    element.shown = shown;
+    element.enabled = enabled;
+    element
+}
+
+#[test]
+fn contract_terms_edits_run_adds_then_sets_then_removals() {
+    let edits = contract_terms::parse_edits(&json!({
+        "remove_terms": ["Bónus por Presença"],
+        "set_terms": [{"term": "Duração do contrato", "option": 2}, {"term": "Ordenado", "amount": 80_000}],
+        "clauses": [{"type": "Cláusula de Rescisão", "amount": 50_000_000}],
+        "bonuses": [{"type": "Bónus por Golo marcado"}],
+    }))
+    .unwrap();
+    use contract_terms::{AddMenu, Edit, TermValue};
+    assert_eq!(
+        edits,
+        vec![
+            Edit::Add {
+                menu: AddMenu::Bonuses,
+                kind: "Bónus por Golo marcado".into(),
+                value: None
+            },
+            Edit::Add {
+                menu: AddMenu::Clauses,
+                kind: "Cláusula de Rescisão".into(),
+                value: Some(TermValue::Amount(50_000_000))
+            },
+            Edit::Set {
+                term: "Duração do contrato".into(),
+                value: TermValue::Option(2)
+            },
+            Edit::Set {
+                term: "Ordenado".into(),
+                value: TermValue::Amount(80_000)
+            },
+            Edit::Remove {
+                term: "Bónus por Presença".into()
+            },
+        ]
+    );
+    assert!(contract_terms::parse_edits(&json!({})).unwrap().is_empty());
+    assert_eq!(
+        contract_terms::parse_edits(&json!({"promises": [{"type": "Será nomeado(a) capitã(ã)"}]}))
+            .unwrap(),
+        vec![Edit::Add {
+            menu: AddMenu::Promises,
+            kind: "Será nomeado(a) capitã(ã)".into(),
+            value: None
+        }]
+    );
+}
+
+#[test]
+fn contract_terms_edits_refuse_a_bad_shape() {
+    let refused = |arguments: serde_json::Value| contract_terms::parse_edits(&arguments).is_err();
+    // A term named twice, even across inputs.
+    assert!(refused(json!({
+        "bonuses": [{"type": "Bónus por Golo marcado"}],
+        "remove_terms": ["bónus por golo marcado"],
+    })));
+    // A set with no value, or with both.
+    assert!(refused(json!({"set_terms": [{"term": "Ordenado"}]})));
+    assert!(refused(
+        json!({"set_terms": [{"term": "Ordenado", "amount": 1, "option": 0}]})
+    ));
+    assert!(refused(
+        json!({"set_terms": [{"term": "Ordenado", "amount": -5}]})
+    ));
+    assert!(refused(json!({"bonuses": [{"amount": 5}]})));
+    assert!(refused(json!({"remove_terms": "Ordenado"})));
+    assert!(refused(json!({"remove_terms": [""]})));
+}
+
+#[test]
+fn contract_terms_a_row_is_what_a_label_shares_with_its_nearest_delete_button() {
+    // Two main rows (the delete button sits beside the label frame) and two add-on rows.
+    let labels = vec![
+        text(
+            "c/3/0/0/0/0/0/0/0/4/0/0",
+            Some("primary-text"),
+            "Ordenado",
+            &["wage-term"],
+        ),
+        text(
+            "c/7/0/0/0/0/0/0/0/3/0/0",
+            Some("primary-text"),
+            "Duração do contrato",
+            &["contract-length-term"],
+        ),
+        text(
+            "c/9/v/0/0/0/0/0/1/0/0/0",
+            Some("primary-text"),
+            "Bónus por Presença",
+            &["add-on-list"],
+        ),
+        text(
+            "c/9/v/1/0/0/0/0/1/0/0/0",
+            Some("primary-text"),
+            "Aumento Salarial Anual",
+            &["add-on-list"],
+        ),
+        // A label with no delete button of its own shares only the card with the others.
+        text("c/12/0/0", Some("primary-text"), "Benfica", &["ClubLink"]),
+    ];
+    let deletes = vec![
+        control(
+            "c/3/0/0/0/0/0/3/0",
+            "buttons-controls-pc-default",
+            false,
+            true,
+        ),
+        control(
+            "c/7/0/0/0/0/0/3/0",
+            "buttons-controls-pc-default",
+            false,
+            true,
+        ),
+        control(
+            "c/9/v/0/0/0/0/0/2/0/0",
+            "buttons-controls-pc-default",
+            true,
+            true,
+        ),
+        control(
+            "c/9/v/1/0/0/0/0/2/0/0",
+            "buttons-controls-pc-default",
+            true,
+            true,
+        ),
+    ];
+    assert_eq!(
+        contract_terms::row_paths(&labels, &deletes),
+        vec![
+            (0, "c/3/0/0/0/0/0".to_string()),
+            (1, "c/7/0/0/0/0/0".to_string()),
+            (2, "c/9/v/0/0/0/0/0".to_string()),
+            (3, "c/9/v/1/0/0/0/0".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn contract_terms_a_row_reads_its_amount_or_choice_and_whether_it_goes() {
+    let mut preview = text("r/1/2/0/0", None, "37,5m\u{a0}€", &[]);
+    preview.classes = vec!["si-combobox__preview-element".into()];
+    let amount = contract_terms::Row {
+        path: "r".into(),
+        label: "Bónus por Golo marcado".into(),
+        section: "add_on",
+        elements: vec![
+            text(
+                "r/1/0/0",
+                Some("primary-text"),
+                "Bónus por Golo marcado",
+                &[],
+            ),
+            preview,
+            text("r/1/2/1/0", None, "-", &[]),
+            text("r/1/2/1/1", None, "+", &[]),
+            control("r/2/0/0", "buttons-controls-pc-default", true, true),
+        ],
+    };
+    assert_eq!(
+        amount.reading(),
+        json!({"term": "Bónus por Golo marcado", "section": "add_on", "value": "37,5m\u{a0}€",
+               "euros": 37_500, "choice": false, "removable": true, "notes": []})
+    );
+    let choice = contract_terms::Row {
+        path: "q".into(),
+        label: "Duração do contrato".into(),
+        section: "main",
+        elements: vec![
+            text(
+                "q/0/3/0/0",
+                Some("primary-text"),
+                "Duração do contrato",
+                &[],
+            ),
+            control("q/1/0/0/0", "inputs-combobox-default-default", true, true),
+            text(
+                "q/1/0/0/0/0/1",
+                Some("text"),
+                "2 anos (Dez 2029 - Jun 2031)",
+                &[],
+            ),
+            text(
+                "q/2/0/0",
+                Some("dateNotSelectedText"),
+                "Sem Prazo de Expiração",
+                &[],
+            ),
+            control("q/3/0", "buttons-controls-pc-default", false, true),
+        ],
+    };
+    assert_eq!(
+        choice.reading(),
+        json!({"term": "Duração do contrato", "section": "main", "value": "2 anos (Dez 2029 - Jun 2031)",
+               "euros": null, "choice": true, "removable": false, "notes": ["Sem Prazo de Expiração"]})
+    );
+}
+
+#[test]
+fn contract_terms_an_added_row_is_the_label_that_gained_a_row() {
+    let before = vec![("Bónus por Presença".to_string(), 1)];
+    let after = vec![
+        ("Bónus por Presença".to_string(), 1),
+        ("Bónus por Golo marcado".to_string(), 1),
+    ];
+    assert_eq!(
+        contract_terms::new_labels(&before, &after),
+        vec!["Bónus por Golo marcado".to_string()]
+    );
+    assert!(contract_terms::new_labels(&after, &after).is_empty());
+    let twice = vec![("Bónus por Presença".to_string(), 2)];
+    assert_eq!(
+        contract_terms::new_labels(&before, &twice),
+        vec!["Bónus por Presença".to_string()]
+    );
+}
+
+#[test]
+fn a_disabled_sign_says_nothing_was_sent_and_keeps_the_edits() {
+    let reply = json!({"wage": {"euros": 3000}, "terms_set": [{"term": "Ordenado"}]});
+    let disabled = ToolError::new(
+        Code::BackendError,
+        Backend::GameBridge,
+        "InvalidOperationException: the button is disabled",
+        "Call game_state to see where the game is, then retry.",
+    );
+    let error = disabled_sign(disabled, Some("Sugerir Termos"), &reply);
+    assert_eq!(error.code, Code::PreconditionFailed);
+    assert!(
+        error
+            .message
+            .contains("\"Sugerir Termos\" action is disabled")
+    );
+    assert_eq!(
+        error.details.as_deref().unwrap()["wage"]["euros"],
+        json!(3000)
+    );
+    let other = ToolError::new(Code::BackendError, Backend::GameBridge, "timeout", "retry");
+    assert_eq!(disabled_sign(other, None, &reply).message, "timeout");
 }

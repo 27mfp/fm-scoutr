@@ -497,12 +497,24 @@ pub fn list() -> Vec<Value> {
              or cancel. Sign reports the person's answer and leaves the card; a final decision may \
              follow in the inbox. A player's agent negotiates in stages, promises (Finalizar \
              Promessas) before the contract: signing a stage opens the next one and returns its \
-             terms, so call sign again to agree them.",
+             terms, so call sign again to agree them. Sign on changed terms proposes them (Sugerir \
+             Termos): the reply's outcome says proposed and gives the person's answer, the card \
+             stays open, and sign again finalises what it then shows. On a player's contract, \
+             before the action, set_terms changes a row's amount or option (by the label term_rows shows), promises \
+             (at the promises stage), bonuses and clauses (at the contract stage) add rows from \
+             promise_types, bonus_types and clause_types, and remove_terms drops \
+             removable rows; each is read back. The card has no undo: an edit that fails lists \
+             the earlier ones it kept.",
             json!({
                 "player": {"type": "string", "description": "Optional own player name to open a contract renewal from his report's Contrato menu when no negotiation is already open."},
                 "entry": {"type": "string", "description": "Optional Contrato menu entry label when opening a renewal; defaults to \"Iniciar negociações contratuais\"."},
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
-                "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."}
+                "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."},
+                "set_terms": {"type": "array", "description": "Rows to change, by the label term_rows shows: {term, amount} in euros for a row with an amount, or {term, option} with an index into the row's options (a read lists them).", "items": {"type": "object", "properties": {"term": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["term"]}},
+                "promises": {"type": "array", "description": "At the promises stage: promises to add, each {type} exactly as promise_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that needs a further choice in its menu is refused.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
+                "remove_terms": {"type": "array", "items": {"type": "string"}, "description": "Labels of rows to remove; only rows term_rows marks removable."}
             }),
         ),
         tool(
@@ -2460,9 +2472,15 @@ pub fn output(name: &str) -> Value {
             "terms": {"type": "array", "items": {"type": "object"}, "description": "{label, values}."},
             "staff": {"type": "object", "description": "count/max per department."},
             "wage": {"type": ["object", "null"], "description": "{euros, shows}."},
+            "term_rows": {"type": ["array", "null"], "items": {"type": "object"}, "description": "One per contract term row, after any edits: {term, section (main or add_on), value as shown, euros, choice, removable, notes}; on a plain read also options for a choice row. null when the rows could not be read (term_rows_error says why)."},
+            "term_rows_error": {"type": ["string", "null"]},
+            "terms_set": {"type": ["array", "null"], "items": {"type": "object"}, "description": "Each edit's row as read back, or {term, removed}."},
+            "bonus_types": {"type": "array", "items": {"type": "object"}, "description": "On a read of a player's contract at the contract stage: {type, available} per bonus its add menu lists; a type already on the card is not available."},
+            "clause_types": {"type": "array", "items": {"type": "object"}, "description": "As bonus_types, for contract clauses."},
+            "promise_types": {"type": "array", "items": {"type": "object"}, "description": "On a read at the promises stage, in place of bonus_types and clause_types: {type, available} per promise its add menu lists."},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
-            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed, cancelled} after cancel."},
+            "outcome": {"type": "object", "description": "{closed, response} after sign, where response is what the person said; {closed: false, stage_agreed, response, opened} when sign agreed a stage and opened the next; {closed: false, stage_agreed: false, proposed: true, response, actions} when changed terms made sign a proposal (Sugerir Termos) the person answered, leaving the card on the same stage; {closed, cancelled} after cancel."},
             "next_terms": {"type": "object", "description": "After a stage is agreed: the next stage's {says, actions, terms}."},
             "next_step": {"type": "string"}
         }),

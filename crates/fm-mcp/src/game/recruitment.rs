@@ -1102,18 +1102,37 @@ fn card_texts(root: &str) -> Result<Vec<Element>, ToolError> {
 
 /// Set a card's first money field (an offer's fee, a contract's wage) and confirm it by the
 /// amount the card then shows.
-fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
+/// `fresh` reads it back with [`shows_set`] against the amounts shown before, for a card that
+/// draws the amount in full (a wage), where an old amount within the rounding would pass for it.
+fn set_money(root: &str, euros: i64, fresh: bool) -> Result<Value, ToolError> {
     let field = find(json!({ "type": MONEY_FIELD, "under": root }))?
         .into_iter()
         .next()
         .ok_or_else(|| not_confirmed("money", "the card shows no money field"))?;
-    bridge::ui_set_value(&field.path, json!(euros))?;
     let frame = parent(parent(&field.path)).to_string();
-    let shows = wait_for("money", "the amount showing on the card", || {
-        Ok(texts_under(&frame)?
+    let amounts = |texts: &[Element]| -> Vec<i64> {
+        texts
             .iter()
             .filter_map(plain)
-            .find(|text| parse_money(text).is_some_and(|amount| close_to(amount, euros))))
+            .filter_map(|text| parse_money(&text))
+            .collect()
+    };
+    let before = if fresh {
+        amounts(&texts_under(&frame)?)
+    } else {
+        Vec::new()
+    };
+    bridge::ui_set_value(&field.path, json!(euros))?;
+    let shows = wait_for("money", "the amount showing on the card", || {
+        Ok(texts_under(&frame)?.iter().filter_map(plain).find(|text| {
+            parse_money(text).is_some_and(|amount| {
+                if fresh {
+                    shows_set(amount, euros, &before)
+                } else {
+                    close_to(amount, euros)
+                }
+            })
+        }))
     })?;
     Ok(json!({ "euros": euros, "shows": shows }))
 }
@@ -1121,6 +1140,13 @@ fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
 /// Whether a shown amount is the one set: the card rounds ("1,9M €"), so within 5%.
 pub(crate) fn close_to(shown: i64, set: i64) -> bool {
     (shown - set).abs() * 20 <= set.abs().max(1)
+}
+
+/// Whether a shown amount is the one just set over `before`, the amounts that showed until then:
+/// the exact amount, or one within the rounding that was not showing already. An old amount within
+/// 5% of the new one ("48 000 €" under a wage of 50 000 €) would otherwise read as the change.
+pub(crate) fn shows_set(shown: i64, set: i64, before: &[i64]) -> bool {
+    shown == set || (close_to(shown, set) && !before.contains(&shown))
 }
 
 /// Press a card's `n`th action (screen order) and return its label.
@@ -1359,7 +1385,7 @@ fn shape_transfer(
         None
     };
     let fee_set = match fee {
-        Some(fee) => Some(set_money(root, fee)?),
+        Some(fee) => Some(set_money(root, fee, false)?),
         None => None,
     };
     let mut terms_set = Vec::new();
@@ -1564,7 +1590,7 @@ pub fn transfer_offer(arguments: &Value) -> ToolResult {
         None
     };
     let fee_set = match fee {
-        Some(fee) => Some(set_money(&root, fee)?),
+        Some(fee) => Some(set_money(&root, fee, false)?),
         None => None,
     };
     pause();
@@ -1677,6 +1703,26 @@ fn open_contract_renewal(
     Ok((labels[chosen].clone(), dialog))
 }
 
+/// A sign whose action the game greys out: seen live with only the wage changed, far below the ask
+/// (3 000 € against 8 000 €, 10 000 € against 48 000 €), though 10 000 € with other terms changed
+/// was taken and answered. Nothing was sent, and the edits made before it stay on the card, which
+/// has no Undo.
+fn disabled_sign(error: ToolError, action: Option<&str>, reply: &Value) -> ToolError {
+    if !error.message.contains("is disabled") {
+        return error;
+    }
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        format!(
+            "the card's {:?} action is disabled, so nothing was sent",
+            action.unwrap_or_default()
+        ),
+        "The game takes no proposal on these terms (seen with a wage far below the ask). The wage and edits in details stay on the card (it has no Undo): read it, raise the wage or change the terms back, then sign again, or cancel.",
+    )
+    .with_details(json!({ "wage": reply["wage"], "terms_set": reply["terms_set"] }))
+}
+
 /// The `game_contract_negotiate` tool: read, shape, sign or cancel the open contract negotiation,
 /// optionally opening a renewal from a player's report first.
 pub fn contract_negotiate(arguments: &Value) -> ToolResult {
@@ -1691,6 +1737,13 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         ));
     }
     let wage = arguments.get("wage").and_then(Value::as_i64);
+    let edits = contract_terms::parse_edits(arguments)?;
+    if action == "cancel" && !edits.is_empty() {
+        return Err(ToolError::invalid(
+            "cancel takes no term edits",
+            "Leave promises, bonuses, clauses, set_terms and remove_terms out to cancel, or pass action read or sign.",
+        ));
+    }
     let player = arguments
         .get("player")
         .and_then(Value::as_str)
@@ -1719,16 +1772,38 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         }
     }
     let root = card_root(CONTRACT_TOOL, CONTRACT_TOOL)?;
+    // Every edit is checked before the first one, the wage included, since the card has no Undo.
+    if !edits.is_empty() {
+        contract_terms::validate(&root, &edits)?;
+    }
     let wage_set = match wage {
-        Some(wage) => Some(set_money(&root, wage).map_err(|error| {
+        Some(wage) => Some(set_money(&root, wage, true).map_err(|error| {
             error.next(
                 "The card kept its wage: a contract type such as a minimum-wage contract fixes it. Read the terms, then sign without wage or cancel.",
             )
         })?),
         None => None,
     };
+    let terms_set = if edits.is_empty() {
+        None
+    } else {
+        Some(contract_terms::apply(&root, &edits).map_err(|error| {
+            let mut details = error
+                .details
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            details["wage"] = json!(wage_set);
+            error.with_details(details)
+        })?)
+    };
     pause();
     let before = parse_contract(&card_texts(&root)?);
+    // Read in full (options and add types) only on a plain read. The rows are a reading beside the
+    // action: one that fails is reported and does not stop a sign or a cancel.
+    let full = action == "read" && edits.is_empty() && wage.is_none();
+    let rows = contract_terms::read(&root, full)
+        .unwrap_or_else(|error| json!({ "rows": null, "error": error.message }));
     let mut reply = json!({
         "person": before["speaker"],
         "job": before["role"],
@@ -1737,20 +1812,54 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         "terms": before["terms"],
         "staff": before["staff"],
         "wage": wage_set,
+        "term_rows": rows["rows"],
+        "term_rows_error": rows.get("error"),
+        "terms_set": terms_set,
         "opened_entry": opened_entry,
         "open_dialog": open_dialog,
     });
+    for key in ["promise_types", "bonus_types", "clause_types"] {
+        if let Some(types) = rows.get(key) {
+            reply[key] = types.clone();
+        }
+    }
     match action {
         "sign" => {
-            let pressed = press_action(&root, 0)?;
+            let was_promises = contract_terms::on_promises_stage()?;
+            let pressed = press_action(&root, 0)
+                .map_err(|error| disabled_sign(error, before["actions"][0].as_str(), &reply))?;
             let (dialog, says, answer) = await_answer(CONTRACT_TOOL, &root, &before)?;
             reply["pressed"] = json!(pressed);
             reply["dialog"] = json!(dialog);
+            // An answer that keeps two actions is a proposal answered on the same stage, unless
+            // the promises gave way to the contract (its clause menu showing) without the
+            // single "Negociar Contrato" step between them.
+            let proposed = match &answer {
+                Answer::Stage(actions) if actions.len() > 1 => {
+                    !(was_promises && !contract_terms::on_promises_stage()?)
+                }
+                _ => false,
+            };
             match answer {
                 Answer::Closed => {
                     reply["outcome"] = json!({ "closed": true, "response": says });
                     reply["next_step"] = json!(
                         "The terms were put to the person; the response says what they answered. A decision still to come arrives in the inbox: call game_advance, then game_inbox_list."
+                    );
+                }
+                Answer::Stage(actions) if proposed => {
+                    // Changed terms turn the main action into a proposal (Sugerir Termos): the
+                    // person answers it and the card stays on the same stage, now offering to
+                    // finalise the terms as they stand.
+                    reply["outcome"] = json!({
+                        "closed": false,
+                        "stage_agreed": false,
+                        "proposed": true,
+                        "response": says,
+                        "actions": actions,
+                    });
+                    reply["next_step"] = json!(
+                        "The terms were proposed and the person answered (response); the card is still open on the same stage. Read it, then sign again to finalise the terms as they stand, change them first, or cancel."
                     );
                 }
                 Answer::Stage(actions) => {
@@ -1799,13 +1908,14 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         }
         _ => {
             reply["next_step"] = json!(
-                "Call again with action sign to agree these terms or cancel to walk away; wage changes the offered wage first."
+                "Call again with action sign to agree these terms or cancel to walk away; first, wage changes the wage, set_terms a row's amount or option, promises, bonuses and clauses add rows from promise_types, bonus_types and clause_types, and remove_terms drops removable rows."
             );
         }
     }
     Ok(reply)
 }
 
+mod contract_terms;
 mod offer_terms;
 mod selling;
 mod trade;
