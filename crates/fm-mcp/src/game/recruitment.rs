@@ -1936,8 +1936,10 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
 
 mod contract_terms;
 mod offer_terms;
+mod offer_to_clubs;
 mod selling;
 mod trade;
+pub use offer_to_clubs::offer_to_clubs;
 pub use selling::transfer_status;
 pub(crate) use trade::TRADE_TOOL;
 pub use trade::trade_offer;
