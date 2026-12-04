@@ -29,6 +29,8 @@ const DOWN: &str = "downenabled";
 const CLOSE: &str = "close-button";
 const HEADING: &str = "TIFO-TableHeaderTemplate";
 const STEP: &str = "set-piece priorities";
+/// The most matches the bridge returns for one lookup.
+const LOOKUP_LIMIT: usize = 200;
 
 /// One row of either list: a player in the current category's ranking, or a category.
 #[derive(Clone, Debug, Default)]
@@ -105,14 +107,29 @@ fn inside(outer: &str, element: &Element) -> bool {
     element.path.starts_with(&format!("{outer}/"))
 }
 
+/// Every shown match of `query`, failing rather than reading a list the lookup cut short. A
+/// lookup's limit counts hidden elements too; live 2026-12-04 a view scrolled halfway bound 24
+/// rows, 61 buttons and 72 rating badges.
+fn every(mut query: Value) -> Result<Vec<Element>, ToolError> {
+    query["limit"] = json!(LOOKUP_LIMIT);
+    let found = find(query.clone())?;
+    if found.len() >= LOOKUP_LIMIT {
+        return Err(not_confirmed(
+            STEP,
+            format!("the popup holds more elements than one lookup returns ({query})"),
+        ));
+    }
+    Ok(found.into_iter().filter(|el| el.shown).collect())
+}
+
 fn read_lists(root: &str) -> Result<Lists, ToolError> {
     let tabs = tabs(root)?;
-    let rows = shown(json!({ "name": ROW, "under": root, "limit": 80 }))?;
-    let names = shown(json!({ "name": "primary-text", "under": root, "limit": 80 }))?;
-    let numbers = shown(json!({ "name": "fm-tactics-shirt-number", "under": root, "limit": 80 }))?;
-    let statuses = shown(json!({ "name": "PositionDetails", "under": root, "limit": 80 }))?;
-    let badges = shown(json!({ "name": "badge-text", "under": root, "limit": 200 }))?;
-    let buttons = shown(json!({ "type": "SIButton", "under": root, "limit": 200 }))?;
+    let rows = every(json!({ "name": ROW, "under": root }))?;
+    let names = every(json!({ "name": "primary-text", "under": root }))?;
+    let numbers = every(json!({ "name": "fm-tactics-shirt-number", "under": root }))?;
+    let statuses = every(json!({ "name": "PositionDetails", "under": root }))?;
+    let badges = every(json!({ "name": "badge-text", "under": root }))?;
+    let buttons = every(json!({ "type": "SIButton", "under": root }))?;
     let headings: Vec<Element> = shown(json!({ "name": "text", "under": root, "limit": 40 }))?
         .into_iter()
         .filter(|el| el.under(HEADING))
@@ -242,6 +259,15 @@ fn read_full(root: &str) -> Result<Lists, ToolError> {
     let Some(scroll) = ranking_scroll(root)? else {
         return read_lists(root);
     };
+    let max = bridge::ui_set_value(&scroll, json!(0))?["max"]
+        .as_f64()
+        .unwrap_or(0.0);
+    if max / LIST_STEP >= f64::from(LIST_VIEWS - 1) {
+        return Err(not_confirmed(
+            STEP,
+            format!("the ranking scrolls further ({max}) than the views read cover"),
+        ));
+    }
     let mut first: Option<Lists> = None;
     let mut merged = Vec::new();
     scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
