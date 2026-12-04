@@ -420,18 +420,18 @@ pub fn ui_set_value(path: &str, value: Value) -> Result<Value, ToolError> {
 /// hooks and clears it, `read` drains it, `stop` unhooks and returns what was left. Nothing the
 /// game does is altered — every hook returns and the game's call proceeds.
 ///
-/// `start` may add two streams, both off unless asked for: `ui` (the screens' own events, where a
-/// tab or menu press shows) and `writes` (binding writes, where a dropdown or toggle shows). The
-/// other actions take no fields.
-pub fn event_log(action: &str, ui: bool, writes: bool) -> Result<Value, ToolError> {
+/// `start` may add three streams, all off unless asked for: `ui` (the screens' own events, where a
+/// tab or menu press shows), `writes` (binding writes, where a dropdown or toggle shows) and
+/// `contexts` (every event context a screen sends, with the element it was set up on, where a
+/// dialog button or a tile shows). The other actions take no fields.
+pub fn event_log(action: &str, ui: bool, writes: bool, contexts: bool) -> Result<Value, ToolError> {
     let mut fields = Map::new();
     let op = match action {
         "start" => {
-            if ui {
-                fields.insert("ui".into(), json!(true));
-            }
-            if writes {
-                fields.insert("writes".into(), json!(true));
+            for (name, on) in [("ui", ui), ("writes", writes), ("contexts", contexts)] {
+                if on {
+                    fields.insert(name.into(), json!(true));
+                }
             }
             "event_log_start"
         }

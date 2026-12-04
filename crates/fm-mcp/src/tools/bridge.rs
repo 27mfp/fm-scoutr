@@ -213,6 +213,7 @@ pub fn event_log(arguments: &Value) -> ToolResult {
         text(arguments, "action").unwrap_or("read"),
         flag(arguments, "ui", false),
         flag(arguments, "writes", false),
+        flag(arguments, "contexts", false),
     )
     .map_err(refused(
         "Call game_event_log with action start before reading.",

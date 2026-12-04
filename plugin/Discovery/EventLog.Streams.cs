@@ -26,6 +26,13 @@ namespace FmAgent;
 /// <c>GamePlugin.PerformChannelActions</c>: a dropdown or a toggle writing one binding. Each entry
 /// names the property and its path in the binding tree. These prefixes take struct arguments,
 /// the least proven kind, so they are opt-in.</item>
+/// <item><b>contexts</b>: every event context the screens send (stream <c>send</c>), whatever its
+/// type. <c>EventContextBase.PrepareToSend</c> is not virtual, so one postfix there sees all 269
+/// context types of FM.UI and SI.Bindable, where the always-on <c>context</c> stream patches 13
+/// tactics families one by one. Each entry names the context's own type, its event id, the
+/// element it was set up on (name, type, USS classes, named ancestors) and the binding paths of
+/// its source and root keys, and fills its event to read the payload. Opt-in, because filling an
+/// event on every send costs time on the game's thread.</item>
 /// </list>
 /// Like the rest of the log, every prefix returns and the game's call proceeds; nothing escapes.
 /// </summary>
@@ -37,33 +44,64 @@ internal static partial class EventLog
     private static readonly HashSet<string> IgnoredProperties = new() { "IdleTime" };
     private static readonly HashSet<string> IgnoredEvents = new() { "EventFmxAuditHeartbeat" };
 
-    // UI events a pointer or a layout pass sends many times a second: never what a press is.
-    private static readonly string[] IgnoredUiWords =
+    // UI events a pointer or a layout pass sends many times a second: never what a press is. They
+    // are matched as the first word of the type's own name (PointerMoveEvent, FocusInEvent), so a
+    // press whose name merely contains one (RecruitmentFocus…, …Ticket…) is kept.
+    private static readonly string[] IgnoredLeadingWords =
     {
-        "Pointer", "Mouse", "Hover", "Tooltip", "Wheel", "Layout", "Geometry", "Focus", "Tick", "Idle",
+        "Pointer", "Mouse", "Wheel", "Layout", "Geometry", "Focus", "Blur", "Tick", "Idle",
     };
+
+    // Hover and tooltip events, matched anywhere in the name: no press is named after them.
+    private static readonly string[] IgnoredWords = { "Hover", "Tooltip" };
 
     private static long _sequence;
     private static bool _ui;
     private static bool _writes;
+    private static bool _contexts;
     private static (int Frame, uint Event)? _lastDispatch;
     private static (int Frame, ulong Key)? _lastWrite;
     private static (int Frame, IntPtr Event)? _lastUiEvent;
 
-    private static (bool Ui, bool Writes) StreamFlags(string raw)
+    private static (bool Ui, bool Writes, bool Contexts) StreamFlags(string raw)
     {
         try
         {
             if (!string.IsNullOrEmpty(raw) && JsonNode.Parse(raw) is JsonObject request)
             {
-                return (request["ui"]?.GetValue<bool>() ?? false, request["writes"]?.GetValue<bool>() ?? false);
+                return (
+                    request["ui"]?.GetValue<bool>() ?? false,
+                    request["writes"]?.GetValue<bool>() ?? false,
+                    request["contexts"]?.GetValue<bool>() ?? false);
             }
         }
         catch
         {
             // A request without flags starts the plain log.
         }
-        return (false, false);
+        return (false, false, false);
+    }
+
+    /// <summary>Whether a type's own name is pointer, layout or hover chatter.</summary>
+    private static bool IsChatter(string fullName)
+    {
+        var dot = fullName.LastIndexOf('.');
+        var name = dot < 0 ? fullName : fullName[(dot + 1)..];
+        foreach (var word in IgnoredLeadingWords)
+        {
+            if (name.StartsWith(word, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        foreach (var word in IgnoredWords)
+        {
+            if (name.Contains(word, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<string> Streams()
@@ -77,6 +115,10 @@ internal static partial class EventLog
         {
             streams.Add("write");
         }
+        if (_contexts)
+        {
+            streams.Add("send");
+        }
         return streams;
     }
 
@@ -84,13 +126,19 @@ internal static partial class EventLog
     {
         _ui = false;
         _writes = false;
+        _contexts = false;
         _lastDispatch = null;
         _lastWrite = null;
         _lastUiEvent = null;
     }
 
-    private static void PatchStreams(bool ui, bool writes, List<string> patched, List<string> failed)
+    private static void PatchStreams(bool ui, bool writes, bool contexts, List<string> patched, List<string> failed)
     {
+        if (contexts && !_contexts)
+        {
+            _contexts = Patch(typeof(SI.Bindable.Events.EventContextBase), "PrepareToSend", Type.EmptyTypes,
+                nameof(ContextSendPostfix), patched, failed, postfix: true);
+        }
         if (ui && !_ui)
         {
             var any = Patch(typeof(EventSubsystem), "SendEvent", new[] { typeof(EventBase) }, nameof(UiEventPrefix), patched, failed);
@@ -116,15 +164,23 @@ internal static partial class EventLog
             nameof(PluginEventPrefix), patched, failed);
     }
 
-    private static bool Patch(Type type, string method, Type[] parameters, string prefix, List<string> patched, List<string> failed)
+    private static bool Patch(Type type, string method, Type[] parameters, string hookName, List<string> patched,
+        List<string> failed, bool postfix = false)
     {
         var name = type.Name + "." + method;
         try
         {
             var original = AccessTools.Method(type, method, parameters)
                 ?? throw new MissingMethodException(type.FullName, method);
-            var hook = typeof(EventLog).GetMethod(prefix, BindingFlags.Static | BindingFlags.NonPublic);
-            _harmony!.Patch(original, prefix: new HarmonyMethod(hook));
+            var hook = new HarmonyMethod(typeof(EventLog).GetMethod(hookName, BindingFlags.Static | BindingFlags.NonPublic));
+            if (postfix)
+            {
+                _harmony!.Patch(original, postfix: hook);
+            }
+            else
+            {
+                _harmony!.Patch(original, prefix: hook);
+            }
             patched.Add(name);
             return true;
         }
@@ -182,12 +238,9 @@ internal static partial class EventLog
             _lastUiEvent = (Frame(), pointer);
             string name;
             try { name = __0.GetIl2CppType().FullName; } catch { name = __0.GetType().FullName; }
-            foreach (var word in IgnoredUiWords)
+            if (IsChatter(name))
             {
-                if (name.Contains(word, StringComparison.Ordinal))
-                {
-                    return;
-                }
+                return;
             }
             var entry = new Dictionary<string, object>
             {
@@ -204,6 +257,88 @@ internal static partial class EventLog
         catch
         {
             // The observer must never break the observed call.
+        }
+    }
+
+    // After PrepareToSend, so the context has bound its data and its event can be filled.
+    private static void ContextSendPostfix(SI.Bindable.Events.EventContextBase __instance)
+    {
+        try
+        {
+            if (!_patched || !_contexts || __instance == null)
+            {
+                return;
+            }
+            string name;
+            try { name = __instance.GetIl2CppType().FullName; } catch { name = __instance.GetType().FullName; }
+            if (IsChatter(name))
+            {
+                return;
+            }
+            var entry = new Dictionary<string, object>
+            {
+                ["stream"] = "send",
+                ["context"] = name,
+            };
+            try { entry["event_id"] = __instance.SerializableIdentity; } catch { }
+            try { entry["status"] = __instance.Status.ToString(); } catch { }
+            AddTarget(entry, __instance);
+            try { entry["source_path"] = PathOf(NodeOf(__instance.SourceKey)); } catch { }
+            try { entry["root_path"] = PathOf(NodeOf(__instance.EventRootKey)); } catch { }
+            // The context's own proxy type declares FillEvent with its event type; the base proxy
+            // the hook receives does not.
+            var own = FindLoadedType(name);
+            if (own != null && own != __instance.GetType())
+            {
+                try
+                {
+                    AddFilledPayload(entry, Activator.CreateInstance(own, __instance.Pointer));
+                }
+                catch (Exception error)
+                {
+                    entry["fill_error"] = error.GetType().Name + ": " + error.Message;
+                }
+            }
+            else if (own == null)
+            {
+                entry["fill_error"] = "no managed proxy for " + name;
+            }
+            Enqueue(entry);
+        }
+        catch
+        {
+            // The observer must never break the observed call.
+        }
+    }
+
+    /// <summary>
+    /// The element the context was set up on, as ui_find reports it, so a recorded press names a
+    /// control by what it is; or, for a component target, the component's type.
+    /// </summary>
+    private static void AddTarget(Dictionary<string, object> entry, SI.Bindable.Events.EventContextBase context)
+    {
+        try
+        {
+            var target = context.Target;
+            if (target == null || target.IsNull)
+            {
+                return;
+            }
+            var element = target.Element;
+            if (element != null)
+            {
+                entry["target"] = UiControl.DescribeTarget(element);
+                return;
+            }
+            var component = target.Component;
+            if (component != null)
+            {
+                entry["target"] = new Dictionary<string, object> { ["component"] = component.GetIl2CppType().FullName };
+            }
+        }
+        catch (Exception error)
+        {
+            entry["target_error"] = error.GetType().Name;
         }
     }
 
