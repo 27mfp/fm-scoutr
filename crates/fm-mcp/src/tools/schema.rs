@@ -101,8 +101,8 @@ pub fn list() -> Vec<Value> {
              every call reopens the popup on the Bolas Paradas screen's type, on the attacking \
              side; throw-in types show no takers and are refused; an unknown type closes the menu and is refused with the \
              types it offers. `remove` with `side` takes an added taker out again. Refused while a staff \
-             member is responsible for set pieces; the refusal names how to take control \
-             (TakeControlSetter, then game_set_pieces_setup for the wizard it opens).",
+             member is responsible for set pieces, or while the set-piece wizard is open; \
+             game_set_pieces_setup takes control and walks the wizard.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional set piece type as the type menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo). Chosen on the Bolas Paradas screen with the popup closed, then the popup is reopened on it; without it the screen's type is used. Throw-in types and the defending scenario show no takers and are refused."},
                 "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
@@ -784,8 +784,15 @@ pub fn list() -> Vec<Value> {
             "Take the set-piece wizard (SetPieceWizard) through its six steps with the technical \
              staff's suggestion on each (the first option when none is marked), then press \
              Confirmar and stop: nothing is pressed in the set-piece editor that follows. Opens \
-             the set-piece screen when it is not open. Returns what each step offered and chose.",
-            json!({}),
+             the set-piece screen when it is not open. Returns what each step offered and chose, \
+             and the editor's state read back. While a staff member is responsible for set \
+             pieces it says who and presses nothing; with confirm: true it presses Take Control \
+             (TakeControlSetter) first. Once in control the screen showed no way to hand set \
+             pieces back, and the wizard stays open until finished: a failed walk can be resumed \
+             by calling the tool again. With the wizard finished it returns changed: false.",
+            json!({
+                "confirm": {"type": "boolean", "default": false, "description": "While set pieces are delegated: true takes control and walks the wizard; false only says who is responsible."}
+            }),
         ),
         tool(
             "game_load_career",
@@ -2794,7 +2801,12 @@ pub fn output(name: &str) -> Value {
             "next_step": {"type": "string"}
         }),
         "game_set_pieces_setup" => json!({
-            "confirmed": {"type": "boolean", "description": "Always true: a wizard still on a step afterwards is an error."},
+            "confirmed": {"type": "boolean", "description": "True once the wizard was confirmed (a wizard still on a step afterwards is an error); false when nothing was pressed."},
+            "changed": {"type": "boolean", "description": "Set to false when nothing was pressed: set pieces still delegated without confirm, or already in control with the wizard finished."},
+            "delegated_to": {"type": ["string", "null"], "description": "Without confirm on the delegated view: the staff member responsible."},
+            "take_control_enabled": {"type": "boolean", "description": "Without confirm on the delegated view: whether Take Control can be pressed."},
+            "took_control_from": {"type": ["string", "null"], "description": "Set when this call took control from a staff member."},
+            "state": {"type": "object", "description": "The editor read back after the wizard, or as found: set piece type, scenario, delivery, taker, aim."},
             "steps": {"type": "array", "items": {"type": "object"}},
             "open_panels": {"type": "array"},
             "next_step": {"type": "string"}

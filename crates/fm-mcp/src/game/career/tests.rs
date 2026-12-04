@@ -471,6 +471,28 @@ fn the_staff_suggestion_is_the_option_that_carries_the_badge() {
     );
     assert_eq!(choose_suggested(&options), Some(1));
 
+    // In English the badge reads "Staff Preference"; it is known by its place, under
+    // StaffPreference (live 2026-12-04).
+    let mut badge = page_text("0/1/1/2/1/0", "Staff Preference");
+    badge.ancestors = vec!["StaffPreference".into(), "SIVisibleStaffPreference".into()];
+    let english = vec![
+        page_text("0/1/1/0/0", "Near Post"),
+        page_text("0/1/1/1/0", "Central"),
+        page_text("0/1/1/2/0", "Far Post"),
+        badge,
+    ];
+    let (_, options) = read_page(
+        &english,
+        &[
+            page_radio("0/1/1/0"),
+            page_radio("0/1/1/1"),
+            page_radio("0/1/1/2"),
+        ],
+    );
+    let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+    assert_eq!(labels, ["Near Post", "Central", "Far Post"]);
+    assert_eq!(choose_suggested(&options), Some(2));
+
     // No badge: the first option. No options: nothing.
     let plain = vec![page_text("0/1/1/0/0", "Marcação Zonal")];
     let (counter, options) = read_page(&plain, &[page_radio("0/1/1/0")]);
@@ -558,12 +580,51 @@ fn presses(requests: &[Value]) -> Vec<String> {
 /// the next button shows only once an option is chosen), 7 the editor. With `stuck` the next
 /// button does nothing, as when a choice did not register.
 fn set_piece_server(stuck: bool) -> ScriptedServer {
-    let (mut step, mut chosen) = (0, false);
+    set_piece_server_from(0, stuck)
+}
+
+/// [`set_piece_server`] from step -1: set pieces delegated to a staff member, the view naming
+/// him and its Take Control button, which opens the wizard.
+fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
+    let (mut step, mut chosen) = (start, false);
     ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let wizard = ["SetPieceWizard"];
-        let mut elements = Vec::new();
-        if step <= 6 {
+        let mut elements = vec![el("0/0", "SIElement", "OnThePitchSetPiecesTool", "", &[])];
+        if step > 6 {
+            // The editor: its set piece type under the select bar.
+            elements.push(el(
+                "0/0/1",
+                "SIText",
+                "",
+                "Cantos",
+                &["SelectionField", "SelectBar"],
+            ));
+        }
+        if step < 0 {
+            let view = ["SetPieceResponsibilitiesSelection"];
+            elements.push(el(
+                "0/0/2",
+                "SIElement",
+                "SetPieceResponsibilitiesSelection",
+                "",
+                &[],
+            ));
+            elements.push(el(
+                "0/0/2/0",
+                "SIText",
+                "Name",
+                "Ricardo Rocha",
+                &["AssignableStaff", view[0]],
+            ));
+            elements.push(el(
+                "0/0/2/1",
+                "SIButton",
+                "",
+                "",
+                &["TakeControlSetter", view[0]],
+            ));
+        } else if step <= 6 {
             elements.push(el("0/1", "SIElement", "SetPieceWizard", "", &[]));
         }
         if step == 0 {
@@ -606,6 +667,7 @@ fn set_piece_server(stuck: bool) -> ScriptedServer {
             "ui_find" => find_in(&elements, &request),
             "ui_press" => {
                 match request["path"].as_str().unwrap() {
+                    "0/0/2/1" => step = 0,
                     "0/1/0" => step = 1,
                     "0/1/3" if !stuck => {
                         step += 1;
@@ -643,6 +705,44 @@ fn the_set_piece_wizard_takes_the_staff_suggestion_on_every_step() {
         expected.push("0/1/3".into());
     }
     assert_eq!(pressed, expected);
+}
+
+#[test]
+fn delegated_set_pieces_are_taken_over_only_with_confirm() {
+    let server = set_piece_server_from(-1, false);
+    let _env = BridgeEnv::set(server.addr());
+    let preview = set_pieces_setup(&json!({})).unwrap();
+    assert_eq!(preview["changed"], json!(false));
+    assert_eq!(preview["delegated_to"], json!("Ricardo Rocha"));
+    assert_eq!(preview["take_control_enabled"], json!(true));
+    assert!(presses(&server.requests()).is_empty());
+
+    let reply = set_pieces_setup(&json!({ "confirm": true })).unwrap();
+    assert_eq!(reply["confirmed"], json!(true));
+    assert_eq!(reply["took_control_from"], json!("Ricardo Rocha"));
+    assert_eq!(reply["state"]["set_piece_type"], json!("Cantos"));
+    assert_eq!(reply["steps"].as_array().unwrap().len(), 6);
+    let pressed = presses(&server.requests());
+    assert_eq!(pressed[..2], ["0/0/2/1".to_string(), "0/1/0".to_string()]);
+
+    // In control, with the wizard finished: nothing to do, nothing pressed.
+    let again = set_pieces_setup(&json!({ "confirm": true })).unwrap();
+    assert_eq!(again["changed"], json!(false));
+    assert!(presses(&server.requests()).is_empty());
+}
+
+#[test]
+fn a_wizard_left_unfinished_after_taking_control_says_how_to_resume() {
+    let server = set_piece_server_from(-1, true);
+    let _env = BridgeEnv::set(server.addr());
+    let error = set_pieces_setup(&json!({ "confirm": true })).unwrap_err();
+    assert_eq!(error.code, Code::NotConfirmed);
+    assert!(
+        error.next_step.contains("Ricardo Rocha"),
+        "{}",
+        error.next_step
+    );
+    assert!(error.next_step.contains("resumes"), "{}", error.next_step);
 }
 
 #[test]
