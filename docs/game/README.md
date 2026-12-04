@@ -480,11 +480,13 @@ checkboxes. "Oferecer jogador" sends at once and closes the card, even with no t
 target, the director's note names the club ("será enviada para Pyramids" / "will be sent to
 Pyramids"); with several, it speaks of "os clubes que foram escolhidos como alvo". A loan card ticks
 its loan list checkbox by default, so sending a loan also lists the player for loan, and he stays
-listed after the clubs decline. Live on 2026-12-04, once per language, Kamiński's loan status read
-"Available for loan" right after the send in the English run (tile still "Not set"), and in the
-Portuguese run only after the next day. The cause is not established. There is no withdrawal. The entry is gone from the folder until the clubs
+listed after the clubs decline. Live on 2026-12-04, Kamiński's loan status read "Available for
+loan" / "Disponível para empréstimo" right after the send in three runs (tile still "Not set"), and
+in one Portuguese run only after the next day. The cause is not established. There is no withdrawal. The entry is gone from the folder until the clubs
 answer in the inbox, within five days ("Pyramids rejeita apresentar proposta por Heorhii Sudakov" /
-"Pyramids decline to make offer for Heorhii Sudakov"), and then it is back.
+"Pyramids decline to make offer for Heorhii Sudakov"; for several clubs one message, "Clubes
+recusam apresentar uma proposta por Jakub Kamiński" / "Clubs decline to make an offer for Jakub
+Kamiński"), and then it is back.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
