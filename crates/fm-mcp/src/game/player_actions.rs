@@ -10,7 +10,9 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
-use crate::game::club::wait_for_modal_and_handle;
+use crate::game::club::{
+    answer_modal, open_transfer_clauses_card, wait_for_modal, wait_for_modal_and_handle,
+};
 use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
 use crate::game::ui::{
@@ -50,6 +52,24 @@ const RECALL_STEP: &str = "recall from loan";
 pub(crate) const OFFER_TO_CLUBS_ENTRY: [&str; 2] =
     ["Oferecer via TransferRoom", "Offer via TransferRoom"];
 const OFFER_TO_CLUBS_STEP: &str = "offer to clubs";
+/// The menu folder holding a player's contract actions.
+const CONTRACT_FOLDER: [&str; 2] = ["Contrato", "Contract"];
+/// The contract folder's entry that triggers the extension clause of an own player's contract,
+/// one the club may run at its option. It asks first ("Activar cláusula de prolongamento do
+/// contrato por 1 ano(s) para …?") and is gone once run (live 2026-12-04). No label id is
+/// generated for it yet (ADR 0013).
+pub(crate) const EXTENSION_ENTRY: [&str; 2] = [
+    "Activar Cláusula de Prolongamento do Contrato",
+    "Trigger Contract Extension Clause",
+];
+/// The transfer folder's entry that offers another club the buy-back price of a player the club
+/// sold with a buy-back clause. It asks first ("Tem a certeza que quer recomprar … ao … por
+/// 2,5M €?"); once accepted the offer is out and the folder lists the withdraw entry instead. The
+/// folder listed it when the report was opened from the transfer clauses card, again after the
+/// offer was withdrawn, and often not when opened elsewhere (live 2026-12-04). No label id is
+/// generated for it yet (ADR 0013).
+pub(crate) const BUY_BACK_ENTRY: [&str; 2] = ["Fazer Proposta de Recompra", "Make Buy Back Offer"];
+const CLAUSE_STEP: &str = "activate clause";
 
 /// One open level of the menu: its entries, each with its label.
 struct Level {
@@ -756,6 +776,299 @@ pub(crate) fn offer_to_clubs_listed(player: &str) -> Result<bool, ToolError> {
     Ok(true)
 }
 
+/// A clause the club can act on from a player's actions menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clause {
+    /// An own player's contract extension at the club's option.
+    ContractExtension,
+    /// The buy-back clause of a player the club sold.
+    BuyBack,
+}
+
+impl Clause {
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "contract_extension" | "extension" => Some(Self::ContractExtension),
+            "buy_back" | "buyback" => Some(Self::BuyBack),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::ContractExtension => "contract_extension",
+            Self::BuyBack => "buy_back",
+        }
+    }
+
+    fn folder(self) -> &'static [&'static str; 2] {
+        match self {
+            Self::ContractExtension => &CONTRACT_FOLDER,
+            Self::BuyBack => &TRANSFER_FOLDER,
+        }
+    }
+
+    fn entry(self) -> &'static [&'static str; 2] {
+        match self {
+            Self::ContractExtension => &EXTENSION_ENTRY,
+            Self::BuyBack => &BUY_BACK_ENTRY,
+        }
+    }
+}
+
+/// Open `player`'s menu and its folder labelled one of `labels`, and return the folder. The menu
+/// is left open on success and closed on error.
+fn open_named_folder(player: &str, labels: &[&str]) -> Result<Level, ToolError> {
+    let top = open_actions(player)?;
+    let Some((folder_label, folder)) = top
+        .entries
+        .iter()
+        .find(|(label, _)| labels::is_label(label, labels))
+    else {
+        let offered = top.labels();
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("the actions menu of {player} has no {:?} folder", labels[0]),
+            "Read the menu with game_player_action to see what it offers.",
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    let Some(level) = open_folder(0, folder, player)? else {
+        close_menu()?;
+        return Err(not_confirmed(
+            CLAUSE_STEP,
+            format!("hovering {folder_label:?} in {player}'s menu opened nothing"),
+        ));
+    };
+    Ok(level)
+}
+
+/// Open `name`'s report the way `clause` needs (from the transfer clauses card for a buy-back)
+/// and the folder holding its entry. Returns the name the report shows and the folder, menu open.
+fn open_clause_folder(name: &str, clause: Clause) -> Result<(String, Level), ToolError> {
+    if menu()?.is_some() {
+        close_menu()?;
+    }
+    if clause == Clause::BuyBack {
+        open_transfer_clauses_card()?;
+    }
+    let shown_name = open_player(name)?;
+    let folder = open_named_folder(&shown_name, clause.folder())?;
+    Ok((shown_name, folder))
+}
+
+/// Whether `message` names the player the report shows as `shown_name`: it holds his last name.
+fn names_player(message: &str, shown_name: &str) -> bool {
+    let Some(last) = shown_name.split_whitespace().last() else {
+        return false;
+    };
+    let last = last.to_lowercase();
+    message
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+        .any(|word| word == last)
+}
+
+/// Whether `name`'s folder lists `clause`'s entry, opened afresh up to [`READ_BACK_TRIES`] times
+/// while the answer is not `want`. For a buy-back also whether the withdraw entry is listed. The
+/// menu is closed after each read.
+fn clause_entry_listed(name: &str, clause: Clause, want: bool) -> Result<(bool, bool), ToolError> {
+    let mut read = (!want, false);
+    for _ in 0..READ_BACK_TRIES {
+        let (_, folder) = open_clause_folder(name, clause)?;
+        close_menu()?;
+        read = (
+            entry_named(&folder, clause.entry()).is_some(),
+            withdraw_entry(&folder).is_some(),
+        );
+        if read.0 == want {
+            break;
+        }
+    }
+    Ok(read)
+}
+
+/// The `game_clause_activate` tool: act on a clause from a player's actions menu, the extension
+/// clause of an own player's contract or the buy-back clause of a player the club sold.
+/// `confirm: false` (the default) presses the entry, reads the game's question (the years or the
+/// price) and answers no, then reads the menu back to check the entry is still listed;
+/// `confirm: true` answers yes and reads the menu back until the entry is gone.
+pub fn clause_activate(arguments: &Value) -> ToolResult {
+    let name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "name is required",
+                "Pass the player's name, for example from game_transfer_clauses_read or save_squad_list.",
+            )
+        })?;
+    let clause = arguments
+        .get("clause")
+        .and_then(Value::as_str)
+        .and_then(Clause::parse)
+        .ok_or_else(|| {
+            ToolError::invalid(
+                "clause must be contract_extension or buy_back",
+                "Pass contract_extension for an own player's contract extension clause, or buy_back for a player the club sold with a buy-back clause.",
+            )
+        })?;
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (shown_name, folder) = open_clause_folder(name, clause)?;
+    let Some((label, entry)) = entry_named(&folder, clause.entry()).cloned() else {
+        let offered = folder.labels();
+        close_menu()?;
+        let why = match clause {
+            Clause::ContractExtension => {
+                "His contract holds no extension clause the club can trigger now, or it was already triggered; the entry is matched by its Portuguese or English label."
+            }
+            Clause::BuyBack => {
+                "The club holds no buy-back clause on him that can be used now (game_transfer_clauses_read lists the clauses), or an offer for him is already out; the entry is matched by its Portuguese or English label."
+            }
+        };
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the menu of {shown_name} lists no {} entry that this tool recognises",
+                clause.key()
+            ),
+            why,
+        )
+        .with_details(json!({ "offered": offered })));
+    };
+    if !entry.enabled {
+        close_menu()?;
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{label:?} is listed for {shown_name} but disabled"),
+            "The game does not let the clause be used now.",
+        ));
+    }
+    let via = press(&entry)?["via"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if via != RUN_VIA {
+        close_menu()?;
+        return Err(not_confirmed(
+            CLAUSE_STEP,
+            format!("pressing {label:?} went through {via:?}, which does not run an action"),
+        ));
+    }
+    // From here the entry was pressed: every failure says so, with what the game showed.
+    let pressed = |message: String, question: Value| {
+        ToolError::new(
+            Code::NotConfirmed,
+            Backend::GameBridge,
+            message,
+            "The entry was pressed. Read the player's menu (game_player_action) and, for a buy-back, game_transfer_activity_read before trying again.",
+        )
+        .with_details(json!({ "step": CLAUSE_STEP, "pressed": label, "question": question }))
+    };
+    let modal = wait_for_modal().map_err(|error| {
+        pressed(
+            format!("reading the game's question failed: {}", error.message),
+            Value::Null,
+        )
+    })?;
+    let Some(modal) = modal else {
+        return Err(pressed(
+            "the game asked nothing after the entry".into(),
+            Value::Null,
+        ));
+    };
+    let asked = json!({ "title": modal.title, "message": modal.message });
+    let about_him = modal
+        .message
+        .as_deref()
+        .is_some_and(|message| names_player(message, &shown_name));
+    // A question about someone else is never accepted.
+    let accept = confirm && about_him;
+    let closed = answer_modal(&modal, accept).map_err(|error| {
+        pressed(
+            format!("answering the game's question failed: {}", error.message),
+            asked.clone(),
+        )
+    })?;
+    let question = json!({
+        "title": modal.title,
+        "message": modal.message,
+        "answered": if accept { "yes" } else { "no" },
+        "closed": closed,
+    });
+    if !closed {
+        return Err(pressed(
+            "the game's question did not close after it was answered".into(),
+            question,
+        ));
+    }
+    if !about_him {
+        return Err(pressed(
+            format!("the game's question does not name {shown_name}, so it was answered no"),
+            question,
+        ));
+    }
+    let want_listed = !confirm;
+    let (listed, offer_out) =
+        clause_entry_listed(&shown_name, clause, want_listed).map_err(|error| {
+            pressed(
+                format!("reading the menu back failed: {}", error.message),
+                question.clone(),
+            )
+        })?;
+    if listed != want_listed {
+        let message = if confirm {
+            format!(
+                "after the question was answered yes, the menu of {shown_name} still lists {label:?}"
+            )
+        } else {
+            format!(
+                "after the question was answered no, the menu of {shown_name} no longer lists {label:?}"
+            )
+        };
+        return Err(pressed(message, question));
+    }
+    if clause == Clause::BuyBack && confirm && !offer_out {
+        return Err(pressed(
+            format!(
+                "after the buy-back the transfer menu of {shown_name} lists no offer to withdraw"
+            ),
+            question,
+        ));
+    }
+    let next_step = match (clause, confirm) {
+        (_, false) => {
+            "Nothing was done: the question was answered no and the entry is still listed. Call again with confirm true to use the clause."
+        }
+        (Clause::ContractExtension, true) => {
+            "His contract now runs on by the years the question named; save_squad_list reads contract_end once the career is saved."
+        }
+        (Clause::BuyBack, true) => {
+            "The offer is out: game_transfer_activity_read lists it and game_transfer_offer_withdraw takes it back. The club answers in the inbox."
+        }
+    };
+    Ok(json!({
+        "player": shown_name,
+        "clause": clause.key(),
+        "entry": label,
+        "question": question,
+        "activated": confirm,
+        "entry_listed": listed,
+        "offer_out": (clause == Clause::BuyBack).then_some(offer_out),
+        "next_step": next_step,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,6 +1103,49 @@ mod tests {
             entries: vec![entry("Empréstimo"), entry("Oferecer via TransferRoom")],
         };
         assert!(entry_named(&folder, &RECALL_ENTRY).is_none());
+    }
+
+    #[test]
+    fn a_clause_is_named_either_way_and_finds_its_entry_in_either_language() {
+        assert_eq!(
+            Clause::parse("contract_extension"),
+            Some(Clause::ContractExtension)
+        );
+        assert_eq!(Clause::parse("Buy-Back"), Some(Clause::BuyBack));
+        assert_eq!(Clause::parse("release"), None);
+        for label in ["Fazer Proposta de Recompra", "Make Buy Back Offer"] {
+            let folder = Level {
+                entries: vec![entry("Declarar Interesse"), entry(label)],
+            };
+            assert!(entry_named(&folder, Clause::BuyBack.entry()).is_some());
+            assert!(entry_named(&folder, Clause::ContractExtension.entry()).is_none());
+        }
+        for label in [
+            "Activar Cláusula de Prolongamento do Contrato",
+            "Trigger Contract Extension Clause",
+        ] {
+            let folder = Level {
+                entries: vec![entry("Dispensar"), entry(label)],
+            };
+            assert!(entry_named(&folder, Clause::ContractExtension.entry()).is_some());
+        }
+    }
+
+    #[test]
+    fn the_question_must_name_the_player_by_his_last_name() {
+        assert!(names_player(
+            "Activar cláusula de prolongamento do contrato por 1 ano(s) para Prince Cissé?",
+            "P. Cissé"
+        ));
+        assert!(names_player(
+            "Are you sure you want to buy André Gomes back from Casa Pia for €2.5M?",
+            "André Gomes"
+        ));
+        assert!(!names_player(
+            "Trigger 1 year contract extension clause for Prince Cissé?",
+            "A. Silva"
+        ));
+        assert!(!names_player("Cisséa?", "P. Cissé"));
     }
 
     #[test]

@@ -517,6 +517,27 @@ pub fn list() -> Vec<Value> {
             json!(["name"]),
         ),
         tool_requiring(
+            "game_clause_activate",
+            "Use a clause from a player's actions menu: contract_extension triggers the \
+             extension clause of an own player's contract (Contrato -> \"Activar Cláusula de \
+             Prolongamento do Contrato\" / \"Trigger Contract Extension Clause\"); buy_back \
+             offers the buy-back price of a player the club sold with a buy-back clause \
+             (Transferência -> \"Fazer Proposta de Recompra\" / \"Make Buy Back Offer\", \
+             reached from the transfer clauses card). Both entries ask a question naming the \
+             player and the years or the price. confirm false (default) presses the entry, reads \
+             the question and answers no, then checks the entry is still listed. confirm true \
+             answers yes, only when the question names the player, and reads the menu back \
+             until the entry is gone; a buy-back must then show an offer to withdraw. The menu \
+             offers no undo for an extension; a buy-back offer can be withdrawn with \
+             game_transfer_offer_withdraw, and the buy-back is offered again after.",
+            json!({
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_clauses_read."},
+                "clause": {"type": "string", "enum": ["contract_extension", "buy_back"], "description": "The clause to use."},
+                "confirm": {"type": "boolean", "default": false, "description": "true answers the game's question yes; false (default) answers it no."}
+            }),
+            json!(["name", "clause"]),
+        ),
+        tool_requiring(
             "game_player_offer_to_clubs",
             "Offer one of your players to other clubs, as a transfer or a loan, through his \
              report's transfer menu (\"Oferecer via TransferRoom\" / \"Offer via TransferRoom\"), \
@@ -2558,6 +2579,16 @@ pub fn output(name: &str) -> Value {
             "pressed": {"type": "string"},
             "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after sending."},
             "note": {"type": "string", "description": "Set when the card's list checkbox is ticked, as the game sets it on a loan: sending also lists him."},
+            "next_step": {"type": "string"}
+        }),
+        "game_clause_activate" => json!({
+            "player": {"type": "string"},
+            "clause": {"type": "string", "description": "contract_extension or buy_back."},
+            "entry": {"type": "string", "description": "The menu entry as the game labels it."},
+            "question": {"type": "object", "description": "The game's question: title, message (the years or the price), answered (yes or no), closed."},
+            "activated": {"type": "boolean"},
+            "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after the call."},
+            "offer_out": {"type": ["boolean", "null"], "description": "For a buy-back, whether the transfer menu lists an offer to withdraw."},
             "next_step": {"type": "string"}
         }),
         "game_loan_recall" => json!({

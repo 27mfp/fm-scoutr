@@ -441,8 +441,9 @@ its offer type between visits), `game_contract_negotiate` (read, set the wage, s
 `game_transfer_status` (an own player's transfer list, loan list and asking price, in
 `recruitment/selling.rs`), `game_trade_offer` (read, accept, reject or counter an incoming offer for an
 own player, in `recruitment/trade.rs`), `game_loan_recall` (recall an own player from his loan, in
-`player_actions.rs`) and `game_player_offer_to_clubs` (offer an own player to other clubs, for a
-transfer or a loan, in `recruitment/offer_to_clubs.rs`).
+`player_actions.rs`), `game_player_offer_to_clubs` (offer an own player to other clubs, for a
+transfer or a loan, in `recruitment/offer_to_clubs.rs`) and `game_clause_activate` (trigger a
+contract extension clause or make a buy-back offer, in `player_actions.rs`).
 `game_transfer_offer_withdraw` (in `player_actions.rs`) withdraws an offer that is out through the
 player's actions menu: Transferência -> "Cancelar Proposta de Transferência", an entry the folder
 lists only while an offer is out, in place of the top-level "Fazer Proposta". The game asks before
@@ -487,6 +488,26 @@ answer in the inbox, within five days ("Pyramids rejeita apresentar proposta por
 "Pyramids decline to make offer for Heorhii Sudakov"; for several clubs one message, "Clubes
 recusam apresentar uma proposta por Jakub Kamiński" / "Clubs decline to make an offer for Jakub
 Kamiński"), and then it is back.
+`game_clause_activate` (in `player_actions.rs`) uses a clause the club holds, from the player's
+actions menu. A contract extension clause is in the contract folder: "Activar Cláusula de
+Prolongamento do Contrato" / "Trigger Contract Extension Clause". The game asks first ("Activar
+cláusula de prolongamento do contrato por 1 ano(s) para Prince Cissé?" / "Trigger 1 year contract
+extension clause for Prince Cissé?"), and once it is answered yes the entry is gone. A save written
+then shows his `contract_end` a year later (2030-06-30 to 2031-06-30, live 2026-12-04 in Portuguese
+and English). The menu offers no undo. A buy-back clause is in the transfer folder: "Fazer Proposta
+de Recompra" / "Make Buy Back Offer". The folder listed it when the report was opened from the
+transfer clauses card (`RecruitmentClausesCard`), and often not when opened elsewhere, so the tool
+opens that card first. The question names the price ("Tem a certeza que quer recomprar André Gomes
+ao Casa Pia por 2,5M €?" / "Are you sure you want to buy André Gomes back from Casa Pia for
+€2.5M?"). Once answered yes, the offer is out: the entry is gone, the folder offers "Cancelar
+Proposta de Transferência", and `game_transfer_activity_read` lists it as "Proposta feita" / "Offer
+Made" at the price. Casa Pia accepted within days ("André Gomes certo no Benfica" / "André Gomes
+set to sign for Benfica"). After `game_transfer_offer_withdraw`, the buy-back is offered again.
+Without `confirm`, the tool reads the question, answers no and checks the entry is still listed. A
+question that does not name the player is answered no and reported as an error (a guard, not seen
+live). The report is opened by the player's link on the clauses card; a player out of its view is
+opened elsewhere, where the entry was often missing (#81). Release clauses and options to buy were
+not seen in a menu, and the entries match only their Portuguese or English label.
 `game_advice_apply` reports an action that opens a screen ("Abordar Para Assinar" opens the
 contract negotiation) as `opened`. They were verified live (2026-12-01, Houston career): an offer
 on the director's terms was sent, a fee was set and read back, and a staff contract was signed.
