@@ -554,8 +554,8 @@ The screens, in order:
    Leaving the card by another screen keeps the negotiation and its edits, and reopening the
    renewal resumes it; after a cancel the menu holds only "Contrato", "Dispensar" and "Rescisão
    Amigável". The game rounds some amounts it is given (a loyalty bonus of 580 000 € shows
-   575m €). Verified live in Portuguese and English (2026-12-04) on Dodi Lukébakio, Miguel
-   Figueiredo and João Fonseca; the cards of João Rego (transfer listed) and Josh Wynder
+   575m €). Verified live in Portuguese and English (2026-12-04) on Dodi Lukébakio and Miguel
+   Figueiredo, and in Portuguese on João Fonseca; the cards of João Rego (transfer listed) and Josh Wynder
    offered only "Sair".
 6. **`TransferStatus`, an own player's transfer status.** The report's "Transferência" menu holds,
    besides its `ActionEntry` rows, the `NavEntry` "Situação de transferência", which opens this

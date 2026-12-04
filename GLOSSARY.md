@@ -580,7 +580,9 @@ The `ContractNegotiationTool` card where a contract's terms are agreed with a pe
 approached through **staff advice**, or a player after an accepted **transfer offer** or for a renewal): role,
 wage, start date and length, bonuses and clauses. `game_contract_negotiate` reads, signs or cancels
 it; after signing, the person may still give a final decision later. A player's agent negotiates in
-stages, the promises before the contract.
+stages, the promises before the contract. Changed terms or promises are proposed first ("Sugerir
+Termos", "Sugerir Promessas"): the person answers, possibly with their own terms, and the stage is
+agreed only when signed as it then stands.
 _Avoid_: contract offer, signing
 _(`crates/fm-mcp/src/game/recruitment.rs`)_
 
