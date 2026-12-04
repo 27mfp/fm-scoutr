@@ -30,12 +30,13 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
 /// Recorded on an experiment save in Portuguese (2026-12-03). The Club, Squad, Recruitment and
 /// Training entries carry the club's id; the Portal's Career entries carry the manager's. A tab
 /// with no dropdown (Adeptos, Listas Preferenciais, Intensidade, Orientar, Base de dados de
-/// Jogadores) sends the parameterless `OpenSubtabEvent` when pressed, but the same bound
+/// Jogadores, Mensagens) sends the parameterless `OpenSubtabEvent` when pressed, but the same
 /// `SelectSubtabEvent` opens it. The All Staff, Job Centre, Staff Search, Fixtures, Player
-/// Database and Transfer Status rows were recorded in English (2026-12-04); Job Centre carries the
-/// manager's id, Transfer Status carries the viewed player's id on `PlayerReport`, and the others
-/// carry the club's.
-const ROWS: [SecondaryTab; 32] = [
+/// Database, Transfer Status and Messages rows were recorded in English (2026-12-04); Job Centre
+/// carries the manager's id, Transfer Status carries the viewed player's id on `PlayerReport`,
+/// Messages (`PortalMessagesTool`) carries no object id (like `GoOnHolidayCard`, `ObjectUniqueID`
+/// is `-1` and the panel binds `human.Team` from the portal), and the others carry the club's.
+const ROWS: [SecondaryTab; 33] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
@@ -100,6 +101,11 @@ const ROWS: [SecondaryTab; 32] = [
         "41012275212b88b46957d71fc17c5876",
     ),
     // PortalScreen
+    SecondaryTab {
+        panel: "PortalMessagesTool",
+        asset_guid: "b557c0aee6f6fcb4eb20a1212a26b388",
+        bound: false,
+    },
     SecondaryTab {
         panel: "GoOnHolidayCard",
         asset_guid: "7ee51df42b0a89646a12ba40c2446ee5",

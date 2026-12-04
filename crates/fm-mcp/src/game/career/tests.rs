@@ -142,7 +142,7 @@ fn the_message_to_open_is_the_one_asked_for_or_the_first_waiting() {
 #[test]
 fn only_the_press_conference_is_answered() {
     let conference = vec![
-        json!({"index": 0, "label": "Ir à Conferência", "dispatchable": false, "needs_navigation": true}),
+        json!({"index": 0, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true}),
         json!({"index": 1, "label": "Enviar Adjunto", "dispatchable": true, "disabled": false}),
     ];
     assert_eq!(
@@ -446,11 +446,13 @@ fn page_radio(path: &str) -> Element {
 
 #[test]
 fn the_staff_suggestion_is_the_option_that_carries_the_badge() {
+    let mut pt_badge = page_text("0/1/1/1/1", "Sug. da Eq. Técnica");
+    pt_badge.ancestors = vec!["StaffPreference".into(), "SIVisibleStaffPreference".into()];
     let texts = vec![
         page_text("0/1/0", "Etapa 3 de 6"),
         page_text("0/1/1/0/0", "Marcação Zonal"),
         page_text("0/1/1/1/0", "Marcação Individual"),
-        page_text("0/1/1/1/1", "Sug. da Eq. Técnica"),
+        pt_badge,
         page_text("0/1/1/2/0", "Mista"),
     ];
     let radios = vec![
@@ -493,10 +495,15 @@ fn the_staff_suggestion_is_the_option_that_carries_the_badge() {
     assert_eq!(labels, ["Near Post", "Central", "Far Post"]);
     assert_eq!(choose_suggested(&options), Some(2));
 
-    // No badge: the first option. No options: nothing.
-    let plain = vec![page_text("0/1/1/0/0", "Marcação Zonal")];
-    let (counter, options) = read_page(&plain, &[page_radio("0/1/1/0")]);
+    // No badge: the first option. Text starting with "Sug" outside StaffPreference is not a badge.
+    let plain = vec![
+        page_text("0/1/1/0/0", "Marcação Zonal"),
+        page_text("0/1/1/1/0", "Sugestão livre"),
+    ];
+    let (counter, options) = read_page(&plain, &[page_radio("0/1/1/0"), page_radio("0/1/1/1")]);
     assert_eq!(counter, None);
+    assert!(!options[1].suggested);
+    assert_eq!(options[1].label, "Sugestão livre");
     assert_eq!(choose_suggested(&options), Some(0));
     assert_eq!(choose_suggested(&[]), None);
 }
@@ -504,8 +511,11 @@ fn the_staff_suggestion_is_the_option_that_carries_the_badge() {
 #[test]
 fn a_button_label_is_matched_without_case_or_punctuation() {
     assert!(labelled_as("Vamos lá!", &SET_PIECE_START));
+    assert!(labelled_as("Let\u{2019}s go", &SET_PIECE_START));
+    assert!(labelled_as("Let's go!", &SET_PIECE_START));
     assert!(labelled_as(" SEGUINTE ", &SET_PIECE_NEXT));
     assert!(labelled_as("Confirmar", &SET_PIECE_CONFIRM));
+    assert!(labelled_as("Confirm", &SET_PIECE_CONFIRM));
     assert!(!labelled_as("Seguinte passo", &SET_PIECE_NEXT));
     let texts = vec![page_text("0/1", "Voltar"), page_text("0/2", "Seguinte")];
     assert_eq!(
@@ -672,7 +682,7 @@ fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
                         "SIText",
                         "",
                         "Sug. da Eq. Técnica",
-                        &wizard,
+                        &["StaffPreference", "SetPieceWizard"],
                     ));
                 }
             }
@@ -1370,7 +1380,7 @@ fn advance_sends_the_assistant_to_the_press_conference() {
             "priority": true, "can_respond": true, "responded": false,
         })],
         options: json!([
-            {"index": 0, "label": "Ir à Conferência", "dispatchable": false, "needs_navigation": true},
+            {"index": 0, "label": "Ir à Conferência de Imprensa", "dispatchable": false, "needs_navigation": true},
             {"index": 1, "label": "Enviar Adjunto", "dispatchable": true},
         ]),
         marks_clear: false,
@@ -1607,7 +1617,43 @@ fn a_press_conference_opens_the_inbox_by_its_tab_not_by_the_conference_button() 
 }
 
 #[test]
-fn with_nothing_waiting_the_inbox_opens_through_the_portal_and_its_messages_tab() {
+fn with_nothing_waiting_the_inbox_opens_by_secondary_tab_event_first() {
+    // 0: on TrainingScreen, 1: PortalScreen opened, 2: PortalMessagesTool opened via event.
+    let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let seen = stage.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "CanContinue",
+                "open_panels": match now { 0 => json!(["TrainingScreen"]), 1 => json!([PORTAL]), _ => json!([PORTAL, INBOX]) },
+            }),
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(PORTAL));
+                seen.store(1, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            "open_secondary_tab" => {
+                assert_eq!(request["panel"], json!(INBOX));
+                assert_eq!(
+                    request["asset_guid"],
+                    json!("b557c0aee6f6fcb4eb20a1212a26b388")
+                );
+                seen.store(2, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            op => panic!("unexpected op {op}: event path needs no UI presses"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_inbox_with_button("messages").unwrap();
+    assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn with_nothing_waiting_the_inbox_falls_back_to_portal_button_and_tab_on_older_bridge() {
     // 0: nothing open, 1: the portal open, 2: the inbox open.
     let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
     let seen = stage.clone();
@@ -1615,6 +1661,21 @@ fn with_nothing_waiting_the_inbox_opens_through_the_portal_and_its_messages_tab(
         let request: Value = serde_json::from_str(line).unwrap();
         let now = seen.load(std::sync::atomic::Ordering::SeqCst);
         let text = |path: &str, text: &str, ancestors: &[&str]| json!({"path": path, "text": text, "shown": true, "ancestors": ancestors});
+        match request["op"].as_str().unwrap() {
+            "open_secondary_tab" => {
+                return json!({
+                    "id": id_of(line), "ok": false,
+                    "error": "NotSupportedException: unknown op 'open_secondary_tab'",
+                })
+                .to_string();
+            }
+            "open_tab" => {
+                // Simulate a screen where open_tab(PortalScreen) does not open the portal.
+                return json!({"id": id_of(line), "ok": true, "result": {"dispatched": true}})
+                    .to_string();
+            }
+            _ => {}
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => json!({
                 "phase": "in_game", "flow_state": "CanContinue",
@@ -1648,6 +1709,200 @@ fn with_nothing_waiting_the_inbox_opens_through_the_portal_and_its_messages_tab(
     let _env = BridgeEnv::set(server.addr());
     open_inbox_with_button("messages").unwrap();
     assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn open_inbox_leaves_post_match_news_via_continue_instead_of_disabled_back_button() {
+    // 0: PostMatchNewsPanel open (BackButton disabled), 1: PortalScreen open, 2: INBOX open.
+    let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let seen = stage.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "PressConference",
+                "open_panels": match now {
+                    0 => json!([POST_MATCH_NEWS, "PostMatchNewsPanelTitle"]),
+                    1 => json!([PORTAL]),
+                    _ => json!([PORTAL, INBOX]),
+                },
+            }),
+            "ui_find" => {
+                let mut disabled_back = el("0/1", "SIButton", BACK_BUTTON, "", &[]);
+                disabled_back["enabled"] = json!(false);
+                let elements = if now == 0 {
+                    vec![
+                        disabled_back,
+                        el("0/2", "SIButton", CONTINUE_BUTTON, "", &[]),
+                    ]
+                } else {
+                    vec![]
+                };
+                find_in(&elements, &request)
+            }
+            "ui_press" => {
+                let path = request["path"].as_str().unwrap();
+                assert_eq!(path, "0/2", "disabled BackButton must never be pressed");
+                seen.store(1, std::sync::atomic::Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "open_secondary_tab" => {
+                assert_eq!(request["panel"], json!(INBOX));
+                seen.store(2, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_inbox_with_button("messages").unwrap();
+    assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn open_inbox_through_portal_never_presses_a_disabled_back_button() {
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game", "flow_state": "CanContinue",
+                "open_panels": ["SomeFullScreenPanel"],
+            }),
+            "open_tab" => json!({"dispatched": true}),
+            "ui_find" => {
+                let mut disabled_back = el("0/1", "SIButton", BACK_BUTTON, "", &[]);
+                disabled_back["enabled"] = json!(false);
+                find_in(&[disabled_back], &request)
+            }
+            "ui_press" => panic!("must not press disabled BackButton"),
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = open_inbox_through_portal("inbox").unwrap_err();
+    assert_eq!(err.code, Code::NotConfirmed);
+    assert!(err.message.contains("no portal button"), "{}", err.message);
+}
+
+#[test]
+fn view_offer_is_detected_by_action_id_in_any_language() {
+    crate::game::labels::testing::set(&[]);
+    let german = [
+        json!({"index": 0, "label": "Angebot ansehen", "action_id": 6, "needs_navigation": true, "dispatchable": false}),
+        json!({"index": 1, "label": "Ablehnen", "action_id": -1, "dispatchable": true}),
+        json!({"index": 2, "label": "Annehmen", "action_id": -1, "dispatchable": true}),
+    ];
+    assert_eq!(plan_answer(&german, true), Plan::Blocked(AN_OFFER));
+    let msg = message(1, false, true, false);
+    let found = blocker(&msg, AN_OFFER, &german, &[]);
+    assert_eq!(found["tool"], json!("game_trade_offer"));
+    assert!(
+        found["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("game_trade_offer with index 1")
+    );
+}
+
+#[test]
+fn set_piece_wizard_buttons_are_found_structurally_in_any_language() {
+    crate::game::labels::testing::set(&[]);
+    let mut step = 0i32;
+    let mut chosen = false;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let mut elements = vec![el("0/0", "SIElement", "OnThePitchSetPiecesTool", "", &[])];
+        if step <= 1 {
+            elements.push(el("0/1", "SIElement", "SetPieceWizard", "", &[]));
+        } else {
+            elements.push(el(
+                "0/0/1",
+                "SIText",
+                "",
+                "Ecken",
+                &["SelectionField", "SelectBar"],
+            ));
+        }
+        if step == 0 {
+            elements.push(el(
+                "0/1/0/0",
+                "SIText",
+                "label",
+                "Los geht's",
+                &[
+                    SET_PIECE_START_BUTTON,
+                    "StatesSetPieceWizardStart",
+                    "SetPieceWizard",
+                ],
+            ));
+            elements.push(el(
+                "0/1/0",
+                "SIButton",
+                SET_PIECE_START_BUTTON,
+                "",
+                &["StatesSetPieceWizardStart", "SetPieceWizard"],
+            ));
+        } else if step == 1 {
+            elements.push(el(
+                "0/1/1",
+                "SIText",
+                "",
+                "Schritt 1 von 1",
+                &["SetPieceWizard"],
+            ));
+            elements.push(el("0/1/2/0", "SIRadioButton", "", "", &["SetPieceWizard"]));
+            elements.push(el(
+                "0/1/2/0/0",
+                "SIText",
+                "",
+                "Raumdeckung",
+                &["SetPieceWizard"],
+            ));
+            elements.push(el(
+                "0/1/2/0/1",
+                "SIText",
+                "",
+                "Trainer-Vorschlag",
+                &["StaffPreference", "SetPieceWizard"],
+            ));
+            if chosen {
+                elements.push(el(
+                    "0/1/3/0",
+                    "SIText",
+                    "text",
+                    "Bestätigen",
+                    &[SET_PIECE_NEXT_BUTTON, "Buttons", "SetPieceWizard"],
+                ));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(&["OnThePitchSetPiecesTool"]),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                match request["path"].as_str().unwrap() {
+                    "0/1/0/0" => step = 1,
+                    "0/1/2/0" => chosen = true,
+                    "0/1/3/0" => step = 2,
+                    other => panic!("unexpected press {other}"),
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = set_pieces_setup(&json!({})).unwrap();
+    assert_eq!(out["confirmed"], json!(true));
+    assert_eq!(out["steps"][0]["chosen"], json!("Raumdeckung"));
+    assert_eq!(out["steps"][0]["staff_suggestion"], json!(true));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/1/0/0", "0/1/2/0", "0/1/3/0"]
+    );
 }
 
 #[test]
@@ -1813,8 +2068,153 @@ fn a_dialog_is_answered_by_its_button_frames_in_any_language() {
     let unknown = vec![text("text", "Ja", &["buttons-button-default"])];
     assert_eq!(answer(&unknown, true), None);
 
-    // A one-button dialog has nothing to decline with.
+    // A one-button dialog with only primary has nothing to decline with;
+    // one with only secondary has nothing to confirm with, and still parses.
     let single = vec![button("OK", DIALOG_YES)];
     assert_eq!(answer(&single, true).as_deref(), Some("OK"));
     assert_eq!(answer(&single, false), None);
+
+    let only_no = vec![button("Abbrechen", DIALOG_NO)];
+    let parsed = parse_dialog(&only_no).expect("secondary-only dialog still parses");
+    assert!(parsed.yes.is_none());
+    assert_eq!(
+        parsed.no.and_then(|no| no.text).as_deref(),
+        Some("Abbrechen")
+    );
+    assert_eq!(answer(&only_no, false).as_deref(), Some("Abbrechen"));
+    assert_eq!(answer(&only_no, true), None);
+}
+
+#[test]
+fn answer_dialog_waits_for_the_requested_button_when_binding_is_staggered() {
+    for confirm in [true, false] {
+        let polls = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p = polls.clone();
+        let c = closed.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "game_state" => {
+                    if c.load(std::sync::atomic::Ordering::SeqCst) {
+                        game_state(&[])
+                    } else {
+                        game_state(&[CONFIRM_DIALOG])
+                    }
+                }
+                "ui_find" => {
+                    let mut elements = vec![el("0/14", "Panel", CONFIRM_DIALOG, "", &[])];
+                    if request.get("under").is_some() {
+                        let n = p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // On the first poll only the opposite button has bound; on the second both.
+                        if confirm {
+                            elements.push(el("0/14/no", "SIText", "text", "Não", &[DIALOG_NO]));
+                            if n >= 1 {
+                                elements.push(el(
+                                    "0/14/yes",
+                                    "SIText",
+                                    "text",
+                                    "Sim",
+                                    &[DIALOG_YES],
+                                ));
+                            }
+                        } else {
+                            elements.push(el("0/14/yes", "SIText", "text", "Sim", &[DIALOG_YES]));
+                            if n >= 1 {
+                                elements.push(el("0/14/no", "SIText", "text", "Não", &[DIALOG_NO]));
+                            }
+                        }
+                    }
+                    find_in(&elements, &request)
+                }
+                "ui_press" => {
+                    let want = if confirm { "0/14/yes" } else { "0/14/no" };
+                    assert_eq!(request["path"], json!(want));
+                    c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    json!({"pressed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            reply(line, result)
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let out = answer_dialog(confirm).unwrap();
+        assert_eq!(out["confirmed"], json!(confirm));
+        assert!(polls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    // A dialog that only ever exposes the secondary button reports the confirm-missing message.
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(&[CONFIRM_DIALOG]),
+            "ui_find" => {
+                let elements = vec![
+                    el("0/14", "Panel", CONFIRM_DIALOG, "", &[]),
+                    el("0/14/no", "SIText", "text", "Fechar", &[DIALOG_NO]),
+                ];
+                find_in(&elements, &request)
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = answer_dialog(true).unwrap_err();
+    assert_eq!(err.code, Code::NotConfirmed);
+    assert!(
+        err.message.contains("no button to confirm with"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn open_inbox_leaves_post_match_news_and_dispatches_event_when_panel_was_behind_overview() {
+    // Stage 0: PostMatchNewsPanel open.
+    // Stage 1: PortalScreen + PortalMessagesTool listed open, but headlines hidden behind overview.
+    // Stage 2: SelectSubtabEvent dispatched, headlines visible.
+    let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let seen = stage.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let now = seen.load(std::sync::atomic::Ordering::SeqCst);
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game",
+                "flow_state": "PressConference",
+                "open_panels": match now {
+                    0 => json!([POST_MATCH_NEWS]),
+                    _ => json!([PORTAL, INBOX]),
+                },
+            }),
+            "ui_find" => {
+                let mut elements = Vec::new();
+                if now == 0 {
+                    elements.push(el("0/2", "SIButton", CONTINUE_BUTTON, "", &[]));
+                } else {
+                    elements.push(el("0/5", "Panel", INBOX, "", &[]));
+                    if now >= 2 {
+                        elements.push(el("0/5/0/1", "SIText", HEADLINE, "Headline", &[]));
+                    }
+                }
+                find_in(&elements, &request)
+            }
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/2"));
+                seen.store(1, std::sync::atomic::Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "open_secondary_tab" => {
+                assert_eq!(request["panel"], json!(INBOX));
+                seen.store(2, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    open_inbox().unwrap();
+    assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
