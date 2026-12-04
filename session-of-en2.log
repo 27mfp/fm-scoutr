@@ -1,7 +1,0 @@
-isolated session ready (/home/miguel/.local/state/fm-scoutr/live/experiment-lfuob91b/session/mcp-env.sh):
-export WAYLAND_DISPLAY=wayland-2
-export DISPLAY=:1
-export HYPRLAND_INSTANCE_SIGNATURE=efb50993780079460b0cbed1363e2166a2de1d9f_1796364353_2037481375
-export FM_BRIDGE_ADDR=127.0.0.1:27128
-export FM_BRIDGE_PORT=27128
-Loaded experiment save scoutr-experiment-cde9e4ee756a.fm
