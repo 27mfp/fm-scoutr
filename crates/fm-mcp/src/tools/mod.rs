@@ -666,6 +666,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::staff_responsibilities_set,
     },
     Tool {
+        name: "game_staff_responsibility_assign",
+        title: "Give a responsibility to a staff member",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::staff_responsibility_assign,
+    },
+    Tool {
         name: "game_staff_advert_place",
         title: "Place a staff job advert",
         backend: Backend::GameBridge,

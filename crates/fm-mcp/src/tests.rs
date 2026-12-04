@@ -184,6 +184,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_budget_adjust",
             "game_staff_responsibilities_read",
             "game_staff_responsibilities_set",
+            "game_staff_responsibility_assign",
             "game_staff_advert_place",
             "game_staff_dismiss",
             "game_staff_hire",
