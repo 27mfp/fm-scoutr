@@ -9,7 +9,7 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shown, wait_for, wait_for_panel,
+    read_until, shared_segments, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -679,14 +679,6 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
 }
 
 const ASSIGNABLE_STAFF: &str = "SIDropdown_AssignableStaff";
-
-/// The number of leading path segments two paths share.
-fn shared_segments(a: &str, b: &str) -> usize {
-    a.split('/')
-        .zip(b.split('/'))
-        .take_while(|(x, y)| x == y)
-        .count()
-}
 
 /// The responsibility rows whose name matches `want`: the exact name when one row has it, else
 /// every row whose name contains it.

@@ -2294,8 +2294,14 @@ pub fn list() -> Vec<Value> {
             "Open an editable future week in TrainingSessionSelectCard (TrainingScreen -> \
              TrainingOverviewCalendar), read editable slots and visible sessions (when `session` \
              is omitted), or assign `session` (and optional `category` and 0-based `slot_index`) \
-             and confirm by reading the slot back.",
+             and confirm by reading the slot back. With `date` (YYYY-MM-DD) the tool moves the \
+             calendar to that month instead, and reads (no `session`) or sets session `slot` (1 \
+             to 3, default 1) of that day, reading it back from the calendar. The month shown is \
+             told apart by its days, not by its name. A slot a match or event takes, or a day \
+             already past, is refused.",
             json!({
+                "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional day to read or set, YYYY-MM-DD. Not with slot_index."},
+                "slot": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "The day's session slot with date: 1, 2 or 3."},
                 "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
                 "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
                 "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
