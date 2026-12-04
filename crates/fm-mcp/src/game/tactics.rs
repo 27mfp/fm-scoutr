@@ -14,6 +14,7 @@
 use serde_json::{Value, json};
 
 use crate::game::labels;
+use crate::game::recruitment::same_player;
 use crate::game::ui::*;
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -710,7 +711,7 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
             else {
                 continue;
             };
-            if !crate::game::recruitment::same_player(&name, player_arg) {
+            if !same_player(&name, player_arg) {
                 continue;
             }
             if let Some(row) = crate::game::registration::row_of(&scroll, &el.path) {
@@ -1145,9 +1146,18 @@ pub fn penalties_manage(arguments: &Value) -> ToolResult {
         return Ok(json!({
             "changed": false,
             "takers": before,
-            "note": "Pass `player` and `action` (move_up, move_down, remove) to reorder or remove a penalty taker.",
+            "note": "Pass `player` and `action` (add, move_up, move_down, remove) to add, reorder or remove a penalty taker.",
         }));
     };
+    if act.eq_ignore_ascii_case("add") {
+        return add_penalty_taker(
+            &root,
+            &rhs.path,
+            &before_rows,
+            player_q,
+            confirmed(arguments),
+        );
+    }
 
     let ql = player_q.to_lowercase();
     let Some((_, matched_player, row_path)) = before_rows
@@ -1264,6 +1274,7 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
 
     if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
         let sp_root = open_set_pieces_tool()?;
+        refuse_delegated_set_pieces(&sp_root)?;
         let taker_btn = wait_for(SET_PIECES_TOOL, "taker-button on Set Pieces", || {
             Ok(
                 shown(json!({ "type": "SIText", "under": sp_root, "limit": 80 }))?
@@ -1282,39 +1293,12 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
             .find(|el| el.shown && el.name.as_deref() == Some(TAKER_POPUP_CARD)))
     })?;
 
-    if let Some(sp_type) = want_type {
-        if let Some(dd) =
-            find(json!({ "name": "SetPieceTypeDropdown", "under": popup.path, "limit": 3 }))?
-                .into_iter()
-                .find(|el| el.shown)
-        {
-            press(&dd)?;
-            let menu = wait_for(TAKER_POPUP_CARD, "SetPieceTypeDropdown opening", || {
-                Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
-                    .into_iter()
-                    .find(|el| el.shown && el.children > 0))
-            })?;
-            let ql = sp_type.to_lowercase();
-            if let Some(opt) = shown(json!({ "type": "SIText", "under": menu.path, "limit": 15 }))?
-                .into_iter()
-                .find(|el| {
-                    el.text
-                        .as_deref()
-                        .map(strip_markup)
-                        .is_some_and(|s| s.to_lowercase().contains(&ql))
-                })
-            {
-                press(&opt)?;
-                pause();
-            }
-        }
-    }
+    let chosen_type = match want_type {
+        Some(sp_type) => Some(choose_set_piece_type(&popup.path, sp_type)?),
+        None => None,
+    };
 
-    let current_type =
-        shown(json!({ "name": "SetPieceTypeDropdownText", "under": popup.path, "limit": 3 }))?
-            .into_iter()
-            .next()
-            .and_then(|el| el.text.as_deref().map(strip_markup));
+    let current_type = shown_set_piece_type(&popup.path)?;
 
     let left_before = read_set_piece_takers_side(&popup.path, 0)?;
     let right_before = read_set_piece_takers_side(&popup.path, 1)?;
@@ -1330,9 +1314,31 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
             "set_piece_type": current_type,
             "left_foot": to_json(&left_before),
             "right_foot": to_json(&right_before),
-            "note": "Pass `player` and `action` (move_up, move_down, remove) and optional `side` (left/right) to edit takers.",
+            "note": "Pass `player` and `action` (add, move_up, move_down, remove) and `side` (left/right, or both for add) to edit takers.",
         }));
     };
+    if act.eq_ignore_ascii_case("add") {
+        let feet = Feet::parse(want_side)?;
+        if let Some(wanted) = chosen_type.as_deref()
+            && !current_type
+                .as_deref()
+                .is_some_and(|shown| same_label(shown, wanted))
+        {
+            return Err(ToolError::invalid(
+                format!(
+                    "the popup shows {current_type:?} after asking for set piece type {wanted:?}; nothing was added"
+                ),
+                "Pass set_piece_type as the popup's type dropdown words it (Cantos, Livres, Lançamentos…).",
+            ));
+        }
+        let takers = SetPieceTakers {
+            popup: &popup.path,
+            set_piece_type: current_type,
+            left: &left_before,
+            right: &right_before,
+        };
+        return add_set_piece_taker(&takers, player_q, feet, confirmed(arguments));
+    }
 
     let ql = player_q.to_lowercase();
     let search_left =
@@ -1413,10 +1419,721 @@ pub fn set_piece_takers_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+// ---- adding a taker ----
+//
+// Both taker screens list the squad in their `LHSPanel`: one row per player (a
+// `streamed-table__row`), each with a selection cell. Pressing a cell selects that row and only
+// that row (`StreamedListView.SetListSelection`); pressing it again keeps it selected, so the
+// selection cannot be cleared. The add buttons below the list add the selected row (live
+// 2026-12-04).
+
+/// The class every row of a taker screen's player list carries.
+const LIST_ROW_CLASS: &str = "streamed-table__row";
+/// The template a row's player link sits in.
+const PLAYER_LINK_TEMPLATE: &str = "player-name-button-template";
+/// The panel holding a taker screen's player list and its add buttons.
+const LIST_PANEL: &str = "LHSPanel";
+/// The penalty list's add button ("Adicionar à área de marcadores de penáltis") sits in this.
+const ADD_BUTTONS: &str = "Buttons";
+/// The set piece popup's add buttons: to the left-footed takers, the right-footed, or both.
+const ADD_LEFT_BUTTON: &str = "AddToLeftFootTakersButton";
+const ADD_RIGHT_BUTTON: &str = "AddToRightFootTakersButton";
+const ADD_BOTH_ENABLED: &str = "CanAddToBothEnabled";
+/// Shown on the set pieces screen in place of the routines while a staff member is responsible
+/// for them ("As suas rotinas nos lances de bolas paradas estão a ser geridas…").
+const SET_PIECE_RESPONSIBILITY: &str = "SetPieceResponsibilitiesSelection";
+const ASSIGNABLE_STAFF: &str = "AssignableStaff";
+const SELECTION_KEPT: &str = "The list keeps the player selected: the game offers no way to clear a selection, and a selection adds nothing by itself.";
+
+type Takers = [(String, String, String)];
+
+fn taker_names(rows: &Takers) -> Vec<Value> {
+    rows.iter()
+        .map(|(rank, player, _)| json!({ "rank": rank, "player": player }))
+        .collect()
+}
+
+fn lists(rows: &Takers, player: &str) -> bool {
+    rows.iter().any(|(_, shown, _)| same_player(shown, player))
+}
+
+/// One row of a taker screen's player list: the name its link shows, its selection cell, whether
+/// it is selected, and whether it is enabled (the penalty list greys out its takers).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ListRow {
+    name: String,
+    cell: String,
+    selected: bool,
+    enabled: bool,
+}
+
+/// The player list's rows, read in five finds rather than several per row.
+fn list_rows(list: &str) -> Result<Vec<ListRow>, ToolError> {
+    let all = |kind: &str| find(json!({ "type": kind, "under": list, "limit": 200 }));
+    let rows: Vec<Element> = all("BindingRoot")?
+        .into_iter()
+        .filter(|row| row.shown && row.classes.iter().any(|c| c == LIST_ROW_CLASS))
+        .collect();
+    let cells = all("SelectionCell")?;
+    let mut toggles = all("ExpandedToggle")?;
+    toggles.extend(all("Toggle")?);
+    let names = find(json!({ "name": "primary-text", "under": list, "limit": 200 }))?;
+    Ok(rows_from(&rows, &cells, &toggles, &names))
+}
+
+fn rows_from(
+    rows: &[Element],
+    cells: &[Element],
+    toggles: &[Element],
+    names: &[Element],
+) -> Vec<ListRow> {
+    let inside = |row: &Element, element: &Element| {
+        element
+            .path
+            .strip_prefix(&row.path)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let link = names
+                .iter()
+                .find(|text| inside(row, text) && text.under(PLAYER_LINK_TEMPLATE))?;
+            Some(ListRow {
+                name: plain(link)?,
+                cell: cells.iter().find(|cell| inside(row, cell))?.path.clone(),
+                selected: toggles
+                    .iter()
+                    .any(|toggle| inside(row, toggle) && toggle.value.as_deref() == Some("true")),
+                enabled: link.enabled,
+            })
+        })
+        .collect()
+}
+
+/// The one row naming `player`, by [`same_player`]: none or several is an error listing what the
+/// list shows.
+fn row_for(rows: &[ListRow], player: &str) -> Result<ListRow, ToolError> {
+    let hits: Vec<&ListRow> = rows
+        .iter()
+        .filter(|row| same_player(&row.name, player))
+        .collect();
+    let joined = |rows: &[&ListRow]| {
+        rows.iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match hits.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(ToolError::invalid(
+            format!("the player list shows no {player:?}"),
+            format!(
+                "Pass a full name as the list shows it: {}.",
+                joined(&rows.iter().collect::<Vec<_>>())
+            ),
+        )),
+        many => Err(ToolError::invalid(
+            format!(
+                "{player:?} names {} players in the list: {}",
+                many.len(),
+                joined(many)
+            ),
+            "Pass the player's full name.",
+        )),
+    }
+}
+
+/// The names of the selected rows.
+fn selected(rows: &[ListRow]) -> Vec<&str> {
+    rows.iter()
+        .filter(|row| row.selected)
+        .map(|row| row.name.as_str())
+        .collect()
+}
+
+/// Select `player`'s row in the list under `list` and read the list back until his is the only
+/// row selected.
+fn select_row(step: &str, list: &str, player: &str) -> Result<ListRow, ToolError> {
+    let row = row_for(&list_rows(list)?, player)?;
+    if !row.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{}'s row is greyed out in the player list", row.name),
+            "The game does not let this player be added here.",
+        ));
+    }
+    crate::game::bridge::ui_press(&row.cell, None, false)?;
+    let (held, rows) = read_until(
+        READ_BACK_TRIES,
+        || list_rows(list),
+        |rows| selected(rows) == [row.name.as_str()],
+    )?;
+    if !held {
+        return Err(not_confirmed(
+            step,
+            format!(
+                "{} was pressed in the player list, which then showed {:?} selected",
+                row.name,
+                selected(&rows)
+            ),
+        ));
+    }
+    Ok(row)
+}
+
+/// Check, right before an add, that the list still has only `row` selected.
+fn still_selected(step: &str, list: &str, row: &ListRow) -> Result<(), ToolError> {
+    let rows = list_rows(list)?;
+    if selected(&rows) == [row.name.as_str()] {
+        return Ok(());
+    }
+    Err(not_confirmed(
+        step,
+        format!(
+            "before adding {}, the player list showed {:?} selected; nothing was added",
+            row.name,
+            selected(&rows)
+        ),
+    ))
+}
+
+/// The panel holding the player list under `root`.
+fn list_panel(step: &str, root: &str) -> Result<String, ToolError> {
+    wait_for(step, "the player list (LHSPanel)", || {
+        Ok(
+            find(json!({ "name": LIST_PANEL, "under": root, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+                .map(|el| el.path),
+        )
+    })
+}
+
+/// Whether `arguments` carry `confirm: true`.
+fn confirmed(arguments: &Value) -> bool {
+    arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn refused(what: String, next_step: &str) -> ToolError {
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        what,
+        next_step,
+    )
+}
+
+/// `game_penalties_manage` with `action: add`.
+fn add_penalty_taker(
+    root: &str,
+    rhs: &str,
+    before: &Takers,
+    player: &str,
+    confirm: bool,
+) -> ToolResult {
+    if let Some((_, taker, _)) = before.iter().find(|(_, p, _)| same_player(p, player)) {
+        return Err(refused(
+            format!("{taker} is already a penalty taker"),
+            "Use move_up or move_down to change his place.",
+        )
+        .with_details(json!({ "takers": taker_names(before) })));
+    }
+    let list = list_panel(PENALTIES_TOOL, root)?;
+    let row = select_row(PENALTIES_TOOL, &list, player)?;
+    let button = shown(json!({ "type": "SIButton", "under": list, "limit": 200 }))?
+        .into_iter()
+        .find(|button| button.under(ADD_BUTTONS))
+        .ok_or_else(|| not_confirmed(PENALTIES_TOOL, "the player list shows no add button"))?;
+    if !confirm {
+        return Ok(json!({
+            "changed": false,
+            "action": "add",
+            "player": row.name,
+            "add_enabled": button.enabled,
+            "takers": taker_names(before),
+            "note": format!("Nothing was added: pass confirm: true to add the player. {SELECTION_KEPT}"),
+        }));
+    }
+    if !button.enabled {
+        return Err(refused(
+            format!("with {} selected, the add button is greyed out", row.name),
+            "The game does not let this player be added to the penalty takers now.",
+        ));
+    }
+    still_selected(PENALTIES_TOOL, &list, &row)?;
+    press(&button)?;
+    let (added, after) = read_until(
+        READ_BACK_TRIES,
+        || read_penalty_takers(rhs),
+        |rows| lists(rows, &row.name),
+    )?;
+    if !added {
+        return Err(not_confirmed(
+            PENALTIES_TOOL,
+            format!(
+                "the add button was pressed with {} selected, but the takers do not list the player",
+                row.name
+            ),
+        )
+        .with_details(json!({ "takers": taker_names(&after) })));
+    }
+    Ok(json!({
+        "changed": true,
+        "action": "add",
+        "player": row.name,
+        "before": taker_names(before),
+        "takers": taker_names(&after),
+    }))
+}
+
+/// The foot lists a set piece add goes to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Feet {
+    Left,
+    Right,
+    Both,
+}
+
+impl Feet {
+    fn parse(side: Option<&str>) -> Result<Self, ToolError> {
+        match side.map(str::to_lowercase).as_deref() {
+            Some("left") => Ok(Self::Left),
+            Some("right") => Ok(Self::Right),
+            Some("both") => Ok(Self::Both),
+            _ => Err(ToolError::invalid(
+                "adding a set piece taker needs `side`: left, right or both",
+                "Pass side: left, right or both.",
+            )),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Both => "both",
+        }
+    }
+
+    /// Whether `player` is in every list this add goes to.
+    fn holds(self, left: &Takers, right: &Takers, player: &str) -> bool {
+        (self == Self::Right || lists(left, player)) && (self == Self::Left || lists(right, player))
+    }
+}
+
+/// The popup's add button for `feet`.
+fn set_piece_add_button(popup: &str, feet: Feet) -> Result<Element, ToolError> {
+    shown(json!({ "type": "SIButton", "under": popup, "limit": 200 }))?
+        .into_iter()
+        .find(|button| match feet {
+            Feet::Left => button.name.as_deref() == Some(ADD_LEFT_BUTTON),
+            Feet::Right => button.name.as_deref() == Some(ADD_RIGHT_BUTTON),
+            Feet::Both => button.under(ADD_BOTH_ENABLED),
+        })
+        .ok_or_else(|| {
+            not_confirmed(
+                TAKER_POPUP_CARD,
+                format!("the popup shows no add button for {}", feet.key()),
+            )
+        })
+}
+
+/// What a set piece add works on: the popup, the type it shows and the takers before.
+struct SetPieceTakers<'a> {
+    popup: &'a str,
+    set_piece_type: Option<String>,
+    left: &'a Takers,
+    right: &'a Takers,
+}
+
+/// `game_set_piece_takers_manage` with `action: add`.
+fn add_set_piece_taker(
+    takers: &SetPieceTakers,
+    player: &str,
+    feet: Feet,
+    confirm: bool,
+) -> ToolResult {
+    let SetPieceTakers {
+        popup,
+        set_piece_type,
+        left: left_before,
+        right: right_before,
+    } = takers;
+    if feet.holds(left_before, right_before, player) {
+        return Err(refused(
+            format!("{player} is already among the {} takers", feet.key()),
+            "Use move_up or move_down to change his place.",
+        )
+        .with_details(json!({
+            "left_foot": taker_names(left_before),
+            "right_foot": taker_names(right_before),
+        })));
+    }
+    let list = list_panel(TAKER_POPUP_CARD, popup)?;
+    let row = select_row(TAKER_POPUP_CARD, &list, player)?;
+    let button = set_piece_add_button(popup, feet)?;
+    if !confirm {
+        return Ok(json!({
+            "changed": false,
+            "action": "add",
+            "set_piece_type": set_piece_type,
+            "side": feet.key(),
+            "player": row.name,
+            "add_enabled": button.enabled,
+            "left_foot": taker_names(left_before),
+            "right_foot": taker_names(right_before),
+            "note": format!("Nothing was added: pass confirm: true to add the player. {SELECTION_KEPT}"),
+        }));
+    }
+    if !button.enabled {
+        return Err(refused(
+            format!(
+                "with {} selected, the add button for {} is greyed out",
+                row.name,
+                feet.key()
+            ),
+            "The game does not let this player be added there now.",
+        ));
+    }
+    still_selected(TAKER_POPUP_CARD, &list, &row)?;
+    press(&button)?;
+    let (added, (left, right)) = read_until(
+        READ_BACK_TRIES,
+        || {
+            Ok((
+                read_set_piece_takers_side(popup, 0)?,
+                read_set_piece_takers_side(popup, 1)?,
+            ))
+        },
+        |(left, right)| feet.holds(left, right, &row.name),
+    )?;
+    if !added {
+        return Err(not_confirmed(
+            TAKER_POPUP_CARD,
+            format!(
+                "the add button for {} was pressed with {} selected, but the takers do not list the player there",
+                feet.key(),
+                row.name
+            ),
+        )
+        .with_details(json!({ "left_foot": taker_names(&left), "right_foot": taker_names(&right) })));
+    }
+    Ok(json!({
+        "changed": true,
+        "action": "add",
+        "set_piece_type": set_piece_type,
+        "side": feet.key(),
+        "player": row.name,
+        "left_foot": taker_names(&left),
+        "right_foot": taker_names(&right),
+    }))
+}
+
+/// Refuse when a staff member is responsible for set pieces: the screen then shows who instead of
+/// the routines and the taker button. Taking control in the game starts a six-step set piece
+/// tutorial, which the tools do not run.
+fn refuse_delegated_set_pieces(root: &str) -> Result<(), ToolError> {
+    let Some(view) = shown(json!({ "name": SET_PIECE_RESPONSIBILITY, "under": root, "limit": 2 }))?
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    let staff = shown(json!({ "type": "SIText", "under": view.path, "limit": 40 }))?
+        .into_iter()
+        .find(|text| text.under(ASSIGNABLE_STAFF) && text.name.as_deref() == Some("Name"))
+        .and_then(|text| plain(&text));
+    Err(refused(
+        format!(
+            "set pieces are delegated to {}, so the screen shows no routines or takers",
+            staff.as_deref().unwrap_or("a staff member")
+        ),
+        "Take control of set pieces in the game first (\"Assumir Controlo\" / \"Take Control\"); it starts a six-step set piece tutorial that the tools do not run.",
+    )
+    .with_details(json!({ "responsible": staff })))
+}
+
+/// The popup's set piece type dropdown, and the text it shows for the type chosen.
+const TYPE_DROPDOWN: &str = "SetPieceTypeDropdown";
+const TYPE_TEXT: &str = "SetPieceTypeDropdownText";
+/// A menu row holding a nested list: "Livres" and "Lançamentos" are folders of types.
+const TYPE_FOLDER: &str = "ChildDropdown";
+/// What may part a folder from the type in `set_piece_type`: "Livres / Largo".
+const TYPE_SEPARATORS: [char; 3] = ['/', '>', '›'];
+const TYPE_STEP: &str = "set_piece_type";
+
+/// `set_piece_type` as its folder, when it names one, and its type.
+fn split_type(want: &str) -> (Option<&str>, &str) {
+    match want.split_once(TYPE_SEPARATORS) {
+        Some((folder, leaf)) => (Some(folder.trim()), leaf.trim()),
+        None => (None, want.trim()),
+    }
+}
+
+fn same_label(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The set piece type the popup shows.
+fn shown_set_piece_type(popup: &str) -> Result<Option<String>, ToolError> {
+    Ok(
+        shown(json!({ "name": TYPE_TEXT, "under": popup, "limit": 3 }))?
+            .into_iter()
+            .find_map(|el| plain(&el)),
+    )
+}
+
+/// The type menu, while it is open.
+fn open_type_menu() -> Result<Option<Element>, ToolError> {
+    Ok(find(json!({ "name": "FloatingElement", "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && el.children > 0))
+}
+
+/// One row of a menu level: its label, the text to press, and its folder toggle when it is one.
+struct TypeRow {
+    label: String,
+    text: Element,
+    folder: Option<Element>,
+}
+
+fn type_rows(level: &str) -> Result<Vec<TypeRow>, ToolError> {
+    let folders = shown(json!({ "name": TYPE_FOLDER, "under": level, "limit": 20 }))?;
+    Ok(
+        shown(json!({ "type": "SIText", "under": level, "limit": 30 }))?
+            .into_iter()
+            .filter_map(|text| {
+                let label = plain(&text)?;
+                let folder = folders
+                    .iter()
+                    .find(|f| text.path.starts_with(&format!("{}/", parent(&f.path))))
+                    .cloned();
+                Some(TypeRow {
+                    label,
+                    text,
+                    folder,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Make the popup show the set piece type `want`: a type of the menu ("Cantos") or of one of its
+/// folders ("Largo", or "Livres / Largo"). A folder opens its nested list in the menu's next
+/// level, which each folder reuses. Returns the type the popup then shows. A type the menu lacks
+/// closes the menu and is refused with every type seen.
+fn choose_set_piece_type(popup: &str, want: &str) -> Result<String, ToolError> {
+    let (folder_q, leaf_q) = split_type(want);
+    if let Some(shown_now) = shown_set_piece_type(popup)?
+        && same_label(&shown_now, leaf_q)
+    {
+        return Ok(shown_now);
+    }
+    let dropdown = find(json!({ "name": TYPE_DROPDOWN, "under": popup, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| not_confirmed(TYPE_STEP, "the popup shows no set piece type dropdown"))?;
+    press(&dropdown)?;
+    let host = wait_for(TYPE_STEP, "the set piece type menu opening", open_type_menu)?;
+    let nested = format!("{}/1", host.path);
+    let mut options: Vec<String> = Vec::new();
+    let mut pick: Option<(String, Element)> = None;
+    let mut last: Vec<String> = Vec::new();
+    for row in type_rows(&format!("{}/0", host.path))? {
+        let Some(toggle) = row.folder else {
+            options.push(row.label.clone());
+            if folder_q.is_none() && same_label(&row.label, leaf_q) {
+                pick = Some((row.label, row.text));
+                break;
+            }
+            continue;
+        };
+        if folder_q.is_some_and(|f| !same_label(&row.label, f)) {
+            options.push(format!("{} / …", row.label));
+            continue;
+        }
+        press(&toggle)?;
+        let previous = last.clone();
+        let subs = wait_for(TYPE_STEP, "the set piece type folder opening", || {
+            let subs = type_rows(&nested)?;
+            let labels: Vec<String> = subs.iter().map(|r| r.label.clone()).collect();
+            Ok((!labels.is_empty() && labels != previous).then_some(subs))
+        })?;
+        last = subs.iter().map(|r| r.label.clone()).collect();
+        for sub in subs {
+            options.push(format!("{} / {}", row.label, sub.label));
+            if same_label(&sub.label, leaf_q) {
+                pick = Some((sub.label, sub.text));
+                break;
+            }
+        }
+        if pick.is_some() {
+            break;
+        }
+    }
+    let Some((label, text)) = pick else {
+        press(&dropdown)?;
+        let (closed, _) = read_until(READ_BACK_TRIES, || Ok(open_type_menu()?.is_none()), |c| *c)?;
+        return Err(ToolError::invalid(
+            format!("{TYPE_STEP}: {want:?} is not one of the types the popup's menu shows"),
+            "Pass set_piece_type as one of the listed options, either the whole \"Folder / Type\" or just the type.",
+        )
+        .with_details(json!({
+            "step": TYPE_STEP,
+            "options": options,
+            "menu_left_open": !closed,
+        })));
+    };
+    press(&text)?;
+    let (done, shown_now) = read_until(
+        READ_BACK_TRIES,
+        || shown_set_piece_type(popup),
+        |s| s.as_deref().is_some_and(|s| same_label(s, &label)),
+    )?;
+    if !done {
+        return Err(not_confirmed(
+            TYPE_STEP,
+            format!("the popup shows {shown_now:?} after choosing set piece type {label:?}"),
+        ));
+    }
+    Ok(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+    fn element(kind: &str, path: &str, name: Option<&str>, extra: Value) -> Element {
+        let mut value = json!({ "type": kind, "path": path, "name": name, "shown": true });
+        for (key, field) in extra.as_object().into_iter().flatten() {
+            value[key] = field.clone();
+        }
+        Element::parse(&value)
+    }
+
+    #[test]
+    fn a_list_row_takes_its_name_cell_and_toggle_from_inside_it() {
+        let rows = [
+            element(
+                "BindingRoot",
+                "0/1/9",
+                None,
+                json!({ "classes": ["streamed-table__row"] }),
+            ),
+            element(
+                "BindingRoot",
+                "0/1/10",
+                None,
+                json!({ "classes": ["streamed-table__row"] }),
+            ),
+        ];
+        let cells = [
+            element("SelectionCell", "0/1/9/0/1/0/0", None, json!({})),
+            element("SelectionCell", "0/1/10/0/1/0/0", None, json!({})),
+        ];
+        let toggles = [
+            element(
+                "ExpandedToggle",
+                "0/1/9/0/1/0/0/0/0",
+                None,
+                json!({ "value": "false" }),
+            ),
+            element(
+                "ExpandedToggle",
+                "0/1/10/0/1/0/0/0/0",
+                None,
+                json!({ "value": "true" }),
+            ),
+        ];
+        let names = [
+            element(
+                "SIText",
+                "0/1/9/0/1/0/3/0",
+                Some("primary-text"),
+                json!({ "text": "<link=\"0\">Mason Mount</link>", "ancestors": ["player-name-button-template"] }),
+            ),
+            element(
+                "SIText",
+                "0/1/10/0/1/0/3/0",
+                Some("primary-text"),
+                json!({ "text": "Rui Araki", "enabled": false, "ancestors": ["player-name-button-template"] }),
+            ),
+        ];
+        let read = rows_from(&rows, &cells, &toggles, &names);
+        assert_eq!(
+            read,
+            [
+                ListRow {
+                    name: "Mason Mount".into(),
+                    cell: "0/1/9/0/1/0/0".into(),
+                    selected: false,
+                    enabled: true
+                },
+                ListRow {
+                    name: "Rui Araki".into(),
+                    cell: "0/1/10/0/1/0/0".into(),
+                    selected: true,
+                    enabled: false
+                },
+            ]
+        );
+        assert_eq!(selected(&read), ["Rui Araki"]);
+    }
+
+    #[test]
+    fn a_row_is_found_by_the_whole_name_and_a_shared_first_name_is_refused() {
+        let row = |name: &str| ListRow {
+            name: name.into(),
+            ..ListRow::default()
+        };
+        let rows = [
+            row("João Palhinha"),
+            row("João Fonseca"),
+            row("Mason Mount"),
+        ];
+        assert_eq!(row_for(&rows, "mason mount").unwrap().name, "Mason Mount");
+        assert_eq!(row_for(&rows, "J. Palhinha").unwrap().name, "João Palhinha");
+        assert!(row_for(&rows, "Mount").is_err());
+        assert!(row_for(&rows, "Rui Araki").is_err());
+        let twins = [row("João Palhinha"), row("J. Palhinha")];
+        assert!(row_for(&twins, "João Palhinha").is_err());
+    }
+
+    #[test]
+    fn a_set_piece_type_may_name_its_folder() {
+        assert_eq!(split_type("Livres / Largo"), (Some("Livres"), "Largo"));
+        assert_eq!(
+            split_type("Free Kicks > Wide"),
+            (Some("Free Kicks"), "Wide")
+        );
+        assert_eq!(split_type(" Cantos "), (None, "Cantos"));
+        assert!(same_label("LARGO", " largo"));
+        assert!(!same_label("Largo", "Longo"));
+    }
+
+    #[test]
+    fn an_add_to_both_feet_holds_only_when_both_lists_name_the_player() {
+        let takers = |names: &[&str]| -> Vec<(String, String, String)> {
+            names
+                .iter()
+                .map(|name| (String::new(), name.to_string(), String::new()))
+                .collect()
+        };
+        let (left, right) = (takers(&["Dodi Lukébakio"]), takers(&["Jakub Kamiński"]));
+        assert!(Feet::Right.holds(&left, &right, "Jakub Kamiński"));
+        assert!(!Feet::Left.holds(&left, &right, "Jakub Kamiński"));
+        assert!(!Feet::Both.holds(&left, &right, "Jakub Kamiński"));
+        let both = takers(&["Dodi Lukébakio", "Jakub Kamiński"]);
+        assert!(Feet::Both.holds(&both, &right, "Jakub Kamiński"));
+        assert_eq!(Feet::parse(Some("Both")).unwrap(), Feet::Both);
+        assert!(Feet::parse(None).is_err());
+        assert!(Feet::parse(Some("middle")).is_err());
+    }
 
     fn text(name: Option<&str>, content: &str, ancestors: &[&str]) -> Element {
         Element::parse(&json!({
