@@ -3937,7 +3937,6 @@ mod tests {
         assert_eq!(state.lock().unwrap().saved, [true, false, false, true]);
     }
 
-
     #[test]
     fn schedule_event_matching_maps_verified_fm27_interop_events() {
         use schedule_manage::{
