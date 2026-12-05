@@ -74,7 +74,7 @@ fn steam_with_game(scratch: &Scratch, options: Option<&str>) -> (PathBuf, PathBu
     );
     scratch.write(
         "disk2/SteamLibrary/steamapps/appmanifest_4530370.acf",
-        "\"AppState\"\n{\n\t\"appid\"\t\t\"4530370\"\n\t\"installdir\"\t\t\"Football Manager 27\"\n}\n",
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"4530370\"\n\t\"installdir\"\t\t\"Football Manager 27\"\n\t\"buildid\"\t\t\"26797085\"\n}\n",
     );
     let game = second.join("steamapps/common/Football Manager 27");
     fs::create_dir_all(&game).unwrap();
@@ -97,6 +97,7 @@ fn machine(scratch: &Scratch, root: PathBuf) -> Machine {
         game_dir: None,
         app_id: steam::DEFAULT_APP_ID.into(),
         home: Some(scratch.0.join("home")),
+        is_windows: false,
     }
 }
 
@@ -189,8 +190,14 @@ fn doctor_names_each_broken_link_of_a_fresh_install() {
     let checks = doctor(&machine(&scratch, root), &live(), "/opt/fm mcp/fm-mcp");
     assert_eq!(check(&checks, "game").status, Status::Ok);
     assert_eq!(check(&checks, "bepinex").status, Status::Fail);
+    // No localconfig.vdf at all -> Warn (not Fail) saying the file was not found (#54).
     let launch = check(&checks, "launch_options");
-    assert_eq!(launch.status, Status::Fail);
+    assert_eq!(launch.status, Status::Warn);
+    assert!(
+        launch.detail.contains("localconfig.vdf"),
+        "{}",
+        launch.detail
+    );
     assert!(launch.next.as_deref().unwrap().contains(LAUNCH_OPTION));
     assert_eq!(check(&checks, "interop").status, Status::Warn);
     assert_eq!(check(&checks, "plugin").status, Status::Fail);
@@ -202,6 +209,12 @@ fn doctor_names_each_broken_link_of_a_fresh_install() {
         client.next.as_deref(),
         Some("claude mcp add --scope user fm-scoutr -- '/opt/fm mcp/fm-mcp'")
     );
+
+    // When localconfig.vdf IS present without WINEDLLOVERRIDES -> Fail.
+    let s2 = Scratch::new();
+    let (root2, _) = steam_with_game(&s2, Some("-novid"));
+    let checks2 = doctor(&machine(&s2, root2), &live(), "fm-mcp");
+    assert_eq!(check(&checks2, "launch_options").status, Status::Fail);
 }
 
 #[test]
@@ -492,22 +505,13 @@ fn missing_tools_are_named_before_anything_is_created() {
     let scratch = Scratch::new();
     let bin = scratch.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
+    // Native Rust SHA-256 + ZIP extraction mean only curl is needed when downloading BepInEx.
     let error = check_tools(bin.as_os_str(), false).unwrap_err();
-    for tool in ["curl", "unzip", "sha256sum or shasum"] {
-        assert!(error.contains(tool), "{error}");
-    }
-    assert!(
-        !check_tools(bin.as_os_str(), true)
-            .unwrap_err()
-            .contains("curl")
-    );
+    assert!(error.contains("curl"), "{error}");
+    assert!(!error.contains("unzip"), "{error}");
+    assert!(!error.contains("sha256sum"), "{error}");
 
-    // `shasum` stands in for `sha256sum`.
-    use std::os::unix::fs::PermissionsExt as _;
-    for tool in ["unzip", "shasum"] {
-        let path = scratch.write(&format!("bin/{tool}"), "#!/bin/sh\n");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    // With --bepinex-zip, no external tools are required at all!
     check_tools(bin.as_os_str(), true).unwrap();
 }
 
@@ -568,4 +572,113 @@ fn an_install_dir_that_leaves_the_library_is_refused() {
         let dir = steam::game_dir(std::slice::from_ref(&library), "1");
         assert_eq!(dir.is_some(), found, "{installdir:?}");
     }
+}
+
+#[test]
+fn setup_keeps_user_edited_skill_unless_force_skill_is_passed() {
+    let scratch = Scratch::new();
+    let (root, game) = steam_with_game(&scratch, Some(LAUNCH_OPTION));
+    install_bepinex_files(&game, BEPINEX_VERSION);
+    let skill_path = scratch.write(
+        "home/.claude/skills/fm-scoutr-analysis/SKILL.md",
+        "# my customized skill\n",
+    );
+    let machine = machine(&scratch, root);
+
+    let kept = setup(&machine, &SetupOptions::default(), None, GameState::Closed).unwrap();
+    assert!(
+        kept.iter()
+            .any(|s| s.what.contains("kept your edited") && s.what.contains("--force-skill")),
+        "{kept:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&skill_path).unwrap(),
+        "# my customized skill\n"
+    );
+
+    let forced = setup(
+        &machine,
+        &SetupOptions {
+            force_skill: true,
+            ..SetupOptions::default()
+        },
+        None,
+        GameState::Closed,
+    )
+    .unwrap();
+    assert!(
+        forced.iter().any(|s| s.what.contains("install the")),
+        "{forced:?}"
+    );
+    assert_eq!(fs::read_to_string(&skill_path).unwrap(), SKILL);
+}
+
+#[test]
+fn doctor_skips_launch_options_on_windows_and_warns_on_build_mismatch() {
+    let scratch = Scratch::new();
+    let (root, game) = steam_with_game(&scratch, None);
+    install_bepinex_files(&game, BEPINEX_VERSION);
+    scratch.write(
+        &format!(
+            "disk2/SteamLibrary/steamapps/common/Football Manager 27/{}",
+            layout::INTEROP
+        ),
+        "dll",
+    );
+    scratch.write(
+        &format!(
+            "disk2/SteamLibrary/steamapps/common/Football Manager 27/{}",
+            layout::PLUGIN
+        ),
+        "dll",
+    );
+    scratch.write(
+        &format!(
+            "disk2/SteamLibrary/steamapps/common/Football Manager 27/{}",
+            layout::PLUGIN_BUILD
+        ),
+        "99999999\n",
+    );
+    let mut win_machine = machine(&scratch, root);
+    win_machine.is_windows = true;
+    let checks = doctor(&win_machine, &live(), "fm-mcp.exe");
+    assert!(
+        checks.iter().all(|c| c.name != "launch_options"),
+        "Windows doctor should skip launch_options: {checks:?}"
+    );
+    let manual = manual_steps(&win_machine, "fm-mcp.exe");
+    assert!(
+        manual.iter().all(|s| !s.contains("WINEDLLOVERRIDES")),
+        "Windows manual_steps should omit WINEDLLOVERRIDES: {manual:?}"
+    );
+    let plugin = check(&checks, "plugin");
+    assert_eq!(plugin.status, Status::Warn);
+    assert!(plugin.detail.contains("99999999"), "{}", plugin.detail);
+    assert!(plugin.detail.contains("26797085"), "{}", plugin.detail);
+}
+
+#[test]
+fn flatpak_steam_root_and_windows_helpers_work() {
+    let roots = fm_core::saves::steam_roots_from(Some(Path::new("/home/u")), None, None);
+    assert!(
+        roots.contains(&PathBuf::from(
+            "/home/u/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+        )),
+        "{roots:?}"
+    );
+    let reg = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    c:/program files (x86)/steam\r\n";
+    assert_eq!(
+        fm_core::saves::parse_windows_reg_steam_path(reg),
+        Some(PathBuf::from("c:/program files (x86)/steam"))
+    );
+    assert_eq!(
+        parse_windows_tasklist("\"fm.exe\",\"1234\",\"Console\",\"1\",\"450,000 K\"\r\n"),
+        GameState::Running
+    );
+    assert_eq!(
+        parse_windows_tasklist(
+            "INFO: No tasks are running which match the specified criteria.\r\n"
+        ),
+        GameState::Closed
+    );
 }

@@ -74,10 +74,29 @@ pub fn game_dir(libraries: &[PathBuf], app_id: &str) -> Option<PathBuf> {
     })
 }
 
-/// The launch options each Steam user on these roots has set for `app_id`, as
-/// `(localconfig.vdf, options)`. A user who never set any is left out.
-pub fn launch_options(roots: &[PathBuf], app_id: &str) -> Vec<(PathBuf, String)> {
-    let mut found = Vec::new();
+/// The installed Steam `buildid` of `app_id` from `appmanifest_<id>.acf`, if present.
+pub fn game_build_id(libraries: &[PathBuf], app_id: &str) -> Option<String> {
+    libraries.iter().find_map(|library| {
+        let manifest = library.join(format!("steamapps/appmanifest_{app_id}.acf"));
+        let text = std::fs::read_to_string(manifest).ok()?;
+        let document = vdf::parse(&text).ok()?;
+        let build = document.at(&["AppState", "buildid"])?.text()?.trim();
+        (!build.is_empty()).then(|| build.to_string())
+    })
+}
+
+/// What `inspect_launch_options` saw across all Steam user configs: how many `localconfig.vdf`
+/// files were readable, and any `LaunchOptions` values set for `app_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchOptionsReport {
+    pub configs_read: usize,
+    pub options: Vec<(PathBuf, String)>,
+}
+
+/// Read every user's `localconfig.vdf` under `roots` and report both how many configs were read
+/// and any `LaunchOptions` set for `app_id`.
+pub fn inspect_launch_options(roots: &[PathBuf], app_id: &str) -> LaunchOptionsReport {
+    let mut report = LaunchOptionsReport::default();
     for root in roots {
         let Ok(users) = std::fs::read_dir(root.join("userdata")) else {
             continue;
@@ -92,6 +111,7 @@ pub fn launch_options(roots: &[PathBuf], app_id: &str) -> Vec<(PathBuf, String)>
             let Ok(document) = vdf::parse(&text) else {
                 continue;
             };
+            report.configs_read += 1;
             let options = document
                 .at(&[
                     "UserLocalConfigStore",
@@ -104,11 +124,17 @@ pub fn launch_options(roots: &[PathBuf], app_id: &str) -> Vec<(PathBuf, String)>
                 ])
                 .and_then(vdf::Node::text);
             if let Some(options) = options {
-                found.push((config, options.to_string()));
+                report.options.push((config, options.to_string()));
             }
         }
     }
-    found
+    report
+}
+
+/// The launch options each Steam user on these roots has set for `app_id`, as
+/// `(localconfig.vdf, options)`. A user who never set any is left out.
+pub fn launch_options(roots: &[PathBuf], app_id: &str) -> Vec<(PathBuf, String)> {
+    inspect_launch_options(roots, app_id).options
 }
 
 /// Whether launch options make Wine load the game folder's `winhttp.dll` (BepInEx's loader)
