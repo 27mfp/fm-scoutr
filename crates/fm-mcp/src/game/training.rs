@@ -1834,6 +1834,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     // The card binds in stages; a slot path read before it settles no longer resolves.
     let slots = settled(READ_BACK_TRIES, || read_card_session_names(&card))?;
     if slots.is_empty() {
+        let _ = close_session_card();
         return Err(not_confirmed(
             SESSION_SELECT_CARD,
             "no editable session slots found in TrainingSessionSelectCard",
@@ -1853,6 +1854,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
                 .filter(|t| t.under("unity-radio-button-group__container"))
                 .filter_map(|t| plain(&t))
                 .collect();
+        close_session_card()?;
         return Ok(json!({
             "confirmed": false,
             "editable_slots_count": slots_out.len(),
@@ -1863,6 +1865,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     };
 
     if slot_index >= slots.len() {
+        let _ = close_session_card();
         return Err(ToolError::invalid(
             format!("slot_index {slot_index} out of range (0..{})", slots.len()),
             "Call game_training_schedule_set with no arguments to see editable slots.",
@@ -1870,7 +1873,13 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     }
     let (before_name, target_btn) = slots[slot_index].clone();
     let (matched_session, matched_category, staged) =
-        pick_session(&card, &target_btn, session_q, want_category)?;
+        match pick_session(&card, &target_btn, session_q, want_category) {
+            Ok(picked) => picked,
+            Err(error) => {
+                let _ = close_session_card();
+                return Err(error);
+            }
+        };
     let took_control = take_control_if_asked(take_control)?;
     // Confirmar closes the card; read the slot back from the card opened afresh.
     let card = if staged && panel_closes(SESSION_SELECT_CARD, MODAL_TRIES)? {
@@ -1895,13 +1904,7 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     )?;
 
     // Close TrainingSessionSelectCard cleanly.
-    if let Some(close_btn) = find(json!({ "type": "SIButton", "under": card, "limit": 10 }))?
-        .into_iter()
-        .find(|b| b.shown && b.under("close-button"))
-    {
-        let _ = press(&close_btn);
-        pause();
-    }
+    close_session_card()?;
 
     Ok(json!({
         "confirmed": confirmed,
@@ -2639,5 +2642,105 @@ mod tests {
         let (card, scroll) = open_individual_summary().unwrap();
         assert_eq!(card, "0/6/0");
         assert_eq!(scroll, "0/6/0/scroll");
+    }
+
+    #[test]
+    fn training_schedule_set_listing_closes_session_card() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let card_open = Arc::new(AtomicBool::new(false));
+        let card_open_srv = card_open.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![TRAINING_SCREEN];
+                    if card_open_srv.load(Ordering::SeqCst) {
+                        panels.push(SESSION_SELECT_CARD);
+                    }
+                    json!({ "phase": "in_game", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let matches = if req["name"].as_str() == Some(TRAINING_CALENDAR) {
+                        json!([{
+                            "path": "0/cal", "name": TRAINING_CALENDAR, "type": "VisualElement",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else if req["name"].as_str() == Some(SESSION_SELECT_CARD) {
+                        json!([{
+                            "path": "0/card", "name": SESSION_SELECT_CARD, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIButton")
+                        && req["under"].as_str() == Some("0/cal")
+                    {
+                        json!([{
+                            "path": "0/cal/slot0", "name": null, "type": "SIButton",
+                            "shown": true, "enabled": true, "children": 1,
+                            "ancestors": [SESSION_ITEM_ANCHOR], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIButton")
+                        && req["under"].as_str() == Some("0/card")
+                    {
+                        json!([
+                            {
+                                "path": "0/card/close", "name": null, "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 0,
+                                "ancestors": ["close-button"], "classes": []
+                            },
+                            {
+                                "path": "0/card/slot0", "name": null, "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1,
+                                "ancestors": [SESSION_ITEM_ANCHOR], "classes": []
+                            }
+                        ])
+                    } else if req["name"].as_str() == Some("Name")
+                        && req["under"].as_str() == Some("0/card/slot0")
+                    {
+                        json!([{
+                            "path": "0/card/slot0/t", "name": "Name", "type": "SIText",
+                            "text": "General - Overall", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIText")
+                        && req["under"].as_str() == Some("0/card")
+                    {
+                        json!([{
+                            "path": "0/card/opt0", "name": null, "type": "SIText",
+                            "text": "Overall", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["unity-radio-button-group__container"], "classes": []
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    match req["path"].as_str() {
+                        Some("0/cal/slot0") => card_open_srv.store(true, Ordering::SeqCst),
+                        Some("0/card/close") => card_open_srv.store(false, Ordering::SeqCst),
+                        other => panic!("unexpected press {other:?}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let reply = training_schedule_set(&json!({})).unwrap();
+        assert_eq!(reply["confirmed"], json!(false));
+        assert_eq!(reply["editable_slots_count"], json!(1));
+        assert_eq!(reply["slots"][0]["session"], json!("General - Overall"));
+        assert_eq!(reply["visible_sessions"], json!(["Overall"]));
+        assert!(
+            !card_open.load(Ordering::SeqCst),
+            "TrainingSessionSelectCard must be closed before listing returns"
+        );
     }
 }
