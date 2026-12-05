@@ -2,8 +2,8 @@
 
 How to go from a fresh machine to an MCP client driving Football Manager 27 through `fm-mcp`. The
 save tools (`save_*`) need only the binary. The game tools (`game_*`) also need BepInEx and the
-`FmAgent` plugin inside the game. **Linux with Steam and Proton** is covered here. Windows is
-planned: the same steps, minus the launch option.
+`FmAgent` plugin inside the game. Both **Linux (Steam + Proton, including Flatpak Steam)** and
+**Windows (native Steam)** are covered by `fm-mcp setup` and `fm-mcp doctor`.
 
 ## What `fm-mcp` does for you
 
@@ -14,34 +14,43 @@ planned: the same steps, minus the launch option.
 | `fm-mcp` | Serves MCP over stdio. This is what the MCP client runs |
 
 `setup` finds the game through Steam's own library and app manifests (any library, including a
-second disk); `--game-dir` or `FM_GAME_DIR` names it instead. It refuses to write into the game
-folder while the game runs. It finds the game by its folder, so a renamed folder still counts. Where
-it cannot tell (no `/proc`), it refuses to write until you pass `--game-closed`. `--dry-run` is
-always allowed. It never edits Steam's files: Steam rewrites them from memory while it
-runs.
+second disk, Flatpak Steam under `~/.var/app/com.valvesoftware.Steam/.local/share/Steam`, and the
+Windows Steam registry / `Program Files (x86)\Steam`); `--game-dir` or `FM_GAME_DIR` names it
+instead. It refuses to write into the game folder while the game runs (checking `/proc` on Linux
+and `tasklist` on Windows). Where it cannot tell, it refuses to write until you pass
+`--game-closed`. `--dry-run` is always allowed. It never edits Steam's files: Steam rewrites them
+from memory while it runs.
 
-`setup` needs `curl` (unless you pass `--bepinex-zip`), `unzip`, and `sha256sum` or `shasum`. It
-names any it cannot find before it creates anything. It extracts BepInEx in a private scratch
-folder, then copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.ini`,
-even with `--reinstall-bepinex`, and says which it kept.
+SHA-256 verification and ZIP extraction run natively inside `fm-mcp` (no `unzip`, `sha256sum`, or
+`shasum` required). `setup` only needs `curl` when downloading BepInEx (and needs no external
+tools at all when `--bepinex-zip` is passed). It extracts BepInEx in a private scratch folder, then
+copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.ini`, even with
+`--reinstall-bepinex`, and keeps any edited Claude Code `SKILL.md` unless you pass `--force-skill`,
+reporting every file it kept.
 
 ## Steps
 
-1. **Install the binaries** from a release or from source (root [`README.md`](../README.md)).
-2. **Run `fm-mcp setup`.** It installs BepInEx and the skill. It installs the plugin when it finds
-   one: `--plugin <FmAgent.dll>`, then a `FmAgent.dll` beside the `fm-mcp` binary, then the
-   source tree's `plugin/dist`.
-3. **Set the launch option** in Steam (Football Manager 27 → Properties → General → Launch Options):
+1. **Install the binaries** from a release or from source (root [`README.md`](../README.md)). When
+   a release includes a prebuilt `FmAgent.dll` (and optional `FmAgent.build` sidecar) beside
+   `fm-mcp` / `fm-mcp.exe`, no .NET SDK is needed on the target machine.
+2. **Run `fm-mcp setup`** (or `fm-mcp.exe setup` on Windows). It installs BepInEx, the skill, and
+   the plugin when it finds one (`--plugin <FmAgent.dll>`, then `FmAgent.dll` beside the binary,
+   then the source tree's `plugin/dist`).
+3. **Linux only — set the launch option** in Steam (Football Manager 27 → Properties → General →
+   Launch Options):
 
    ```
    WINEDLLOVERRIDES="winhttp=n,b" %command%
    ```
 
-   Without it, Proton loads its own `winhttp.dll` and BepInEx never starts.
-4. **Start the game once** and wait for the start screen. The first start with BepInEx takes
-   several minutes, because it generates the interop assemblies the plugin is built against.
-5. **Build the plugin** if step 2 had none: `plugin/build.sh` (needs the .NET 6 SDK, and the
-   assemblies from step 4). Close the game and run `fm-mcp setup` again.
+   Without it, Proton loads its own `winhttp.dll` and BepInEx never starts. **On Windows, skip this
+   step**: Windows loads `winhttp.dll` from the game folder natively, and `fm-mcp doctor` skips the
+   `launch_options` check. (On Linux, if no `localconfig.vdf` is readable, `doctor` warns instead
+   of failing.)
+4. **Start the game once** and wait for the start screen. The first start with BepInEx generates
+   the interop assemblies (~45–105 seconds) and loads `FmAgent.dll` immediately on the same start.
+5. **Build the plugin only if step 2 had no prebuilt `FmAgent.dll`**: `plugin/build.sh` (needs the
+   .NET SDK and the assemblies from step 4). Close the game and run `fm-mcp setup` again.
 6. **Register the server** with your client. `setup` prints the command for Claude Code:
 
    ```sh
@@ -49,7 +58,9 @@ even with `--reinstall-bepinex`, and says which it kept.
    ```
 
    Any other client: a stdio server whose command is the `fm-mcp` binary, with no arguments.
-7. **Start the game, load a career, run `fm-mcp doctor`.** Every line should read `ok`.
+7. **Start the game, load a career, run `fm-mcp doctor`.** Every line should read `ok`. If a game
+   update changes Steam's `buildid` from the plugin's `FmAgent.build` sidecar, `doctor` warns so
+   you know when to grab an updated plugin build.
 
 ## The skill and the working rules
 
@@ -65,11 +76,24 @@ Claude Code: the fog-of-war question at every invocation, the tools allowed in e
 recipes for squad, tactic, next-match and recruitment work. `setup` installs the copy compiled into
 the binary, and only when `~/.claude` exists.
 
-## Not yet plug and play
+## Prebuilt plugin compatibility (verified 2026-12-05)
 
-- **The plugin is built on your machine.** The release carries no `FmAgent.dll`, and CI cannot
-  build one without the game's interop assemblies. A prebuilt DLL may load on other machines with
-  the same game build, because the assemblies are generated from the game itself. Until that is
-  tested, step 5 stays.
-- **The launch option is set by hand**, because Steam owns the file it lives in.
-- **Windows** is not covered by `setup` yet.
+Tested on Steam `buildid 26797085` (Unity `6000.3.18f1-custom`, BepInEx `6.0.0-be.793`):
+with `BepInEx/interop/` removed completely and a prebuilt `FmAgent.dll` already placed in
+`BepInEx/plugins/FmAgent/`, a single cold launch ran Cpp2IL (13.1 s) and Il2CppInteropGen to
+generate 179 fresh interop assemblies, loaded the prebuilt `FmAgent.dll` against them at 48.1 s,
+and answered both `ping` and `game_state` (`phase: "main_menu"`, `last_save_loadable: true`) at
+105.1 s — with no .NET SDK or rebuild required.
+
+Releases can therefore ship a locally built `FmAgent.dll` alongside an `FmAgent.build` sidecar
+containing the Steam `buildid` it was built against. `fm-mcp setup` installs both from beside the
+binary, and `fm-mcp doctor` compares `FmAgent.build` against Steam's `appmanifest_4530370.acf`
+`buildid` and warns if a game patch bumped the build.
+
+## Remaining manual steps
+
+- **Linux Steam launch option**: set by hand once in Steam, because Steam owns `localconfig.vdf`
+  and overwrites it from memory while running.
+- **Release packaging**: attach the locally built `FmAgent.dll` + `FmAgent.build` (with the Steam
+  `buildid` noted in the release notes) when cutting a release, since CI runners do not have the
+  game files.
