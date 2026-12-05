@@ -81,12 +81,26 @@ const TRANSFER_TAB: &str = "Transferência";
 /// The player report's contract tab, as the game labels it (`label_ids.rs` resolves it in any
 /// language).
 const CONTRACT_TAB: &str = "Contrato";
-/// The contract menu's renewal entries, in order of preference.
-const RENEWAL_ENTRIES: [&str; 3] = [
+/// The contract menu's renewal entries, in order of preference (Portuguese and English, #69).
+const RENEWAL_ENTRIES: [&str; 4] = [
     "Iniciar negociações contratuais",
+    "Enter Contract Negotiations",
     "Offer New Contract",
     "Start contract negotiations",
 ];
+/// Action labels that only leave a contract card when the person refuses to talk (#69). `"exit"`
+/// resolves in every language through `label_ids.rs`.
+const EXIT_ACTION_LABELS: [&str; 4] = ["exit", "sair", "walk away", "leave"];
+
+/// Whether a contract card offers no negotiation action — either no actions at all or a single
+/// exit action ("Sair" / "Exit").
+pub(crate) fn is_exit_only(actions: &[String]) -> bool {
+    match actions {
+        [] => true,
+        [only] => crate::game::labels::is_label(only, &EXIT_ACTION_LABELS),
+        _ => false,
+    }
+}
 /// The transfer menu's offer entries, as the game labels them, in order of preference: a cash or
 /// loan offer, a plain offer (shown for some players instead), then a deal with players in it.
 const OFFER_ENTRIES: [&str; 3] = [
@@ -1152,11 +1166,10 @@ fn card_texts(root: &str) -> Result<Vec<Element>, ToolError> {
     texts_under(root)
 }
 
-/// Set a card's first money field (an offer's fee, a contract's wage) and confirm it by the
-/// amount the card then shows.
-/// `fresh` reads it back with [`shows_set`] against the amounts shown before, for a card that
-/// draws the amount in full (a wage), where an old amount within the rounding would pass for it.
-fn set_money(root: &str, euros: i64, fresh: bool) -> Result<Value, ToolError> {
+/// Set a card's first money field (an offer's fee, a contract's wage) and confirm it by reading
+/// back with [`shows_set`] against the amounts shown before, so a stale amount already within the
+/// rounding margin never passes as the new value (#69).
+fn set_money(root: &str, euros: i64) -> Result<Value, ToolError> {
     let field = find(json!({ "type": MONEY_FIELD, "under": root }))?
         .into_iter()
         .next()
@@ -1169,22 +1182,13 @@ fn set_money(root: &str, euros: i64, fresh: bool) -> Result<Value, ToolError> {
             .filter_map(|text| parse_money(&text))
             .collect()
     };
-    let before = if fresh {
-        amounts(&texts_under(&frame)?)
-    } else {
-        Vec::new()
-    };
+    let before = amounts(&texts_under(&frame)?);
     bridge::ui_set_value(&field.path, json!(euros))?;
     let shows = wait_for("money", "the amount showing on the card", || {
-        Ok(texts_under(&frame)?.iter().filter_map(plain).find(|text| {
-            parse_money(text).is_some_and(|amount| {
-                if fresh {
-                    shows_set(amount, euros, &before)
-                } else {
-                    close_to(amount, euros)
-                }
-            })
-        }))
+        Ok(texts_under(&frame)?
+            .iter()
+            .filter_map(plain)
+            .find(|text| parse_money(text).is_some_and(|amount| shows_set(amount, euros, &before))))
     })?;
     Ok(json!({ "euros": euros, "shows": shows }))
 }
@@ -1441,7 +1445,7 @@ fn shape_transfer(
         None
     };
     let fee_set = match fee {
-        Some(fee) => Some(set_money(root, fee, false)?),
+        Some(fee) => Some(set_money(root, fee)?),
         None => None,
     };
     let mut terms_set = Vec::new();
@@ -1844,7 +1848,7 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
         contract_terms::validate(&root, &edits)?;
     }
     let wage_set = match wage {
-        Some(wage) => Some(set_money(&root, wage, true).map_err(|error| {
+        Some(wage) => Some(set_money(&root, wage).map_err(|error| {
             error.next(
                 "The card kept its wage: a contract type such as a minimum-wage contract fixes it. Read the terms, then sign without wage or cancel.",
             )
@@ -1890,8 +1894,27 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
             reply[key] = types.clone();
         }
     }
+    let actions_list: Vec<String> = before["actions"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     match action {
         "sign" => {
+            if is_exit_only(&actions_list) {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "the person will not negotiate: the contract card only offers to exit",
+                    "Nothing was sent and the card is still open: read says in details, then call again with action cancel to close the card.",
+                )
+                .with_details(reply));
+            }
             let was_promises = contract_terms::on_promises_stage()?;
             let pressed = press_action(&root, 0)
                 .map_err(|error| disabled_sign(error, before["actions"][0].as_str(), &reply))?;
@@ -1965,9 +1988,31 @@ pub fn contract_negotiate(arguments: &Value) -> ToolResult {
             }
         }
         "cancel" => {
-            let pressed = press_action(&root, 1)?;
-            let dialog = answer_dialog(true)?;
-            wait_for_panel_closed("contract", CONTRACT_TOOL)?;
+            let (pressed, dialog) = if is_exit_only(&actions_list) {
+                let pressed = if actions_list.len() == 1 {
+                    press_action(&root, 0)?
+                } else {
+                    let texts = card_texts(&root)?;
+                    let exit = exit_text(&texts).ok_or_else(|| {
+                        not_confirmed("contract", "the card shows no exit action")
+                    })?;
+                    let label = plain(exit).unwrap_or_default();
+                    press(exit)?;
+                    label
+                };
+                let dialog = if panel_opens(CONFIRM_DIALOG, 2)? {
+                    Some(answer_dialog(true)?)
+                } else {
+                    None
+                };
+                wait_for_panel_closed("contract", CONTRACT_TOOL)?;
+                (pressed, dialog.unwrap_or(Value::Null))
+            } else {
+                let pressed = press_action(&root, 1)?;
+                let dialog = answer_dialog(true)?;
+                wait_for_panel_closed("contract", CONTRACT_TOOL)?;
+                (pressed, dialog)
+            };
             reply["pressed"] = json!(pressed);
             reply["dialog"] = dialog;
             reply["outcome"] = json!({ "closed": true, "cancelled": true });

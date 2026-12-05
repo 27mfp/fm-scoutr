@@ -2110,3 +2110,77 @@ fn open_player_retries_once_after_settling_when_first_pass_misses() {
     assert_eq!(attempts, 2);
     assert!(settled_polls.load(Ordering::SeqCst) >= 2);
 }
+
+#[test]
+fn is_exit_only_matches_exit_cards_and_ignores_real_negotiations() {
+    labels::testing::set(&[]);
+    labels::testing::translate("exit", "Verlassen");
+    assert!(is_exit_only(&[]));
+    assert!(is_exit_only(&["Sair".into()]));
+    assert!(is_exit_only(&["Exit".into()]));
+    assert!(is_exit_only(&["Verlassen".into()]));
+    assert!(!is_exit_only(&["Sugerir Termos".into()]));
+    assert!(!is_exit_only(&["Finalizar Acordo".into(), "Sair".into()]));
+    assert!(RENEWAL_ENTRIES.contains(&"Enter Contract Negotiations"));
+    labels::testing::set(&[]);
+}
+
+#[test]
+fn contract_sign_refuses_exit_only_card_and_cancel_closes_it() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let open = Arc::new(AtomicBool::new(true));
+    let open_srv = open.clone();
+    let presses = Arc::new(AtomicUsize::new(0));
+    let presses_srv = presses.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game",
+                "open_panels": if open_srv.load(Ordering::SeqCst) {
+                    vec![CONTRACT_TOOL]
+                } else {
+                    vec![PLAYER_REPORT]
+                }
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(CONTRACT_TOOL), _) => json!({"matches": [
+                    {"path": "0/contract", "name": CONTRACT_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/contract")) => json!({"matches": [
+                    {"path": "0/contract/n", "name": "Name", "type": "SIText", "text": "João Rego", "shown": true, "enabled": true},
+                    {"path": "0/contract/s", "name": "text", "type": "SIText", "text": "My client is not interested in entering contract negotiations.", "shown": true, "enabled": true, "ancestors": ["NPCBubbleFrame"]},
+                    {"path": "0/contract/exit", "name": "text", "type": "SIText", "text": "Sair", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/contract/exit"));
+                presses_srv.fetch_add(1, Ordering::SeqCst);
+                open_srv.store(false, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    // Sign refuses without pressing "Sair", leaving the card open.
+    let err = contract_negotiate(&json!({"action": "sign"})).unwrap_err();
+    assert_eq!(err.code, Code::PreconditionFailed);
+    assert_eq!(presses.load(Ordering::SeqCst), 0);
+    assert!(open.load(Ordering::SeqCst));
+
+    // Cancel presses the single "Sair" button and closes cleanly.
+    let cancelled = contract_negotiate(&json!({"action": "cancel"})).unwrap();
+    assert_eq!(cancelled["pressed"], json!("Sair"));
+    assert_eq!(cancelled["outcome"]["closed"], json!(true));
+    assert_eq!(presses.load(Ordering::SeqCst), 1);
+    assert!(!open.load(Ordering::SeqCst));
+}
