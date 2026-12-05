@@ -16,9 +16,9 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shown, shown_labelled, wait_for, wait_for_panel,
+    read_until, shared_segments, shown, shown_labelled, wait_for, wait_for_panel,
 };
-use crate::reply::{ToolError, ToolResult};
+use crate::reply::{Backend, Code, ToolError, ToolResult};
 
 const RECRUITMENT_SCREEN: &str = "RecruitmentScreen";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
@@ -1619,9 +1619,384 @@ fn toggle_scout(
     Ok(expected)
 }
 
+const FOCUS_REMOVE_EVENTS: [&str; 2] = [
+    "EventFmxRecruitmentFocusRemove",
+    "EventFmxRecruitmentFocusDelete",
+];
+
+/// Local `ui_bindings` event lookup helper (independent of `ui::buttons_by_event`): returns
+/// buttons whose bound `events` carry an `event_name` matching any entry in `want_events`, plus a
+/// second list of buttons tagged `EventToPluginContext` without an `event_name` (older plugin
+/// builds) so callers can prefer them during structural fallback.
+fn buttons_by_event_from(
+    reply: &Value,
+    buttons: &[Element],
+    want_events: &[&str],
+) -> (Vec<Element>, Vec<Element>) {
+    let mut exact = Vec::new();
+    let mut plugin_ctx = Vec::new();
+    let Some(items) = reply.get("items").and_then(Value::as_array) else {
+        return (exact, plugin_ctx);
+    };
+    for item in items {
+        let Some(path) = item.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(events) = item.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(btn) = buttons.iter().find(|b| b.path == path) else {
+            continue;
+        };
+        let has_exact = events.iter().any(|ev| {
+            ev.get("event_name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| want_events.iter().any(|w| name.eq_ignore_ascii_case(w)))
+        });
+        if has_exact {
+            if !exact.iter().any(|b: &Element| b.path == btn.path) {
+                exact.push(btn.clone());
+            }
+            continue;
+        }
+        let has_untyped_plugin_ctx = events.iter().any(|ev| {
+            ev.get("type").and_then(Value::as_str) == Some("EventToPluginContext")
+                && ev.get("event_name").and_then(Value::as_str).is_none()
+        });
+        if has_untyped_plugin_ctx && !plugin_ctx.iter().any(|b: &Element| b.path == btn.path) {
+            plugin_ctx.push(btn.clone());
+        }
+    }
+    (exact, plugin_ctx)
+}
+
+fn buttons_by_event(
+    buttons: &[Element],
+    want_events: &[&str],
+) -> Result<(Vec<Element>, Vec<Element>), ToolError> {
+    if buttons.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut exact = Vec::new();
+    let mut plugin_ctx = Vec::new();
+    for chunk in buttons.chunks(64) {
+        let paths: Vec<String> = chunk.iter().map(|b| b.path.clone()).collect();
+        let Some(reply) = bridge::ui_bindings(&paths, false)? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let (chunk_exact, chunk_ctx) = buttons_by_event_from(&reply, chunk, want_events);
+        exact.extend(chunk_exact);
+        plugin_ctx.extend(chunk_ctx);
+    }
+    Ok((exact, plugin_ctx))
+}
+
+fn is_delete_button_structural(button: &Element) -> bool {
+    const HINTS: [&str; 4] = ["remove", "delete", "trash", "bin"];
+    let matches_hint = |s: &str| {
+        let lower = s.to_lowercase();
+        HINTS.iter().any(|h| lower.contains(h))
+    };
+    button.name.as_deref().is_some_and(matches_hint)
+        || button.classes.iter().any(|c| matches_hint(c))
+        || button.ancestors.iter().take(3).any(|a| matches_hint(a))
+}
+
+#[derive(Clone, Debug)]
+struct FocusDeleteRow {
+    name: String,
+    row_texts: Vec<String>,
+    button: Element,
+}
+
+fn build_focus_delete_rows(
+    root: &str,
+    delete_buttons: Vec<Element>,
+    texts: &[Element],
+) -> Vec<FocusDeleteRow> {
+    let root_depth = root.split('/').count();
+    let mut rows = Vec::new();
+    for btn in delete_buttons {
+        let btn_in_left = btn.under("LeftPanel");
+        let candidates: Vec<(&Element, String, usize)> = texts
+            .iter()
+            .filter(|t| !btn.contains(t) && (btn_in_left || !t.under("LeftPanel")))
+            .filter_map(|t| {
+                let text = plain(t)?;
+                let shared = shared_segments(&btn.path, &t.path);
+                (shared > root_depth).then_some((t, text, shared))
+            })
+            .collect();
+        let Some(max_shared) = candidates.iter().map(|(_, _, s)| *s).max() else {
+            continue;
+        };
+        let row_els: Vec<(&Element, String)> = candidates
+            .into_iter()
+            .filter(|(_, _, s)| *s == max_shared)
+            .map(|(el, text, _)| (el, text))
+            .collect();
+        let row_texts: Vec<String> = row_els.iter().map(|(_, t)| t.clone()).collect();
+        let preferred_name = row_els
+            .iter()
+            .find(|(el, text)| {
+                matches!(
+                    el.name.as_deref(),
+                    Some("focus-name" | "title" | "primary-text" | "text")
+                ) && !labels::contains_label(text, &["resultado"])
+                    && text.parse::<u32>().is_err()
+            })
+            .or_else(|| {
+                row_els.iter().find(|(_, text)| {
+                    !labels::contains_label(text, &["resultado"]) && text.parse::<u32>().is_err()
+                })
+            })
+            .or_else(|| row_els.first())
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        if !preferred_name.is_empty() {
+            rows.push(FocusDeleteRow {
+                name: preferred_name,
+                row_texts,
+                button: btn,
+            });
+        }
+    }
+    rows
+}
+
+fn read_assignment_focus_rows(root: &str) -> Result<Vec<FocusDeleteRow>, ToolError> {
+    let buttons = shown(json!({ "type": "SIButton", "under": root, "limit": 120 }))?;
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let (exact_btns, plugin_ctx_btns) = buttons_by_event(&buttons, &FOCUS_REMOVE_EVENTS)?;
+    let delete_buttons = if !exact_btns.is_empty() {
+        exact_btns
+    } else {
+        let structural: Vec<Element> = buttons
+            .into_iter()
+            .filter(|b| b.enabled && is_delete_button_structural(b))
+            .collect();
+        let preferred: Vec<Element> = structural
+            .iter()
+            .filter(|b| plugin_ctx_btns.iter().any(|ctx| ctx.path == b.path))
+            .cloned()
+            .collect();
+        if !preferred.is_empty() {
+            preferred
+        } else {
+            structural
+        }
+    };
+    Ok(build_focus_delete_rows(root, delete_buttons, &texts))
+}
+
+fn read_assignment_scouts(root: &str) -> Result<Vec<(String, Element)>, ToolError> {
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let parsed = parse_assignments(&texts);
+    let scout_names: Vec<String> = parsed["scouts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["name"].as_str().map(str::to_string))
+        .collect();
+    let cells = shown(json!({ "name": "SelectionCell", "under": root, "limit": 80 }))?;
+    let mut out = Vec::new();
+    for name in scout_names {
+        let Some(text_el) = texts.iter().find(|el| {
+            el.name.as_deref() == Some("primary-text")
+                && plain(el).as_deref() == Some(name.as_str())
+        }) else {
+            continue;
+        };
+        let target = cells
+            .iter()
+            .max_by_key(|cell| shared_segments(&cell.path, &text_el.path))
+            .filter(|cell| shared_segments(&cell.path, &text_el.path) > root.split('/').count())
+            .cloned()
+            .unwrap_or_else(|| text_el.clone());
+        out.push((name, target));
+    }
+    Ok(out)
+}
+
+fn match_focus_delete_row(
+    rows: &[FocusDeleteRow],
+    want_name: Option<&str>,
+    want_index: Option<usize>,
+) -> Option<usize> {
+    if let Some(q) = want_name {
+        let ql = q.to_lowercase();
+        if let Some(exact) = rows.iter().position(|r| {
+            r.name.to_lowercase() == ql || r.row_texts.iter().any(|t| t.to_lowercase() == ql)
+        }) {
+            return Some(exact);
+        }
+        return rows.iter().position(|r| {
+            r.name.to_lowercase().contains(&ql)
+                || r.row_texts.iter().any(|t| t.to_lowercase().contains(&ql))
+        });
+    }
+    want_index.filter(|&idx| idx < rows.len())
+}
+
+fn delete_focus(arguments: &Value) -> ToolResult {
+    let want_name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    if want_name.is_none() && want_index.is_none() {
+        return Err(ToolError::invalid(
+            "name or index is required for action=delete",
+            "Pass the focus name or 0-based active focus index from game_scouting_read.",
+        ));
+    }
+    let want_scout = arguments
+        .get("scout")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let root = open_scouting_panel(ASSIGNMENTS_CARD, &ASSIGNMENTS_ENTRY)?;
+    let scouts = read_assignment_scouts(&root)?;
+
+    let mut matched_scout: Option<String> = None;
+    let mut matched_row: Option<FocusDeleteRow> = None;
+
+    if let Some(sq) = want_scout {
+        let sql = sq.to_lowercase();
+        let Some((scout_name, scout_el)) = scouts
+            .iter()
+            .find(|(n, _)| n.to_lowercase() == sql)
+            .or_else(|| scouts.iter().find(|(n, _)| n.to_lowercase().contains(&sql)))
+        else {
+            let names: Vec<&str> = scouts.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!("no scout matching {sq:?} found on {ASSIGNMENTS_CARD}"),
+                "Call game_scouting_read with section: assignments to see available scouts.",
+            )
+            .with_details(json!({ "scouts": names })));
+        };
+        let initial_rows = read_assignment_focus_rows(&root)?;
+        if scouts.len() == 1
+            && let Some(idx) = match_focus_delete_row(&initial_rows, want_name, want_index)
+        {
+            matched_scout = Some(scout_name.clone());
+            matched_row = Some(initial_rows[idx].clone());
+        } else {
+            press(scout_el)?;
+            pause();
+            let rows = read_assignment_focus_rows(&root)?;
+            if let Some(idx) = match_focus_delete_row(&rows, want_name, want_index) {
+                matched_scout = Some(scout_name.clone());
+                matched_row = Some(rows[idx].clone());
+            }
+        }
+    } else {
+        let initial_rows = read_assignment_focus_rows(&root)?;
+        if let Some(idx) = match_focus_delete_row(&initial_rows, want_name, want_index) {
+            matched_scout = scouts.first().map(|(n, _)| n.clone());
+            matched_row = Some(initial_rows[idx].clone());
+        } else {
+            for (scout_name, scout_el) in &scouts {
+                press(scout_el)?;
+                pause();
+                let rows = read_assignment_focus_rows(&root)?;
+                if let Some(idx) = match_focus_delete_row(&rows, want_name, want_index) {
+                    matched_scout = Some(scout_name.clone());
+                    matched_row = Some(rows[idx].clone());
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(row) = matched_row else {
+        let target_desc = want_name
+            .map(|n| format!("{n:?}"))
+            .unwrap_or_else(|| format!("index {}", want_index.unwrap()));
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!(
+                "no active recruitment focus matching {target_desc} found on {ASSIGNMENTS_CARD}"
+            ),
+            "Call game_scouting_read (section: focuses or assignments) to see active focuses and assigned scouts.",
+        ));
+    };
+
+    if !confirm {
+        return Ok(json!({
+            "deleted": false,
+            "confirmed": false,
+            "action": "delete",
+            "scout": matched_scout,
+            "focus": row.name,
+            "button_enabled": row.button.enabled,
+            "note": "Dry run: pass apply: true to delete this recruitment focus permanently for every scout.",
+        }));
+    }
+
+    if !row.button.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the delete button for recruitment focus {:?} is disabled",
+                row.name
+            ),
+            "Only active focuses with an enabled remove button can be deleted.",
+        ));
+    }
+
+    press(&row.button)?;
+    let (dialog_title, dialog_message, dialog_confirmed) =
+        crate::game::club::wait_for_modal_and_handle(true)?;
+    let target_name = row.name.clone();
+    let (gone, _) = read_until(
+        READ_BACK_TRIES,
+        || {
+            let rows = read_assignment_focus_rows(&root)?;
+            Ok(rows
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(&target_name)))
+        },
+        |still_present| !*still_present,
+    )?;
+    if !gone {
+        return Err(not_confirmed(
+            ASSIGNMENTS_CARD,
+            format!(
+                "pressed delete for recruitment focus {target_name:?} but it still appears on {ASSIGNMENTS_CARD}"
+            ),
+        ));
+    }
+
+    Ok(json!({
+        "deleted": true,
+        "confirmed": true,
+        "action": "delete",
+        "scout": matched_scout,
+        "focus": target_name,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
 /// The `game_scouting_focus_manage` tool: create a new recruitment focus via
 /// `RecruitmentFocusTool` -> `RecruitmentFocusDialogStepOne` (position, name, priority, confirm),
-/// or complete/archive an existing focus by `name` or `index`.
+/// complete/archive an existing focus, edit/rename it, assign/unassign scouts, or permanently
+/// delete a focus via `RecruitmentScoutAssignmentsCard`.
 pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
     let action = arguments
         .get("action")
@@ -1631,11 +2006,14 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         .ok_or_else(|| {
             ToolError::invalid(
                 "action is required",
-                "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
+                "Pass action as \"create\", \"complete\", \"edit\", \"delete\", \"assign_scout\" or \"unassign_scout\".",
             )
         })?;
     if action == "edit" {
         return edit_focus(arguments);
+    }
+    if action == "delete" {
+        return delete_focus(arguments);
     }
     if action == "assign_scout" || action == "unassign_scout" {
         return assign_scout(arguments, action == "assign_scout");
@@ -1643,7 +2021,7 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
     if action != "create" && action != "complete" {
         return Err(ToolError::invalid(
             format!("unknown action {action:?}"),
-            "Pass action as \"create\", \"complete\", \"edit\", \"assign_scout\" or \"unassign_scout\".",
+            "Pass action as \"create\", \"complete\", \"edit\", \"delete\", \"assign_scout\" or \"unassign_scout\".",
         ));
     }
 
@@ -2456,5 +2834,233 @@ mod tests {
         assert_eq!(parsed["scouts_count"], json!(1));
         assert_eq!(parsed["scouts"][0]["name"], json!("Patrick Dippel"));
         assert_eq!(parsed["scouts"][0]["role"], json!("Recruteur"));
+    }
+
+    #[test]
+    fn delete_focus_rejects_missing_name_and_index_before_bridge() {
+        let err = scouting_focus_manage(&json!({ "action": "delete" })).unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn buttons_by_event_matches_focus_remove_event_and_untyped_plugin_context() {
+        let btns = vec![
+            Element::parse(&json!({
+                "path": "0/card/right/0/edit",
+                "name": "edit-btn",
+                "shown": true,
+                "enabled": true,
+            })),
+            Element::parse(&json!({
+                "path": "0/card/right/0/remove",
+                "name": "icon-btn",
+                "shown": true,
+                "enabled": true,
+            })),
+            Element::parse(&json!({
+                "path": "0/card/right/1/remove",
+                "name": "trash-icon",
+                "shown": true,
+                "enabled": true,
+            })),
+        ];
+        let reply = json!({
+            "items": [
+                {
+                    "path": "0/card/right/0/remove",
+                    "events": [{ "type": "EventToPluginContext", "event_name": "EventFmxRecruitmentFocusRemove" }]
+                },
+                {
+                    "path": "0/card/right/1/remove",
+                    "events": [{ "type": "EventToPluginContext" }]
+                }
+            ]
+        });
+        let (exact, ctx) = buttons_by_event_from(&reply, &btns, &FOCUS_REMOVE_EVENTS);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].path, "0/card/right/0/remove");
+        assert_eq!(ctx.len(), 1);
+        assert_eq!(ctx[0].path, "0/card/right/1/remove");
+    }
+
+    #[test]
+    fn delete_focus_dry_run_and_confirmed_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            modal_open: bool,
+            focus_deleted: bool,
+        }
+
+        let state = Arc::new(Mutex::new(State::default()));
+        let state_srv = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = state_srv.lock().unwrap();
+            let result = match op {
+                "game_state" => {
+                    let mut panels = vec![ASSIGNMENTS_CARD];
+                    if st.modal_open {
+                        panels.push("GenericModalDialog");
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(ASSIGNMENTS_CARD) {
+                        matches.push(json!({
+                            "path": "0/card",
+                            "name": ASSIGNMENTS_CARD,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some("GenericModalDialog") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal",
+                            "name": "GenericModalDialog",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal/title",
+                            "name": "dialog-title",
+                            "text": "Remover Foco de Recrutamento",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/desc",
+                            "name": "dialog-description",
+                            "text": "Tem a certeza que quer eliminar o foco Portugal?",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/confirm",
+                            "name": "label",
+                            "text": "Confirmar",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/card" && kind == Some("SIText") {
+                        matches.push(json!({
+                            "path": "0/card/left/0/name",
+                            "name": "primary-text",
+                            "text": "Patrick Dippel",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["LeftPanel", "Row"],
+                        }));
+                        matches.push(json!({
+                            "path": "0/card/left/0/job",
+                            "name": "scout-job-text",
+                            "text": "Olheiro",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["LeftPanel", "Row"],
+                        }));
+                        if !st.focus_deleted {
+                            matches.push(json!({
+                                "path": "0/card/right/focus/0/title",
+                                "name": "text",
+                                "text": "Portugal",
+                                "shown": true,
+                                "enabled": true,
+                                "ancestors": ["RightPanel", "FocusRow"],
+                            }));
+                        }
+                    } else if under == "0/card" && kind == Some("SIButton") && !st.focus_deleted {
+                        matches.push(json!({
+                            "path": "0/card/right/focus/0/remove-btn",
+                            "name": "icon-button",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["RightPanel", "FocusRow"],
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    let items: Vec<Value> = req["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|path| {
+                            let events = if path == "0/card/right/focus/0/remove-btn" {
+                                json!([{
+                                    "type": "EventToPluginContext",
+                                    "event_name": "EventFmxRecruitmentFocusRemove"
+                                }])
+                            } else {
+                                json!([])
+                            };
+                            json!({ "path": path, "events": events })
+                        })
+                        .collect();
+                    json!({ "items": items })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("").to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/card/right/focus/0/remove-btn" {
+                        st.modal_open = true;
+                    } else if path == "0/modal/confirm" {
+                        st.modal_open = false;
+                        st.focus_deleted = true;
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run: presses nothing and reports preview.
+        let preview = scouting_focus_manage(&json!({
+            "action": "delete",
+            "name": "Portugal",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["deleted"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert_eq!(preview["action"], json!("delete"));
+        assert_eq!(preview["scout"], json!("Patrick Dippel"));
+        assert_eq!(preview["focus"], json!("Portugal"));
+        assert_eq!(preview["button_enabled"], json!(true));
+        assert!(state.lock().unwrap().pressed.is_empty());
+
+        // 2. Confirmed delete: presses EventFmxRecruitmentFocusRemove button, confirms modal,
+        //    verifies focus disappears.
+        let deleted = scouting_focus_manage(&json!({
+            "action": "delete",
+            "name": "Portugal",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(deleted["deleted"], json!(true));
+        assert_eq!(deleted["confirmed"], json!(true));
+        assert_eq!(deleted["action"], json!("delete"));
+        assert_eq!(deleted["scout"], json!("Patrick Dippel"));
+        assert_eq!(deleted["focus"], json!("Portugal"));
+        assert_eq!(deleted["dialog_confirmed"], json!(true));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec![
+                "0/card/right/focus/0/remove-btn".to_string(),
+                "0/modal/confirm".to_string(),
+            ]
+        );
     }
 }
