@@ -93,7 +93,11 @@ fn status_root(name: &str) -> Result<Option<String>, ToolError> {
     else {
         return Ok(None);
     };
-    let in_front = !shown(json!({ "name": TRANSFER_STATUS_TAB, "under": panel.path }))?.is_empty();
+    if !panel.shown {
+        return Ok(None);
+    }
+    let in_front = !shown(json!({ "name": TRANSFER_STATUS_TAB, "under": panel.path }))?.is_empty()
+        || !shown(json!({ "name": SUMMARY, "under": panel.path }))?.is_empty();
     Ok(in_front.then_some(panel.path))
 }
 
@@ -133,6 +137,15 @@ pub(super) fn open_status(name: &str) -> Result<String, ToolError> {
 fn status_texts(root: &str) -> Result<Vec<Element>, ToolError> {
     // The tab not in front keeps its dropdown bound but hidden: read it all.
     find(json!({ "type": "SIText", "under": root }))
+}
+
+/// Whether `tab` (`transfer-status-tab` or `loan-status-tab`) exists and is shown on the status
+/// page. Some players have no loan status tab (for example when ineligible for loan); transfer
+/// status and asking price do not depend on it (#71).
+fn has_tab(root: &str, tab: &str) -> Result<bool, ToolError> {
+    Ok(find(json!({ "name": tab, "under": root }))?
+        .into_iter()
+        .any(|button| named(&button, tab) && button.shown))
 }
 
 /// Bring the transfer or the loan tab to the front.
@@ -281,10 +294,38 @@ pub fn transfer_status(arguments: &Value) -> ToolResult {
         ));
     }
     let root = open_status(&name)?;
-    // The loan tab first, so the transfer tab, which holds the asking price, ends in front.
-    let (loan_options, loan_was) = choose(&root, LOAN_STATUS_TAB, LOAN_DROPDOWN, loan)?;
-    let (transfer_options, transfer_was) =
-        choose(&root, TRANSFER_STATUS_TAB, TRANSFER_DROPDOWN, transfer)?;
+    let has_transfer_tab = has_tab(&root, TRANSFER_STATUS_TAB)?;
+    let has_loan_tab = has_tab(&root, LOAN_STATUS_TAB)?;
+    if !has_transfer_tab && (transfer.is_some() || asking.is_some()) {
+        let current = parse_transfer_status(&status_texts(&root)?);
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{name}'s transfer status page has no editable transfer controls"),
+            "The player may belong to another club or to a B/youth squad whose transfers are delegated; read their profile or check staff responsibilities.",
+        )
+        .with_details(json!({ "status": current })));
+    }
+    if !has_loan_tab && loan.is_some() {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{name}'s transfer status page has no loan status tab"),
+            "Leave loan_status out to read or change transfer_status and asking_price alone.",
+        ));
+    }
+    // The loan tab first (when present), so the transfer tab, which holds the asking price, ends
+    // in front.
+    let (loan_options, loan_was) = if has_loan_tab {
+        choose(&root, LOAN_STATUS_TAB, LOAN_DROPDOWN, loan)?
+    } else {
+        (Vec::new(), None)
+    };
+    let (transfer_options, transfer_was) = if has_transfer_tab {
+        choose(&root, TRANSFER_STATUS_TAB, TRANSFER_DROPDOWN, transfer)?
+    } else {
+        (Vec::new(), None)
+    };
     let mut before = parse_transfer_status(&status_texts(&root)?);
     before["transfer_status"] = json!(transfer_was);
     before["loan_status"] = json!(loan_was);
@@ -319,7 +360,11 @@ pub fn transfer_status(arguments: &Value) -> ToolResult {
     })?;
     show_tab(&root, TRANSFER_STATUS_TAB)?;
     let mut after = parse_transfer_status(&status_texts(&root)?);
-    after["loan_status"] = json!(selection(&root, LOAN_STATUS_TAB, LOAN_DROPDOWN)?);
+    after["loan_status"] = json!(if has_loan_tab {
+        selection(&root, LOAN_STATUS_TAB, LOAN_DROPDOWN)?
+    } else {
+        None
+    });
     after["transfer_status"] = json!(selection(&root, TRANSFER_STATUS_TAB, TRANSFER_DROPDOWN)?);
     let kept = |key: &str, want: Option<&str>| {
         want.is_none_or(|want| {

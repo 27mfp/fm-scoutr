@@ -4577,6 +4577,133 @@ pub(crate) fn open_transfer_clauses_card() -> Result<String, ToolError> {
     open_recruitment_transfers_entry(&TRANSFER_CLAUSES_LABELS, TRANSFER_CLAUSES_CARD)
 }
 
+const CLAUSES_SCROLL_STEP: f64 = 400.0;
+
+fn is_toggle_selected(toggle: &Element) -> bool {
+    toggle
+        .value
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        || toggle
+            .classes
+            .iter()
+            .any(|c| c.contains("checked") || c.contains("selected") || c.contains("active"))
+}
+
+/// Extract `(player, clause_summary, primary_text_element)` rows from the left-hand list of
+/// `RecruitmentClausesCard`.
+pub(crate) fn parse_clause_rows(texts: &[Element]) -> Vec<(String, Option<String>, &Element)> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < texts.len() {
+        if texts[i].name.as_deref() == Some("primary-text") && texts[i].under("FrameLeft") {
+            let player = plain(&texts[i]).unwrap_or_default();
+            let clause_type = texts
+                .get(i + 1)
+                .filter(|el| el.under("FrameLeft") && el.name.as_deref() != Some("primary-text"))
+                .and_then(plain);
+            let step = if clause_type.is_some() { 2 } else { 1 };
+            rows.push((player, clause_type, &texts[i]));
+            i += step;
+            continue;
+        }
+        i += 1;
+    }
+    rows
+}
+
+/// Match a clause row's `primary-text` element to its sibling `ExpandedToggle` (`radio-toggle`)
+/// inside the same virtualised list row container.
+pub(crate) fn row_toggle<'a>(row_text: &Element, toggles: &'a [Element]) -> Option<&'a Element> {
+    toggles
+        .iter()
+        .filter(|t| t.shown && t.enabled)
+        .filter_map(|t| {
+            let shared = shared_segments(&row_text.path, &t.path);
+            (shared > 0).then_some((shared, t))
+        })
+        .max_by_key(|(shared, _)| *shared)
+        .map(|(_, t)| t)
+}
+
+/// Parse the right-hand selected-player clause detail pane of `RecruitmentClausesCard`.
+pub(crate) fn parse_selected_clauses(texts: &[Element]) -> Value {
+    let right: Vec<&Element> = texts.iter().filter(|el| !el.under("FrameLeft")).collect();
+    let club = right
+        .iter()
+        .find(|el| el.under("ClubLink"))
+        .and_then(|el| plain(el));
+    let mut items: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < right.len() {
+        if right[i].name.as_deref() == Some("clause-title-text") {
+            let title = plain(right[i]);
+            let mut amount = None;
+            let mut description = None;
+            let mut j = i + 1;
+            while j < right.len() && right[j].name.as_deref() != Some("clause-title-text") {
+                match right[j].name.as_deref() {
+                    Some("amount-text") if amount.is_none() => amount = plain(right[j]),
+                    Some("cluase-description-text") | Some("clause-description-text")
+                        if description.is_none() =>
+                    {
+                        description = plain(right[j]);
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            items.push(json!({
+                "title": title,
+                "amount": amount,
+                "description": description,
+            }));
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    let first = items.first();
+    json!({
+        "club": club,
+        "title": first.and_then(|item| item["title"].as_str()),
+        "amount": first.and_then(|item| item["amount"].as_str()),
+        "description": first.and_then(|item| item["description"].as_str()),
+        "items": items,
+    })
+}
+
+fn clause_player_matches(row_player: &str, query: &str) -> bool {
+    let ql = query.to_lowercase();
+    crate::game::recruitment::same_player(row_player, query)
+        || row_player.to_lowercase().contains(&ql)
+}
+
+fn find_clauses_list_scroll(root_path: &str) -> Result<Option<Element>, ToolError> {
+    let toggles = shown(json!({ "type": "ExpandedToggle", "under": root_path, "limit": 30 }))?;
+    let scrolls: Vec<Element> =
+        find(json!({ "type": "SIScrollView", "under": root_path, "limit": 10 }))?
+            .into_iter()
+            .filter(|el| {
+                el.shown
+                    && el
+                        .classes
+                        .iter()
+                        .any(|c| c == "virtualised-list__scroll-view")
+            })
+            .collect();
+    if let Some(first_toggle) = toggles.first()
+        && let Some(owner) = scrolls
+            .iter()
+            .find(|sv| first_toggle.path.starts_with(&format!("{}/", sv.path)))
+    {
+        return Ok(Some(owner.clone()));
+    }
+    Ok(scrolls
+        .into_iter()
+        .find(|sv| !sv.under("StreamedObjectList")))
+}
+
 /// The `game_transfer_clauses_read` tool: open `RecruitmentClausesCard` (`RecruitmentScreen` ->
 /// `Transferências` -> `Cláusulas`), optionally switch `tab` (`all`, `in`, `out`,
 /// `international_slots`) and/or select `player` to inspect the detailed clause terms.
@@ -4608,9 +4735,14 @@ pub fn transfer_clauses_read(arguments: &Value) -> ToolResult {
             ));
         }
     };
-    let tab_button = shown(json!({"type": "SIText", "under": root_path, "limit": 40}))?
+    let tab_button = find(json!({ "name": tab_ancestor, "under": root_path, "limit": 3 }))?
         .into_iter()
-        .find(|element| element.under(tab_ancestor));
+        .find(|el| el.shown && el.enabled)
+        .or_else(|| {
+            shown(json!({"type": "SIText", "under": root_path, "limit": 40}))
+                .ok()
+                .and_then(|els| els.into_iter().find(|element| element.under(tab_ancestor)))
+        });
     if let Some(button) = tab_button {
         press(&button)?;
         pause();
@@ -4621,60 +4753,151 @@ pub fn transfer_clauses_read(arguments: &Value) -> ToolResult {
         ));
     }
 
-    if let Some(q) = want_player {
-        let ql = q.to_lowercase();
-        if let Some(el) = shown(json!({ "type": "SIText", "under": root_path, "limit": 120 }))?
-            .into_iter()
-            .find(|el| {
-                el.name.as_deref() == Some("primary-text")
-                    && el.under("FrameLeft")
-                    && plain(el).is_some_and(|s| s.to_lowercase().contains(&ql))
-            })
-        {
-            press(&el)?;
-            pause();
-        }
-    }
-
-    let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?;
-    let find_named = |name: &str| -> Option<String> {
+    let initial_texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+    let find_named = |texts: &[Element], name: &str| -> Option<String> {
         texts
             .iter()
             .find(|el| el.name.as_deref() == Some(name))
             .and_then(plain)
     };
+    let balance = find_named(&initial_texts, "OveralValue");
+    let available_budget = find_named(&initial_texts, "AvailableValueText");
+    let spent_this_season = find_named(&initial_texts, "SpendingValueText");
 
     let mut clauses: Vec<Value> = Vec::new();
-    let mut i = 0;
-    while i < texts.len() {
-        if texts[i].name.as_deref() == Some("primary-text") && texts[i].under("FrameLeft") {
-            let player = plain(&texts[i]).unwrap_or_default();
-            let clause_type = texts
-                .get(i + 1)
-                .filter(|el| el.under("FrameLeft"))
-                .and_then(plain);
-            clauses.push(json!({
-                "player": player,
-                "clause": clause_type,
-            }));
-            i += 2;
-            continue;
+    let mut collect_viewport = || -> Result<(), ToolError> {
+        let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+        for (player, clause_type, _) in parse_clause_rows(&texts) {
+            if !player.is_empty()
+                && !clauses.iter().any(|existing| {
+                    existing["player"].as_str() == Some(player.as_str())
+                        && existing["clause"].as_str() == clause_type.as_deref()
+                })
+            {
+                clauses.push(json!({
+                    "player": player,
+                    "clause": clause_type,
+                }));
+            }
         }
-        i += 1;
+        Ok(())
+    };
+
+    let list_scroll = find_clauses_list_scroll(&root_path)?;
+    if let Some(ref scroll) = list_scroll {
+        scan_list(&scroll.path, CLAUSES_SCROLL_STEP, LIST_VIEWS, || {
+            collect_viewport()?;
+            Ok(None::<()>)
+        })?;
+    } else {
+        collect_viewport()?;
     }
 
-    let selected = json!({
-        "club": texts.iter().find(|el| el.under("ClubLink")).and_then(plain),
-        "title": find_named("clause-title-text"),
-        "amount": find_named("amount-text"),
-        "description": find_named("cluase-description-text"),
-    });
+    let selected = if let Some(q) = want_player {
+        let matched_name = clauses
+            .iter()
+            .filter_map(|c| c["player"].as_str())
+            .find(|p| clause_player_matches(p, q))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!("no transfer clause row matches {q:?} on tab {tab_want:?}"),
+                    "Call game_transfer_clauses_read without player to list all players on this tab.",
+                )
+            })?;
+
+        let select_visible = || -> Result<Option<Value>, ToolError> {
+            let texts = shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+            let toggles =
+                shown(json!({ "type": "ExpandedToggle", "under": root_path, "limit": 30 }))?;
+            let rows = parse_clause_rows(&texts);
+            let Some((row_player, _, row_el)) = rows
+                .iter()
+                .find(|(p, _, _)| p.eq_ignore_ascii_case(&matched_name))
+            else {
+                return Ok(None);
+            };
+            let Some(toggle) = row_toggle(row_el, &toggles) else {
+                return Err(not_confirmed(
+                    TRANSFER_CLAUSES_CARD,
+                    format!("clause row for {row_player:?} has no ExpandedToggle to select"),
+                ));
+            };
+            let before_selected = parse_selected_clauses(&texts);
+            let was_selected = is_toggle_selected(toggle);
+            if !was_selected {
+                press(toggle)?;
+            }
+            let toggle_path = toggle.path.clone();
+            let chosen = poll_for(READ_BACK_TRIES, || {
+                let now_texts =
+                    shown(json!({ "type": "SIText", "under": root_path, "limit": 160 }))?;
+                let now_selected = parse_selected_clauses(&now_texts);
+                let now_toggles =
+                    shown(json!({ "type": "ExpandedToggle", "under": root_path, "limit": 30 }))?;
+                let checked = now_toggles
+                    .iter()
+                    .find(|t| t.path == toggle_path)
+                    .is_some_and(is_toggle_selected);
+                let changed = now_selected != before_selected;
+                if was_selected || checked || changed {
+                    let mut out = now_selected;
+                    out["player"] = json!(row_player);
+                    return Ok(Some(out));
+                }
+                Ok(None)
+            })?;
+            // Confirm that selection actually belongs to the requested row when it wasn't already
+            // the active row.
+            let Some(chosen) = chosen else {
+                let first_player = clauses.first().and_then(|c| c["player"].as_str());
+                if first_player == Some(row_player.as_str()) {
+                    let mut out = before_selected;
+                    out["player"] = json!(row_player);
+                    return Ok(Some(out));
+                }
+                return Err(not_confirmed(
+                    TRANSFER_CLAUSES_CARD,
+                    format!(
+                        "pressed toggle for {row_player:?} but the clause detail pane did not confirm selection"
+                    ),
+                ));
+            };
+            Ok(Some(chosen))
+        };
+
+        let found = if let Some(ref scroll) = list_scroll {
+            scan_list(
+                &scroll.path,
+                CLAUSES_SCROLL_STEP,
+                LIST_VIEWS,
+                select_visible,
+            )?
+        } else {
+            select_visible()?
+        };
+        found.ok_or_else(|| {
+            not_confirmed(
+                TRANSFER_CLAUSES_CARD,
+                format!("could not bring {matched_name:?} into view to select it"),
+            )
+        })?
+    } else {
+        let mut sel = parse_selected_clauses(&initial_texts);
+        let initial_rows = parse_clause_rows(&initial_texts);
+        if let Some((first_player, _, _)) = initial_rows.first() {
+            sel["player"] = json!(first_player);
+        }
+        sel
+    };
 
     Ok(json!({
         "tab": tab_want,
-        "balance": find_named("OveralValue"),
-        "available_budget": find_named("AvailableValueText"),
-        "spent_this_season": find_named("SpendingValueText"),
+        "balance": balance,
+        "available_budget": available_budget,
+        "spent_this_season": spent_this_season,
         "count": clauses.len(),
         "clauses": clauses,
         "selected": selected,
@@ -5416,5 +5639,94 @@ mod tests {
         assert_eq!(compact[0].2[0]["played"], serde_json::json!("11"));
         assert_eq!(compact[0].2[0]["goal_difference"], serde_json::json!("+22"));
         assert_eq!(compact[0].2[0]["points"], serde_json::json!("33"));
+    }
+
+    #[test]
+    fn clause_row_matches_its_own_expanded_toggle_and_parses_multiple_selected_clauses() {
+        let base = "0/card/list/0/0";
+        let texts = vec![
+            super::Element {
+                path: format!("{base}/0/1/0/0/1/0"),
+                ..el(Some("primary-text"), "Alan Santos", &["FrameLeft"])
+            },
+            super::Element {
+                path: format!("{base}/0/1/0/0/1/1"),
+                ..el(None, "Sell On Clause", &["FrameLeft"])
+            },
+            super::Element {
+                path: format!("{base}/2/1/0/0/1/0"),
+                ..el(Some("primary-text"), "António Silva", &["FrameLeft"])
+            },
+            super::Element {
+                path: format!("{base}/2/1/0/0/1/1"),
+                ..el(None, "4 clauses", &["FrameLeft"])
+            },
+            super::Element {
+                path: "0/card/right/club".into(),
+                ..el(Some("primary-text"), "Bournemouth", &["ClubLink"])
+            },
+            super::Element {
+                path: "0/card/right/0/title".into(),
+                ..el(Some("clause-title-text"), "Appearance Money", &[])
+            },
+            super::Element {
+                path: "0/card/right/0/amount".into(),
+                ..el(Some("amount-text"), "€700K", &[])
+            },
+            super::Element {
+                path: "0/card/right/0/desc".into(),
+                ..el(
+                    Some("cluase-description-text"),
+                    "Benfica will be due €700K after another 3 league appearances.",
+                    &[],
+                )
+            },
+            super::Element {
+                path: "0/card/right/1/title".into(),
+                ..el(Some("clause-title-text"), "Instalments", &[])
+            },
+            super::Element {
+                path: "0/card/right/1/amount".into(),
+                ..el(Some("amount-text"), "€4.36M (12-Monthly)", &[])
+            },
+            super::Element {
+                path: "0/card/right/1/desc".into(),
+                ..el(
+                    Some("cluase-description-text"),
+                    "Bournemouth owe another €4.36M instalment",
+                    &[],
+                )
+            },
+        ];
+        let toggles = vec![
+            super::Element {
+                path: format!("{base}/0/0/0/0"),
+                classes: vec!["radio-toggle".into()],
+                ..el(None, "", &[])
+            },
+            super::Element {
+                path: format!("{base}/2/0/0/0"),
+                classes: vec!["radio-toggle".into()],
+                ..el(None, "", &[])
+            },
+        ];
+
+        let rows = super::parse_clause_rows(&texts);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].0, "António Silva");
+        assert_eq!(rows[1].1.as_deref(), Some("4 clauses"));
+        assert_eq!(
+            super::row_toggle(rows[1].2, &toggles).map(|t| t.path.as_str()),
+            Some("0/card/list/0/0/2/0/0/0")
+        );
+
+        let selected = super::parse_selected_clauses(&texts);
+        assert_eq!(selected["club"], serde_json::json!("Bournemouth"));
+        assert_eq!(selected["title"], serde_json::json!("Appearance Money"));
+        assert_eq!(selected["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            selected["items"][1]["title"],
+            serde_json::json!("Instalments")
+        );
     }
 }
