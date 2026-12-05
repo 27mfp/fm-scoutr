@@ -25,8 +25,8 @@ SHA-256 verification and ZIP extraction run natively inside `fm-mcp` (no `unzip`
 `shasum` required). `setup` only needs `curl` when downloading BepInEx (and needs no external
 tools at all when `--bepinex-zip` is passed). It extracts BepInEx in a private scratch folder, then
 copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.ini`, even with
-`--reinstall-bepinex`, and keeps any edited Claude Code `SKILL.md` unless you pass `--force-skill`,
-reporting every file it kept.
+`--reinstall-bepinex`, and keeps any edited Claude Code `SKILL.md` unless you pass `--force-skill`
+(or pass `--no-skill` to leave the skill untouched altogether), reporting every file it kept.
 
 ## Steps
 
@@ -64,11 +64,15 @@ reporting every file it kept.
 
 ## The skill and the working rules
 
-The server's `initialize` reply carries working rules that every MCP client receives:
+The server's `initialize` reply carries working rules that every MCP client receives, backed by
+server-side enforcement:
 
-- ask about the fog of war;
+- ask about the fog of war and record it with `server_fog_of_war_set` — the server blocks
+  full-truth `save_*` ability tools until fog is set to `"off"`;
 - read before you assume;
-- change only after agreement, and read the change back;
+- change only after agreement, and read the change back — every `read_only: false` tool defaults
+  to `apply: false` dry-run, batch writes check `expect` against `planned_count`, and non-match-day
+  `game_*` writes fail closed while `game_state.is_live_match` is true;
 - name the source of every number.
 
 The `fm-scoutr-analysis` skill (`skills/fm-scoutr-analysis/SKILL.md`) is the longer method for

@@ -13,8 +13,11 @@ save on disk and, through a plugin running inside the game, drives the live game
 transfers, tactics, the team selection and matches — for an MCP client such as an AI assistant.
 
 > **Status:** personal project, under active development. The save reader and the window are
-> stable and verified; the game bridge is experimental and tracks one game build at a time. Linux
-> only. Expect breaking changes between versions.
+> stable and verified; the game bridge is experimental and tracks one game build at a time. The
+> GPUI window (`fm-scoutr`) and desktop fallback (`desktop_*`) are Linux only; `fm-mcp`
+> (`setup`/`doctor`, `save_*`, `game_*`) and `fm-core` save discovery support both Linux
+> (Steam + Proton, including Flatpak Steam) and Windows (native Steam, native ZIP/SHA-256,
+> prebuilt `FmAgent.dll`). Expect breaking changes between versions.
 
 ## What it does
 
@@ -56,13 +59,20 @@ seven tabs:
 Any ported table name also works as a command: `fm clubs <save> --json` is `fm table <save> clubs
 --json`. `fm help` prints the full usage.
 
-**The MCP server** (`fm-mcp`) exposes three families of tools over stdio:
+**The MCP server** (`fm-mcp`) exposes 163 tools across four prefixes over stdio:
 
-| Prefix | Backend | Needs |
-|---|---|---|
-| `save_*` | the save reader: squads, tactics, finances, fixtures, transfer targets | a save on disk |
-| `game_*` | the FmAgent plugin inside the running game, over a loopback TCP bridge | the game with the plugin installed |
-| `desktop_*` | screenshots and input on the game window, a fallback where no bridge op exists | a Hyprland session (`hyprctl`, `wtype`, `grim`) |
+| Prefix | Count | Backend | Needs |
+|---|---:|---|---|
+| `game_*` | 127 | the FmAgent plugin inside the running game, over a loopback TCP bridge | the game with the plugin installed |
+| `save_*` | 29 | the save reader: squads, tactics, finances, fixtures, rankings, match depth, transfer targets, catalog & patches | a save on disk |
+| `desktop_*` | 5 | screenshots and input on the game window, a fallback where no bridge op exists | a Hyprland session (`hyprctl`, `wtype`, `grim`) |
+| `server_*` | 2 | server status (`server_status`) and fog-of-war mode (`server_fog_of_war_set`) | nothing |
+
+`fm-mcp` enforces two safety gates in the server itself: a **fog-of-war gate**
+(`server_fog_of_war_set`, blocking full-truth `save_*` ability tools when fog is on or unset) and
+a **unified write guard** (every `read_only: false` tool defaults to `apply: false` dry-run, batch
+writes require `expect` to match `planned_count`, and non-match-day `game_*` writes fail closed
+while `is_live_match` is true).
 
 The plugin (`plugin/`) is a BepInEx 6 IL2CPP plugin. Installing it, launching the game and the
 live-test rules are in [`docs/game/README.md`](docs/game/README.md); the full live-verified tool
@@ -93,8 +103,11 @@ This tool is built around one rule: **it does not edit a save in place, ever.**
 
 ## Requirements
 
-- Linux, with X11 or XWayland. The current build uses the X11 backend; a Wayland session works
-  through XWayland. Windows and macOS are untested.
+- **Desktop window (`fm-scoutr`) and `desktop_*`:** Linux, with X11 or XWayland (Wayland sessions
+  work through XWayland; `desktop_*` uses Hyprland).
+- **MCP server (`fm-mcp`, including `setup` and `doctor`) and CLI (`fm`):** Linux (Steam + Proton,
+  including Flatpak Steam) and Windows (native Steam, with native Rust ZIP/SHA-256 and optional
+  prebuilt `FmAgent.dll`). macOS is untested.
 - Football Manager 26 or 27 saves. Saves from a build with no registered layout still open; the
   app says so and borrows the nearest layout (see *Limits*).
 - About 400 MB of disk per imported snapshot, and a few GB to build from source.
@@ -132,7 +145,7 @@ Rust 1.99 (pinned in `rust-toolchain.toml`), plus the X11 development headers:
 ```sh
 git clone https://github.com/27mfp/fm-scoutr
 cd fm-scoutr
-cargo build --release -p fm-app -p fm-cli
+cargo build --release -p fm-app -p fm-cli -p fm-mcp
 ./tools/dev/install-app.sh          # binary, .desktop entry and icon, in one command
 ```
 
@@ -148,9 +161,10 @@ If you use `XDG_DATA_HOME`, look there for both directories.
 
 ## Quick start
 
-1. Launch **Scoutr**. It scans the usual save folders — the folder holding the live save, the
-   `Sports Interactive` folder in a Proton prefix, and `<scout>/../saves` — and lists what it
-   finds, grouped by the career named inside the save.
+1. Launch **Scoutr**. It scans the usual save folders — the folder holding the live save,
+   `<scout>/../saves`, `Sports Interactive` inside Steam Proton prefixes (including Flatpak Steam),
+   native Linux/macOS `Documents/Sports Interactive`, and Windows `$USERPROFILE/Documents` /
+   `OneDrive/Documents` — and lists what it finds, grouped by the career named inside the save.
 2. Select a save and press **Import save**. This appends a snapshot to the catalog and reports each of
    the 32 tables as it lands. Importing makes the Players, Clubs, Staff and Compare tabs available;
    the Tables and Squad tabs read the save directly.

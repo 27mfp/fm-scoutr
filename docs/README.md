@@ -17,7 +17,7 @@ Every document in the repository, by the job it does. Start at the root
 |---|---|
 | [`verification.md`](verification.md) | How the readers are checked against the reference, table by table |
 | [`developing.md`](developing.md) | Building, testing, every environment variable, where saves live, the plugin build |
-| [`install.md`](install.md) | From a fresh machine to an MCP client driving the game: `fm-mcp setup`, `fm-mcp doctor`, the skill |
+| [`install.md`](install.md) | From a fresh machine to an MCP client driving the game on Linux (Steam + Proton + Flatpak) or Windows (native Steam): `fm-mcp setup`, `fm-mcp doctor`, prebuilt `FmAgent.dll`, the skill |
 
 ## Decide and name things
 
@@ -54,7 +54,7 @@ These stay beside the code they describe, because they change with it:
 |---|---|
 | [`game/README.md`](game/README.md) | The live game: bridge, desktop fallback and isolated live tests |
 | [`game/API-MAP.md`](game/API-MAP.md) | Managed members, names and offsets resolved from IL2CPP metadata |
-| [`game/BEPINEX-NOTES.md`](game/BEPINEX-NOTES.md) | What loading BepInEx into this game required |
+| [`game/BEPINEX-NOTES.md`](game/BEPINEX-NOTES.md) | Upstream `MadDogFG/fm27-assistant-mcp` architecture notes on BepInEx 6 / IL2CPP |
 | [`game/injection-spike.md`](game/injection-spike.md) | The retired DLL injection spike, and why it was retired (ADR 0008) |
 | [`../plugin/README.md`](../plugin/README.md) | The FmAgent plugin: bridge ops and what was observed live |
 | [`game/INBOX-PLAN.md`](game/INBOX-PLAN.md) | What the inbox exposes in-process, and what is native-only |

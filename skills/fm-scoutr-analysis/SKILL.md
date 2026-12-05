@@ -27,7 +27,7 @@ invalidates.
 
 | Mode | Use | Out of bounds |
 |---|---|---|
-| **On** | the `game_*` reads (`game_player_read`, `game_recruitment_read`, `game_scouting_read`, `game_shortlist_read`, `game_squad_planner_read`, `game_roles_read`, `game_lineup_read`, `game_people`, `game_match_report_read`, `game_match_stats_read`, `game_standings_read`, `game_team_instructions_read`, `game_transfer_activity_read`, `game_medical_read`, `game_squad_dynamics_read`), plus the save reads that carry no player ratings: `save_list`, `save_next_match`, `save_training_read`, and `save_tactics_read`, `save_finances_read`, `save_facilities_read` for the managed club only | `save_squad_list`, `save_squad_analyze`, `save_transfers_search`, `save_squad_planner_read`, `save_staff_list`, `save_staff_search`, `save_youth_and_loans_list`: they return or rank by current and potential ability; those three save reads for any other club, whose stored tactic and books the game does not show |
+| **On** | the `game_*` reads (`game_player_read`, `game_recruitment_read`, `game_scouting_read`, `game_shortlist_read`, `game_squad_planner_read`, `game_roles_read`, `game_lineup_read`, `game_people`, `game_match_report_read`, `game_match_stats_read`, `game_standings_read`, `game_team_instructions_read`, `game_tactic_effectiveness_read`, `game_transfer_activity_read`, `game_medical_read`, `game_squad_dynamics_read`), plus the save reads that carry no player ratings: `save_list`, `save_next_match`, `save_training_read`, `save_competition_rankings`, `save_match_depth_read`, and `save_tactics_read`, `save_finances_read`, `save_facilities_read` for the managed club only | `save_squad_list`, `save_squad_analyze`, `save_transfers_search`, `save_squad_planner_read`, `save_staff_list`, `save_staff_search`, `save_youth_and_loans_list`: they return or rank by current and potential ability; those three save reads for any other club, whose stored tactic and books the game does not show |
 | **Off** | everything in both columns | nothing |
 
 With the fog on, a request that only a full-truth tool can answer (rank by potential, say) is
@@ -59,8 +59,10 @@ answered with what the game shows, and the user is told what the fog hid.
 3. Every writing tool takes `apply` (default `false`): run it without `apply: true` first to
    dry-run without modifying game state. For batch writes (`game_squad_register`,
    `game_squad_numbers_set`, `game_career_manage` `apply_all`, `game_advice_apply`), pass the dry
-   run's `planned_count` back as `expect` when calling with `apply: true`. Non-match-day writes are
-   refused during a live match.
+   run's `planned_count` back as `expect` when calling with `apply: true`. On
+   `game_inbox_open_action`, `dialog_accept` (default `true`) controls whether an opening modal
+   confirmation dialog is accepted or declined. Non-match-day `game_*` writes fail closed whenever
+   `game_state.is_live_match` is true (or `game_state` cannot be checked).
 4. After the change, read it back with the matching read tool and report what the game now
    shows. A change the read-back does not show is reported as not done.
 5. `game_save`, `game_continue`, `game_advance`, `game_match_play` and anything that spends money
