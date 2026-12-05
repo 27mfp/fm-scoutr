@@ -25,6 +25,7 @@ mod save;
 pub mod setup;
 mod tools;
 mod validate;
+pub mod write_guard;
 
 const SERVER_NAME: &str = "fm-mcp";
 

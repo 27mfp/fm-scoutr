@@ -56,8 +56,11 @@ answered with what the game shows, and the user is told what the fog hid.
 1. Present the plan: each change as current value → new value, and why.
 2. Wait for the user's yes on that plan. A yes covers the plan as shown; anything added later is
    asked again.
-3. Where a tool takes `confirm`, read its description first: on some tools `false` is the dry
-   run, on others `true` is the default. Run the dry run first where one exists.
+3. Every writing tool takes `apply` (default `false`): run it without `apply: true` first to
+   dry-run without modifying game state. For batch writes (`game_squad_register`,
+   `game_squad_numbers_set`, `game_career_manage` `apply_all`, `game_advice_apply`), pass the dry
+   run's `planned_count` back as `expect` when calling with `apply: true`. Non-match-day writes are
+   refused during a live match.
 4. After the change, read it back with the matching read tool and report what the game now
    shows. A change the read-back does not show is reported as not done.
 5. `game_save`, `game_continue`, `game_advance`, `game_match_play` and anything that spends money

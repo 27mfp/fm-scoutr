@@ -719,7 +719,12 @@ fn set_piece_server_from(start: i32, stuck: bool) -> ScriptedServer {
 fn the_set_piece_wizard_takes_the_staff_suggestion_on_every_step() {
     let server = set_piece_server(false);
     let _env = BridgeEnv::set(server.addr());
-    let reply = set_pieces_setup(&json!({})).unwrap();
+    let preview = set_pieces_setup(&json!({})).unwrap();
+    assert_eq!(preview["applied"], json!(false));
+    assert_eq!(preview["dry_run"], json!(true));
+    assert!(presses(&server.requests()).is_empty());
+
+    let reply = set_pieces_setup(&json!({ "confirm": true })).unwrap();
     assert_eq!(reply["confirmed"], json!(true));
     let steps = reply["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 6);
@@ -780,7 +785,7 @@ fn a_wizard_left_unfinished_after_taking_control_says_how_to_resume() {
 fn a_set_piece_step_that_does_not_advance_is_not_confirmed() {
     let server = set_piece_server(true);
     let _env = BridgeEnv::set(server.addr());
-    let error = set_pieces_setup(&json!({})).unwrap_err();
+    let error = set_pieces_setup(&json!({ "confirm": true })).unwrap_err();
     assert_eq!(error.code, Code::NotConfirmed);
     assert!(error.message.contains("step 2 of 6"), "{}", error.message);
 }
@@ -1897,7 +1902,7 @@ fn set_piece_wizard_buttons_are_found_structurally_in_any_language() {
         reply(line, result)
     });
     let _env = BridgeEnv::set(server.addr());
-    let out = set_pieces_setup(&json!({})).unwrap();
+    let out = set_pieces_setup(&json!({ "confirm": true })).unwrap();
     assert_eq!(out["confirmed"], json!(true));
     assert_eq!(out["steps"][0]["chosen"], json!("Raumdeckung"));
     assert_eq!(out["steps"][0]["staff_suggestion"], json!(true));

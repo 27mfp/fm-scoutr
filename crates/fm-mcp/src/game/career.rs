@@ -1590,8 +1590,8 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
     let panels_before = open_panels()?;
 
     let want = text_arg(arguments, "action");
-    let confirm = arguments
-        .get("confirm")
+    let dialog_accept = arguments
+        .get("dialog_accept")
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let chosen = match want {
@@ -1630,7 +1630,7 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
     if panels.iter().any(|panel| panel == CONFIRM_DIALOG)
         && !panels_before.iter().any(|panel| panel == CONFIRM_DIALOG)
     {
-        dialog = answer_dialog(confirm)?;
+        dialog = answer_dialog(dialog_accept)?;
         panels = open_panels()?;
     }
     let opened: Vec<&String> = panels
@@ -2416,6 +2416,15 @@ pub fn set_pieces_setup(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
     let root = open_set_pieces_tool()?;
     let staff = match wait_set_pieces_screen(&root)? {
+        SetPiecesScreen::Wizard if !confirm => {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": true,
+                "changed": false,
+                "wizard_open": true,
+                "next_step": "The set-piece wizard is open; call game_set_pieces_setup with apply: true to walk it with the staff's suggestions.",
+            }));
+        }
         SetPiecesScreen::Wizard => None,
         SetPiecesScreen::Editor(state) => {
             return Ok(json!({

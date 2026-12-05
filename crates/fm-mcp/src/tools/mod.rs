@@ -1305,12 +1305,15 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The input schema the registry advertises for `name`.
-fn input_schema(name: &str) -> Option<Value> {
-    schema::list()
+/// The input schema the registry advertises for `tool` (stamped with write-guard properties).
+fn input_schema(tool: &Tool) -> Value {
+    let mut schema = schema::list()
         .into_iter()
-        .find(|tool| tool["name"] == name)
-        .map(|tool| tool["inputSchema"].clone())
+        .find(|entry| entry["name"] == tool.name)
+        .map(|entry| entry["inputSchema"].clone())
+        .unwrap_or_else(|| json!({"type": "object"}));
+    crate::write_guard::stamp_schema(tool, &mut schema);
+    schema
 }
 
 /// The registry in its own order (grouped by prefix), each schema stamped with its title, hints
@@ -1340,6 +1343,7 @@ pub fn describe() -> Vec<Value> {
         });
         tool["outputSchema"] = reply::output_schema(schema::output(&name));
         if let Some(meta) = meta {
+            crate::write_guard::stamp_schema(meta, &mut tool["inputSchema"]);
             tool["_meta"] = json!({"backend": meta.backend});
         }
     }
@@ -1350,10 +1354,15 @@ pub fn describe() -> Vec<Value> {
 /// protocol fault the caller answers as JSON-RPC `-32602`).
 pub fn call(name: &str, arguments: &Value) -> Option<Value> {
     let tool = find(name)?;
-    let schema = input_schema(name).unwrap_or_else(|| json!({"type": "object"}));
+    let schema = input_schema(tool);
     let result = validate::check(name, &schema, arguments)
         .and_then(|()| crate::fog::enforce(name, arguments))
-        .and_then(|()| (tool.run)(arguments));
+        .and_then(
+            |()| match crate::write_guard::enforce_and_prepare(tool, arguments)? {
+                crate::write_guard::GuardDecision::DryRun(preview) => Ok(preview),
+                crate::write_guard::GuardDecision::Run(prepared) => (tool.run)(&prepared),
+            },
+        );
     Some(reply::render(result))
 }
 
@@ -1414,5 +1423,45 @@ mod tests {
                 tool["name"]
             );
         }
+    }
+
+    #[test]
+    fn every_non_read_only_tool_advertises_apply_default_false_and_no_confirm_or_submit() {
+        for tool in describe() {
+            let name = tool["name"].as_str().unwrap();
+            let meta = find(name).unwrap();
+            let props = tool["inputSchema"]["properties"].as_object().unwrap();
+            if meta.read_only {
+                assert!(
+                    !props.contains_key("apply"),
+                    "read-only tool {name} should not advertise apply"
+                );
+            } else {
+                let apply = props
+                    .get("apply")
+                    .unwrap_or_else(|| panic!("{name} is missing apply in inputSchema"));
+                assert_eq!(apply["type"], json!("boolean"), "{name}");
+                assert_eq!(apply["default"], json!(false), "{name}");
+                assert!(
+                    !props.contains_key("confirm"),
+                    "{name} still advertises legacy confirm"
+                );
+                assert!(
+                    !props.contains_key("submit"),
+                    "{name} still advertises legacy submit"
+                );
+                if crate::write_guard::BATCH_COUNT_TOOLS.contains(&name) {
+                    assert_eq!(props["expect"]["type"], json!("integer"), "{name}");
+                    assert_eq!(props["expect"]["minimum"], json!(0), "{name}");
+                }
+            }
+        }
+        let open_action = describe()
+            .into_iter()
+            .find(|t| t["name"] == "game_inbox_open_action")
+            .unwrap();
+        let dialog_accept = &open_action["inputSchema"]["properties"]["dialog_accept"];
+        assert_eq!(dialog_accept["type"], json!("boolean"));
+        assert_eq!(dialog_accept["default"], json!(true));
     }
 }
