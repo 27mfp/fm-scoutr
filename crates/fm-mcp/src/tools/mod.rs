@@ -115,6 +115,14 @@ pub const TOOLS: &[Tool] = &[
         run: profile::new_career,
     },
     Tool {
+        name: "game_new_career_advanced",
+        title: "Configure advanced career setup",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::new_career_advanced,
+    },
+    Tool {
         name: "game_new_career_club",
         title: "Choose new career club",
         backend: Backend::GameBridge,
@@ -860,12 +868,28 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::internationals_read,
     },
     Tool {
+        name: "game_internationals_manage",
+        title: "Set international participation restrictions",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::internationals_manage,
+    },
+    Tool {
         name: "game_discipline_read",
         title: "Read squad discipline",
         backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
         run: game_club::discipline_read,
+    },
+    Tool {
+        name: "game_discipline_manage",
+        title: "Manage code of conduct or sanction player",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::discipline_manage,
     },
     Tool {
         name: "game_holiday_go",
@@ -932,6 +956,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::friendly_arrange,
     },
     Tool {
+        name: "game_friendly_cancel",
+        title: "Cancel scheduled friendly",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::friendly_cancel,
+    },
+    Tool {
         name: "game_training_intensity_read",
         title: "Read training intensity",
         backend: Backend::GameBridge,
@@ -954,6 +986,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::training_schedule_set,
+    },
+    Tool {
+        name: "game_training_schedule_manage",
+        title: "Manage full weekly training schedules",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_schedule_manage,
     },
     Tool {
         name: "game_mentoring_manage",
