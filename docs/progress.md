@@ -18,7 +18,15 @@ so they no longer need a Portuguese client.
   2026-12-04 for a job application, a staff responsibility, a mentoring group, training by date
   and a release were proven in English only. Confirmation dialogs are answered by their
   primary or secondary button, and the cancel path was run live (`game_career_manage`
-  `apply_all` with `confirm: false`).
+  `apply_all` with `apply: false`).
+- **Unified write guard ([#52](https://github.com/27mfp/fm-scoutr/issues/52), 2026-12-05)**: every
+  `read_only: false` tool now exposes `apply` (default `false`) instead of inconsistent `confirm` /
+  `submit` flags (`game_inbox_open_action` renamed its dialog-button flag to `dialog_accept`),
+  non-match-day `game_*` writes fail closed against `game_state.is_live_match`, and batch write
+  tools (`game_squad_register`, `game_squad_numbers_set`, `game_career_manage` `apply_all`,
+  `game_advice_apply`) enforce count-agreement via `planned_count` / `expect`. Proven live in
+  Portuguese and English on 2026-12-05 (`game_state.is_live_match`, default dry-run, `expect`
+  count-mismatch refusal, and `apply: true` write + read-back).
 
 A "done" row holds in any language once its labels have ids (`tools/lang/README.md`).
 

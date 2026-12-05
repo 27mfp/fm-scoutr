@@ -268,7 +268,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
                 "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."},
-                "confirm": {"type": "boolean", "description": "How to answer a confirmation dialog the press opens: true (the default) presses its primary button, false its secondary one."}
+                "dialog_accept": {"type": "boolean", "default": true, "description": "How to answer a confirmation dialog the press opens: true (the default) presses its primary button, false its secondary one."}
             }),
         ),
         tool(

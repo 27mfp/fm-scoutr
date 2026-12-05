@@ -4520,17 +4520,50 @@ pub fn career_manage(arguments: &Value) -> ToolResult {
     if let Some("apply_all") = action {
         let root_path =
             open_portal_secondary_entry(JOB_MARKET_REPORT, &CAREER_TAB_LABELS, &JOB_MARKET_LABELS)?;
+        let summary = job_market_summary(&root_path)?;
+        let available_jobs = leading_count(summary.as_deref());
         let btn = shown(json!({ "type": "SIText", "under": root_path, "limit": 30 }))?
             .into_iter()
             .find(|el| el.under(APPLY_ALL_JOBS) && plain(el).is_some())
             .ok_or_else(|| {
                 not_confirmed(JOB_MARKET_REPORT, "Apply for all jobs button not found")
             })?;
+        if !confirm {
+            return Ok(json!({
+                "applied": false,
+                "dry_run": true,
+                "action": "apply_all",
+                "confirmed": false,
+                "summary": summary,
+                "planned_count": available_jobs,
+                "next_step": match available_jobs {
+                    Some(n) => format!(
+                        "Dry run: nothing was submitted. Call game_career_manage with action \"apply_all\", apply: true and expect: {n} to apply for all jobs."
+                    ),
+                    None => "Dry run: nothing was submitted. Call game_career_manage with action \"apply_all\" and apply: true to apply for all jobs.".to_string(),
+                },
+            }));
+        }
+        if arguments.get("expect").is_some() {
+            let actual = available_jobs.ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "cannot verify expect count: available jobs header could not be parsed",
+                    "Call game_job_market_read to check the job market summary, then retry.",
+                )
+            })?;
+            crate::write_guard::check_expect(arguments, actual as usize, "available jobs")?;
+        }
         press(&btn)?;
         let (title, message, handled) = wait_for_modal_and_handle(confirm)?;
+        let after_summary = job_market_summary(&root_path)?;
         return Ok(json!({
+            "applied": confirm && handled,
             "action": "apply_all",
             "confirmed": confirm && handled,
+            "planned_count": available_jobs,
+            "summary": after_summary,
             "dialog_handled": handled,
             "dialog_title": title,
             "dialog_message": message,
