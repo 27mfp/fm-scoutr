@@ -1834,10 +1834,12 @@ dependencies = [
 name = "fm-mcp"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "fm-core",
  "fm-store",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

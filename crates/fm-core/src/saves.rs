@@ -119,7 +119,67 @@ pub fn steam_roots() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let steam = std::env::var_os("STEAM_DIR").map(PathBuf::from);
-    steam_roots_from(home.as_deref(), xdg.as_deref(), steam.as_deref())
+    #[allow(unused_mut)]
+    let mut roots = steam_roots_from(home.as_deref(), xdg.as_deref(), steam.as_deref());
+    #[cfg(target_os = "windows")]
+    {
+        for extra in windows_steam_roots() {
+            let key = extra.canonicalize().unwrap_or_else(|_| extra.clone());
+            if !roots
+                .iter()
+                .any(|known| known.canonicalize().unwrap_or_else(|_| known.clone()) == key)
+            {
+                roots.push(extra);
+            }
+        }
+    }
+    roots
+}
+
+/// Parse a `reg query` output line for `SteamPath` or `InstallPath` into a `PathBuf`.
+pub fn parse_windows_reg_steam_path(stdout: &str) -> Option<PathBuf> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !(lower.starts_with("steampath") || lower.starts_with("installpath")) {
+            continue;
+        }
+        if let Some((_, rest)) = trimmed.split_once("REG_SZ") {
+            let value = rest.trim();
+            if !value.is_empty() {
+                return Some(PathBuf::from(value));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn windows_steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for (key, value) in [
+        (r"HKCU\Software\Valve\Steam", "SteamPath"),
+        (r"HKLM\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (r"HKLM\SOFTWARE\Valve\Steam", "InstallPath"),
+    ] {
+        if let Ok(output) = std::process::Command::new("reg")
+            .args(["query", key, "/v", value])
+            .output()
+            && output.status.success()
+            && let Some(path) =
+                parse_windows_reg_steam_path(&String::from_utf8_lossy(&output.stdout))
+        {
+            roots.push(path);
+        }
+    }
+    for env_key in ["PROGRAMFILES(X86)", "PROGRAMFILES"] {
+        if let Some(base) = std::env::var_os(env_key) {
+            roots.push(PathBuf::from(base).join("Steam"));
+        }
+    }
+    roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
+    roots.push(PathBuf::from(r"C:\Program Files\Steam"));
+    roots
 }
 
 /// The places a Linux Steam install keeps its root, each listed once.
@@ -141,7 +201,9 @@ pub fn steam_roots_from(
         // same folder on most desktops and different on some, and the list is deduplicated below.
         steam.push(home.join(".local/share/Steam"));
         steam.push(home.join(".steam/steam"));
-        // Flatpak Steam keeps its own library inside the sandbox's app folder.
+        // Flatpak Steam keeps its library inside `.local/share/Steam` under the sandbox folder.
+        steam.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        steam.push(home.join(".var/app/com.valvesoftware.Steam/.steam/steam"));
         steam.push(home.join(".var/app/com.valvesoftware.Steam"));
     }
     // `STEAM_DIR` names a Steam root when the usual places do not.
