@@ -329,24 +329,45 @@ pub fn squad_dynamics_read(_arguments: &Value) -> ToolResult {
     Ok(parse_squad_dynamics(&texts))
 }
 
-/// Press one of the action tiles on `ClubScreen`'s `HumanActionsControlPanelBlock`: the tile whose
+const TRAINING_SCREEN: &str = "TrainingScreen";
+/// Every top-level screen whose `HumanActionsControlPanelBlock` carries a Responsibilities tile
+/// (`game-concepts-responsibilites_large`), in reading order. In FM 27 responsibilities are split
+/// by area rather than collected in one popup (#73): `ClubScreen` holds staff hiring/selection,
+/// `RecruitmentScreen` holds transfers/sales/contracts for every squad (first team, B, U23, U19),
+/// `SquadScreen` holds match-day and friendlies, and `TrainingScreen` holds training.
+const RESP_SCREENS: [(&str, &str); 4] = [
+    ("staff", CLUB_SCREEN),
+    ("recruitment", RECRUITMENT_SCREEN),
+    ("squad", SQUAD_SCREEN),
+    ("training", TRAINING_SCREEN),
+];
+const RESP_SCROLL_STEP: f64 = 450.0;
+
+/// Press one of the action tiles on `screen`'s `HumanActionsControlPanelBlock`: the tile whose
 /// `action-icon` carries the USS class `icon`. Each tile's `item-binding-setter` holds both its
 /// icon and its `action-button`.
-fn press_club_action_tile(step: &str, icon: &str) -> Result<(), ToolError> {
-    if !panel_open(CLUB_SCREEN)? {
-        bridge::open_tab(Some(CLUB_SCREEN))?;
-        wait_for_panel(step, CLUB_SCREEN)?;
+fn press_action_tile(screen: &str, step: &str, icon: &str) -> Result<(), ToolError> {
+    if !panel_open(screen)? {
+        bridge::open_tab(Some(screen))?;
+        wait_for_panel(step, screen)?;
         pause();
     }
-    let panel = wait_for(step, "HumanActionsControlPanelBlock showing", || {
-        Ok(find(json!({"name": ACTIONS_PANEL, "limit": 3}))?
+    let screen_root = wait_for(step, &format!("{screen} showing"), || {
+        Ok(find(json!({"name": screen, "limit": 3}))?
             .into_iter()
-            .next())
+            .find(|el| el.shown))
+    })?;
+    let panel = wait_for(step, "HumanActionsControlPanelBlock showing", || {
+        Ok(
+            find(json!({"name": ACTIONS_PANEL, "under": screen_root.path, "limit": 3}))?
+                .into_iter()
+                .find(|el| el.shown),
+        )
     })?;
     let icons = shown(json!({"name": "action-icon", "under": panel.path, "limit": 20}))?;
     let tiles = find(json!({"name": "item-binding-setter", "under": panel.path, "limit": 20}))?;
     let tile = tile_with_icon(&icons, &tiles, icon)
-        .ok_or_else(|| not_confirmed(step, format!("no ClubScreen action tile shows {icon}")))?;
+        .ok_or_else(|| not_confirmed(step, format!("no {screen} action tile shows {icon}")))?;
     let btn = find(json!({
         "name": "action-button",
         "type": "SIButton",
@@ -355,10 +376,14 @@ fn press_club_action_tile(step: &str, icon: &str) -> Result<(), ToolError> {
     }))?
     .into_iter()
     .next()
-    .ok_or_else(|| not_confirmed(step, "the ClubScreen tile has no action-button"))?;
+    .ok_or_else(|| not_confirmed(step, format!("the {screen} tile has no action-button")))?;
     press(&btn)?;
     pause();
     Ok(())
+}
+
+fn press_club_action_tile(step: &str, icon: &str) -> Result<(), ToolError> {
+    press_action_tile(CLUB_SCREEN, step, icon)
 }
 
 /// The tile among `tiles` that holds the `action-icon` carrying `class`.
@@ -489,28 +514,53 @@ pub fn budget_adjust(arguments: &Value) -> ToolResult {
     }))
 }
 
-fn open_responsibilities_menu() -> Result<String, ToolError> {
+fn has_resp_rows(menu: &str) -> Result<bool, ToolError> {
+    Ok(!shown(json!({"name": "RespNameText", "under": menu, "limit": 3}))?.is_empty())
+}
+
+/// Open the Responsibilities popup attached to `screen` (`ClubScreen`, `RecruitmentScreen`,
+/// `SquadScreen`, or `TrainingScreen`). When `screen` is not the active tab, switching to it
+/// closes any popup left open on another screen first.
+fn open_responsibilities_for(screen: &str) -> Result<String, ToolError> {
     let step = "open staff responsibilities";
-    let has_resp = |menu: &str| -> Result<bool, ToolError> {
-        Ok(!shown(json!({"name": "RespNameText", "under": menu, "limit": 3}))?.is_empty())
-    };
-    if let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next()
-        && has_resp(&menu.path)?
+    if panel_open(screen)?
+        && let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next()
+        && has_resp_rows(&menu.path)?
     {
         return Ok(menu.path);
     }
-    press_club_action_tile(step, RESP_TILE_ICON)?;
-    let menu = wait_for(step, "the Staff Responsibilities menu opening", || {
+    bridge::open_tab(Some(screen))?;
+    wait_for_panel(step, screen)?;
+    pause();
+    press_action_tile(screen, step, RESP_TILE_ICON)?;
+    let menu = wait_for(step, "the Responsibilities menu opening", || {
         let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next() else {
             return Ok(None);
         };
-        Ok(has_resp(&menu.path)?.then_some(menu.path))
+        Ok(has_resp_rows(&menu.path)?.then_some(menu.path))
     })?;
     Ok(menu)
 }
 
+/// The outer virtualised `SIScrollView` of a Responsibilities popup (excluding each group's inner
+/// `StreamedObjectList_IndividualResponsibilities` scroll views).
+fn outer_responsibilities_scroll(menu: &str) -> Result<Option<Element>, ToolError> {
+    Ok(
+        find(json!({"type": "SIScrollView", "under": menu, "limit": 12}))?
+            .into_iter()
+            .find(|el| el.shown && !el.under("StreamedObjectList_IndividualResponsibilities")),
+    )
+}
+
 pub(crate) fn parse_responsibilities(texts: &[(Option<String>, String)]) -> Vec<Value> {
-    let mut group: Option<String> = None;
+    parse_responsibilities_with_group(texts, None).0
+}
+
+pub(crate) fn parse_responsibilities_with_group(
+    texts: &[(Option<String>, String)],
+    initial_group: Option<String>,
+) -> (Vec<Value>, Option<String>) {
+    let mut group = initial_group;
     let mut items = Vec::new();
     let mut i = 0;
     while i < texts.len() {
@@ -552,32 +602,141 @@ pub(crate) fn parse_responsibilities(texts: &[(Option<String>, String)]) -> Vec<
             _ => i += 1,
         }
     }
-    items
+    (items, group)
 }
 
-/// The `game_staff_responsibilities_read` tool: open `ClubScreen` -> "Responsabilidades" and read
+fn read_responsibilities_in_popup(menu: &str, area: &str) -> Result<Vec<Value>, ToolError> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut last_group: Option<String> = None;
+    let mut collect_viewport = || -> Result<(), ToolError> {
+        let raw = shown(json!({"type": "SIText", "under": menu, "limit": 200}))?;
+        let texts: Vec<(Option<String>, String)> = raw
+            .into_iter()
+            .filter_map(|el| {
+                let text = plain(&el)?;
+                Some((el.name, text))
+            })
+            .collect();
+        let (batch, next_group) = parse_responsibilities_with_group(&texts, last_group.clone());
+        last_group = next_group;
+        for mut item in batch {
+            item["area"] = json!(area);
+            let resp = item["responsibility"].as_str();
+            let grp = item["group"].as_str();
+            if !items.iter().any(|existing| {
+                existing["responsibility"].as_str() == resp && existing["group"].as_str() == grp
+            }) {
+                items.push(item);
+            }
+        }
+        Ok(())
+    };
+    if let Some(scroll) = outer_responsibilities_scroll(menu)? {
+        scan_list(&scroll.path, RESP_SCROLL_STEP, LIST_VIEWS, || {
+            collect_viewport()?;
+            Ok(None::<()>)
+        })?;
+    } else {
+        collect_viewport()?;
+    }
+    Ok(items)
+}
+
+/// The `game_staff_responsibilities_read` tool: open each Responsibilities popup (`ClubScreen`,
+/// `RecruitmentScreen`, `SquadScreen`, `TrainingScreen`), scroll its virtualised list, and read
 /// every responsibility group, item, current assignee and available action ("Delegar" / "Assumir
 /// controlo").
 pub fn staff_responsibilities_read(_arguments: &Value) -> ToolResult {
-    let menu = open_responsibilities_menu()?;
-    let raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
-    let texts: Vec<(Option<String>, String)> = raw
-        .into_iter()
-        .filter_map(|el| {
-            let text = plain(&el)?;
-            Some((el.name, text))
-        })
-        .collect();
-    let items = parse_responsibilities(&texts);
+    let mut items = Vec::new();
+    for (area, screen) in RESP_SCREENS {
+        let menu = open_responsibilities_for(screen)?;
+        items.extend(read_responsibilities_in_popup(&menu, area)?);
+    }
     Ok(json!({
         "count": items.len(),
         "responsibilities": items,
     }))
 }
 
-/// The `game_staff_responsibilities_set` tool: find a responsibility matching `responsibility` on
-/// `ClubScreen` -> "Responsabilidades" and toggle it by pressing its "Delegar" / "Assumir controlo"
-/// button, confirming by reading the assignee/action back.
+/// Search across all Responsibilities popups (scrolling each popup's outer virtualised list) until
+/// a row matching `want` is in view and return `(menu_path, matched_name, action_button,
+/// before_person)`. Exact matches take precedence over substring matches within a viewport.
+fn locate_responsibility_action(
+    want: &str,
+) -> Result<(String, String, Element, Option<String>), ToolError> {
+    let needle = want.to_lowercase();
+    let find_in_viewport =
+        |menu: &str| -> Result<Option<(String, Element, Option<String>)>, ToolError> {
+            let raw = shown(json!({"type": "SIText", "under": menu, "limit": 200}))?;
+            let exact_idx = raw.iter().position(|el| {
+                el.name.as_deref() == Some("RespNameText")
+                    && plain(el).is_some_and(|t| t.to_lowercase() == needle)
+            });
+            let found_idx = exact_idx.or_else(|| {
+                raw.iter().position(|el| {
+                    el.name.as_deref() == Some("RespNameText")
+                        && plain(el).is_some_and(|t| t.to_lowercase().contains(&needle))
+                })
+            });
+            let Some(start) = found_idx else {
+                return Ok(None);
+            };
+            let matched_name = plain(&raw[start]).unwrap_or_default();
+            let mut action_el: Option<Element> = None;
+            let mut before_person = None;
+            for el in &raw[start + 1..] {
+                if matches!(
+                    el.name.as_deref(),
+                    Some("RespNameText") | Some("ResponsibilityGroupName")
+                ) {
+                    break;
+                }
+                if el.name.as_deref() == Some("PersonName") {
+                    before_person = plain(el);
+                }
+                if el.name.as_deref() == Some("text")
+                    && let Some(t) = plain(el)
+                    && is_delegate_action(&t)
+                {
+                    action_el = Some(el.clone());
+                    break;
+                }
+            }
+            let Some(btn) = action_el else {
+                return Err(not_confirmed(
+                    "set responsibility",
+                    format!("{matched_name:?} has no Delegar / Assumir controlo button"),
+                ));
+            };
+            Ok(Some((matched_name, btn, before_person)))
+        };
+
+    for (_, screen) in RESP_SCREENS {
+        let menu = open_responsibilities_for(screen)?;
+        let found = if let Some(scroll) = outer_responsibilities_scroll(&menu)? {
+            scan_list(&scroll.path, RESP_SCROLL_STEP, LIST_VIEWS, || {
+                find_in_viewport(&menu)
+            })?
+        } else {
+            find_in_viewport(&menu)?
+        };
+        if let Some((matched_name, btn, before_person)) = found {
+            return Ok((menu, matched_name, btn, before_person));
+        }
+    }
+
+    Err(ToolError::new(
+        crate::reply::Code::NotFound,
+        crate::reply::Backend::GameBridge,
+        format!("no responsibility matches {want:?}"),
+        "Call game_staff_responsibilities_read to see the available responsibilities.",
+    ))
+}
+
+/// The `game_staff_responsibilities_set` tool: find a responsibility matching `responsibility`
+/// across the Responsibilities popups (`ClubScreen`, `RecruitmentScreen`, `SquadScreen`,
+/// `TrainingScreen`) and toggle it by pressing its "Delegar" / "Assumir controlo" button,
+/// confirming by reading the assignee/action back.
 pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
     let want = arguments
         .get("responsibility")
@@ -590,66 +749,17 @@ pub fn staff_responsibilities_set(arguments: &Value) -> ToolResult {
                 "Call game_staff_responsibilities_read to see the responsibility names.",
             )
         })?;
-    let menu = open_responsibilities_menu()?;
-    let raw = shown(json!({"type": "SIText", "under": menu, "limit": 120}))?;
-    let needle = want.to_lowercase();
-
-    // Find the matching RespNameText and its following Delegar / Assumir controlo button.
-    let mut found_idx = None;
-    for (idx, el) in raw.iter().enumerate() {
-        if el.name.as_deref() == Some("RespNameText")
-            && plain(el)
-                .as_deref()
-                .is_some_and(|t| t.to_lowercase().contains(&needle))
-        {
-            found_idx = Some(idx);
-            break;
-        }
-    }
-    let Some(start) = found_idx else {
-        return Err(ToolError::new(
-            crate::reply::Code::NotFound,
-            crate::reply::Backend::GameBridge,
-            format!("no responsibility matches {want:?}"),
-            "Call game_staff_responsibilities_read to see the available responsibilities.",
-        ));
-    };
-    let matched_name = plain(&raw[start]).unwrap_or_default();
-    let mut action_el: Option<Element> = None;
-    let mut before_person = None;
-    for el in &raw[start + 1..] {
-        if matches!(
-            el.name.as_deref(),
-            Some("RespNameText") | Some("ResponsibilityGroupName")
-        ) {
-            break;
-        }
-        if el.name.as_deref() == Some("PersonName") {
-            before_person = plain(el);
-        }
-        if el.name.as_deref() == Some("text")
-            && let Some(t) = plain(el)
-            && is_delegate_action(&t)
-        {
-            action_el = Some(el.clone());
-            break;
-        }
-    }
-    let Some(btn) = action_el else {
-        return Err(not_confirmed(
-            "set responsibility",
-            format!("{matched_name:?} has no Delegar / Assumir controlo button"),
-        ));
-    };
+    let (menu, matched_name, btn, before_person) = locate_responsibility_action(want)?;
     let pressed_action = plain(&btn).unwrap_or_default();
     press(&btn)?;
 
-    // Read the row back until its action flips: Delegar becomes Assumir controlo and back.
+    // Read the row back in the current viewport until its action flips: Delegar becomes Assumir
+    // controlo and back.
     let (confirmed, after_item) = read_until(
         READ_BACK_TRIES,
         || {
             let after_texts: Vec<(Option<String>, String)> =
-                shown(json!({"type": "SIText", "under": menu, "limit": 120}))?
+                shown(json!({"type": "SIText", "under": menu, "limit": 200}))?
                     .into_iter()
                     .filter_map(|el| {
                         let text = plain(&el)?;
@@ -826,6 +936,92 @@ fn edit_session_button(menu: &str, anchor: &str) -> Result<Option<Element>, Tool
     )
 }
 
+fn scroll_to_responsibility_row(menu: &str, exact_name: &str) -> Result<RespRow, ToolError> {
+    let find_exact = || -> Result<Option<RespRow>, ToolError> {
+        let names = shown(json!({ "name": "RespNameText", "under": menu, "limit": 80 }))?;
+        if names
+            .iter()
+            .any(|el| plain(el).as_deref() == Some(exact_name))
+        {
+            return Ok(Some(responsibility_row(menu, exact_name)?));
+        }
+        Ok(None)
+    };
+    let row = if let Some(scroll) = outer_responsibilities_scroll(menu)? {
+        scan_list(&scroll.path, RESP_SCROLL_STEP, LIST_VIEWS, find_exact)?
+    } else {
+        find_exact()?
+    };
+    row.ok_or_else(|| {
+        not_confirmed(
+            "assign responsibility",
+            format!("{exact_name:?} could not be scrolled into view"),
+        )
+    })
+}
+
+/// Locate the unique responsibility matching `want` across all four Responsibilities popups
+/// (scrolling each popup's outer virtualised list), returning `(screen, menu, row)` with that row
+/// visible in view so its dropdown can be pressed immediately.
+fn locate_responsibility_for_assign(
+    want: &str,
+) -> Result<(&'static str, String, RespRow), ToolError> {
+    let needle = want.trim().to_lowercase();
+    let mut matches: Vec<(&'static str, String)> = Vec::new();
+    for (_, screen) in RESP_SCREENS {
+        let menu = open_responsibilities_for(screen)?;
+        let mut collect = || -> Result<Option<(&'static str, String, RespRow)>, ToolError> {
+            let names = shown(json!({ "name": "RespNameText", "under": menu, "limit": 80 }))?;
+            for el in &names {
+                let Some(text) = plain(el) else { continue };
+                let lower = text.to_lowercase();
+                if lower == needle {
+                    let row = responsibility_row(&menu, &text)?;
+                    return Ok(Some((screen, menu.clone(), row)));
+                }
+                if lower.contains(&needle)
+                    && !matches
+                        .iter()
+                        .any(|(_, seen)| seen.eq_ignore_ascii_case(&text))
+                {
+                    matches.push((screen, text));
+                }
+            }
+            Ok(None)
+        };
+        let exact = if let Some(scroll) = outer_responsibilities_scroll(&menu)? {
+            scan_list(&scroll.path, RESP_SCROLL_STEP, LIST_VIEWS, collect)?
+        } else {
+            collect()?
+        };
+        if let Some(found) = exact {
+            return Ok(found);
+        }
+    }
+
+    match matches.as_slice() {
+        [] => Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            format!("no responsibility matches {want:?}"),
+            "Call game_staff_responsibilities_read to see the responsibility names; nothing was pressed.",
+        )),
+        [(screen, exact_name)] => {
+            let menu = open_responsibilities_for(screen)?;
+            let row = scroll_to_responsibility_row(&menu, exact_name)?;
+            Ok((screen, menu, row))
+        }
+        many => {
+            let names: Vec<String> = many.iter().map(|(_, n)| n.clone()).collect();
+            Err(ToolError::invalid(
+                format!("{want:?} matches {} responsibilities", names.len()),
+                "Pass one of the names exactly; nothing was pressed.",
+            )
+            .with_details(json!({ "matches": names })))
+        }
+    }
+}
+
 /// The `game_staff_responsibility_assign` tool: give one responsibility to a named member of
 /// staff through the row's dropdown in the Responsibilities popup, then Confirm the popup's edit.
 pub fn staff_responsibility_assign(arguments: &Value) -> ToolResult {
@@ -854,8 +1050,7 @@ pub fn staff_responsibility_assign(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
     let step = "assign responsibility";
 
-    let menu = open_responsibilities_menu()?;
-    let row = responsibility_row(&menu, want)?;
+    let (screen, menu, row) = locate_responsibility_for_assign(want)?;
     let before = json!({ "person": row.person, "job": row.job });
     let Some(dropdown) = row.dropdown.clone() else {
         return Err(not_confirmed(
@@ -955,8 +1150,8 @@ pub fn staff_responsibility_assign(arguments: &Value) -> ToolResult {
     read_until(MENU_TRIES, floating_menu, |menu| {
         menu.as_ref().is_none_or(|menu| menu.children == 0)
     })?;
-    let reopened = open_responsibilities_menu()?;
-    let after = responsibility_row(&reopened, &row.name)?;
+    let reopened = open_responsibilities_for(screen)?;
+    let after = scroll_to_responsibility_row(&reopened, &row.name)?;
     let held = after
         .person
         .as_deref()
@@ -5728,5 +5923,38 @@ mod tests {
             selected["items"][1]["title"],
             serde_json::json!("Instalments")
         );
+    }
+
+    #[test]
+    fn responsibilities_parser_carries_group_across_scrolled_viewports() {
+        let texts = vec![
+            (
+                Some("RespNameText".into()),
+                "Negociar a venda de jogadores do Benfica B".into(),
+            ),
+            (Some("PersonName".into()), "Mário Branco".into()),
+            (Some("text".into()), "Assumir controlo".into()),
+            (Some("ResponsibilityGroupName".into()), "Contratos".into()),
+            (
+                Some("RespNameText".into()),
+                "Negociar os contratos dos jogadores do Benfica Sub-23s".into(),
+            ),
+            (Some("PersonName".into()), "Simão Sabrosa".into()),
+        ];
+        let (rows, last_group) = super::parse_responsibilities_with_group(
+            &texts,
+            Some("Gerir novas propostas (B)".into()),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]["group"],
+            serde_json::json!("Gerir novas propostas (B)")
+        );
+        assert_eq!(
+            rows[0]["responsibility"],
+            serde_json::json!("Negociar a venda de jogadores do Benfica B")
+        );
+        assert_eq!(rows[1]["group"], serde_json::json!("Contratos"));
+        assert_eq!(last_group.as_deref(), Some("Contratos"));
     }
 }
