@@ -8,7 +8,6 @@
 use serde_json::{Value, json};
 
 use crate::game::club::wait_for_modal_and_handle;
-use crate::game::labels::is_label;
 use crate::game::tactics::{
     open_set_pieces_tool, refuse_delegated_set_pieces, set_pieces_manage, set_preview,
 };
@@ -260,40 +259,87 @@ fn read_preview(tool: &str) -> Result<Value, ToolError> {
     Ok(json!({ "players": players, "taker": taker }))
 }
 
-/// Open the dropdown named `menu` under the tool, press the entry labelled one of `labels`, and
-/// accept the dialog it raises, if any.
-fn run_menu_entry(tool: &str, menu: &str, labels: &[&str]) -> Result<(), ToolError> {
+/// The open menu's active level path (`FloatingElement/<last child>`).
+fn active_menu_level(host: &Element) -> String {
+    format!("{}/{}", host.path, host.children.saturating_sub(1))
+}
+
+/// The `SIText` of the non-submenu row in `SIDropdown_AddPlan` (Duplicate Current Routine):
+/// the `DropdownRow` that does not contain a `ChildDropdown` submenu toggle.
+fn duplicate_row_text<'a>(
+    rows: &[Element],
+    folders: &[Element],
+    texts: &'a [Element],
+) -> Option<&'a Element> {
+    let row = rows
+        .iter()
+        .find(|row| !folders.iter().any(|folder| row.contains(folder)))?;
+    texts.iter().find(|text| row.contains(text))
+}
+
+/// The `SIText` of the first row in `SIDropdown_SelectRoutine` (Remove Routine, fixed slot 0).
+fn remove_row_text<'a>(rows: &[Element], texts: &'a [Element]) -> Option<&'a Element> {
+    let first = rows.first()?;
+    texts.iter().find(|text| first.contains(text))
+}
+
+/// Open the dropdown named `menu` under `tool`, pick the entry selected by `pick` from the
+/// active `FloatingElement` level, check it is enabled, press it and accept any confirmation modal.
+fn run_structural_menu_entry(
+    tool: &str,
+    menu: &str,
+    action_name: &str,
+    pick: impl Fn(&str) -> Result<Option<Element>, ToolError>,
+) -> Result<(), ToolError> {
     let dropdown = find(json!({ "name": menu, "under": tool, "limit": 3 }))?
         .into_iter()
         .find(|el| el.shown)
         .ok_or_else(|| not_confirmed(STEP, format!("the screen shows no {menu}")))?;
     press(&dropdown)?;
     let entry = poll_for(MENU_TRIES, || {
-        let Some(host) = find(json!({ "name": MENU, "limit": 3 }))?
-            .into_iter()
-            .find(|el| el.shown && el.children > 0)
-        else {
+        let Some(host) = open_menu()? else {
             return Ok(None);
         };
-        Ok(
-            shown(json!({ "type": "SIText", "under": host.path, "limit": 40 }))?
-                .into_iter()
-                .find(|el| plain(el).is_some_and(|t| is_label(&t, labels))),
-        )
+        pick(&active_menu_level(&host))
     })?
-    .ok_or_else(|| not_confirmed(STEP, format!("{menu} offers none of {labels:?}")))?;
+    .ok_or_else(|| not_confirmed(STEP, format!("{menu} offers no {action_name} row")))?;
     if !entry.enabled {
         press(&dropdown)?;
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
-            format!("{labels:?} is disabled here"),
+            format!("{action_name} is disabled here"),
             "The game allows it only in some states, e.g. removing needs more than one routine.",
         ));
     }
     press(&entry)?;
     wait_for_modal_and_handle(true)?;
     Ok(())
+}
+
+/// Duplicate the current routine via the non-submenu row of `SIDropdown_AddPlan`.
+fn duplicate_routine(tool: &str) -> Result<(), ToolError> {
+    run_structural_menu_entry(tool, ADD_MENU, "duplicate routine", |level| {
+        let rows = shown(json!({ "type": "DropdownRow", "under": level, "limit": 20 }))?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let folders = shown(json!({ "name": "ChildDropdown", "under": level, "limit": 10 }))?;
+        let texts = shown(json!({ "type": "SIText", "under": level, "limit": 40 }))?;
+        Ok(duplicate_row_text(&rows, &folders, &texts).cloned())
+    })
+}
+
+/// Remove the current routine via row 0 of `SIDropdown_SelectRoutine`.
+fn remove_routine(tool: &str) -> Result<(), ToolError> {
+    run_structural_menu_entry(tool, ROUTINE_MENU, "remove routine", |level| {
+        let rows = shown(json!({ "type": "DropdownRow", "under": level, "limit": 20 }))?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let texts = shown(json!({ "type": "SIText", "under": level, "limit": 40 }))?;
+        Ok(remove_row_text(&rows, &texts).cloned())
+    })
 }
 
 /// Open the "+" menu's "Criar Nova Jogada" submenu and create a routine from `template`.
@@ -397,12 +443,8 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
                     })?;
                 create_from_template(&tool, template)?;
             }
-            "duplicate" => run_menu_entry(
-                &tool,
-                ADD_MENU,
-                &["Duplicar rotina actual", "Duplicate Current Routine"],
-            )?,
-            "remove" => run_menu_entry(&tool, ROUTINE_MENU, &["Remover Jogada", "Remove Routine"])?,
+            "duplicate" => duplicate_routine(&tool)?,
+            "remove" => remove_routine(&tool)?,
             other => {
                 return Err(ToolError::invalid(
                     format!("unknown action {other:?}"),
@@ -646,5 +688,56 @@ mod tests {
         assert_eq!(slots[1].instruction, "Ficar Atrás se Necessário");
         assert_eq!(slots[1].secondary.as_deref(), Some("Ir à Frente"));
         assert_eq!(slots[1].secondary_path.as_deref(), Some("0/9"));
+    }
+
+    #[test]
+    fn duplicate_and_remove_rows_are_picked_structurally_in_any_language() {
+        let row = |path: &str, enabled: bool| {
+            Element::parse(&json!({
+                "type": "DropdownRow",
+                "path": path,
+                "shown": true,
+                "enabled": enabled
+            }))
+        };
+        let label = |path: &str, content: &str, enabled: bool| {
+            Element::parse(&json!({
+                "type": "SIText",
+                "path": path,
+                "name": "text",
+                "text": content,
+                "shown": true,
+                "enabled": enabled
+            }))
+        };
+
+        // AddPlan menu: row 0 has no ChildDropdown (Duplicate), row 1 has ChildDropdown (Create).
+        let add_rows = [row("0/19/0/0", true), row("0/19/0/1", true)];
+        let folders = [Element::parse(&json!({
+            "type": "SIDropdown",
+            "path": "0/19/0/1/3",
+            "name": "ChildDropdown",
+            "shown": true
+        }))];
+        let add_texts = [
+            label("0/19/0/0/1", "Dupliquer la combinaison actuelle", true),
+            label("0/19/0/1/1", "Créer une nouvelle combinaison", true),
+        ];
+        assert_eq!(
+            duplicate_row_text(&add_rows, &folders, &add_texts)
+                .unwrap()
+                .path,
+            "0/19/0/0/1"
+        );
+
+        // SelectRoutine menu: row 0 is Remove Routine regardless of text.
+        let routine_rows = [row("0/19/0/0", false), row("0/19/0/1", true)];
+        let routine_texts = [
+            label("0/19/0/0/1", "Supprimer la combinaison", false),
+            label("0/19/0/1/1", "Réinitialiser", true),
+        ];
+        let remove = remove_row_text(&routine_rows, &routine_texts).unwrap();
+        assert_eq!(remove.path, "0/19/0/0/1");
+        assert!(!remove.enabled);
     }
 }
