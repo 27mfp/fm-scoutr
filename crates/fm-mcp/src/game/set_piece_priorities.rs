@@ -12,12 +12,13 @@
 use serde_json::{Value, json};
 
 use crate::game::bridge;
+use crate::game::club::wait_for_modal_and_handle;
 use crate::game::recruitment::same_player;
 use crate::game::set_piece_routines::press_category_header;
 use crate::game::tactics::{open_set_pieces_tool, refuse_delegated_set_pieces, set_pieces_manage};
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, common_prefix, find, not_confirmed, plain,
-    press, read_until, scan_list, shown, wait_for,
+    Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, READ_BACK_TRIES, common_prefix, find,
+    not_confirmed, pause, plain, poll_for, press, read_until, scan_list, shown, wait_for,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -29,6 +30,8 @@ const UP: &str = "upenabled";
 const DOWN: &str = "downenabled";
 const CLOSE: &str = "close-button";
 const HEADING: &str = "TIFO-TableHeaderTemplate";
+const COACH_ASSIGN_DROPDOWN: &str = "SIDropdown_AskSetPieceCoachToAssign";
+const MENU: &str = "FloatingElement";
 const STEP: &str = "set-piece priorities";
 /// The most matches the bridge returns for one lookup.
 const LOOKUP_LIMIT: usize = 200;
@@ -414,7 +417,7 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
             "player": row.label,
             "rank_before": index + 1,
             "rank_after": want + 1,
-            "note": "Nothing was moved: pass confirm: true to move the player.",
+            "note": "Nothing was moved: pass apply: true to move the player.",
         }));
     }
     press(button)?;
@@ -521,7 +524,7 @@ fn move_category(
             "category": row.label,
             "rank_before": index + 1,
             "rank_after": want + 1,
-            "note": "Nothing was moved: pass confirm: true to move the category.",
+            "note": "Nothing was moved: pass apply: true to move the category.",
         }));
     }
     press(button)?;
@@ -553,9 +556,146 @@ fn move_category(
     }))
 }
 
+/// Map an optional category name to its structural index in `SIDropdown_AskSetPieceCoachToAssign`:
+/// row 0 assigns all categories; rows 1..=N correspond 1-to-1 with the popup's N category tabs
+/// in any language (verified live in FM 27 on 2026-12-05).
+fn coach_assign_option_index(
+    categories: &[String],
+    category: Option<&str>,
+    option_count: usize,
+) -> Result<(usize, String), ToolError> {
+    if option_count == 0 {
+        return Err(not_confirmed(
+            STEP,
+            format!("{COACH_ASSIGN_DROPDOWN} offered no options"),
+        ));
+    }
+    let Some(want) = category else {
+        return Ok((0, "all".into()));
+    };
+    let Some((idx, label)) = categories
+        .iter()
+        .enumerate()
+        .find(|(_, c)| same_category(c, want))
+    else {
+        return Err(ToolError::invalid(
+            format!("{STEP}: no category {want:?}"),
+            "Pass category as one of the listed categories, or omit category to assign all categories.",
+        )
+        .with_details(json!({ "categories": categories })));
+    };
+    if option_count != categories.len() + 1 {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "{COACH_ASSIGN_DROPDOWN} offered {option_count} options for {} categories",
+                categories.len()
+            ),
+        ));
+    }
+    Ok((idx + 1, label.clone()))
+}
+
+/// Ask the set-piece coach to assign all categories (when `category` is `None`) or one category
+/// via the popup footer's `SIDropdown_AskSetPieceCoachToAssign` (#85).
+fn coach_assign(root: &str, before: &Lists, category: Option<&str>, confirm: bool) -> ToolResult {
+    let dropdown = find(json!({ "name": COACH_ASSIGN_DROPDOWN, "under": root, "limit": 5 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .ok_or_else(|| {
+            not_confirmed(STEP, format!("the popup shows no {COACH_ASSIGN_DROPDOWN}"))
+        })?;
+    if !dropdown.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the ask-set-piece-coach-to-assign menu is disabled",
+            "Reorder players or categories manually with move_up / move_down.",
+        ));
+    }
+    press(&dropdown)?;
+    let options = poll_for(MENU_TRIES, || {
+        let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0)
+        else {
+            return Ok(None);
+        };
+        let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
+        let opts: Vec<(String, Element)> =
+            shown(json!({ "type": "SIText", "under": level, "limit": 20 }))?
+                .into_iter()
+                .filter_map(|el| plain(&el).map(|t| (t, el)))
+                .collect();
+        Ok((!opts.is_empty()).then_some(opts))
+    })?
+    .ok_or_else(|| not_confirmed(STEP, format!("{COACH_ASSIGN_DROPDOWN} did not open")))?;
+
+    let category_names: Vec<String> = before.categories.iter().map(|(l, _)| l.clone()).collect();
+    let option_labels: Vec<String> = options.iter().map(|(l, _)| l.clone()).collect();
+    let (target_idx, scope) =
+        match coach_assign_option_index(&category_names, category, options.len()) {
+            Ok(found) => found,
+            Err(err) => {
+                let _ = press(&dropdown);
+                return Err(err);
+            }
+        };
+    let (target_label, target_el) = &options[target_idx];
+    if !target_el.enabled {
+        let _ = press(&dropdown);
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("coach-assign option {target_label:?} is disabled"),
+            "Choose another category or reorder manually.",
+        )
+        .with_details(json!({ "options": option_labels })));
+    }
+    if !confirm {
+        let _ = press(&dropdown);
+        return Ok(json!({
+            "changed": false,
+            "action": "coach_assign",
+            "scope": scope,
+            "option": target_label,
+            "options": option_labels,
+            "lists": lists_json(before),
+            "note": "Nothing was changed: pass apply: true to ask the set-piece coach to assign.",
+        }));
+    }
+
+    press(target_el)?;
+    wait_for_modal_and_handle(true)?;
+    pause();
+    let before_json = lists_json(before);
+    let (_, after) = read_until(
+        READ_BACK_TRIES,
+        || read_full(root),
+        |l: &Lists| lists_json(l) != before_json,
+    )?;
+    let after_json = lists_json(&after);
+    Ok(json!({
+        "applied": true,
+        "changed": after_json != before_json,
+        "action": "coach_assign",
+        "scope": scope,
+        "option": target_label,
+        "before": before_json,
+        "after": after_json,
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriorityAction {
+    Move(bool),
+    CoachAssign,
+}
+
 /// The `game_set_piece_priorities` tool: read a category's ranking of the squad and the order of
-/// the categories, and move a player (or, with `category` and no `player`, a category) one place
-/// up or down. The popup is closed again on every way out.
+/// the categories, move a player (or, with `category` and no `player`, a category) one place
+/// up or down, or ask the set-piece coach to assign one or all categories (`coach_assign`).
+/// The popup is closed again on every way out.
 pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let text = |key: &str| {
         arguments
@@ -567,20 +707,24 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let action = text("action");
     let player = text("player");
     let category = text("category");
-    let up = match action {
+    let parsed_action = match action {
         None => None,
-        Some("move_up") => Some(true),
-        Some("move_down") => Some(false),
+        Some("move_up") => Some(PriorityAction::Move(true)),
+        Some("move_down") => Some(PriorityAction::Move(false)),
+        Some("coach_assign") => Some(PriorityAction::CoachAssign),
         Some(other) => {
             return Err(ToolError::invalid(
                 format!("unknown action {other:?}"),
-                "Pass action as move_up or move_down.",
+                "Pass action as move_up, move_down or coach_assign.",
             ));
         }
     };
-    if up.is_some() && player.is_none() && category.is_none() {
+    if matches!(parsed_action, Some(PriorityAction::Move(_)))
+        && player.is_none()
+        && category.is_none()
+    {
         return Err(ToolError::invalid(
-            "player or category is required with action",
+            "player or category is required with move_up / move_down",
             "Pass player to move a player in the ranking, or category (without player) to reorder category_order.",
         ));
     }
@@ -603,14 +747,21 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let root = open_popup()?;
     let result = (|| {
         if let Some(cat) = category
-            && (up.is_none() || player.is_some())
+            && (!matches!(parsed_action, Some(PriorityAction::Move(_))) || player.is_some())
         {
             choose_category(&root, cat)?;
         }
         let before = read_full(&root)?;
-        match (up, player, category) {
-            (Some(up), Some(player), _) => move_player(&root, &before, player, up, confirm),
-            (Some(up), None, Some(cat)) => move_category(&root, &before, cat, up, confirm),
+        match (parsed_action, player, category) {
+            (Some(PriorityAction::Move(up)), Some(player), _) => {
+                move_player(&root, &before, player, up, confirm)
+            }
+            (Some(PriorityAction::Move(up)), None, Some(cat)) => {
+                move_category(&root, &before, cat, up, confirm)
+            }
+            (Some(PriorityAction::CoachAssign), _, cat) => {
+                coach_assign(&root, &before, cat, confirm)
+            }
             _ => Ok(json!({ "changed": false, "lists": lists_json(&before) })),
         }
     })();
@@ -620,4 +771,35 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     reply["set_piece_type"] = state["set_piece_type"].clone();
     reply["scenario"] = state["scenario"].clone();
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coach_assign_option_index_maps_all_and_each_category_structurally() {
+        let cats = vec![
+            "Aerial Threats".into(),
+            "Box Threats".into(),
+            "Creators".into(),
+            "Recovery Defenders".into(),
+        ];
+        assert_eq!(
+            coach_assign_option_index(&cats, None, 5).unwrap(),
+            (0, "all".into())
+        );
+        assert_eq!(
+            coach_assign_option_index(&cats, Some("creators"), 5).unwrap(),
+            (3, "Creators".into())
+        );
+        assert_eq!(
+            coach_assign_option_index(&cats, Some("Aerial Threats"), 5).unwrap(),
+            (1, "Aerial Threats".into())
+        );
+        let unknown = coach_assign_option_index(&cats, Some("Unknown"), 5).unwrap_err();
+        assert_eq!(unknown.code, Code::InvalidArgument);
+        let mismatch = coach_assign_option_index(&cats, Some("Creators"), 3).unwrap_err();
+        assert_eq!(mismatch.code, Code::NotConfirmed);
+    }
 }
