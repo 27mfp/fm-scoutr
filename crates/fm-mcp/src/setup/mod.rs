@@ -9,6 +9,7 @@
 //! Nothing here writes into Steam's own files, and nothing writes into the game folder while the
 //! game runs.
 
+pub mod archive;
 pub mod steam;
 pub mod vdf;
 
@@ -37,6 +38,8 @@ pub mod layout {
     pub const BEPINEX_LOG: &str = "BepInEx/LogOutput.log";
     pub const INTEROP: &str = "BepInEx/interop/FM.UI.dll";
     pub const PLUGIN: &str = "BepInEx/plugins/FmAgent/FmAgent.dll";
+    /// Optional sidecar recording the game `buildid` the installed `FmAgent.dll` was built against.
+    pub const PLUGIN_BUILD: &str = "BepInEx/plugins/FmAgent/FmAgent.build";
     /// Where older instructions put the plugin; a second copy there loads it twice.
     pub const LEGACY_PLUGIN: &str = "BepInEx/plugins/FmAgent.dll";
 }
@@ -48,6 +51,8 @@ pub struct Machine {
     pub game_dir: Option<PathBuf>,
     pub app_id: String,
     pub home: Option<PathBuf>,
+    /// True on Windows, where `winhttp.dll` loads natively without Steam `WINEDLLOVERRIDES`.
+    pub is_windows: bool,
 }
 
 impl Machine {
@@ -57,12 +62,21 @@ impl Machine {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from)
         });
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
         Self {
             steam_roots: fm_core::saves::steam_roots(),
             game_dir,
             app_id: steam::app_id(),
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home,
+            is_windows: cfg!(target_os = "windows"),
         }
+    }
+
+    /// The installed Steam `buildid` of the game, if readable from `appmanifest_<id>.acf`.
+    pub fn game_build_id(&self) -> Option<String> {
+        steam::game_build_id(&steam::libraries(&self.steam_roots), &self.app_id)
     }
 
     /// The game folder: the one named, else the one Steam's manifests point at.
@@ -229,24 +243,35 @@ fn game_checks(machine: &Machine, game: &Path) -> Vec<Check> {
         )
     });
 
-    let options = steam::launch_options(&machine.steam_roots, &machine.app_id);
-    checks.push(if options.iter().any(|(_, set)| steam::loads_bepinex(set)) {
-        Check::ok("launch_options", LAUNCH_OPTION)
-    } else {
-        let seen = if options.is_empty() {
-            "no launch options set".to_string()
+    if !machine.is_windows {
+        let report = steam::inspect_launch_options(&machine.steam_roots, &machine.app_id);
+        checks.push(if report.options.iter().any(|(_, set)| steam::loads_bepinex(set)) {
+            Check::ok("launch_options", LAUNCH_OPTION)
+        } else if report.configs_read == 0 {
+            Check::bad(
+                "launch_options",
+                Status::Warn,
+                "no Steam localconfig.vdf found; could not verify launch options",
+                format!(
+                    "in Steam: Football Manager 27 → Properties → General → Launch Options, ensure: {LAUNCH_OPTION}"
+                ),
+            )
         } else {
-            format!("launch options are {:?}", options[0].1)
-        };
-        Check::bad(
-            "launch_options",
-            Status::Fail,
-            seen,
-            format!(
-                "in Steam: Football Manager 27 → Properties → General → Launch Options, set: {LAUNCH_OPTION}"
-            ),
-        )
-    });
+            let seen = if report.options.is_empty() {
+                "no launch options set".to_string()
+            } else {
+                format!("launch options are {:?}", report.options[0].1)
+            };
+            Check::bad(
+                "launch_options",
+                Status::Fail,
+                seen,
+                format!(
+                    "in Steam: Football Manager 27 → Properties → General → Launch Options, set: {LAUNCH_OPTION}"
+                ),
+            )
+        });
+    }
 
     checks.push(if game.join(layout::INTEROP).is_file() {
         Check::ok("interop", "generated")
@@ -261,8 +286,24 @@ fn game_checks(machine: &Machine, game: &Path) -> Vec<Check> {
 
     let plugin = game.join(layout::PLUGIN).is_file();
     let legacy = game.join(layout::LEGACY_PLUGIN).is_file();
+    let plugin_build = fs::read_to_string(game.join(layout::PLUGIN_BUILD))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let game_build = machine.game_build_id();
     checks.push(match (plugin, legacy) {
-        (true, false) => Check::ok("plugin", layout::PLUGIN),
+        (true, false) => match (plugin_build.as_deref(), game_build.as_deref()) {
+            (Some(pb), Some(gb)) if pb != gb => Check::bad(
+                "plugin",
+                Status::Warn,
+                format!(
+                    "{} was built for game build {pb}, but installed game build is {gb}",
+                    layout::PLUGIN
+                ),
+                "it may still work; if the bridge fails to start, update FmAgent.dll for this game build and run fm-mcp setup",
+            ),
+            _ => Check::ok("plugin", layout::PLUGIN),
+        },
         (true, true) => Check::bad(
             "plugin",
             Status::Warn,
@@ -404,6 +445,8 @@ pub struct SetupOptions {
     pub bepinex_zip: Option<PathBuf>,
     pub reinstall_bepinex: bool,
     pub skip_skill: bool,
+    /// Overwrite an installed skill even when the user has edited it.
+    pub force_skill: bool,
     /// The user says the game is closed: write even when that cannot be checked.
     pub game_closed: bool,
 }
@@ -510,6 +553,14 @@ pub fn setup(
             let target = game_dir.join(layout::PLUGIN);
             if !options.dry_run {
                 copy_atomically(&source, &target)?;
+                // Copy a release sidecar FmAgent.build if present beside the source DLL.
+                let sidecar = source.with_extension("build");
+                let build_target = game_dir.join(layout::PLUGIN_BUILD);
+                if sidecar.is_file() {
+                    copy_atomically(&sidecar, &build_target)?;
+                } else if let Some(build_id) = machine.game_build_id() {
+                    let _ = write_file(&build_target, format!("{build_id}\n").as_bytes());
+                }
             }
             steps.push(Step {
                 what: format!("install the plugin {} → {}", source.display(), target.display()),
@@ -533,18 +584,31 @@ pub fn setup(
     if !options.skip_skill {
         // Only for a Claude Code user: a home with no `.claude` gets no folder made for it.
         let claude = machine.home.as_ref().map(|home| home.join(".claude"));
-        let stale = machine
+        let skill_path = machine
             .skill_path()
-            .filter(|_| claude.is_some_and(|claude| claude.is_dir()))
-            .filter(|path| fs::read_to_string(path).ok().as_deref() != Some(SKILL));
-        if let Some(path) = stale {
-            if !options.dry_run {
-                write_file(&path, SKILL.as_bytes())?;
+            .filter(|_| claude.is_some_and(|claude| claude.is_dir()));
+        if let Some(path) = skill_path {
+            match fs::read_to_string(&path) {
+                Ok(existing) if existing == SKILL => {}
+                Ok(_) if !options.force_skill => {
+                    steps.push(Step {
+                        what: format!(
+                            "kept your edited {SKILL_NAME} skill at {} (differs from this build's; pass --force-skill to replace it)",
+                            path.display()
+                        ),
+                        done: true,
+                    });
+                }
+                _ => {
+                    if !options.dry_run {
+                        write_file(&path, SKILL.as_bytes())?;
+                    }
+                    steps.push(Step {
+                        what: format!("install the {SKILL_NAME} skill → {}", path.display()),
+                        done: !options.dry_run,
+                    });
+                }
             }
-            steps.push(Step {
-                what: format!("install the {SKILL_NAME} skill → {}", path.display()),
-                done: !options.dry_run,
-            });
         }
     }
     Ok(steps)
@@ -591,7 +655,6 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new() -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt as _;
         let base = std::env::temp_dir();
         for attempt in 0u32..32 {
             let nanos = std::time::SystemTime::now()
@@ -602,7 +665,13 @@ impl PrivateDir {
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(u64::from(std::process::id()) << 16 | u64::from(attempt));
             let path = base.join(format!("fm-mcp-bepinex-{salt:016x}"));
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("create {}: {e}", path.display())),
@@ -623,24 +692,36 @@ fn find_tool<'a>(path: &std::ffi::OsStr, names: &[&'a str]) -> Option<&'a str> {
     names.iter().copied().find(|name| {
         std::env::split_paths(path).any(|dir| {
             fs::metadata(dir.join(name)).is_ok_and(|meta| {
-                use std::os::unix::fs::PermissionsExt as _;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                if !meta.is_file() {
+                    return false;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    meta.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    true
+                }
             })
         })
     })
 }
 
 /// Name every tool `setup` needs and cannot find on `path`, before anything is created.
+///
+/// SHA-256 verification and ZIP extraction run natively in Rust (`setup::archive`), so `setup`
+/// only needs `curl` when downloading BepInEx (never `unzip` or `sha256sum`).
 fn check_tools(path: &std::ffi::OsStr, have_zip: bool) -> Result<(), String> {
     let mut missing = Vec::new();
-    if !have_zip && find_tool(path, &["curl"]).is_none() {
+    let curl_names: &[&str] = if cfg!(target_os = "windows") {
+        &["curl.exe", "curl"]
+    } else {
+        &["curl"]
+    };
+    if !have_zip && find_tool(path, curl_names).is_none() {
         missing.push("curl (install it, or download the archive and pass --bepinex-zip ZIP)");
-    }
-    if find_tool(path, &["unzip"]).is_none() {
-        missing.push("unzip (install your distribution's unzip package)");
-    }
-    if find_tool(path, &["sha256sum", "shasum"]).is_none() {
-        missing.push("sha256sum or shasum (install coreutils)");
     }
     if missing.is_empty() {
         Ok(())
@@ -676,7 +757,7 @@ fn install_bepinex(game: &Path, zip: Option<&Path>) -> Result<Vec<String>, Strin
             archive
         }
     };
-    let digest = sha256(&archive)?;
+    let digest = archive::sha256_file(&archive)?;
     if digest != BEPINEX_SHA256 {
         return Err(format!(
             "{} is not BepInEx {BEPINEX_VERSION}: its SHA-256 is {digest}, expected {BEPINEX_SHA256}",
@@ -686,11 +767,7 @@ fn install_bepinex(game: &Path, zip: Option<&Path>) -> Result<Vec<String>, Strin
     // Extract away from the game folder: a failure here leaves the game untouched.
     let extracted = scratch.0.join("extracted");
     fs::create_dir(&extracted).map_err(|e| format!("create {}: {e}", extracted.display()))?;
-    run(Command::new("unzip")
-        .args(["-o", "-q"])
-        .arg(&archive)
-        .arg("-d")
-        .arg(&extracted))?;
+    archive::extract_zip(&archive, &extracted)?;
     let mut kept = Vec::new();
     merge_tree(&extracted, Path::new(""), game, &mut kept)?;
     Ok(kept)
@@ -738,31 +815,6 @@ fn merge_tree(
         }
     }
     Ok(())
-}
-
-fn sha256(path: &Path) -> Result<String, String> {
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let tool = find_tool(&path_var, &["sha256sum", "shasum"]).unwrap_or("sha256sum");
-    let mut command = Command::new(tool);
-    if tool == "shasum" {
-        command.args(["-a", "256"]);
-    }
-    let output = command
-        .arg(path)
-        .output()
-        .map_err(|e| format!("{tool}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{tool} {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .next()
-        .map(str::to_string)
-        .ok_or_else(|| format!("{tool} printed nothing"))
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -834,9 +886,36 @@ fn game_state_in(proc: &Path, game: &Path) -> GameState {
     }
 }
 
+/// Parse `tasklist /FI "IMAGENAME eq fm.exe" /FO CSV /NH` output on Windows.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_windows_tasklist(stdout: &str) -> GameState {
+    let lower = stdout.to_ascii_lowercase();
+    if lower.contains("\"fm.exe\"") {
+        GameState::Running
+    } else {
+        GameState::Closed
+    }
+}
+
 /// Whether the game in `game` is running.
 pub fn game_state(game: &Path) -> GameState {
-    game_state_in(Path::new("/proc"), game)
+    #[cfg(target_os = "windows")]
+    {
+        let _ = game;
+        match Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq fm.exe", "/FO", "CSV", "/NH"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                parse_windows_tasklist(&String::from_utf8_lossy(&out.stdout))
+            }
+            _ => GameState::Unknown,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        game_state_in(Path::new("/proc"), game)
+    }
 }
 
 const USAGE: &str = "\
@@ -853,6 +932,7 @@ setup options:
   --bepinex-zip ZIP       a downloaded BepInEx archive instead of fetching it
   --reinstall-bepinex     install BepInEx even when one is there
   --no-skill              leave the Claude Code skill alone
+  --force-skill           replace an existing Claude Code skill even if edited
   --game-closed           say the game is closed, where this machine cannot tell (no /proc)";
 
 /// Run a command line. `None` means no command was given: serve MCP.
@@ -979,6 +1059,7 @@ fn parse_setup(args: &[String]) -> Result<(SetupOptions, Option<PathBuf>), Strin
             "--dry-run" => options.dry_run = true,
             "--reinstall-bepinex" => options.reinstall_bepinex = true,
             "--no-skill" => options.skip_skill = true,
+            "--force-skill" => options.force_skill = true,
             "--game-closed" => options.game_closed = true,
             "--game-dir" => game_dir = Some(value("--game-dir")?),
             "--plugin" => options.plugin = Some(value("--plugin")?),
