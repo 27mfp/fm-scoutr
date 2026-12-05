@@ -414,6 +414,56 @@ pub fn ui_set_value(path: &str, value: Value) -> Result<Value, ToolError> {
     request("ui_set_value", fields)
 }
 
+/// The `ui_bindings` bridge primitive (ADR 0011 / ADR 0012): inspect the live bound events
+/// (`SIButton.Events`) and `BindingRoot` values for `paths`, and optionally the active screen's
+/// built subtab action entries (`subtabs: true`). Returns `Ok(None)` on an older bridge that
+/// predates `ui_bindings` so callers fall back cleanly (#93, #96).
+pub fn ui_bindings(paths: &[String], subtabs: bool) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    if !paths.is_empty() {
+        fields.insert("paths".into(), json!(paths));
+    }
+    if subtabs {
+        fields.insert("subtabs".into(), json!(true));
+    }
+    match request("ui_bindings", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'ui_bindings'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Synchronously query bound `SI.Core.Record`s in `SI.Bindable.Bindings.RootNode` via
+/// `ui_bindings` (`filter` substring on binding path, `record_has` required property names)
+/// (#96, ADR 0011 / ADR 0012). Returns `Ok(None)` on an older bridge that predates `ui_bindings`.
+pub fn ui_bound_records(
+    filter: Option<&str>,
+    record_has: &[&str],
+) -> Result<Option<Value>, ToolError> {
+    let mut fields = Map::new();
+    if let Some(f) = filter {
+        fields.insert("filter".into(), json!(f));
+    }
+    if !record_has.is_empty() {
+        fields.insert("record_has".into(), json!(record_has));
+    }
+    match request("ui_bindings", fields) {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error)
+            if error.code == Code::BackendError
+                && error.message == "NotSupportedException: unknown op 'ui_bindings'" =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The game's passive event log, one action per call: start, read or stop.
 ///
 /// The three plugin ops are one surface because they share the same ring: `start` installs the

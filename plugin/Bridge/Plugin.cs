@@ -58,6 +58,7 @@ public class Plugin : BasePlugin
         _bridge.Start();
 
         InstallDriver();
+        SkipIntro.Install(Log);
 
         Log.LogInfo($"[FmAgent] ready (bridge port {_bridge.Port}, main-thread driver {(DriverInstalled ? "installed" : "unavailable")})");
     }
@@ -73,6 +74,7 @@ public class Plugin : BasePlugin
             Continue.Tick();
             LoadCareer.Tick();
             OpenTab.Tick();
+            SkipIntro.Tick();
         }
         catch (Exception ex)
         {
@@ -93,6 +95,7 @@ public class Plugin : BasePlugin
             return;
         }
         _stopped = true;
+        SkipIntro.Shutdown();
         try
         {
             _bridge?.Stop();

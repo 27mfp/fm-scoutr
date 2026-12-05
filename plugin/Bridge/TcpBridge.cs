@@ -506,6 +506,7 @@ internal static class Ops
             case "ui_press":
             case "ui_hover":
             case "ui_set_value":
+            case "ui_bindings":
                 return UiControl.Run(request.Op, request.Raw);
             case "game_state":
                 return GameState.Capture();

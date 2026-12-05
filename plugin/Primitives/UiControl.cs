@@ -59,6 +59,8 @@ internal static class UiControl
                 return Hover(Str("path"), Str("expect"));
             case "ui_set_value":
                 return SetValue(Str("path"), request["value"]);
+            case "ui_bindings":
+                return UiBindings.Run(request);
             default:
                 throw new NotSupportedException("unknown ui op '" + op + "'");
         }
@@ -288,7 +290,7 @@ internal static class UiControl
         return classes;
     }
 
-    private static VisualElement Resolve(string path)
+    internal static VisualElement Resolve(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
