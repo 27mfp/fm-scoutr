@@ -114,3 +114,32 @@ fn a_name_in_another_case_is_the_same_save() {
     let error = name_arg(&json!({ "name": "fixture." })).unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
 }
+
+#[test]
+fn fm_menu_rows_and_browser_primary_buttons_are_structural() {
+    let rows: Vec<Element> = ["Sauvegarder", "Sauvegarder sous", "Charger une partie"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| element(&format!("0/menu/{i}"), Some(t), &[]))
+        .collect();
+    assert_eq!(
+        pick_fm_menu_row(&rows, SAVE_AS_ROW_INDEX).unwrap().path,
+        "0/menu/1"
+    );
+    assert_eq!(
+        pick_fm_menu_row(&rows, LOAD_ROW_INDEX).unwrap().path,
+        "0/menu/2"
+    );
+    assert!(pick_fm_menu_row(&rows[..2], SAVE_AS_ROW_INDEX).is_none());
+
+    let mut save_btn = element("0/bar/2", None, &["Frame", SAVE_BAR]);
+    save_btn.name = Some(PRIMARY_BAR_BUTTON.into());
+    let mut cancel_btn = element("0/bar/1", None, &["Frame", SAVE_BAR]);
+    cancel_btn.name = Some("button-base-leading-icon-label".into());
+    assert_eq!(
+        pick_primary_bar_button(&[cancel_btn, save_btn], SAVE_BAR)
+            .unwrap()
+            .path,
+        "0/bar/2"
+    );
+}

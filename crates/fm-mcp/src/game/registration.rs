@@ -37,10 +37,18 @@ const NAME_TEMPLATE: &str = "player-name-button-template";
 const CAN_CONFIRM: &str = "CanConfirm";
 /// The registration card's assistant-pick button sits under this switch while it can be pressed.
 const CAN_ASK_ASSISTANT: &str = "CanAskAssistant";
-/// The squad numbers screen's confirm label starts so ("Confirmar Numeração do Plantel").
-const CONFIRM_LABEL: &str = "confirmar";
-/// The squad numbers screen's assistant-assign label starts with one of these.
-const ASSISTANT_NUMBERS_LABELS: [&str; 3] = ["pedir a adjunto", "ask assistant", "auto number"];
+/// Structural button names on `SquadRegistrationCard` and `SquadNumbersTool`:
+/// - confirm: `button-primary-label` (registration, under `CanConfirm`) and
+///   `button-primary-leading-icon-label` (numbers).
+/// - ask assistant on `SquadNumbersTool`: third secondary button (`button-secondary-label` under
+///   `button-secondary-label-2`), after Undo (`-0`) and Clear (`-1`), or `CanAskAssistant`.
+const PRIMARY_LABEL_BUTTON: &str = "button-primary-label";
+const PRIMARY_ICON_BUTTON: &str = "button-primary-leading-icon-label";
+const SECONDARY_LABEL_BUTTON: &str = "button-secondary-label";
+const NUMBERS_ASSISTANT_SLOT: &str = "button-secondary-label-2";
+/// Mapped `label_ids.rs` fallbacks used only if a screen layout differs.
+const CONFIRM_KEY: &str = "confirmar";
+const ASK_ASSISTANT_KEY: &str = "ask assistant";
 /// The number a squad numbers row shows: the dropdown's `SIText` named `value`.
 const NUMBER_VALUE: &str = "value";
 /// The quota lines of the registration card end with one of these ("26/30 Máx.").
@@ -140,24 +148,44 @@ fn ask_assistant_registration(card: &str) -> Result<String, ToolError> {
     Ok(label)
 }
 
-/// Press the squad numbers screen's assistant auto-assign button ("Pedir a adjunto para atribuir").
+/// Pick the squad numbers screen's ask-assistant button structurally: `CanAskAssistant` or
+/// `button-secondary-label` under `button-secondary-label-2`.
+fn pick_numbers_assistant_button(buttons: &[Element]) -> Option<&Element> {
+    buttons.iter().find(|btn| {
+        btn.under(CAN_ASK_ASSISTANT)
+            || (btn.name.as_deref() == Some(SECONDARY_LABEL_BUTTON)
+                && btn.under(NUMBERS_ASSISTANT_SLOT))
+    })
+}
+
+/// Press the squad numbers screen's assistant auto-assign button structurally (falling back to
+/// mapped `label_ids.rs` key `"ask assistant"` if a variant lacks the expected button slot).
 fn ask_assistant_numbers(screen: &str) -> Result<String, ToolError> {
-    let button = shown(json!({ "type": "SIText", "under": screen }))?
+    let buttons = shown(json!({ "type": "SIButton", "under": screen, "limit": 200 }))?;
+    let button = if let Some(btn) = pick_numbers_assistant_button(&buttons) {
+        btn.clone()
+    } else {
+        shown(json!({ "type": "SIText", "under": screen }))?
+            .into_iter()
+            .find(|text| {
+                let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
+                text.under(CAN_ASK_ASSISTANT)
+                    || localized(&[ASK_ASSISTANT_KEY])
+                        .iter()
+                        .any(|prefix| label.starts_with(prefix.as_str()))
+            })
+            .ok_or_else(|| {
+                not_confirmed(
+                    NUMBERS,
+                    "the squad numbers screen shows no assistant auto-assign button",
+                )
+            })?
+    };
+    let label = shown(json!({ "type": "SIText", "under": button.path, "limit": 5 }))?
         .into_iter()
-        .find(|text| {
-            let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
-            localized(&ASSISTANT_NUMBERS_LABELS)
-                .iter()
-                .any(|prefix| label.starts_with(prefix.as_str()))
-                || text.under(CAN_ASK_ASSISTANT)
-        })
-        .ok_or_else(|| {
-            not_confirmed(
-                NUMBERS,
-                "the squad numbers screen shows no assistant auto-assign button",
-            )
-        })?;
-    let label = strip_markup(button.text.as_deref().unwrap_or_default());
+        .find_map(|el| el.text.map(|t| strip_markup(&t)))
+        .or_else(|| button.text.as_deref().map(strip_markup))
+        .unwrap_or_default();
     press(&button)?;
     pause();
     Ok(label)
@@ -306,27 +334,44 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Pick the confirm `SIButton` on `SquadRegistrationCard` (`button-primary-label` under
+/// `CanConfirm`) or `SquadNumbersTool` (`button-primary-leading-icon-label` / `button-primary-label`).
+fn pick_confirm_button<'a>(buttons: &'a [Element], panel: &str) -> Option<&'a Element> {
+    buttons.iter().find(|btn| {
+        let is_primary = matches!(
+            btn.name.as_deref(),
+            Some(PRIMARY_LABEL_BUTTON | PRIMARY_ICON_BUTTON)
+        );
+        is_primary && (panel != REGISTRATION || btn.under(CAN_CONFIRM))
+    })
+}
+
 /// Press the screen's confirm button, answer its dialog, and wait for the screen to close.
 fn send_list(screen: &str, panel: &str) -> Result<Value, ToolError> {
-    let confirm_labels = localized(&[CONFIRM_LABEL]);
-    let mut candidates = Vec::new();
-    for label in &confirm_labels {
-        candidates.extend(shown(
-            json!({ "type": "SIText", "under": screen, "text": label }),
-        )?);
-    }
-    let button = candidates
-        .into_iter()
-        .find(|text| {
-            let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
-            confirm_labels
-                .iter()
-                .any(|want| label.starts_with(want.as_str()))
-                && (panel != REGISTRATION || text.under(CAN_CONFIRM))
-        })
-        .ok_or_else(|| {
-            not_confirmed(panel, format!("the {panel} screen shows no confirm button"))
-        })?;
+    let buttons = shown(json!({ "type": "SIButton", "under": screen, "limit": 200 }))?;
+    let button = if let Some(btn) = pick_confirm_button(&buttons, panel) {
+        btn.clone()
+    } else {
+        let confirm_labels = localized(&[CONFIRM_KEY]);
+        let mut candidates = Vec::new();
+        for label in &confirm_labels {
+            candidates.extend(shown(
+                json!({ "type": "SIText", "under": screen, "text": label }),
+            )?);
+        }
+        candidates
+            .into_iter()
+            .find(|text| {
+                let label = strip_markup(text.text.as_deref().unwrap_or_default()).to_lowercase();
+                confirm_labels
+                    .iter()
+                    .any(|want| label.starts_with(want.as_str()))
+                    && (panel != REGISTRATION || text.under(CAN_CONFIRM))
+            })
+            .ok_or_else(|| {
+                not_confirmed(panel, format!("the {panel} screen shows no confirm button"))
+            })?
+    };
     let closes_on_confirm = !button.under("DontCloseOnConfirm");
     press(&button)?;
     let dialog = answer_dialog(true)?;
@@ -635,6 +680,64 @@ mod tests {
             num_err.message.contains("ask_assistant"),
             "{}",
             num_err.message
+        );
+    }
+
+    #[test]
+    fn registration_and_numbers_buttons_are_picked_structurally() {
+        let mk = |path: &str, name: &str, anc: &[&str]| {
+            Element::parse(&json!({
+                "type": "SIButton",
+                "path": path,
+                "name": name,
+                "shown": true,
+                "ancestors": anc,
+            }))
+        };
+        let reg_buttons = vec![
+            mk("0/r/0", SECONDARY_LABEL_BUTTON, &["Clear", "CanClear"]),
+            mk(
+                "0/r/1",
+                PRIMARY_LABEL_BUTTON,
+                &["DontCloseOnConfirm", CAN_CONFIRM],
+            ),
+        ];
+        assert_eq!(
+            pick_confirm_button(&reg_buttons, REGISTRATION)
+                .unwrap()
+                .path,
+            "0/r/1"
+        );
+
+        let num_buttons = vec![
+            mk(
+                "0/n/0",
+                SECONDARY_LABEL_BUTTON,
+                &["button-secondary-label-0", "TableView"],
+            ),
+            mk(
+                "0/n/1",
+                SECONDARY_LABEL_BUTTON,
+                &["button-secondary-label-1", "TableView"],
+            ),
+            mk(
+                "0/n/2",
+                SECONDARY_LABEL_BUTTON,
+                &[NUMBERS_ASSISTANT_SLOT, "TableView"],
+            ),
+            mk(
+                "0/n/3",
+                PRIMARY_ICON_BUTTON,
+                &["button-primary-leading-icon-label-0", "TableView"],
+            ),
+        ];
+        assert_eq!(
+            pick_numbers_assistant_button(&num_buttons).unwrap().path,
+            "0/n/2"
+        );
+        assert_eq!(
+            pick_confirm_button(&num_buttons, NUMBERS).unwrap().path,
+            "0/n/3"
         );
     }
 }
