@@ -16,55 +16,56 @@ use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
     Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
     not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shown, wait_for, wait_for_panel,
+    read_until, shown, shown_labelled, wait_for, wait_for_panel,
 };
 use crate::reply::{ToolError, ToolResult};
 
 const RECRUITMENT_SCREEN: &str = "RecruitmentScreen";
 const SECONDARY_TABS: &str = "SecondaryTabsList";
 const MENU: &str = "FloatingElement";
-const SCOUTING_TABS: [&str; 2] = ["observação", "scouting"];
+/// Mapped `label_ids.rs` keys used only as older-bridge fallbacks when `open_by_event` returns false.
+const SCOUTING_TAB: [&str; 1] = ["observação"];
 
 const FOCUS_TOOL: &str = "RecruitmentFocusTool";
 const ASSIGNMENTS_CARD: &str = "RecruitmentScoutAssignmentsCard";
 const RANGE_CARD: &str = "ScoutingRangeCard";
 const PRIORITIES_CARD: &str = "RecruitmentScoutPrioritiesCard";
 
-const FOCUS_ENTRIES: [&str; 2] = ["foco de recrutamento", "recruitment focuses"];
-const ASSIGNMENTS_ENTRIES: [&str; 2] = ["tarefas", "assignments"];
-const RANGE_ENTRIES: [&str; 2] = ["âmbito de observação", "scouting range"];
-const PRIORITIES_ENTRIES: [&str; 2] = ["prioridades do olheiro", "scout priorities"];
+const FOCUS_ENTRY: [&str; 1] = ["foco de recrutamento"];
+const ASSIGNMENTS_ENTRY: [&str; 1] = ["tarefas"];
+const RANGE_ENTRY: [&str; 1] = ["âmbito de observação"];
+const PRIORITIES_ENTRY: [&str; 1] = ["prioridades do olheiro"];
 
-/// Navigate `RecruitmentScreen` -> "Observação" -> `entry_labels` and wait for `target_panel`.
-fn open_scouting_panel(target_panel: &str, entry_labels: &[&str]) -> Result<String, ToolError> {
+/// Navigate `RecruitmentScreen` -> Scouting -> `entry_key` and wait for `target_panel`.
+/// Primary path is `open_by_event` (`SelectSubtabEvent`); the label path is only for older bridges.
+fn open_scouting_panel(target_panel: &str, entry_key: &[&str]) -> Result<String, ToolError> {
     if !panel_open(target_panel)? && !open_by_event(RECRUITMENT_SCREEN, target_panel)? {
         // Always bring RecruitmentScreen to the front: a player report over it keeps it in
         // open_panels while showing its own tabs instead (live 2026-12-02).
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
         wait_for_panel(target_panel, RECRUITMENT_SCREEN)?;
         let tab = wait_for(target_panel, "the Scouting tab showing", || {
-            Ok(shown(json!({"type": "SIText", "limit": 80}))?
+            Ok(shown_labelled(json!({"type": "SIText"}), &SCOUTING_TAB)?
                 .into_iter()
-                .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|l| matches_any(l, &SCOUTING_TABS))
-                }))
+                .find(|el| el.under(SECONDARY_TABS)))
         })?;
         press(&tab)?;
         let entry = wait_for(target_panel, "the Scouting menu opening", || {
-            let Some(menu) = find(json!({"name": MENU, "limit": 3}))?.into_iter().next() else {
+            let Some(menu) = find(json!({"name": MENU, "limit": 3}))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
                 return Ok(None);
             };
+            let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
             Ok(
-                shown(json!({"type": "SIText", "under": menu.path, "limit": 30}))?
+                shown(json!({"type": "SIText", "under": level, "limit": 30}))?
                     .into_iter()
                     .find(|el| {
                         el.name.as_deref() == Some("NavEntry")
                             && plain(el)
                                 .as_deref()
-                                .is_some_and(|l| matches_any(l, entry_labels))
+                                .is_some_and(|l| matches_any(l, entry_key))
                     }),
             )
         })?;
@@ -109,7 +110,7 @@ pub(crate) fn parse_focuses(texts: &[(Option<String>, String)]) -> Value {
         // Focus row pattern: ("text", region), (None, "34 resultados")
         if name.as_deref() == Some("text")
             && let Some((None, results_text)) = texts.get(i + 1)
-            && labels::contains_label(results_text, &["resultado", "result"])
+            && labels::contains_label(results_text, &["resultado"])
         {
             let count = results_text
                 .split_whitespace()
@@ -133,19 +134,32 @@ pub(crate) fn parse_focuses(texts: &[(Option<String>, String)]) -> Value {
     })
 }
 
-pub(crate) fn parse_assignments(texts: &[(Option<String>, String)]) -> Value {
+pub(crate) fn parse_assignments(elements: &[Element]) -> Value {
+    let items: Vec<(&Element, String)> = elements
+        .iter()
+        .filter_map(|el| plain(el).map(|t| (el, t)))
+        .collect();
     let mut summary: Option<String> = None;
     let mut scouts: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut i = 0;
-    while i < texts.len() {
-        let (name, text) = &texts[i];
-        if labels::contains_label(text, &["tarefas activas", "active assignments"]) {
+    while i < items.len() {
+        let (el, text) = &items[i];
+        let name = el.name.as_deref();
+        if summary.is_none()
+            && name == Some("text")
+            && el.ancestors.first().is_some_and(|a| a == "LeftPanel")
+        {
             summary = Some(text.clone());
-        } else if name.as_deref() == Some("primary-text") && !seen.contains(text) {
-            let role = texts
+        } else if name == Some("primary-text") && !seen.contains(text) {
+            let role = items
                 .get(i + 1)
-                .filter(|(n, _)| matches!(n.as_deref(), Some("text") | Some("scout-job-text")))
+                .filter(|(next_el, _)| {
+                    matches!(
+                        next_el.name.as_deref(),
+                        Some("text") | Some("scout-job-text")
+                    )
+                })
                 .map(|(_, t)| t.clone());
             seen.push(text.clone());
             scouts.push(json!({
@@ -395,19 +409,20 @@ pub fn scouting_read(arguments: &Value) -> ToolResult {
     }
     match section {
         "focuses" => {
-            let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+            let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
             Ok(parse_focuses(&read_texts(&root)?))
         }
         "assignments" => {
-            let root = open_scouting_panel(ASSIGNMENTS_CARD, &ASSIGNMENTS_ENTRIES)?;
-            Ok(parse_assignments(&read_texts(&root)?))
+            let root = open_scouting_panel(ASSIGNMENTS_CARD, &ASSIGNMENTS_ENTRY)?;
+            let elements = shown(json!({"type": "SIText", "under": root, "limit": 120}))?;
+            Ok(parse_assignments(&elements))
         }
         "range" => {
-            let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRIES)?;
+            let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRY)?;
             read_range(&root)
         }
         "priorities" => {
-            let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRIES)?;
+            let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRY)?;
             scout_priorities(&root, scout)
         }
         other => Err(ToolError::invalid(
@@ -460,7 +475,7 @@ fn manage_range(arguments: &Value) -> ToolResult {
             )
         })?;
     let confirm = arguments["confirm"].as_bool().unwrap_or(true);
-    let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRIES)?;
+    let root = open_scouting_panel(RANGE_CARD, &RANGE_ENTRY)?;
     let before = read_range(&root)?;
     let packages = before["packages"].as_array().cloned().unwrap_or_default();
     let name = |at: Option<usize>| {
@@ -581,7 +596,7 @@ fn manage_priorities(arguments: &Value) -> ToolResult {
             )
         })?;
     let confirm = arguments["confirm"].as_bool().unwrap_or(true);
-    let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRIES)?;
+    let root = open_scouting_panel(PRIORITIES_CARD, &PRIORITIES_ENTRY)?;
     reset_priority_filter(&root)?;
     let before = scout_priorities(&root, None)?;
     let names: Vec<String> = before["players"]
@@ -716,11 +731,15 @@ pub fn scouting_manage(arguments: &Value) -> ToolResult {
 
 const SHORTLIST_TOOL: &str = "RecruitmentShortlistTool";
 const SHORTLIST_TABLE: &str = "playertableshortlist";
-const SHORTLIST_ENTRIES: [&str; 2] = ["listas preferenciais", "shortlists"];
-const TRANSFER_TAB_LABELS: [&str; 2] = ["transferência", "transfer"];
-const ADD_SHORTLIST_LABELS: [&str; 2] = ["juntar à lista preferencial", "add to shortlist"];
-const REMOVE_SHORTLIST_LABELS: [&str; 2] =
-    ["retirar da lista preferencial", "remove from shortlist"];
+/// Mapped `label_ids.rs` keys.
+const SHORTLIST_ENTRY: [&str; 1] = ["listas preferenciais"];
+const TRANSFER_TAB: [&str; 1] = ["transferência"];
+const ADD_SHORTLIST_KEY: [&str; 1] = ["juntar à lista preferencial"];
+const REMOVE_SHORTLIST_KEY: [&str; 1] = ["retirar da lista preferencial"];
+const TRANSFER_STATUS_KEY: [&str; 1] = ["situação de transferência"];
+/// Fixed 5-option shortlist duration submenu: Indefinitely (0), 1 Month (1), 3 Months (2),
+/// 6 Months (3), 1 Year (4).
+const SHORTLIST_DURATION_COUNT: usize = 5;
 const CHILD_DROPDOWN: &str = "ChildDropdown";
 
 fn open_shortlist_tool() -> Result<String, ToolError> {
@@ -733,7 +752,7 @@ fn open_shortlist_tool() -> Result<String, ToolError> {
         // The bar shows "Listas Preferenciais" itself when the window is wide enough.
         let (target, folded) =
             wait_for(SHORTLIST_TOOL, "the Shortlists entry or More tab", || {
-                if let Some(entry) = nav_entry(&SHORTLIST_ENTRIES)? {
+                if let Some(entry) = nav_entry(&SHORTLIST_ENTRY)? {
                     return Ok(Some((entry, false)));
                 }
                 Ok(more_tab()?.map(|more| (more, true)))
@@ -744,18 +763,19 @@ fn open_shortlist_tool() -> Result<String, ToolError> {
             let entry = wait_for(SHORTLIST_TOOL, "the Shortlists entry in More menu", || {
                 let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
                     .into_iter()
-                    .next()
+                    .find(|el| el.shown && el.children > 0)
                 else {
                     return Ok(None);
                 };
+                let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
                 Ok(
-                    shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                    shown(json!({ "type": "SIText", "under": level, "limit": 30 }))?
                         .into_iter()
                         .find(|el| {
                             el.name.as_deref() == Some("NavEntry")
                                 && plain(el)
                                     .as_deref()
-                                    .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRIES))
+                                    .is_some_and(|s| matches_any(s, &SHORTLIST_ENTRY))
                         }),
                 )
             })?;
@@ -881,22 +901,29 @@ pub fn shortlist_read(_arguments: &Value) -> ToolResult {
     }))
 }
 
-fn duration_matches(label: &str, want: &str) -> bool {
-    let l = label.trim().to_lowercase();
+/// Match a shortlist duration request against the live duration submenu options: exact live
+/// label first, then canonical slot index (0..=4 on the 5-option submenu), then substring match.
+fn pick_shortlist_duration(options: &[String], want: &str) -> Option<usize> {
     let w = want.trim().to_lowercase();
-    if l == w || l.contains(&w) {
-        return true;
+    if let Some(idx) = options.iter().position(|l| l.trim().to_lowercase() == w) {
+        return Some(idx);
     }
-    match w.as_str() {
-        "indefinitely" | "indefinite" | "indefinidamente" => {
-            labels::contains_label(label, &["indefin"])
+    if options.len() == SHORTLIST_DURATION_COUNT {
+        let slot = match w.as_str() {
+            "indefinitely" | "indefinite" | "indefinidamente" => Some(0),
+            "1 month" | "1m" | "1 mês" | "1 mes" => Some(1),
+            "3 months" | "3m" | "3 meses" => Some(2),
+            "6 months" | "6m" | "6 meses" => Some(3),
+            "1 year" | "1y" | "1 ano" => Some(4),
+            _ => None,
+        };
+        if let Some(idx) = slot {
+            return Some(idx);
         }
-        "1 month" | "1m" | "1 mês" | "1 mes" => labels::is_label(label, &["1 mês", "1 month"]),
-        "3 months" | "3m" | "3 meses" => labels::is_label(label, &["3 meses", "3 months"]),
-        "6 months" | "6m" | "6 meses" => labels::is_label(label, &["6 meses", "6 months"]),
-        "1 year" | "1y" | "1 ano" => labels::is_label(label, &["1 ano", "1 year"]),
-        _ => false,
     }
+    options
+        .iter()
+        .position(|l| l.trim().to_lowercase().contains(&w))
 }
 
 /// The `game_shortlist_manage` tool: add or remove a player from the club's shortlist via
@@ -935,16 +962,11 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
 
     let shown_name = open_player(player)?;
 
-    // Open the player's Transferência / Transfer secondary tab dropdown.
+    // Open the player's Transfer secondary tab dropdown via mapped `label_ids.rs` key.
     let transfer_tab = wait_for("shortlist", "the Transfer tab on PlayerReport", || {
-        Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+        Ok(shown_labelled(json!({ "type": "SIText" }), &TRANSFER_TAB)?
             .into_iter()
-            .find(|el| {
-                el.under(SECONDARY_TABS)
-                    && plain(el)
-                        .as_deref()
-                        .is_some_and(|s| matches_any(s, &TRANSFER_TAB_LABELS))
-            }))
+            .find(|el| el.under(SECONDARY_TABS)))
     })?;
     press(&transfer_tab)?;
     let menu = wait_for("shortlist", "the Transfer dropdown opening", || {
@@ -959,12 +981,9 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
                 .into_iter()
                 .filter_map(|el| plain(&el))
                 .any(|s| {
-                    labels::contains_label(&s, &ADD_SHORTLIST_LABELS)
-                        || labels::contains_label(&s, &REMOVE_SHORTLIST_LABELS)
-                        || labels::contains_label(
-                            &s,
-                            &["situação de transferência", "transfer status"],
-                        )
+                    labels::contains_label(&s, &ADD_SHORTLIST_KEY)
+                        || labels::contains_label(&s, &REMOVE_SHORTLIST_KEY)
+                        || labels::contains_label(&s, &TRANSFER_STATUS_KEY)
                 });
         Ok(has_transfer_entry.then_some(m))
     })?;
@@ -986,7 +1005,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
         let Some(text) = plain(&label_el) else {
             continue;
         };
-        if labels::contains_label(&text, &ADD_SHORTLIST_LABELS) {
+        if labels::contains_label(&text, &ADD_SHORTLIST_KEY) {
             let child_dd = find(json!({
                 "name": CHILD_DROPDOWN,
                 "under": row.path,
@@ -995,7 +1014,7 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|el| el.shown);
             add_row = Some((text, label_el, child_dd));
-        } else if labels::contains_label(&text, &REMOVE_SHORTLIST_LABELS) {
+        } else if labels::contains_label(&text, &REMOVE_SHORTLIST_KEY) {
             remove_row = Some((text, label_el));
         }
     }
@@ -1036,9 +1055,9 @@ pub fn shortlist_manage(arguments: &Value) -> ToolResult {
                 .filter(|t| t.name.as_deref() != Some("TooltipLabel"))
                 .filter_map(|t| plain(&t).map(|s| (s, t)))
                 .collect();
-            let Some((matched_dur, dur_el)) = options
-                .iter()
-                .find(|(label, _)| duration_matches(label, duration))
+            let option_labels: Vec<String> = options.iter().map(|(s, _)| s.clone()).collect();
+            let Some((matched_dur, dur_el)) = pick_shortlist_duration(&option_labels, duration)
+                .and_then(|idx| options.get(idx))
                 .cloned()
             else {
                 let names = options
@@ -1158,7 +1177,7 @@ fn edit_focus(arguments: &Value) -> ToolResult {
                 "Use the zero-based index from game_scouting_read.",
             )
         })?;
-    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
     let active = parse_focuses(&read_texts(&root)?);
     let old_name = active["focuses"][index]["name"].as_str().ok_or_else(|| {
         ToolError::invalid(
@@ -1258,7 +1277,7 @@ fn is_ambiguous(names: &[&str], name: &str) -> bool {
 }
 
 fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
-    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
     let active = parse_focuses(&read_texts(&root)?);
     let names: Vec<&str> = active["focuses"]
         .as_array()
@@ -1302,7 +1321,7 @@ fn focus_target(arguments: &Value, action: &str) -> Result<String, ToolError> {
 
 /// Open the editor of the active focus named `focus` on its second step, where its scouts are.
 fn open_focus_editor(focus: &str) -> Result<Element, ToolError> {
-    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
     let active = parse_focuses(&read_texts(&root)?);
     let index = active["focuses"]
         .as_array()
@@ -1659,7 +1678,7 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             })
             .unwrap_or_default();
 
-        let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+        let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
             Ok(
                 find(json!({ "name": CREATE_FOCUS_BTN, "under": root, "limit": 5 }))?
@@ -1796,7 +1815,7 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
         ));
     }
 
-    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRIES)?;
+    let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
     let before = parse_focuses(&read_texts(&root)?);
     let focuses = before["focuses"].as_array().cloned().unwrap_or_default();
     let target_idx = if let Some(idx) = want_index {
@@ -1858,13 +1877,41 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
 }
 
 const PLANNER_REPORT: &str = "RecruitmentSquadPlannerReport";
-const PLANNER_TAB_LABELS: [&str; 2] = ["planeador", "squad planner"];
-const PLANNER_ENTRIES: [&str; 2] = ["planificador do plantel", "squad planner"];
+/// Mapped `label_ids.rs` keys used only as older-bridge fallbacks when `open_by_event` returns false.
+const PLANNER_TAB: [&str; 1] = ["planeador"];
+const PLANNER_ENTRY: [&str; 1] = ["planificador do plantel"];
+/// Three season tabs (`SIButton`s) under `TabButtons` -> `Left` on `RecruitmentSquadPlannerReport`:
+/// current (0), next (1), following (2).
+const PLANNER_SEASON_TAB_COUNT: usize = 3;
+
+/// Pick the requested season tab (0 = current, 1 = next, 2 = following) on
+/// `RecruitmentSquadPlannerReport`: structurally via the 3 `SIButton`s under `TabButtons` and
+/// `Left` (distinct from the 3 `PitchColumn` view tabs), with mapped `label_ids.rs` fallback.
+fn pick_planner_season_tab<'a>(
+    buttons: &'a [Element],
+    texts: &'a [Element],
+    season_idx: usize,
+    fallback_key: &[&str],
+) -> Option<&'a Element> {
+    let left_buttons: Vec<&Element> = buttons
+        .iter()
+        .filter(|el| el.under("TabButtons") && el.under("Left"))
+        .collect();
+    if left_buttons.len() == PLANNER_SEASON_TAB_COUNT {
+        return left_buttons.get(season_idx).copied();
+    }
+    texts.iter().find(|el| {
+        el.under("TabButtons")
+            && plain(el)
+                .as_deref()
+                .is_some_and(|s| matches_any(s, fallback_key))
+    })
+}
 
 /// The `game_squad_planner_read` tool: open `RecruitmentSquadPlannerReport` (`RecruitmentScreen`
-/// -> Planeador -> Planificador do Plantel), optionally switch season (`current`, `next`,
-/// `following`), read every pitch position and its ability rating, and if `position` (e.g. `"GR"`,
-/// `"PL (C)"`, `"M (C)"`) is provided, click it and read its ranked players list.
+/// -> Squad Planner), optionally switch season (`current`, `next`, `following`), read every pitch
+/// position and its ability rating, and if `position` (e.g. `"GR"`, `"PL (C)"`, `"M (C)"`) is
+/// provided, click it and read its ranked players list.
 pub fn squad_planner_read(arguments: &Value) -> ToolResult {
     let season = arguments
         .get("season")
@@ -1872,10 +1919,10 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         .map(str::trim)
         .map(str::to_lowercase)
         .unwrap_or_else(|| "current".to_string());
-    let season_labels: &[&str] = match season.as_str() {
-        "current" => &["época actual", "current season"],
-        "next" => &["próxima época", "next season"],
-        "following" => &["época seguinte", "following season"],
+    let (season_idx, season_key): (usize, &[&str]) = match season.as_str() {
+        "current" => (0, &["época actual"]),
+        "next" => (1, &["próxima época"]),
+        "following" => (2, &["época seguinte"]),
         other => {
             return Err(ToolError::invalid(
                 format!("unknown season {other:?}"),
@@ -1894,14 +1941,9 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         wait_for_panel(PLANNER_REPORT, RECRUITMENT_SCREEN)?;
         pause();
         let tab = wait_for(PLANNER_REPORT, "Planeador tab on RecruitmentScreen", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
+            Ok(shown_labelled(json!({ "type": "SIText" }), &PLANNER_TAB)?
                 .into_iter()
-                .find(|el| {
-                    el.under(SECONDARY_TABS)
-                        && plain(el)
-                            .as_deref()
-                            .is_some_and(|s| matches_any(s, &PLANNER_TAB_LABELS))
-                }))
+                .find(|el| el.under(SECONDARY_TABS)))
         })?;
         press(&tab)?;
         let entry = wait_for(PLANNER_REPORT, "Planificador do Plantel menu entry", || {
@@ -1911,16 +1953,17 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
             else {
                 return Ok(None);
             };
-            Ok(shown(
-                json!({ "type": "SIText", "under": format!("{}/0", menu.path), "limit": 20 }),
-            )?
-            .into_iter()
-            .find(|el| {
-                el.name.as_deref() == Some("NavEntry")
-                    && plain(el)
-                        .as_deref()
-                        .is_some_and(|s| matches_any(s, &PLANNER_ENTRIES))
-            }))
+            let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
+            Ok(
+                shown(json!({ "type": "SIText", "under": level, "limit": 20 }))?
+                    .into_iter()
+                    .find(|el| {
+                        el.name.as_deref() == Some("NavEntry")
+                            && plain(el)
+                                .as_deref()
+                                .is_some_and(|s| matches_any(s, &PLANNER_ENTRY))
+                    }),
+            )
         })?;
         press(&entry)?;
         wait_for_panel(PLANNER_REPORT, PLANNER_REPORT)?;
@@ -1933,16 +1976,16 @@ pub fn squad_planner_read(arguments: &Value) -> ToolResult {
         .map(|el| el.path)
         .ok_or_else(|| not_confirmed(PLANNER_REPORT, "RecruitmentSquadPlannerReport not found"))?;
 
-    // Switch season tab if requested.
-    if let Some(tab_el) = shown(json!({ "type": "SIText", "under": root, "limit": 40 }))?
-        .into_iter()
-        .find(|el| {
-            el.under("TabButtons")
-                && plain(el)
-                    .as_deref()
-                    .is_some_and(|s| matches_any(s, season_labels))
-        })
-    {
+    // Switch season tab structurally via `TabButtons` under `Left` (0..=2).
+    let buttons = shown(json!({ "type": "SIButton", "under": root, "limit": 40 }))?;
+    let season_tab =
+        if let Some(hit) = pick_planner_season_tab(&buttons, &[], season_idx, season_key) {
+            Some(hit.clone())
+        } else {
+            let texts = shown(json!({ "type": "SIText", "under": root, "limit": 40 }))?;
+            pick_planner_season_tab(&buttons, &texts, season_idx, season_key).cloned()
+        };
+    if let Some(tab_el) = season_tab {
         press(&tab_el)?;
         pause();
     }
@@ -2310,5 +2353,108 @@ mod tests {
     fn rejects_unknown_section_before_bridge() {
         let err = scouting_read(&json!({"section": "bogus"})).unwrap_err();
         assert_eq!(err.code, crate::reply::Code::InvalidArgument);
+    }
+
+    #[test]
+    fn pick_shortlist_duration_maps_canonical_slots_in_any_language() {
+        let fr: Vec<String> = ["Indéfiniment", "1 mois", "3 mois", "6 mois", "1 an"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(pick_shortlist_duration(&fr, "indefinitely"), Some(0));
+        assert_eq!(pick_shortlist_duration(&fr, "1 month"), Some(1));
+        assert_eq!(pick_shortlist_duration(&fr, "3m"), Some(2));
+        assert_eq!(pick_shortlist_duration(&fr, "6 meses"), Some(3));
+        assert_eq!(pick_shortlist_duration(&fr, "1 year"), Some(4));
+        assert_eq!(pick_shortlist_duration(&fr, "3 mois"), Some(2));
+        assert_eq!(pick_shortlist_duration(&fr, "unknown"), None);
+    }
+
+    #[test]
+    fn pick_planner_season_tab_uses_left_tab_buttons_ignoring_pitch_column_tabs() {
+        let mk = |path: &str, anc: &[&str]| {
+            Element::parse(&json!({
+                "type": "SIButton",
+                "path": path,
+                "shown": true,
+                "ancestors": anc,
+            }))
+        };
+        let buttons = vec![
+            mk(
+                "0/left/0",
+                &["TabButtons", "Left", "Content", "ClubVariant"],
+            ),
+            mk(
+                "0/left/1",
+                &["TabButtons", "Left", "Content", "ClubVariant"],
+            ),
+            mk(
+                "0/left/2",
+                &["TabButtons", "Left", "Content", "ClubVariant"],
+            ),
+            mk(
+                "0/pitch/0",
+                &["TabButtons", "MainContent", "Content", "PitchColumn"],
+            ),
+            mk(
+                "0/pitch/1",
+                &["TabButtons", "MainContent", "Content", "PitchColumn"],
+            ),
+            mk(
+                "0/pitch/2",
+                &["TabButtons", "MainContent", "Content", "PitchColumn"],
+            ),
+        ];
+        assert_eq!(
+            pick_planner_season_tab(&buttons, &[], 0, &["época actual"])
+                .unwrap()
+                .path,
+            "0/left/0"
+        );
+        assert_eq!(
+            pick_planner_season_tab(&buttons, &[], 1, &["próxima época"])
+                .unwrap()
+                .path,
+            "0/left/1"
+        );
+        assert_eq!(
+            pick_planner_season_tab(&buttons, &[], 2, &["época seguinte"])
+                .unwrap()
+                .path,
+            "0/left/2"
+        );
+    }
+
+    #[test]
+    fn parse_assignments_reads_summary_structurally_under_left_panel() {
+        let elements = vec![
+            Element::parse(&json!({
+                "path": "0/1",
+                "name": "text",
+                "text": "Affectations actives (9)",
+                "shown": true,
+                "ancestors": ["LeftPanel", "Frame", "RecruitmentScoutAssignmentsTable"]
+            })),
+            Element::parse(&json!({
+                "path": "0/2",
+                "name": "primary-text",
+                "text": "Patrick Dippel",
+                "shown": true,
+                "ancestors": ["Row"]
+            })),
+            Element::parse(&json!({
+                "path": "0/3",
+                "name": "scout-job-text",
+                "text": "Recruteur",
+                "shown": true,
+                "ancestors": ["Row"]
+            })),
+        ];
+        let parsed = parse_assignments(&elements);
+        assert_eq!(parsed["summary"], json!("Affectations actives (9)"));
+        assert_eq!(parsed["scouts_count"], json!(1));
+        assert_eq!(parsed["scouts"][0]["name"], json!("Patrick Dippel"));
+        assert_eq!(parsed["scouts"][0]["role"], json!("Recruteur"));
     }
 }
