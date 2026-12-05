@@ -169,6 +169,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_lineup_clear",
             "game_quick_pick",
             "game_roles_read",
+            "game_tactic_effectiveness_read",
             "game_role_set",
             "game_player_instructions_read",
             "game_player_instructions_set",
@@ -244,6 +245,8 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "save_staff_list",
             "save_youth_and_loans_list",
             "save_staff_search",
+            "save_competition_rankings",
+            "save_match_depth_read",
             "save_tables_list",
             "save_table_read",
             "save_catalog_list",
@@ -994,6 +997,24 @@ fn managed_club_only_save_tools_block_other_clubs_when_fog_is_on_or_unset() {
             structured(&allowed)["error"]["code"],
             json!("precondition_failed"),
             "{tool_name} with fog off and explicit club"
+        );
+    }
+    fog::set(FogOfWar::Unset);
+}
+
+#[test]
+fn analysis_tools_are_fog_on_safe() {
+    use crate::fog::{self, FogOfWar};
+
+    fog::set(FogOfWar::On);
+    for tool_name in [
+        "save_competition_rankings",
+        "save_match_depth_read",
+        "game_tactic_effectiveness_read",
+    ] {
+        assert!(
+            fog::enforce(tool_name, &json!({})).is_ok(),
+            "{tool_name} must be allowed when fog_of_war is on"
         );
     }
     fog::set(FogOfWar::Unset);

@@ -81,9 +81,17 @@ answered with what the game shows, and the user is told what the fog hid.
 `game_squad_planner_read`, `game_people` and `game_player_read` per player in question. Add
 `game_medical_read` and `game_squad_dynamics_read` before recommending who plays.
 
-**Tactic review.** `save_tactics_read` or `game_lineup_read` and `game_roles_read`, then
-`game_team_instructions_read`. Tie it to results with `game_match_report_read` for recent
-matches, and ask whether the user changed anything during those matches before blaming the plan.
+**Tactic review.** `save_tactics_read` or `game_lineup_read`, `game_roles_read` and
+`game_tactic_effectiveness_read` (team tactical effectiveness scores and per-slot role fit
+ratings, fog-on safe), then `game_team_instructions_read`. Tie it to results with
+`game_match_report_read` and `save_match_depth_read` (per-player positions, roles, stats and
+substitutions with minute, fog-on safe) for recent matches, and ask whether the user changed
+anything during those matches before blaming the plan.
+
+**Competition scouting & benchmarking.** `save_competition_rankings` (fog-on safe) ranks a
+league's players by any season stat (`expected_goals`, `xg_per_90`, `expected_assists`,
+`tackles_completed`, `key_passes`, `progressive_passes`, `average_rating`, etc.), filtered by
+position, age and minutes.
 
 **Next match.** `save_next_match`, `game_standings_read`, then the tactic review against that
 opponent.

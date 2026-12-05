@@ -145,7 +145,7 @@ pub(crate) fn selection_indexes(rows: &[SheetRow], order: Option<&[i64]>) -> Vec
 }
 
 /// The rows the table binds at the current offset, read row by row.
-fn rows_at(scroll: &str) -> Result<Vec<SheetRow>, ToolError> {
+pub(crate) fn rows_at(scroll: &str) -> Result<Vec<SheetRow>, ToolError> {
     let content = format!("{scroll}/0");
     let mut rows = Vec::new();
     for row in shown(json!({ "type": "BindingRoot", "under": content }))? {
@@ -168,7 +168,7 @@ fn rows_at(scroll: &str) -> Result<Vec<SheetRow>, ToolError> {
 
 /// The scroll view of the player table. The rows sit deeper than the bridge searches from the
 /// root (its walk stops 64 levels down), so the search starts from the named table.
-fn table_scroll() -> Result<String, ToolError> {
+pub(crate) fn table_scroll() -> Result<String, ToolError> {
     for table in shown(json!({ "name": TABLE }))? {
         let Some(role) =
             shown(json!({ "type": "SIText", "name": STARTING, "under": table.path, "limit": 1 }))?
