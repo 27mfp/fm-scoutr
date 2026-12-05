@@ -331,29 +331,28 @@ pub fn list() -> Vec<Value> {
             "game_scouting_focus_manage",
             "Create a new recruitment focus through RecruitmentFocusDialogStepOne (action: create, \
              with optional name, positions like [\"ST\", \"AMC\"], and priority: top|standard|ongoing), \
-             complete/archive an active focus (action: complete, by name or 0-based index), rename \
-             one (action: edit), or add or take off one scout (action: assign_scout | \
+             complete/archive an active focus (action: complete, by name or 0-based index), permanently \
+             delete a focus across all scouts via RecruitmentScoutAssignmentsCard (action: delete, by \
+             name or index, optional scout filter; sends EventFmxRecruitmentFocusRemove after modal), \
+             rename one (action: edit), or add or take off one scout (action: assign_scout | \
              unassign_scout, with index and scout); the focus keeps its other scouts, and the \
-             saved focus is read back from a reopened editor. confirm: false makes the scout \
-             change in the editor, reports it as would_be, and discards it.",
+             saved focus is read back from a reopened editor. apply: false (default) previews \
+             delete/assign_scout/unassign_scout without modifying saved assignments.",
             json!({
                 "action": {
                     "type": "string",
-                    "enum": ["create", "complete", "edit", "assign_scout", "unassign_scout"],
-                    "description": "Create, complete, rename an active focus, or assign/unassign one of its scouts."
+                    "enum": ["create", "complete", "delete", "edit", "assign_scout", "unassign_scout"],
+                    "description": "Create, complete/archive, permanently delete, rename an active focus, or assign/unassign one of its scouts."
                 },
                 "scout": {
-                    "type": "string", "description": "Scout name for assign_scout/unassign_scout, as the game shows it (case-insensitive)."
-                },
-                "confirm": {
-                    "type": "boolean", "default": true, "description": "For assign_scout/unassign_scout: false previews the change and discards it."
+                    "type": "string", "description": "Scout name for assign_scout/unassign_scout (required) or delete (optional filter on RecruitmentScoutAssignmentsCard), case-insensitive."
                 },
                 "new_name": {
                     "type": "string", "description": "New focus name for edit. Requires index."
                 },
                 "name": {
                     "type": "string",
-                    "description": "Focus name (for create, max 25 chars; for complete, case-insensitive match)."
+                    "description": "Focus name (for create, max 25 chars; for complete/delete, case-insensitive match)."
                 },
                 "positions": {
                     "type": "array",
@@ -368,7 +367,7 @@ pub fn list() -> Vec<Value> {
                 "index": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "0-based active focus index from game_scouting_read: optional for complete, required for edit, assign_scout and unassign_scout."
+                    "description": "0-based active focus index from game_scouting_read: optional for complete/delete, required for edit, assign_scout and unassign_scout."
                 }
             }),
             json!(["action"]),
@@ -906,6 +905,23 @@ pub fn list() -> Vec<Value> {
              selects the one whose first name is profile.",
             json!({
                 "profile": {"type": "string", "description": "A profile's first name as the profiles screen lists it; left out, the selected profile."}
+            }),
+        ),
+        tool(
+            "game_new_career_advanced",
+            "Start a new career through Advanced Setup (choosing playable nations/leagues, database \
+             size, start date and advanced start options) from the main menu, profiles screen, or \
+             an already-open Advanced Setup screen. With apply: false (default) inspects the \
+             screen's available nations, database sizes, start dates and options without creating \
+             the world; with apply: true applies the requested selections and starts game creation \
+             (next: game_new_career_begin).",
+            json!({
+                "profile": {"type": "string", "description": "Optional manager profile first name, as on game_new_career."},
+                "nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to select as playable leagues."},
+                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect."},
+                "database_size": {"type": "string", "description": "Optional database size option label (e.g. Small, Medium, Large / Pequena, Média, Grande)."},
+                "start_date": {"type": "string", "description": "Optional game start date dropdown option label."},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "Optional advanced setup option/checkbox labels to toggle."}
             }),
         ),
         tool(
@@ -2198,6 +2214,20 @@ pub fn list() -> Vec<Value> {
              expectations and happiness. Read-only.",
             json!({}),
         ),
+        tool_requiring(
+            "game_internationals_manage",
+            "Open a squad player's PlayerReport and read or set international participation \
+             restrictions via PlayerSetInternationalInstructions (e.g. 45 minutes max or withdraw \
+             from friendly squad). Omit instruction or leave apply: false to list available \
+             options without changing anything; pass instruction and apply: true to apply and \
+             confirm any modal dialog. Refuses cleanly when the player has no active international \
+             call-up.",
+            json!({
+                "player": {"type": "string", "description": "Squad player name as listed by save_squad_list or game_internationals_read."},
+                "instruction": {"type": ["string", "integer"], "description": "Optional international instruction option label/substring or 0-based index from the preview."}
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_discipline_read",
             "Open DisciplineTool (SquadScreen -> Equipa Principal -> Disciplina), optionally \
@@ -2205,6 +2235,25 @@ pub fn list() -> Vec<Value> {
              code of conduct lines. Read-only.",
             json!({
                 "tab": {"type": "string", "description": "Optional tab: bans (default), code_of_conduct, or history."}
+            }),
+        ),
+        tool(
+            "game_discipline_manage",
+            "Manage club discipline in two modes: mode \"code_of_conduct\" opens DisciplineTool -> \
+             CodeOfConductTab to inspect or adjust offence fines (action: increment | decrement | \
+             set via EventFmxCodeOfConduct* controls); mode \"sanction\" opens a squad player's \
+             PlayerReport to inspect or apply player discipline/warning actions \
+             (PersonDisciplinePlayer, WarnPlayerConduct, WarnPlayerPerformance, \
+             WarnPlayerTrainingDevelopment). Default apply: false previews available controls \
+             or actions without mutating; apply: true applies and confirms.",
+            json!({
+                "mode": {"type": "string", "enum": ["code_of_conduct", "sanction"], "description": "Optional: inferred as sanction when player/sanction is passed, otherwise code_of_conduct."},
+                "offence": {"type": "string", "description": "For code_of_conduct: substring matching the offence row."},
+                "row_index": {"type": "integer", "minimum": 0, "description": "For code_of_conduct: 0-based offence row index."},
+                "action": {"type": "string", "enum": ["increment", "decrement", "set"], "description": "For code_of_conduct: fine adjustment action."},
+                "value": {"type": ["string", "integer"], "description": "For code_of_conduct with action set: target fine dropdown label or 0-based index."},
+                "player": {"type": "string", "description": "For sanction: squad player name."},
+                "sanction": {"type": "string", "description": "For sanction: discipline, warn_conduct, warn_performance, warn_training, ActionID, or menu option label."}
             }),
         ),
         tool(
@@ -2289,9 +2338,21 @@ pub fn list() -> Vec<Value> {
                 "date": {"type": "string", "description": "Optional available match date in YYYY-MM-DD format."},
                 "venue": {"type": "string", "description": "Optional venue: home or away."},
                 "category": {"type": "string", "description": "Optional opponent category substring (e.g. Clubes Parceiros, Equipas Próximas)."},
-                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."},
-                "confirm": {"type": "boolean", "default": true, "description": "When true (default), presses Confirmar to arrange the friendly; false selects the opponent without confirming."}
+                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."}
             }),
+        ),
+        tool_requiring(
+            "game_friendly_cancel",
+            "Open CalendarToolFixturesTab, locate a scheduled friendly matching `opponent` (and \
+             optional `date`), and cancel it via EventFmxCancelFriendly. Refuses competitive \
+             fixtures cleanly (to change a friendly's date, venue or opponent in FM 27, cancel it \
+             here and call game_friendly_arrange). Default apply: false previews without \
+             cancelling; apply: true cancels, confirms the modal dialog, and verifies removal.",
+            json!({
+                "opponent": {"type": "string", "description": "Opponent club name (case-insensitive substring) of the scheduled friendly."},
+                "date": {"type": "string", "description": "Optional date (YYYY-MM-DD or displayed text substring) to disambiguate multiple friendlies against the same club."}
+            }),
+            json!(["opponent"]),
         ),
         tool(
             "game_training_intensity_read",
@@ -2339,6 +2400,22 @@ pub fn list() -> Vec<Value> {
                 "session": {"type": "string", "description": "Optional session name (e.g. Recuperação, Descanso, Condição física, Estilo de passe)."},
                 "category": {"type": "string", "description": "Optional category filter in TrainingCategoryDropdown."},
                 "slot_index": {"type": "integer", "minimum": 0, "default": 0, "description": "0-based index among editable slots in the opened future week."}
+            }),
+        ),
+        tool(
+            "game_training_schedule_manage",
+            "Manage full weekly training schedules on TrainingScreen / TrainingOverviewCalendar \
+             (beyond single-slot game_training_schedule_set): read available week actions and \
+             schedule presets (action: read), select a weekly schedule preset/custom schedule \
+             (select_schedule), copy/paste/reset/clear a week (copy_week, paste_week, reset_week, \
+             clear_week), or create/delete custom schedules (create_custom, delete_custom). \
+             Default apply: false previews available controls and schedules without mutating; \
+             apply: true executes, handles modals/take_control, and reads back the week summary.",
+            json!({
+                "action": {"type": "string", "enum": ["read", "select_schedule", "copy_week", "paste_week", "reset_week", "clear_week", "create_custom", "delete_custom"], "default": "read", "description": "Full-week schedule action to inspect or perform."},
+                "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional target date (YYYY-MM-DD) to navigate the training calendar to that month/week."},
+                "schedule": {"type": "string", "description": "Optional schedule preset or custom schedule name (for select_schedule, create_custom, delete_custom)."},
+                "take_control": {"type": "string", "enum": ["once", "all"], "description": "Optional answer if general training is delegated and the game asks to take control."}
             }),
         ),
         tool(
@@ -3222,10 +3299,20 @@ pub fn output(name: &str) -> Value {
             "count": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
         }),
+        "game_internationals_manage" => json!({
+            "changed": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
+            "player": {"type": "string"}
+        }),
         "game_discipline_read" => json!({
             "tab": {"type": "string"},
             "lines_count": {"type": "integer"},
             "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_discipline_manage" => json!({
+            "mode": {"type": "string"},
+            "changed": {"type": "boolean"},
+            "confirmed": {"type": "boolean"}
         }),
         "game_holiday_go" => json!({
             "started": {"type": "boolean"},
@@ -3271,6 +3358,19 @@ pub fn output(name: &str) -> Value {
         "game_friendly_arrange" => json!({
             "arranged": {"type": "boolean"},
             "date": {"type": ["string", "null"]}
+        }),
+        "game_friendly_cancel" => json!({
+            "cancelled": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
+            "opponent": {"type": "string"}
+        }),
+        "game_new_career_advanced" => json!({
+            "confirmed": {"type": "boolean"},
+            "panel": {"type": ["string", "null"]}
+        }),
+        "game_training_schedule_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
