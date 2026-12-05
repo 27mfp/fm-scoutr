@@ -510,13 +510,6 @@ fn fold(text: &str) -> String {
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether `text` reads as one of the tab `labels` in the client's language (or, as before, as
-/// its Portuguese text with the accents left out).
-fn is_tab(text: &str, labels: &[&str]) -> bool {
-    crate::game::labels::is_label(&ui::strip_markup(text), labels)
-        || labels.iter().any(|label| fold(label) == fold(text))
-}
-
 /// The enum name a Portuguese card label stands for.
 fn portuguese(phase: Phase, label: &str) -> Option<&'static str> {
     let label = fold(label);
@@ -1224,10 +1217,10 @@ fn on_card(request: &Request, target: &Slot, before: &[Slot], cell: &Element) ->
     }))
 }
 
-/// The player instructions card opened by pressing "Instruções de Jogador" on the role card.
+/// The player instructions card opened by pressing `OpenPlayerInstructionsButton` on the role card.
 const INSTRUCTIONS_CARD: &str = "PlayerInstructionsCard";
-/// The "Instruções de Jogador" / "Player Instructions" button inside `PlayerInstructionRoleEditCard`.
-const PLAYER_INSTRUCTIONS_TAB: [&str; 2] = ["instruções de jogador", "player instructions"];
+/// The `SIButton` on `PlayerInstructionRoleEditCard` that opens `PlayerInstructionsCard`.
+const OPEN_PLAYER_INSTRUCTIONS_BUTTON: &str = "OpenPlayerInstructionsButton";
 /// Element name prefix for every instruction group tile on `PlayerInstructionsCard`.
 const INSTRUCTION_GROUP_PREFIX: &str = "PlayerInstructionGroup";
 /// Maximum stepper clicks in one direction while searching for a value on an instruction group.
@@ -1394,29 +1387,38 @@ fn close_instructions_cards() -> Result<(), ToolError> {
     close_card()
 }
 
-/// The phase tabs at the top of `PlayerInstructionsCard` (`navigation-tab-title-text`).
-const OOP_INSTRUCTIONS_TAB: [&str; 2] = ["sem posse de bola", "out of possession"];
+/// The out-of-possession tab container on `PlayerInstructionsCard` (`TabButtons`).
+const OOP_INSTRUCTIONS_TAB_CONTAINER: &str =
+    "PlayerInstructionGroupsOutOfPossessionTileCompositionSet";
 
-/// Press "Instruções de Jogador" on `PlayerInstructionRoleEditCard`, wait for
+/// Select the out-of-possession tab element from `PlayerInstructionsCard`'s
+/// `navigation-tab-title-text` elements by its structural container name.
+fn oop_instructions_tab(tabs: &[Element]) -> Option<&Element> {
+    tabs.iter()
+        .find(|el| el.under(OOP_INSTRUCTIONS_TAB_CONTAINER))
+}
+
+/// Press `OpenPlayerInstructionsButton` on `PlayerInstructionRoleEditCard`, wait for
 /// `PlayerInstructionsCard` to open, switch to the out-of-possession tab when needed, and return
 /// `(tab_label, instructions_card_path)`.
 fn open_instructions_card(role_card: &str, phase: Phase) -> Result<(String, String), ToolError> {
     let step = "open player instructions";
-    let tab = ui::shown(json!({"type": "SIText", "under": role_card}))?
+    let button = ui::shown(json!({
+        "name": OPEN_PLAYER_INSTRUCTIONS_BUTTON,
+        "type": "SIButton",
+        "under": role_card,
+        "limit": 3
+    }))?
+    .into_iter()
+    .next()
+    .ok_or_else(|| {
+        ui::not_confirmed(step, "the role card shows no OpenPlayerInstructionsButton")
+    })?;
+    let label = ui::shown(json!({"type": "SIText", "under": button.path, "limit": 5}))?
         .into_iter()
-        .find(|text| {
-            text.text
-                .as_deref()
-                .is_some_and(|label| is_tab(label, &PLAYER_INSTRUCTIONS_TAB))
-        })
-        .ok_or_else(|| {
-            ui::not_confirmed(
-                step,
-                "the role card shows no \"Instruções de Jogador\" / \"Player Instructions\" button",
-            )
-        })?;
-    let label = ui::strip_markup(tab.text.as_deref().unwrap_or_default());
-    ui::press(&tab)?;
+        .find_map(|el| ui::plain(&el))
+        .unwrap_or_default();
+    ui::press(&button)?;
     ui::wait_for_panel(step, INSTRUCTIONS_CARD)?;
     let card = instructions_card_root()?.ok_or_else(|| {
         ui::not_confirmed(
@@ -1425,20 +1427,14 @@ fn open_instructions_card(role_card: &str, phase: Phase) -> Result<(String, Stri
         )
     })?;
     if phase == Phase::OutOfPossession {
-        let oop_tab =
-            ui::find(json!({"name": "navigation-tab-title-text", "under": card, "limit": 6}))?
-                .into_iter()
-                .find(|el| {
-                    el.text
-                        .as_deref()
-                        .is_some_and(|text| is_tab(text, &OOP_INSTRUCTIONS_TAB))
-                })
-                .ok_or_else(|| {
-                    ui::not_confirmed(
-                        step,
-                        "PlayerInstructionsCard shows no out-of-possession tab",
-                    )
-                })?;
+        let tabs =
+            ui::find(json!({"name": "navigation-tab-title-text", "under": card, "limit": 6}))?;
+        let oop_tab = oop_instructions_tab(&tabs).cloned().ok_or_else(|| {
+            ui::not_confirmed(
+                step,
+                "PlayerInstructionsCard shows no out-of-possession tab",
+            )
+        })?;
         ui::press(&oop_tab)?;
         ui::pause();
     }
@@ -2453,5 +2449,35 @@ mod tests {
         .unwrap_err();
         assert_eq!(bad_entry.code, Code::InvalidArgument);
         assert!(bad_entry.message.contains("instructions[0]"));
+    }
+
+    #[test]
+    fn oop_instructions_tab_matches_container_regardless_of_language() {
+        let tabs = vec![
+            Element::parse(&json!({
+                "path": "0/1/0",
+                "name": "navigation-tab-title-text",
+                "text": "Avec le ballon",
+                "shown": true,
+                "ancestors": [
+                    "navigation-tab-default-default",
+                    "PlayerInstructionGroupsInPossessionTileCompositionSet",
+                    "TabButtons"
+                ]
+            })),
+            Element::parse(&json!({
+                "path": "0/1/1",
+                "name": "navigation-tab-title-text",
+                "text": "Sans le ballon",
+                "shown": true,
+                "ancestors": [
+                    "navigation-tab-default-default",
+                    "PlayerInstructionGroupsOutOfPossessionTileCompositionSet",
+                    "TabButtons"
+                ]
+            })),
+        ];
+        let picked = oop_instructions_tab(&tabs).unwrap();
+        assert_eq!(picked.path, "0/1/1");
     }
 }
