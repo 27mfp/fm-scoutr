@@ -7,9 +7,9 @@ use crate::game::bridge;
 use crate::game::labels::{contains_label, is_label, localized};
 use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
-    Element, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any, more_tab, nav_entry,
-    not_confirmed, panel_closes, panel_open, panel_opens, pause, plain, poll_for, press,
-    read_until, shared_segments, shown, wait_for, wait_for_panel,
+    Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any,
+    more_tab, nav_entry, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain,
+    poll_for, press, read_until, scan_list, shared_segments, shown, wait_for, wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -3030,6 +3030,256 @@ pub fn medical_read(_arguments: &Value) -> ToolResult {
     }))
 }
 
+fn is_standings_header(el: &Element) -> bool {
+    el.under("column-headers") || el.classes.iter().any(|c| c == "table-header-xs")
+}
+
+fn path_segment_usize(path: &str, depth: usize) -> Option<usize> {
+    path.split('/').nth(depth)?.parse::<usize>().ok()
+}
+
+fn is_signed_int(text: &str) -> bool {
+    let s = text.trim();
+    let digits = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .or_else(|| s.strip_prefix('−'))
+        .unwrap_or(s);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Map a standings row's stat cells (ordered left-to-right after the team column) to semantic
+/// fields using the aligned column headers when available and the standard FM league-table
+/// layouts otherwise (8 numeric stat columns: Pld, W, D, L, For, Ag, GD, Pts; 3 numeric stat
+/// columns: Pld, GD, Pts).
+fn build_standings_row(pos: String, team: String, cells: &[(Option<&str>, String)]) -> Value {
+    let numeric: Vec<(Option<&str>, &str)> = cells
+        .iter()
+        .filter(|(_, val)| is_signed_int(val))
+        .map(|(hdr, val)| (*hdr, val.as_str()))
+        .collect();
+
+    let mut played: Option<&str> = None;
+    let mut won: Option<&str> = None;
+    let mut drawn: Option<&str> = None;
+    let mut lost: Option<&str> = None;
+    let mut goals_for: Option<&str> = None;
+    let mut goals_against: Option<&str> = None;
+    let mut goal_difference: Option<&str> = None;
+    let mut points: Option<&str> = None;
+
+    if numeric.len() == 8 {
+        played = Some(numeric[0].1);
+        won = Some(numeric[1].1);
+        drawn = Some(numeric[2].1);
+        lost = Some(numeric[3].1);
+        goals_for = Some(numeric[4].1);
+        goals_against = Some(numeric[5].1);
+        goal_difference = Some(numeric[6].1);
+        points = Some(numeric[7].1);
+    } else if numeric.len() == 3 {
+        played = Some(numeric[0].1);
+        goal_difference = Some(numeric[1].1);
+        points = Some(numeric[2].1);
+    } else {
+        // Match by column header label when a custom or non-standard column count is shown.
+        let hdrs_lower: Vec<String> = numeric
+            .iter()
+            .filter_map(|(h, _)| h.map(|s| s.trim().to_lowercase()))
+            .collect();
+        let has_w = hdrs_lower.iter().any(|h| h == "w");
+        let has_e = hdrs_lower.iter().any(|h| h == "e");
+        for (hdr, val) in &numeric {
+            let Some(h) = hdr.map(|s| s.trim().to_lowercase()) else {
+                continue;
+            };
+            match h.as_str() {
+                "pld" | "pl" | "j" | "pj" | "sp" if played.is_none() => played = Some(val),
+                "w" | "v" if won.is_none() => won = Some(val),
+                "d" if has_w && drawn.is_none() => drawn = Some(val),
+                "e" | "u" if drawn.is_none() => drawn = Some(val),
+                "l" if lost.is_none() => lost = Some(val),
+                "d" if has_e && lost.is_none() => lost = Some(val),
+                "for" | "f" | "gf" | "gm" | "bp" if goals_for.is_none() => goals_for = Some(val),
+                "ag" | "a" | "ga" | "gs" | "bc" if goals_against.is_none() => {
+                    goals_against = Some(val);
+                }
+                "gd" | "dg" | "dif" | "diff" | "+/-" if goal_difference.is_none() => {
+                    goal_difference = Some(val);
+                }
+                "pts" | "pt" | "pkt" if points.is_none() => points = Some(val),
+                _ => {}
+            }
+        }
+        if played.is_none() {
+            played = numeric.first().map(|(_, v)| *v);
+        }
+        if points.is_none() && numeric.len() >= 2 {
+            points = numeric.last().map(|(_, v)| *v);
+        }
+        if goal_difference.is_none() && numeric.len() >= 3 {
+            goal_difference = numeric.get(numeric.len() - 2).map(|(_, v)| *v);
+        }
+    }
+
+    let mut row = serde_json::Map::new();
+    row.insert("position".into(), json!(pos));
+    row.insert("team".into(), json!(team));
+    row.insert("played".into(), json!(played));
+    if let Some(v) = won {
+        row.insert("won".into(), json!(v));
+    }
+    if let Some(v) = drawn {
+        row.insert("drawn".into(), json!(v));
+    }
+    if let Some(v) = lost {
+        row.insert("lost".into(), json!(v));
+    }
+    if let Some(v) = goals_for {
+        row.insert("goals_for".into(), json!(v));
+    }
+    if let Some(v) = goals_against {
+        row.insert("goals_against".into(), json!(v));
+    }
+    row.insert("goal_difference".into(), json!(goal_difference));
+    row.insert("points".into(), json!(points));
+    Value::Object(row)
+}
+
+/// Parse one viewport snapshot of `SIText` elements under `LeagueTable` into `(group, columns,
+/// rows)` sections. Cells within each row are grouped by their shared row container (common path
+/// prefix of `Position` and `ClubLink`) and aligned to `column-headers` by column slot index.
+pub(crate) fn parse_standings_tables(
+    texts: &[Element],
+) -> Vec<(Option<String>, Vec<String>, Vec<Value>)> {
+    let mut sections: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
+    let mut current_group: Option<String> = None;
+    let mut current_headers: Vec<(usize, String)> = Vec::new();
+    let mut header_els: Vec<&Element> = Vec::new();
+    let mut saw_row_since_header = false;
+    let mut current_rows: Vec<Value> = Vec::new();
+
+    let finalize_headers = |els: &[&Element]| -> Vec<(usize, String)> {
+        if els.len() >= 2 {
+            let depth = shared_segments(&els[0].path, &els[1].path);
+            let mut mapped: Vec<(usize, String)> = Vec::new();
+            for (fallback_idx, el) in els.iter().enumerate() {
+                let Some(label) = plain(el) else {
+                    continue;
+                };
+                let col_idx = path_segment_usize(&el.path, depth).unwrap_or(fallback_idx);
+                mapped.push((col_idx, label));
+            }
+            mapped
+        } else {
+            els.iter()
+                .enumerate()
+                .filter_map(|(i, el)| Some((i, plain(el)?)))
+                .collect()
+        }
+    };
+
+    let mut i = 0;
+    while i < texts.len() {
+        let el = &texts[i];
+        if el.name.as_deref() == Some("GroupNameLabel") {
+            if !current_rows.is_empty() {
+                let cols: Vec<String> = current_headers.iter().map(|(_, s)| s.clone()).collect();
+                sections.push((
+                    current_group.take(),
+                    cols,
+                    std::mem::take(&mut current_rows),
+                ));
+            }
+            current_group = plain(el);
+            i += 1;
+            continue;
+        }
+        if is_standings_header(el) {
+            if saw_row_since_header {
+                header_els.clear();
+                saw_row_since_header = false;
+            }
+            header_els.push(el);
+            current_headers = finalize_headers(&header_els);
+            i += 1;
+            continue;
+        }
+        if el.name.as_deref() == Some("Position") {
+            let pos = plain(el).unwrap_or_default();
+            if let Some(team_el) = texts.get(i + 1)
+                && team_el.name.as_deref() == Some("primary-text")
+                && team_el.under("ClubLink")
+            {
+                saw_row_since_header = true;
+                let team = plain(team_el).unwrap_or_default();
+                let row_depth = shared_segments(&el.path, &team_el.path);
+                let pos_slot = path_segment_usize(&el.path, row_depth);
+                let team_slot = path_segment_usize(&team_el.path, row_depth);
+                let first_hdr_slot = current_headers.first().map(|(c, _)| *c).unwrap_or(0);
+
+                let mut raw_cells: Vec<(Option<usize>, String)> = Vec::new();
+                let mut j = i + 2;
+                while j < texts.len() {
+                    let cell = &texts[j];
+                    if cell.name.as_deref() == Some("Position")
+                        || cell.name.as_deref() == Some("GroupNameLabel")
+                        || is_standings_header(cell)
+                    {
+                        break;
+                    }
+                    // Stop once we leave this row container (when paths carry a shared row prefix).
+                    if row_depth > 0 && shared_segments(&el.path, &cell.path) < row_depth {
+                        break;
+                    }
+                    let slot = path_segment_usize(&cell.path, row_depth);
+                    if let (Some(ts), Some(cs)) = (team_slot, slot)
+                        && cs <= ts
+                    {
+                        j += 1;
+                        continue;
+                    }
+                    if let Some(val) = plain(cell) {
+                        // Keep the first text per column slot so nested sub-labels don't duplicate.
+                        if slot.is_none() || !raw_cells.iter().any(|(s, _)| *s == slot) {
+                            raw_cells.push((slot, val));
+                        }
+                    }
+                    j += 1;
+                }
+
+                let aligned: Vec<(Option<&str>, String)> = raw_cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(offset, (slot, val))| {
+                        let hdr = match (pos_slot, slot) {
+                            (Some(ps), Some(cs)) if cs >= ps => {
+                                let target = (cs - ps) + first_hdr_slot;
+                                current_headers
+                                    .iter()
+                                    .find(|(c, _)| *c == target)
+                                    .map(|(_, s)| s.as_str())
+                            }
+                            _ => current_headers.get(2 + offset).map(|(_, s)| s.as_str()),
+                        };
+                        (hdr, val)
+                    })
+                    .collect();
+
+                current_rows.push(build_standings_row(pos, team, &aligned));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if !current_rows.is_empty() {
+        let cols: Vec<String> = current_headers.iter().map(|(_, s)| s.clone()).collect();
+        sections.push((current_group, cols, current_rows));
+    }
+    sections
+}
+
 /// The `game_standings_read` tool: open `CompetitionSite` (`PortalScreen` -> `Competições` ->
 /// matching `competition` or the first league competition) and read all league tables (`LeagueTable`)
 /// and recent round results.
@@ -3114,55 +3364,62 @@ pub fn standings_read(arguments: &Value) -> ToolResult {
         .into_iter()
         .find(|el| el.shown);
 
-    let mut tables: Vec<Value> = Vec::new();
+    let mut merged: Vec<(Option<String>, Vec<String>, Vec<Value>)> = Vec::new();
     if let Some(tbl) = table_root {
-        let texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 260 }))?;
-        let mut current_group: Option<String> = None;
-        let mut current_rows: Vec<Value> = Vec::new();
-        let mut i = 0;
-        while i < texts.len() {
-            let el = &texts[i];
-            if el.name.as_deref() == Some("GroupNameLabel") {
-                if !current_rows.is_empty() {
-                    tables.push(json!({
-                        "group": current_group.take(),
-                        "rows": std::mem::take(&mut current_rows),
-                    }));
-                }
-                current_group = plain(el);
-                i += 1;
-                continue;
-            }
-            if el.name.as_deref() == Some("Position") {
-                let pos = plain(el).unwrap_or_default();
-                if let Some(team_el) = texts.get(i + 1) {
-                    if team_el.name.as_deref() == Some("primary-text") && team_el.under("ClubLink")
-                    {
-                        let team = plain(team_el).unwrap_or_default();
-                        let played = texts.get(i + 2).and_then(plain);
-                        let gd = texts.get(i + 3).and_then(plain);
-                        let pts = texts.get(i + 4).and_then(plain);
-                        current_rows.push(json!({
-                            "position": pos,
-                            "team": team,
-                            "played": played,
-                            "goal_difference": gd,
-                            "points": pts,
-                        }));
-                        i += 5;
-                        continue;
+        let mut collect_viewport = || -> Result<(), ToolError> {
+            let texts = shown(json!({ "type": "SIText", "under": tbl.path, "limit": 500 }))?;
+            for (group, cols, rows) in parse_standings_tables(&texts) {
+                let entry = if let Some(existing) = merged.iter_mut().find(|(g, _, _)| *g == group)
+                {
+                    if existing.1.is_empty() && !cols.is_empty() {
+                        existing.1 = cols;
+                    }
+                    existing
+                } else {
+                    merged.push((group, cols, Vec::new()));
+                    merged.last_mut().unwrap()
+                };
+                for row in rows {
+                    let team = row["team"].as_str();
+                    if !entry.2.iter().any(|r| r["team"].as_str() == team) {
+                        entry.2.push(row);
                     }
                 }
             }
-            i += 1;
-        }
-        if !current_rows.is_empty() {
-            tables.push(json!({
-                "group": current_group,
-                "rows": current_rows,
-            }));
+            Ok(())
+        };
+
+        let scroll = find(json!({ "type": "SIScrollView", "under": tbl.path, "limit": 6 }))?
+            .into_iter()
+            .find(|el| {
+                el.shown
+                    && el
+                        .classes
+                        .iter()
+                        .any(|c| c == "virtualised-list__scroll-view")
+            });
+        if let Some(scroll) = scroll {
+            scan_list(&scroll.path, LIST_STEP, LIST_VIEWS, || {
+                collect_viewport()?;
+                Ok(None::<()>)
+            })?;
+        } else {
+            collect_viewport()?;
         }
     }
+
+    let tables: Vec<Value> = merged
+        .into_iter()
+        .map(|(group, cols, rows)| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("group".into(), json!(group));
+            if !cols.is_empty() {
+                obj.insert("columns".into(), json!(cols));
+            }
+            obj.insert("rows".into(), json!(rows));
+            Value::Object(obj)
+        })
+        .collect();
 
     Ok(json!({
         "competition": comp_name,
@@ -5038,5 +5295,126 @@ mod tests {
             code(serde_json::json!({ "responsibility": "Director of Football" })),
             crate::reply::Code::InvalidArgument
         );
+    }
+
+    #[test]
+    fn standings_parser_reads_full_10_column_table_in_pt_and_en() {
+        let hdr = |col: usize, text: &str| super::Element {
+            path: format!("0/tbl/0/0/{col}/0/0"),
+            classes: vec!["table-header-xs".into()],
+            ..el(Some("text"), text, &["column-headers"])
+        };
+        let row = |r: usize, pos: &str, team: &str, stats: &[&str]| -> Vec<super::Element> {
+            let mut out = vec![
+                super::Element {
+                    path: format!("0/tbl/2/0/0/{r}/1/0/1"),
+                    ..el(Some("Position"), pos, &[])
+                },
+                super::Element {
+                    path: format!("0/tbl/2/0/0/{r}/2/0/0/1"),
+                    ..el(Some("primary-text"), team, &["ClubLink"])
+                },
+            ];
+            for (idx, val) in stats.iter().enumerate() {
+                out.push(super::Element {
+                    path: format!("0/tbl/2/0/0/{r}/{}/0/0", 3 + idx),
+                    ..el(None, val, &[])
+                });
+            }
+            out
+        };
+
+        for headers in [
+            ["Pos", "Equipa", "J", "V", "E", "D", "GM", "GS", "DG", "Pts"],
+            [
+                "Pos", "Team", "Pld", "W", "D", "L", "For", "Ag", "GD", "Pts",
+            ],
+        ] {
+            let mut texts: Vec<super::Element> =
+                headers.iter().enumerate().map(|(i, h)| hdr(i, h)).collect();
+            texts.extend(row(
+                0,
+                "1",
+                "Benfica",
+                &["11", "11", "0", "0", "28", "6", "22", "33"],
+            ));
+            texts.extend(row(
+                1,
+                "2",
+                "Sporting CP",
+                &["13", "9", "2", "2", "28", "8", "20", "29"],
+            ));
+
+            let tables = super::parse_standings_tables(&texts);
+            assert_eq!(tables.len(), 1);
+            assert_eq!(tables[0].1.len(), 10);
+            let rows = &tables[0].2;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["team"], serde_json::json!("Benfica"));
+            assert_eq!(rows[0]["played"], serde_json::json!("11"));
+            assert_eq!(rows[0]["won"], serde_json::json!("11"));
+            assert_eq!(rows[0]["drawn"], serde_json::json!("0"));
+            assert_eq!(rows[0]["lost"], serde_json::json!("0"));
+            assert_eq!(rows[0]["goals_for"], serde_json::json!("28"));
+            assert_eq!(rows[0]["goals_against"], serde_json::json!("6"));
+            assert_eq!(rows[0]["goal_difference"], serde_json::json!("22"));
+            assert_eq!(rows[0]["points"], serde_json::json!("33"));
+            assert_eq!(rows[1]["goal_difference"], serde_json::json!("20"));
+            assert_eq!(rows[1]["points"], serde_json::json!("29"));
+        }
+    }
+
+    #[test]
+    fn standings_parser_supports_compact_3_stat_column_table_and_extra_non_numeric_columns() {
+        let hdr = |col: usize, text: &str| super::Element {
+            path: format!("0/tbl/0/0/{col}/0/0"),
+            classes: vec!["table-header-xs".into()],
+            ..el(Some("text"), text, &["column-headers"])
+        };
+        let mut texts = vec![
+            hdr(0, "Pos"),
+            hdr(1, "Team"),
+            hdr(2, "Pld"),
+            hdr(3, "Form"),
+            hdr(4, "GD"),
+            hdr(5, "Pts"),
+            super::Element {
+                path: "0/tbl/2/0/0/0/1/0/1".into(),
+                ..el(Some("Position"), "1", &[])
+            },
+            super::Element {
+                path: "0/tbl/2/0/0/0/2/0/0/1".into(),
+                ..el(Some("primary-text"), "Benfica", &["ClubLink"])
+            },
+            super::Element {
+                path: "0/tbl/2/0/0/0/3/0/0".into(),
+                ..el(None, "11", &[])
+            },
+            super::Element {
+                path: "0/tbl/2/0/0/0/4/0/0".into(),
+                ..el(None, "WWWWW", &[])
+            },
+            super::Element {
+                path: "0/tbl/2/0/0/0/5/0/0".into(),
+                ..el(None, "+22", &[])
+            },
+            super::Element {
+                path: "0/tbl/2/0/0/0/6/0/0".into(),
+                ..el(None, "33", &[])
+            },
+        ];
+        let tables = super::parse_standings_tables(&texts);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].2[0]["played"], serde_json::json!("11"));
+        assert_eq!(tables[0].2[0]["goal_difference"], serde_json::json!("+22"));
+        assert_eq!(tables[0].2[0]["points"], serde_json::json!("33"));
+        assert!(tables[0].2[0].get("won").is_none());
+
+        // Drop Form header and cell -> plain 3-stat compact layout still works.
+        texts.retain(|e| e.text.as_deref() != Some("Form") && e.text.as_deref() != Some("WWWWW"));
+        let compact = super::parse_standings_tables(&texts);
+        assert_eq!(compact[0].2[0]["played"], serde_json::json!("11"));
+        assert_eq!(compact[0].2[0]["goal_difference"], serde_json::json!("+22"));
+        assert_eq!(compact[0].2[0]["points"], serde_json::json!("33"));
     }
 }

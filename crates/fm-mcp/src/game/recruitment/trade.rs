@@ -239,6 +239,34 @@ fn open_trade(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
     Ok((card, root, message.id))
 }
 
+/// Ensure the offer card for inbox message `index` is open.
+///
+/// While an offer card (`TransferOfferTool` or `TradeOfferTool`) is open, the portal behind it
+/// hides its secondary tabs so reopening through the inbox fails (#75). When the open card already
+/// shows `index`'s pending offer, reuse it; otherwise close the open card first and then open
+/// `index` from the inbox.
+fn resolve_trade_for_index(index: i64) -> Result<(Card, String, Option<String>), ToolError> {
+    if let Some((card, root)) = trade_root()? {
+        if card == Card::Transfer {
+            let offer = parse_incoming_transfer(&card_texts(&root)?);
+            let player = offer["player"].as_str().unwrap_or_default();
+            let club = offer["club"].as_str().unwrap_or_default();
+            if let Some(message) = crate::game::career::message_at(index)?
+                && message_names_offer(&message, player, club)
+            {
+                let id = message["id"].as_str().map(str::to_string);
+                return Ok((Card::Transfer, root, id));
+            }
+        }
+        leave_card(card.panel())?;
+    } else if panel_open(OFFER_TOOL)? {
+        // An outgoing TransferOfferTool covers the portal the same way; close it before opening
+        // the inbox.
+        leave_card(OFFER_TOOL)?;
+    }
+    open_trade(index)
+}
+
 /// The `game_trade_offer` tool: read the incoming offer that is open, or the one an inbox message
 /// holds, and optionally answer it.
 pub fn trade_offer(arguments: &Value) -> ToolResult {
@@ -264,23 +292,22 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 })?,
         ),
     };
-    let (card, root) = match (
-        trade_root()?,
-        arguments.get("index").and_then(Value::as_i64),
-    ) {
-        (_, Some(index)) => {
-            let (card, root, _) = open_trade(index)?;
+    let (card, root) = match arguments.get("index").and_then(Value::as_i64) {
+        Some(index) => {
+            let (card, root, _) = resolve_trade_for_index(index)?;
             (card, root)
         }
-        (Some(root), None) => root,
-        (None, None) => {
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                "no offer is open",
-                "Pass index, the inbox message offering a trade or a transfer for one of your players (game_inbox_list).",
-            ));
-        }
+        None => match trade_root()? {
+            Some(open) => open,
+            None => {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no offer is open",
+                    "Pass index, the inbox message offering a trade or a transfer for one of your players (game_inbox_list).",
+                ));
+            }
+        },
     };
     let before = card.parse(&card_texts(&root)?);
     let Some(labels) = answer else {
@@ -429,28 +456,6 @@ pub(crate) fn message_names_offer(message: &Value, player: &str, club: &str) -> 
         && names(club)
 }
 
-/// The id of the inbox message at `index`, once it is the one the open offer card came from.
-fn open_card_message(root: &str, index: i64) -> Result<String, ToolError> {
-    let offer = parse_incoming_transfer(&card_texts(root)?);
-    let message = crate::game::career::message_at(index)?;
-    let player = offer["player"].as_str().unwrap_or_default();
-    let club = offer["club"].as_str().unwrap_or_default();
-    match message {
-        Some(message) if message_names_offer(&message, player, club) => {
-            Ok(message["id"].as_str().unwrap_or_default().to_string())
-        }
-        _ => Err(ToolError::new(
-            Code::PreconditionFailed,
-            Backend::GameBridge,
-            format!(
-                "message {index} is not {club:?}'s open offer for {player:?}, waiting for an answer"
-            ),
-            "Pass the index of the message the open offer came from (game_inbox_list), or close the card first.",
-        )
-        .with_details(json!({ "message": message, "player": player, "club": club }))),
-    }
-}
-
 /// The labels of the card's actions, in screen order.
 fn action_labels(root: &str) -> Result<Vec<String>, ToolError> {
     Ok(action_texts(&card_texts(root)?)
@@ -538,15 +543,7 @@ fn shape_counter(
 /// and send them back with "Negociar Proposta", or read them back and undo them.
 fn counter(arguments: &Value) -> ToolResult {
     let request = counter_request(arguments)?;
-    let (card, root, id) = match trade_root()? {
-        // Reopening the message from an open card fails (the inbox cannot be reached behind it,
-        // live 2026-12-04): the open card is used when the message names its player.
-        Some((Card::Transfer, root)) => {
-            let id = open_card_message(&root, request.index)?;
-            (Card::Transfer, root, Some(id))
-        }
-        _ => open_trade(request.index)?,
-    };
+    let (card, root, id) = resolve_trade_for_index(request.index)?;
     if card == Card::Trade {
         return Err(ToolError::new(
             Code::PreconditionFailed,
