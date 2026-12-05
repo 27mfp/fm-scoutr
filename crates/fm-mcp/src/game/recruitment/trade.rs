@@ -523,7 +523,7 @@ fn shape_counter(
         None
     };
     let fee_set = match request.fee {
-        Some(fee) => Some(set_money(root, fee, true)?),
+        Some(fee) => Some(set_money(root, fee)?),
         None => None,
     };
     let mut terms_set = Vec::new();
