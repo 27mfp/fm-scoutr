@@ -20,8 +20,8 @@ use crate::reply::{ToolError, ToolResult};
 const SQUAD_SCREEN: &str = "SquadScreen";
 const CANDIDATES_TOOL: &str = "YouthReportSiteYouthCandidatesTool";
 const MENU: &str = "FloatingElement";
-const YOUTH_TAB_LABELS: [&str; 2] = ["camadas jovens", "youth"];
-const CANDIDATES_LABELS: [&str; 2] = ["candidatos da formação", "youth candidates"];
+const YOUTH_TAB_KEY: [&str; 1] = ["camadas jovens"];
+const CANDIDATES_KEY: [&str; 1] = ["candidatos da formação"];
 const STEP: &str = "youth candidates";
 
 /// Open the youth candidates page and return its root path.
@@ -30,7 +30,7 @@ fn open_candidates() -> Result<String, ToolError> {
         bridge::open_tab(Some(SQUAD_SCREEN))?;
         wait_for_panel(STEP, SQUAD_SCREEN)?;
         let tab = wait_for(STEP, "the Camadas Jovens tab on the squad screen", || {
-            nav_entry(&YOUTH_TAB_LABELS)
+            nav_entry(&YOUTH_TAB_KEY)
         })?;
         press(&tab)?;
         let entry = poll_for(MENU_TRIES, || {
@@ -40,10 +40,11 @@ fn open_candidates() -> Result<String, ToolError> {
             else {
                 return Ok(None);
             };
+            let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
             Ok(
-                shown(json!({ "type": "SIText", "under": menu.path, "limit": 30 }))?
+                shown(json!({ "type": "SIText", "under": level, "limit": 30 }))?
                     .into_iter()
-                    .find(|el| plain(el).is_some_and(|t| matches_any(&t, &CANDIDATES_LABELS))),
+                    .find(|el| plain(el).is_some_and(|t| matches_any(&t, &CANDIDATES_KEY))),
             )
         })?
         .ok_or_else(|| {
@@ -113,10 +114,7 @@ pub(crate) fn parse_candidates(texts: &[Element]) -> Value {
                 None => pending_level = Some(text),
                 Some(level) => youth_teams.push(json!({ "team": text, "level": level })),
             }
-        } else if labels::is_label(
-            &text,
-            &["Recomendações da equipa técnica", "Staff recommendations"],
-        ) {
+        } else if labels::is_label(&text, &["Recomendações da equipa técnica"]) {
             after_recommendations = true;
         } else if after_recommendations {
             recommended = Some(text);
