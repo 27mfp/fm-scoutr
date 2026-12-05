@@ -17,8 +17,7 @@ use crate::game::club::{
 use crate::game::labels;
 use crate::game::recruitment::{open_player, same_player};
 use crate::game::ui::{
-    Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown,
-    shown_labelled, wait_for,
+    Element, MENU_TRIES, find, not_confirmed, open_panels, plain, poll_for, press, shown, wait_for,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -26,14 +25,13 @@ use crate::reply::{Backend, Code, ToolError, ToolResult};
 const MENU: &str = "FloatingElement";
 /// The player report banner's actions button sits in this frame.
 const FRAME_ACTIONS: &str = "FrameActions";
-const ACTIONS_LABELS: [&str; 2] = ["acções", "actions"];
 const ENTRY: &str = "EntryElement";
 const BACK_BUTTON: &str = "BackButton";
 const STEP: &str = "player action";
 /// How the plugin reports running a menu item's action (`UiControl.PressControl`).
 const RUN_VIA: &str = "MenuEntry.HandleInteraction";
-/// The menu folder holding a player's transfer actions.
-const TRANSFER_FOLDER: [&str; 2] = ["Transferência", "Transfer"];
+/// The menu folder holding a player's transfer actions (mapped in `label_ids.rs`).
+const TRANSFER_FOLDER: [&str; 1] = ["Transferência"];
 /// The transfer folder's entry that withdraws the club's offer for the player. It is listed only
 /// while an offer is out. No label id is generated for it yet (ADR 0013): it matches by its
 /// Portuguese and English text.
@@ -53,8 +51,8 @@ const RECALL_STEP: &str = "recall from loan";
 pub(crate) const OFFER_TO_CLUBS_ENTRY: [&str; 2] =
     ["Oferecer via TransferRoom", "Offer via TransferRoom"];
 const OFFER_TO_CLUBS_STEP: &str = "offer to clubs";
-/// The menu folder holding a player's contract actions.
-const CONTRACT_FOLDER: [&str; 2] = ["Contrato", "Contract"];
+/// The menu folder holding a player's contract actions (mapped in `label_ids.rs`).
+const CONTRACT_FOLDER: [&str; 1] = ["Contrato"];
 /// The contract folder's entry that triggers the extension clause of an own player's contract,
 /// one the club may run at its option. It asks first ("Activar cláusula de prolongamento do
 /// contrato por 1 ano(s) para …?") and is gone once run (live 2026-12-04). No label id is
@@ -150,17 +148,23 @@ fn level(index: usize, player: &str) -> Result<Option<Level>, ToolError> {
     Ok(Some(Level { entries }))
 }
 
-/// Open the player report's actions menu.
+/// Open the player report's actions menu via the unique `SIText` inside `FrameActions`.
 fn open_actions(player: &str) -> Result<Level, ToolError> {
-    let button = wait_for(STEP, "the Acções button on the player report", || {
+    let button = wait_for(STEP, "the actions button in FrameActions", || {
+        let Some(frame) = shown(json!({ "name": FRAME_ACTIONS, "limit": 5 }))?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
         Ok(
-            shown_labelled(json!({ "type": "SIText", "limit": 20 }), &ACTIONS_LABELS)?
+            shown(json!({ "type": "SIText", "under": frame.path, "limit": 5 }))?
                 .into_iter()
-                .find(|el| el.under(FRAME_ACTIONS)),
+                .next(),
         )
     })?;
     press(&button)?;
-    wait_for(STEP, "the Acções menu opening", || {
+    wait_for(STEP, "the actions menu opening", || {
         Ok(level(0, player)?.filter(|level| !level.entries.is_empty()))
     })
 }
@@ -1077,7 +1081,7 @@ impl Clause {
         }
     }
 
-    fn folder(self) -> &'static [&'static str; 2] {
+    fn folder(self) -> &'static [&'static str] {
         match self {
             Self::ContractExtension => &CONTRACT_FOLDER,
             Self::BuyBack => &TRANSFER_FOLDER,

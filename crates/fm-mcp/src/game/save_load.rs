@@ -18,27 +18,28 @@ use crate::game::bridge;
 use crate::game::career::answer_dialog;
 use crate::game::ui::{
     Element, LIST_STEP, LIST_VIEWS, READ_BACK_TRIES, find, not_confirmed, open_panels, parent,
-    pause, press, read_until, scan_list, scroll_of, shown, shown_labelled, strip_markup, wait_for,
-    wait_for_panel, wait_tries,
+    pause, press, read_until, scan_list, scroll_of, shown, strip_markup, wait_for, wait_for_panel,
+    wait_tries,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 use crate::save::saves;
 
-/// The FM menu in the title bar, and the rows of its open list.
+/// The FM menu in the title bar, and the rows of its open list:
+/// `[0]` Save Game, `[1]` Save Game As, `[2]` Load Game, ...
 const MENU: &str = "FMMenuDropdown";
 const MENU_ROW: &str = "FMMenuDropdownRowBody";
-const SAVE_AS_ENTRY: &str = "Gravar Jogo Como";
-const LOAD_ENTRY: &str = "Carregar Jogo";
+const SAVE_AS_ROW_INDEX: usize = 1;
+const LOAD_ROW_INDEX: usize = 2;
 
 const SAVE_BROWSER: &str = "SaveGameBrowser";
 const SAVE_BAR: &str = "SaveGameBottomBar";
-const SAVE_BUTTON: &str = "Gravar";
+/// Primary action button in both `SaveGameBottomBar` (Save) and `LoadGameBottomBar` (Load).
+const PRIMARY_BAR_BUTTON: &str = "button-primary-leading-icon-label";
 /// What shows while the game writes a save.
 const PROGRESS: &str = "ApplicationProgressPanel";
 
 const LOAD_BROWSER: &str = "LoadGameBrowser";
 const LOAD_BAR: &str = "LoadGameBottomBar";
-const LOAD_BUTTON: &str = "Carregar";
 /// The load browser's table, the cell that selects a row, and the pane that names the selection.
 const LOAD_TABLE: &str = "NonPhoneTable";
 const SELECTION_CELL: &str = "SelectionCell";
@@ -126,17 +127,32 @@ fn same_label(element: &Element, label: &str) -> bool {
         .is_some_and(|text| strip_markup(text).trim() == label)
 }
 
-/// Open the FM menu and press its `entry` row.
-fn press_menu_entry(entry: &str) -> Result<(), ToolError> {
+/// Pick row `slot` from the open FM menu's `FMMenuDropdownRowBody` items.
+fn pick_fm_menu_row(rows: &[Element], slot: usize) -> Option<&Element> {
+    if rows.len() > LOAD_ROW_INDEX {
+        return rows.get(slot);
+    }
+    None
+}
+
+/// Open the FM menu and press the `SIText` inside its `slot` row (`1` = Save Game As, `2` = Load Game).
+fn press_menu_row(slot: usize, name: &str) -> Result<(), ToolError> {
     let menu = shown(json!({ "type": "SIDropdown" }))?
         .into_iter()
         .find(|element| element.under(MENU))
         .ok_or_else(|| not_confirmed("menu", "the FM menu is not on screen"))?;
     press(&menu)?;
-    let row = wait_for("menu", &format!("the FM menu showing {entry:?}"), || {
-        Ok(shown_labelled(json!({ "type": "SIText" }), &[entry])?
-            .into_iter()
-            .find(|element| element.under(MENU_ROW)))
+    let row = wait_for("menu", &format!("the FM menu showing {name}"), || {
+        let rows = shown(json!({ "name": MENU_ROW, "limit": 30 }))?;
+        let Some(body) = pick_fm_menu_row(&rows, slot) else {
+            return Ok(None);
+        };
+        Ok(
+            shown(json!({ "type": "SIText", "under": body.path, "limit": 5 }))?
+                .into_iter()
+                .next()
+                .or_else(|| Some(body.clone())),
+        )
     })?;
     press(&row)?;
     Ok(())
@@ -150,13 +166,22 @@ fn panel_root(panel: &str) -> Result<Option<String>, ToolError> {
         .map(|root| root.path))
 }
 
-/// The SIText labelled `label` in the bar `bar` of the panel at `root`.
-fn bar_button(root: &str, bar: &str, label: &str) -> Result<Option<Element>, ToolError> {
-    Ok(
-        shown_labelled(json!({ "type": "SIText", "under": root }), &[label])?
-            .into_iter()
-            .find(|element| element.under(bar)),
-    )
+/// Pick the unique primary `SIButton` (`button-primary-leading-icon-label`) in `bar`.
+fn pick_primary_bar_button<'a>(buttons: &'a [Element], bar: &str) -> Option<&'a Element> {
+    buttons
+        .iter()
+        .find(|el| el.name.as_deref() == Some(PRIMARY_BAR_BUTTON) && el.under(bar))
+}
+
+/// The primary `SIButton` in the bottom bar `bar` of the browser panel at `root`.
+fn bar_primary_button(root: &str, bar: &str) -> Result<Option<Element>, ToolError> {
+    let buttons = shown(json!({
+        "name": PRIMARY_BAR_BUTTON,
+        "type": "SIButton",
+        "under": root,
+        "limit": 10
+    }))?;
+    Ok(pick_primary_bar_button(&buttons, bar).cloned())
 }
 
 /// The `game_save_as` tool: write the open career to a new save named `name`.
@@ -174,7 +199,7 @@ pub fn save_as(arguments: &Value) -> ToolResult {
         .with_details(json!({ "paths": existing })));
     }
 
-    press_menu_entry(SAVE_AS_ENTRY)?;
+    press_menu_row(SAVE_AS_ROW_INDEX, "Save Game As")?;
     wait_for_panel("save as", SAVE_BROWSER)?;
     let root = wait_for("save as", "the save browser binding", || {
         panel_root(SAVE_BROWSER)
@@ -201,9 +226,9 @@ pub fn save_as(arguments: &Value) -> ToolResult {
             format!("the save name field shows {typed:?}, not {name:?}"),
         ));
     }
-    let button = bar_button(&root, SAVE_BAR, SAVE_BUTTON)?
-        .ok_or_else(|| not_confirmed("save as", "the save browser shows no \"Gravar\" button"))?;
-    bridge::ui_press(&button.path, Some(SAVE_BUTTON), false)?;
+    let button = bar_primary_button(&root, SAVE_BAR)?
+        .ok_or_else(|| not_confirmed("save as", "the save browser shows no primary save button"))?;
+    press(&button)?;
 
     // The browser closes and the progress panel goes once the file is written.
     wait_tries("save as", "the save finishing", SAVE_READS, || {
@@ -299,7 +324,7 @@ pub fn load_save(arguments: &Value) -> ToolResult {
         ));
     }
 
-    press_menu_entry(LOAD_ENTRY)?;
+    press_menu_row(LOAD_ROW_INDEX, "Load Game")?;
     // With progress unsaved the game first asks whether to save it.
     let asked = wait_for("load", "the load browser or the save question", || {
         let panels = open_panels()?;
@@ -349,10 +374,10 @@ pub fn load_save(arguments: &Value) -> ToolResult {
             format!("the details pane does not name {name:?} after selecting its row"),
         )
     })?;
-    let button = wait_for("load", "\"Carregar\" enabling", || {
-        Ok(bar_button(&root, LOAD_BAR, LOAD_BUTTON)?.filter(|button| button.enabled))
+    let button = wait_for("load", "the primary load button enabling", || {
+        Ok(bar_primary_button(&root, LOAD_BAR)?.filter(|button| button.enabled))
     })?;
-    bridge::ui_press(&button.path, Some(LOAD_BUTTON), false)?;
+    press(&button)?;
 
     let mut watch = LoadWatch::default();
     wait_tries("load", "the save loading", LOAD_READS, || {
