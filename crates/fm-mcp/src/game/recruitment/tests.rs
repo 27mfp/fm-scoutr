@@ -1962,3 +1962,151 @@ fn trade_offer_with_index_closes_non_matching_open_card_before_opening_inbox() {
         err.message
     );
 }
+
+#[test]
+fn transfer_status_succeeds_without_loan_tab_and_refuses_loan_change() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let menu_open = Arc::new(AtomicBool::new(false));
+    let menu_open_srv = menu_open.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game",
+                "open_panels": [PLAYER_REPORT, "TransferStatus"]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["type"].as_str()) {
+                (Some(TITLE_PLAYER_NAME), _) => json!({"matches": [
+                    {"path": "0/title/name", "name": TITLE_PLAYER_NAME, "type": "SIText", "text": "Josh Wynder", "shown": true, "enabled": true}
+                ]}),
+                (Some("TransferStatus"), Some("Panel")) => json!({"matches": [
+                    {"path": "0/status", "name": "TransferStatus", "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (Some("transfer-status-tab"), _) => json!({"matches": [
+                    {"path": "0/status/ttab", "name": "transfer-status-tab", "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                // No loan-status-tab on this player's page (#71).
+                (Some("loan-status-tab"), _) => json!({"matches": []}),
+                (Some("SetTransferStatusDropdown"), _) => json!({"matches": [
+                    {"path": "0/status/tdd", "name": "SetTransferStatusDropdown", "type": "VisualElement", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("SIDropdown")) => json!({"matches": [
+                    {"path": "0/status/tdd/dd", "name": null, "type": "SIDropdown", "shown": true, "enabled": true}
+                ]}),
+                (Some(MENU), _) => json!({"matches": if menu_open_srv.load(Ordering::SeqCst) {
+                    vec![json!({"path": "0/menu", "name": MENU, "type": "VisualElement", "shown": true, "enabled": true})]
+                } else {
+                    vec![]
+                }}),
+                (None, Some("SIText")) if request["under"].as_str() == Some("0/menu") => {
+                    json!({"matches": [
+                        {"path": "0/menu/o0", "name": "text", "type": "SIText", "text": "Not set", "shown": true, "enabled": true, "ancestors": ["floating-element-root"]},
+                        {"path": "0/menu/o1", "name": "text", "type": "SIText", "text": "Transfer Listed", "shown": true, "enabled": true, "ancestors": ["floating-element-root"]}
+                    ]})
+                }
+                (None, Some("SIText")) if request["under"].as_str() == Some("0/status") => {
+                    json!({"matches": [
+                        {"path": "0/status/tdd/sel", "name": "text", "type": "SIText", "text": "Not set", "shown": true, "enabled": true, "ancestors": ["SetTransferStatusDropdown", "SelectionField"]},
+                        {"path": "0/status/val", "name": "value", "type": "SIText", "text": "€5M", "shown": true, "enabled": true, "ancestors": ["LeftFrame", "TransferValue"]}
+                    ]})
+                }
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                match request["path"].as_str() {
+                    Some("0/status/tdd/dd") => menu_open_srv.store(true, Ordering::SeqCst),
+                    Some("0/menu/o0") => menu_open_srv.store(false, Ordering::SeqCst),
+                    Some("0/status/ttab") => {}
+                    other => panic!("unexpected press {other:?}"),
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+
+    // Read succeeds with loan_status absent instead of failing with "shows no loan-status-tab".
+    let read = selling::transfer_status(&json!({"name": "Josh Wynder"})).unwrap();
+    assert_eq!(read["status"]["transfer_status"], json!("Not set"));
+    assert_eq!(read["status"]["loan_status"], Value::Null);
+    assert_eq!(read["options"]["loan_status"], json!([]));
+
+    // Explicitly requesting loan_status refuses cleanly with PreconditionFailed.
+    let err = selling::transfer_status(&json!({
+        "name": "Josh Wynder",
+        "loan_status": "Available for Loan"
+    }))
+    .unwrap_err();
+    assert_eq!(err.code, Code::PreconditionFailed);
+}
+
+#[test]
+fn open_player_retries_once_after_settling_when_first_pass_misses() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let report_open = Arc::new(AtomicBool::new(false));
+    let report_open_srv = report_open.clone();
+    let settled_polls = Arc::new(AtomicUsize::new(0));
+    let settled_polls_srv = settled_polls.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                // Report busy once right after advance, then settled.
+                let poll = settled_polls_srv.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "phase": "in_game",
+                    "is_processing": poll == 0,
+                    "open_panels": if report_open_srv.load(Ordering::SeqCst) {
+                        vec![PLAYER_REPORT]
+                    } else {
+                        vec!["PortalScreen"]
+                    }
+                })
+            }
+            "ui_find" => json!({"matches": if report_open_srv.load(Ordering::SeqCst) {
+                vec![json!({"path": "0/title/name", "name": TITLE_PLAYER_NAME, "type": "SIText", "text": "Mohamed Lecat", "shown": true, "enabled": true})]
+            } else {
+                vec![]
+            }}),
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/row/p"));
+                assert_eq!(request["link"], json!(42));
+                report_open_srv.store(true, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let mut attempts = 0usize;
+    let opened = open_player_with("Mohamed Lecat", |_| {
+        attempts += 1;
+        if attempts == 1 {
+            Ok(Err(Vec::new()))
+        } else {
+            Ok(Ok(text(
+                "0/row/p",
+                Some("primary-text"),
+                "<link=\"42\">Mohamed Lecat</link>",
+                &[],
+            )))
+        }
+    })
+    .unwrap();
+    assert_eq!(opened, "Mohamed Lecat");
+    assert_eq!(attempts, 2);
+    assert!(settled_polls.load(Ordering::SeqCst) >= 2);
+}
