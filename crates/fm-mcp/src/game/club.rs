@@ -7,9 +7,10 @@ use crate::game::bridge;
 use crate::game::labels::{contains_label, is_label, localized};
 use crate::game::secondary_tabs::open_by_event;
 use crate::game::ui::{
-    Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, find, matches_any,
-    more_tab, nav_entry, not_confirmed, panel_closes, panel_open, panel_opens, pause, plain,
-    poll_for, press, read_until, scan_list, shared_segments, shown, wait_for, wait_for_panel,
+    Element, LIST_STEP, LIST_VIEWS, MENU_TRIES, MODAL_TRIES, READ_BACK_TRIES, common_prefix, find,
+    matches_any, more_tab, nav_entry, not_confirmed, panel_closes, panel_open, panel_opens, parent,
+    pause, plain, poll_for, press, read_until, scan_list, shared_segments, shown, wait_for,
+    wait_for_panel,
 };
 use crate::reply::{Backend, Code, ToolError, ToolResult};
 
@@ -5575,6 +5576,1690 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
     }))
 }
 
+// Handlers ready to be wired into `tools/mod.rs` by the central integration pass.
+#[allow(dead_code)]
+mod pending_actions {
+    use super::*;
+
+    /// Local `ui_bindings` event lookup helper (independent of `ui::buttons_by_event`): returns
+    /// buttons whose bound `events` carry an `event_name` matching any entry in `want_events`, plus a
+    /// second list of buttons tagged `EventToPluginContext` without an `event_name` (older plugin
+    /// builds) so callers can prefer them during structural fallback.
+    fn club_buttons_by_event_from(
+        reply: &Value,
+        buttons: &[Element],
+        want_events: &[&str],
+    ) -> (Vec<Element>, Vec<Element>) {
+        let mut exact = Vec::new();
+        let mut plugin_ctx = Vec::new();
+        let Some(items) = reply.get("items").and_then(Value::as_array) else {
+            return (exact, plugin_ctx);
+        };
+        for item in items {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(events) = item.get("events").and_then(Value::as_array) else {
+                continue;
+            };
+            let Some(btn) = buttons.iter().find(|b| b.path == path) else {
+                continue;
+            };
+            let has_exact = events.iter().any(|ev| {
+                ev.get("event_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| want_events.iter().any(|w| name.eq_ignore_ascii_case(w)))
+            });
+            if has_exact {
+                if !exact.iter().any(|b: &Element| b.path == btn.path) {
+                    exact.push(btn.clone());
+                }
+                continue;
+            }
+            let has_untyped_plugin_ctx = events.iter().any(|ev| {
+                ev.get("type").and_then(Value::as_str) == Some("EventToPluginContext")
+                    && ev.get("event_name").and_then(Value::as_str).is_none()
+            });
+            if has_untyped_plugin_ctx && !plugin_ctx.iter().any(|b: &Element| b.path == btn.path) {
+                plugin_ctx.push(btn.clone());
+            }
+        }
+        (exact, plugin_ctx)
+    }
+
+    fn club_buttons_by_event(
+        buttons: &[Element],
+        want_events: &[&str],
+    ) -> Result<(Vec<Element>, Vec<Element>), ToolError> {
+        if buttons.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut exact = Vec::new();
+        let mut plugin_ctx = Vec::new();
+        for chunk in buttons.chunks(64) {
+            let paths: Vec<String> = chunk.iter().map(|b| b.path.clone()).collect();
+            let Some(reply) = bridge::ui_bindings(&paths, false)? else {
+                return Ok((Vec::new(), Vec::new()));
+            };
+            let (chunk_exact, chunk_ctx) = club_buttons_by_event_from(&reply, chunk, want_events);
+            exact.extend(chunk_exact);
+            plugin_ctx.extend(chunk_ctx);
+        }
+        Ok((exact, plugin_ctx))
+    }
+
+    /// Whether `want_date` (either `YYYY-MM-DD` or any free-text substring such as `"15/07"`)
+    /// matches one of `row_texts`.
+    pub(super) fn fixture_date_matches(row_texts: &[String], want_date: &str) -> bool {
+        let q = want_date.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        if row_texts.iter().any(|t| t.to_lowercase().contains(&q)) {
+            return true;
+        }
+        if let Some((year, month, day)) = crate::game::profile::parse_date(want_date) {
+            let variants = [
+                format!("{year:04}-{month:02}-{day:02}"),
+                format!("{day:02}/{month:02}/{year:04}"),
+                format!("{day}/{month}/{year:04}"),
+                format!("{day:02}/{month:02}"),
+                format!("{day}/{month}"),
+            ];
+            return row_texts.iter().any(|t| {
+                let lower = t.to_lowercase();
+                variants.iter().any(|v| lower.contains(v))
+            });
+        }
+        false
+    }
+
+    fn is_cancel_friendly_button(button: &Element) -> bool {
+        let matches_hint = |s: &str| {
+            let lower = s.to_lowercase();
+            lower.contains("cancelfriendly")
+                || lower.contains("cancel-friendly")
+                || lower.contains("cancel_friendly")
+        };
+        button.name.as_deref().is_some_and(matches_hint)
+            || button.classes.iter().any(|c| matches_hint(c))
+            || button.ancestors.iter().take(3).any(|a| matches_hint(a))
+    }
+
+    fn pick_cancel_friendly_button(buttons: &[Element]) -> Result<Option<Element>, ToolError> {
+        let (exact, plugin_ctx) = club_buttons_by_event(buttons, &["EventFmxCancelFriendly"])?;
+        if let Some(btn) = exact.into_iter().next() {
+            return Ok(Some(btn));
+        }
+        let structural: Vec<Element> = buttons
+            .iter()
+            .filter(|b| is_cancel_friendly_button(b))
+            .cloned()
+            .collect();
+        if let Some(preferred) = structural
+            .iter()
+            .find(|b| plugin_ctx.iter().any(|ctx| ctx.path == b.path))
+        {
+            return Ok(Some(preferred.clone()));
+        }
+        Ok(structural.into_iter().next())
+    }
+
+    struct FixtureRowMatch {
+        row_path: String,
+        selection_cell: Option<Element>,
+        opponent_el: Element,
+        opponent: String,
+        date: Option<String>,
+    }
+
+    fn find_fixture_row_in_view(
+        tab_path: &str,
+        club_lower: &str,
+        want_date: Option<&str>,
+    ) -> Result<Option<FixtureRowMatch>, ToolError> {
+        let texts = shown(json!({ "type": "SIText", "under": tab_path, "limit": 240 }))?;
+        let cells = shown(json!({ "name": "SelectionCell", "under": tab_path, "limit": 120 }))?;
+
+        // Collect candidate opponent elements (exact match first, then ClubLink substring, then substring).
+        let mut candidates: Vec<(u8, &Element, String)> = Vec::new();
+        for el in &texts {
+            let Some(text) = plain(el) else {
+                continue;
+            };
+            let lower = text.to_lowercase();
+            let score = if lower == club_lower {
+                3
+            } else if el.under("ClubLink") && lower.contains(club_lower) {
+                2
+            } else if lower.contains(club_lower) {
+                1
+            } else {
+                0
+            };
+            if score > 0 {
+                candidates.push((score, el, text));
+            }
+        }
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+        // Sibling ClubLink paths help compute the row prefix when SelectionCell is absent.
+        let club_paths: Vec<&str> = texts
+            .iter()
+            .filter(|el| el.under("ClubLink") || el.name.as_deref() == Some("primary-text"))
+            .map(|el| el.path.as_str())
+            .collect();
+        let club_prefix = if club_paths.len() >= 2 {
+            Some(common_prefix(club_paths.iter().copied()))
+        } else {
+            None
+        };
+
+        for (_, opp_el, opp_text) in candidates {
+            let selection_cell = cells
+                .iter()
+                .filter(|c| c.contains(opp_el))
+                .max_by_key(|c| c.path.len())
+                .cloned();
+            let row_path = if let Some(ref cell) = selection_cell {
+                cell.path.clone()
+            } else if let Some(ref prefix) = club_prefix
+                && let Some(rest) = opp_el.path.strip_prefix(&format!("{prefix}/"))
+                && let Some((seg, _)) = rest.split_once('/')
+            {
+                format!("{prefix}/{seg}")
+            } else {
+                let p = parent(&opp_el.path);
+                if p.len() > tab_path.len() {
+                    p.to_string()
+                } else {
+                    opp_el.path.clone()
+                }
+            };
+            let row_prefix = format!("{row_path}/");
+            let row_texts: Vec<String> = texts
+                .iter()
+                .filter(|t| t.path == row_path || t.path.starts_with(&row_prefix))
+                .filter_map(plain)
+                .collect();
+            if let Some(d) = want_date
+                && !fixture_date_matches(&row_texts, d)
+            {
+                continue;
+            }
+            let detected_date = if let Some(d) = want_date {
+                row_texts
+                    .iter()
+                    .find(|t| fixture_date_matches(&[(*t).clone()], d))
+                    .cloned()
+                    .or_else(|| Some(d.to_string()))
+            } else {
+                row_texts
+                    .iter()
+                    .find(|t| {
+                        t.chars().any(|c| c.is_ascii_digit())
+                            && (t.contains('/') || t.contains('-'))
+                            && t.as_str() != opp_text
+                    })
+                    .cloned()
+            };
+            return Ok(Some(FixtureRowMatch {
+                row_path,
+                selection_cell,
+                opponent_el: opp_el.clone(),
+                opponent: opp_text,
+                date: detected_date,
+            }));
+        }
+        Ok(None)
+    }
+
+    fn scan_fixture_row(
+        tab_path: &str,
+        club_lower: &str,
+        want_date: Option<&str>,
+    ) -> Result<Option<FixtureRowMatch>, ToolError> {
+        let scroll = find(json!({ "type": "SIScrollView", "under": tab_path, "limit": 6 }))?
+            .into_iter()
+            .find(|el| {
+                el.shown
+                    && el
+                        .classes
+                        .iter()
+                        .any(|c| c == "virtualised-list__scroll-view")
+            });
+        if let Some(scroll) = scroll {
+            scan_list(&scroll.path, LIST_STEP, 10, || {
+                find_fixture_row_in_view(tab_path, club_lower, want_date)
+            })
+        } else {
+            find_fixture_row_in_view(tab_path, club_lower, want_date)
+        }
+    }
+
+    /// The `game_friendly_cancel` tool: open `CalendarToolFixturesTab`, locate a scheduled friendly
+    /// matching `opponent` (and optional `date`), verify an enabled `EventFmxCancelFriendly` button
+    /// exists, preview on dry-run (`confirm: false`), or cancel with modal confirmation and read-back
+    /// (`confirm: true`).
+    pub fn friendly_cancel(arguments: &Value) -> ToolResult {
+        let opponent = arguments
+            .get("opponent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "opponent is required",
+                    "Pass the opponent club name of the scheduled friendly to cancel.",
+                )
+            })?;
+        let want_date = arguments
+            .get("date")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let tab_path = open_portal_secondary_entry(
+            CALENDAR_FIXTURES_TAB,
+            &CALENDAR_TAB_LABELS,
+            &AGENDA_LABELS,
+        )?;
+        let club_lower = friendly_club_name(opponent).to_lowercase();
+        let Some(row) = scan_fixture_row(&tab_path, &club_lower, want_date)? else {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                format!(
+                    "no scheduled fixture matching {opponent:?} found on {CALENDAR_FIXTURES_TAB}"
+                ),
+                "Check the Fixture Schedule or pass a matching opponent (and optional date).",
+            ));
+        };
+
+        // First look for EventFmxCancelFriendly directly inside the fixture row.
+        let row_buttons = shown(json!({ "type": "SIButton", "under": row.row_path, "limit": 20 }))?;
+        let mut cancel_btn = pick_cancel_friendly_button(&row_buttons)?;
+        if cancel_btn.is_none() {
+            // Otherwise select the fixture row and inspect buttons shown under CalendarToolFixturesTab.
+            let select_target = row.selection_cell.as_ref().unwrap_or(&row.opponent_el);
+            press(select_target)?;
+            pause();
+            let tab_buttons =
+                shown(json!({ "type": "SIButton", "under": tab_path, "limit": 120 }))?;
+            cancel_btn = pick_cancel_friendly_button(&tab_buttons)?;
+        }
+
+        let Some(cancel_btn) = cancel_btn.filter(|b| b.enabled) else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "fixture against {:?} cannot be cancelled (no enabled Cancel Friendly button)",
+                    row.opponent
+                ),
+                "Only scheduled friendlies can be cancelled; competitive fixtures cannot be cancelled. To change a friendly's date, venue, or opponent in FM 27, cancel it and call game_friendly_arrange.",
+            ));
+        };
+
+        if !confirm {
+            return Ok(json!({
+                "cancelled": false,
+                "confirmed": false,
+                "opponent": row.opponent,
+                "date": row.date,
+                "cancel_enabled": true,
+                "note": "Dry run: pass apply: true to cancel this friendly.",
+            }));
+        }
+
+        press(&cancel_btn)?;
+        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+
+        let matched_opp = row.opponent.clone();
+        let (gone, _) = read_until(
+            READ_BACK_TRIES,
+            || {
+                if want_date.is_some() {
+                    Ok(scan_fixture_row(&tab_path, &club_lower, want_date)?.is_some())
+                } else {
+                    fixture_in_schedule(&matched_opp)
+                }
+            },
+            |still_present| !*still_present,
+        )?;
+        if !gone {
+            return Err(not_confirmed(
+                CALENDAR_FIXTURES_TAB,
+                format!(
+                    "pressed Cancel Friendly for {matched_opp:?} but the fixture still appears in the schedule"
+                ),
+            ));
+        }
+
+        Ok(json!({
+            "cancelled": true,
+            "confirmed": true,
+            "opponent": matched_opp,
+            "date": row.date,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+        }))
+    }
+
+    const INTERNATIONAL_INSTRUCTIONS_ACTION_ID: &str = "PlayerSetInternationalInstructions";
+    const INTERNATIONAL_INSTRUCTIONS_LABELS: [&str; 4] = [
+        "Definir instruções internacionais",
+        "Instruções internacionais",
+        "Set International Instructions",
+        "International Instructions",
+    ];
+
+    fn resolve_choice_index(labels: &[String], choice: &Value) -> Option<usize> {
+        if let Some(idx) = choice.as_u64() {
+            let idx = idx as usize;
+            return (idx < labels.len()).then_some(idx);
+        }
+        let raw = choice.as_str()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let lower = raw.to_lowercase();
+        if let Some(exact) = labels.iter().position(|l| l.trim().to_lowercase() == lower) {
+            return Some(exact);
+        }
+        if let Some(sub) = labels
+            .iter()
+            .position(|l| l.trim().to_lowercase().contains(&lower))
+        {
+            return Some(sub);
+        }
+        raw.parse::<usize>().ok().filter(|&idx| idx < labels.len())
+    }
+
+    fn close_floating_menu(tab_to_toggle: Option<&Element>) -> Result<(), ToolError> {
+        let is_open = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .any(|el| el.shown && el.children > 0);
+        if is_open && let Some(tab) = tab_to_toggle {
+            let _ = press(tab);
+            pause();
+        }
+        Ok(())
+    }
+
+    fn subtab_parent_hint(action_id: &str) -> Result<Option<String>, ToolError> {
+        let Some(reply) = bridge::ui_bindings(&[], true)? else {
+            return Ok(None);
+        };
+        Ok(reply
+            .get("subtabs")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find_map(|entry| {
+                    if entry.get("is_valid").and_then(Value::as_bool) == Some(true)
+                        && entry
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .is_some_and(|a| a.eq_ignore_ascii_case(action_id))
+                    {
+                        entry
+                            .get("parent")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+            }))
+    }
+
+    fn entry_matches_bound_or_fallback(
+        label: &str,
+        bound_label: Option<&str>,
+        fallback_labels: &[&str],
+    ) -> bool {
+        if let Some(want) = bound_label {
+            return label.trim().eq_ignore_ascii_case(want.trim());
+        }
+        let lower = label.trim().to_lowercase();
+        matches_any_label(label, fallback_labels)
+            || fallback_labels.iter().any(|f| {
+                let fl = f.to_lowercase();
+                lower == fl || lower.contains(&fl)
+            })
+    }
+
+    fn ordered_player_report_tabs(
+        preferred_parents: &[String],
+        priority_labels: &[&str],
+    ) -> Result<Vec<(String, Element)>, ToolError> {
+        let tabs: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .filter(|el| el.under(SECONDARY_TABS))
+            .filter_map(|el| plain(&el).map(|t| (t, el)))
+            .collect();
+        let mut ranked: Vec<(u8, String, Element)> = tabs
+            .into_iter()
+            .map(|(label, el)| {
+                let rank = if preferred_parents
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(label.trim()))
+                {
+                    0
+                } else if priority_labels
+                    .iter()
+                    .any(|p| label.trim().eq_ignore_ascii_case(p))
+                    || matches_any_label(&label, priority_labels)
+                {
+                    1
+                } else {
+                    2
+                };
+                (rank, label, el)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _, _)| *rank);
+        Ok(ranked.into_iter().map(|(_, lbl, el)| (lbl, el)).collect())
+    }
+
+    fn open_player_tab_menu(tab: &Element) -> Result<Option<Element>, ToolError> {
+        // Close any previously open menu first so pressing the next tab opens a fresh menu.
+        let was_open = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .any(|el| el.shown && el.children > 0);
+        if was_open {
+            press(tab)?;
+            if let Some(m) = poll_for(2, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })? {
+                return Ok(Some(m));
+            }
+        }
+        press(tab)?;
+        poll_for(MENU_TRIES, || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })
+    }
+
+    fn open_child_submenu(
+        child_dd: &Element,
+        min_children: usize,
+    ) -> Result<Option<String>, ToolError> {
+        press(child_dd)?;
+        poll_for(MENU_TRIES, || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children >= min_children)
+                .map(|m| format!("{}/{}", m.path, m.children - 1)))
+        })
+    }
+
+    /// The `game_internationals_manage` tool: open `player`'s `PlayerReport`, locate the
+    /// `PlayerSetInternationalInstructions` menu entry, list available international participation
+    /// restriction options on dry-run (`confirm: false` or `instruction` omitted), or apply the chosen
+    /// `instruction` (by 0-based index or label) with modal confirmation (`confirm: true`).
+    pub fn internationals_manage(arguments: &Value) -> ToolResult {
+        let player = arguments
+            .get("player")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "player is required",
+                    "Pass the squad player's name (for example from game_internationals_read).",
+                )
+            })?;
+        let want_instruction = match arguments.get("instruction") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) if n.as_u64().is_some() => Some(Value::Number(n.clone())),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                Some(Value::String(s.trim().to_string()))
+            }
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "instruction must be a non-empty label or 0-based integer index",
+                    "Omit instruction to list available international restriction options.",
+                ));
+            }
+        };
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let matched_player = open_squad_player_report(player)?;
+        let bound_label =
+            crate::game::ui::subtab_action_label(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
+        let parent_hint = subtab_parent_hint(INTERNATIONAL_INSTRUCTIONS_ACTION_ID)?;
+        let preferred_parents: Vec<String> = parent_hint.into_iter().collect();
+        let tabs = ordered_player_report_tabs(
+            &preferred_parents,
+            &[
+                "Internacional",
+                "International",
+                "Dados Pessoais",
+                "Personal Details",
+                "Desenvolvimento",
+                "Development",
+            ],
+        )?;
+
+        let mut found: Option<(Element, String, Element, Option<Element>, usize)> = None;
+        for (_, tab_el) in &tabs {
+            let Some(menu) = open_player_tab_menu(tab_el)? else {
+                continue;
+            };
+            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+            if let Some((lbl, el, child_dd)) = top_rows.iter().find(|(lbl, _, _)| {
+                entry_matches_bound_or_fallback(
+                    lbl,
+                    bound_label.as_deref(),
+                    &INTERNATIONAL_INSTRUCTIONS_LABELS,
+                )
+            }) {
+                found = Some((tab_el.clone(), lbl.clone(), el.clone(), child_dd.clone(), 2));
+                break;
+            }
+            // Check 1-level ChildDropdown submenus (e.g. Internacional / Interacção).
+            for (_, _, maybe_dd) in &top_rows {
+                let Some(dd) = maybe_dd else {
+                    continue;
+                };
+                let Some(sub_path) = open_child_submenu(dd, 2)? else {
+                    continue;
+                };
+                let sub_rows = dropdown_rows_under(&sub_path)?;
+                if let Some((lbl, el, child_dd)) = sub_rows.into_iter().find(|(lbl, _, _)| {
+                    entry_matches_bound_or_fallback(
+                        lbl,
+                        bound_label.as_deref(),
+                        &INTERNATIONAL_INSTRUCTIONS_LABELS,
+                    )
+                }) {
+                    found = Some((tab_el.clone(), lbl, el, child_dd, 3));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            close_floating_menu(Some(tab_el))?;
+        }
+
+        let Some((owner_tab, entry_label, entry_el, child_dd, next_depth)) = found else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "international instructions ({INTERNATIONAL_INSTRUCTIONS_ACTION_ID}) are unavailable for {matched_player}"
+                ),
+                "The player must be called up for international duty and eligible for international instructions.",
+            ));
+        };
+
+        if !entry_el.enabled {
+            close_floating_menu(Some(&owner_tab))?;
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("{entry_label:?} is disabled for {matched_player}"),
+                "The player must have an active international call-up to set international restrictions.",
+            ));
+        }
+
+        if let Some(dd) = child_dd {
+            let Some(opt_menu) = open_child_submenu(&dd, next_depth)? else {
+                close_floating_menu(Some(&owner_tab))?;
+                return Err(not_confirmed(
+                    PLAYER_REPORT,
+                    format!("{entry_label:?} submenu did not open"),
+                ));
+            };
+            let opt_rows = dropdown_rows_under(&opt_menu)?;
+            let option_labels: Vec<String> = opt_rows.iter().map(|(l, _, _)| l.clone()).collect();
+
+            if want_instruction.is_none() || !confirm {
+                let selected_preview = if let Some(ref choice) = want_instruction {
+                    let Some(idx) = resolve_choice_index(&option_labels, choice) else {
+                        close_floating_menu(Some(&owner_tab))?;
+                        return Err(ToolError::invalid(
+                            format!("no international instruction matching {choice}"),
+                            format!("Available options: {}", option_labels.join(", ")),
+                        )
+                        .with_details(json!({ "options": option_labels })));
+                    };
+                    Some(option_labels[idx].clone())
+                } else {
+                    None
+                };
+                close_floating_menu(Some(&owner_tab))?;
+                return Ok(json!({
+                    "changed": false,
+                    "confirmed": false,
+                    "player": matched_player,
+                    "action_entry": entry_label,
+                    "options": option_labels,
+                    "selected_preview": selected_preview,
+                    "note": "Dry run: pass instruction and apply: true to set international restrictions.",
+                }));
+            }
+
+            let choice = want_instruction.as_ref().unwrap();
+            let Some(idx) = resolve_choice_index(&option_labels, choice) else {
+                close_floating_menu(Some(&owner_tab))?;
+                return Err(ToolError::invalid(
+                    format!("no international instruction matching {choice}"),
+                    format!("Available options: {}", option_labels.join(", ")),
+                )
+                .with_details(json!({ "options": option_labels })));
+            };
+            let (matched_opt_label, opt_el, _) = &opt_rows[idx];
+            if !opt_el.enabled {
+                close_floating_menu(Some(&owner_tab))?;
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!(
+                        "international instruction {matched_opt_label:?} is disabled for {matched_player}"
+                    ),
+                    "Choose an enabled option from the international instructions menu.",
+                ));
+            }
+            press(opt_el)?;
+            let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+            return Ok(json!({
+                "changed": true,
+                "confirmed": true,
+                "player": matched_player,
+                "action_entry": entry_label,
+                "instruction": matched_opt_label,
+                "dialog_title": dialog_title,
+                "dialog_message": dialog_message,
+                "dialog_confirmed": dialog_confirmed,
+            }));
+        }
+
+        // Leaf entry (no submenu): never mutate on dry-run.
+        if want_instruction.is_none() || !confirm {
+            close_floating_menu(Some(&owner_tab))?;
+            return Ok(json!({
+                "changed": false,
+                "confirmed": false,
+                "player": matched_player,
+                "action_entry": entry_label,
+                "options": [],
+                "note": "Dry run: pass instruction and apply: true to apply international instructions.",
+            }));
+        }
+
+        press(&entry_el)?;
+        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+        let instruction_text = want_instruction
+            .as_ref()
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some(v.to_string()))
+            })
+            .unwrap_or_else(|| entry_label.clone());
+        Ok(json!({
+            "changed": true,
+            "confirmed": true,
+            "player": matched_player,
+            "action_entry": entry_label,
+            "instruction": instruction_text,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+        }))
+    }
+
+    const COC_INCREMENT_EVENT: &str = "EventFmxCodeOfConductIncrementFine";
+    const COC_DECREMENT_EVENT: &str = "EventFmxCodeOfConductDecrementFine";
+    const COC_CHANGE_EVENT: &str = "EventFmxCodeOfConductChangeFine";
+
+    struct SanctionSpec {
+        key: &'static str,
+        action_id: &'static str,
+        fallback_labels: &'static [&'static str],
+    }
+
+    const SANCTION_SPECS: [SanctionSpec; 4] = [
+        SanctionSpec {
+            key: "discipline",
+            action_id: "PersonDisciplinePlayer",
+            fallback_labels: &["Disciplinar Jogador", "Discipline Player"],
+        },
+        SanctionSpec {
+            key: "warn_conduct",
+            action_id: "WarnPlayerConduct",
+            fallback_labels: &["Avisar sobre comportamento", "Warn Player About Conduct"],
+        },
+        SanctionSpec {
+            key: "warn_performance",
+            action_id: "WarnPlayerPerformance",
+            fallback_labels: &["Avisar sobre exibições", "Warn Player About Performance"],
+        },
+        SanctionSpec {
+            key: "warn_training",
+            action_id: "WarnPlayerTrainingDevelopment",
+            fallback_labels: &["Avisar sobre treino", "Warn Player About Training"],
+        },
+    ];
+
+    #[derive(Clone, Debug)]
+    struct CodeOfConductRow {
+        index: usize,
+        row_key: String,
+        offence: String,
+        texts: Vec<String>,
+        increment_btn: Option<Element>,
+        decrement_btn: Option<Element>,
+        change_ctrl: Option<Element>,
+    }
+
+    fn read_discipline_lines(root_path: &str) -> Result<Vec<String>, ToolError> {
+        Ok(
+            shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?
+                .into_iter()
+                .filter(|el| {
+                    !el.under("BansTab") && !el.under("CodeOfConductTab") && !el.under("HistoryTab")
+                })
+                .filter_map(|el| plain(&el))
+                .collect(),
+        )
+    }
+
+    fn is_coc_increment_structural(el: &Element) -> bool {
+        let hint = |s: &str| {
+            let lower = s.to_lowercase();
+            lower.contains("increment")
+                || lower.contains("plus")
+                || lower.contains("increase")
+                || lower.contains("fine-up")
+        };
+        el.name.as_deref().is_some_and(hint)
+            || el.classes.iter().any(|c| hint(c))
+            || el.ancestors.iter().take(2).any(|a| hint(a))
+            || plain(el).as_deref() == Some("+")
+    }
+
+    fn is_coc_decrement_structural(el: &Element) -> bool {
+        let hint = |s: &str| {
+            let lower = s.to_lowercase();
+            lower.contains("decrement")
+                || lower.contains("minus")
+                || lower.contains("decrease")
+                || lower.contains("fine-down")
+        };
+        el.name.as_deref().is_some_and(hint)
+            || el.classes.iter().any(|c| hint(c))
+            || el.ancestors.iter().take(2).any(|a| hint(a))
+            || plain(el).as_deref() == Some("-")
+    }
+
+    fn is_coc_change_structural(el: &Element) -> bool {
+        let hint = |s: &str| {
+            let lower = s.to_lowercase();
+            lower.contains("changefine")
+                || lower.contains("change-fine")
+                || lower.contains("fine-dropdown")
+                || lower.contains("dropdown")
+        };
+        el.name.as_deref().is_some_and(hint)
+            || el.classes.iter().any(|c| hint(c))
+            || el.ancestors.iter().take(2).any(|a| hint(a))
+    }
+
+    fn row_key_for_control(ctrl: &Element, content_texts: &[Element], root_depth: usize) -> String {
+        let best_text = content_texts
+            .iter()
+            .filter(|t| !ctrl.contains(t))
+            .map(|t| (t, shared_segments(&ctrl.path, &t.path)))
+            .filter(|(_, shared)| *shared > root_depth)
+            .max_by_key(|(_, shared)| *shared);
+        if let Some((text_el, _)) = best_text {
+            common_prefix([ctrl.path.as_str(), text_el.path.as_str()].into_iter())
+        } else {
+            parent(&ctrl.path).to_string()
+        }
+    }
+
+    fn read_code_of_conduct_rows(
+        root_path: &str,
+        tab_btn_path: &str,
+    ) -> Result<(Vec<String>, Vec<CodeOfConductRow>), ToolError> {
+        let root_depth = root_path.split('/').count();
+        let content_texts: Vec<Element> =
+            shown(json!({ "type": "SIText", "under": root_path, "limit": 140 }))?
+                .into_iter()
+                .filter(|el| {
+                    !el.under("BansTab")
+                        && !el.under("HistoryTab")
+                        && !el.path.starts_with(tab_btn_path)
+                        && !(el.under("CodeOfConductTab")
+                            && el.path.split('/').count() <= root_depth + 3)
+                })
+                .collect();
+        let lines: Vec<String> = content_texts.iter().filter_map(plain).collect();
+
+        let all_buttons: Vec<Element> =
+            shown(json!({ "type": "SIButton", "under": root_path, "limit": 120 }))?
+                .into_iter()
+                .filter(|b| b.path != tab_btn_path && !b.under("BansTab") && !b.under("HistoryTab"))
+                .collect();
+        let dropdowns = shown(json!({ "type": "SIDropdown", "under": root_path, "limit": 60 }))?;
+        let mut all_controls = all_buttons.clone();
+        for dd in &dropdowns {
+            if !all_controls.iter().any(|c| c.path == dd.path) {
+                all_controls.push(dd.clone());
+            }
+        }
+
+        let (mut inc_btns, inc_ctx) = club_buttons_by_event(&all_buttons, &[COC_INCREMENT_EVENT])?;
+        let (mut dec_btns, dec_ctx) = club_buttons_by_event(&all_buttons, &[COC_DECREMENT_EVENT])?;
+        let (mut change_ctrls, change_ctx) =
+            club_buttons_by_event(&all_controls, &[COC_CHANGE_EVENT])?;
+
+        if inc_btns.is_empty() {
+            let structural: Vec<Element> = all_buttons
+                .iter()
+                .filter(|b| is_coc_increment_structural(b))
+                .cloned()
+                .collect();
+            let preferred: Vec<Element> = structural
+                .iter()
+                .filter(|b| inc_ctx.iter().any(|c| c.path == b.path))
+                .cloned()
+                .collect();
+            inc_btns = if !preferred.is_empty() {
+                preferred
+            } else {
+                structural
+            };
+        }
+        if dec_btns.is_empty() {
+            let structural: Vec<Element> = all_buttons
+                .iter()
+                .filter(|b| is_coc_decrement_structural(b))
+                .cloned()
+                .collect();
+            let preferred: Vec<Element> = structural
+                .iter()
+                .filter(|b| dec_ctx.iter().any(|c| c.path == b.path))
+                .cloned()
+                .collect();
+            dec_btns = if !preferred.is_empty() {
+                preferred
+            } else {
+                structural
+            };
+        }
+        if change_ctrls.is_empty() {
+            let mut structural: Vec<Element> = dropdowns;
+            for b in &all_buttons {
+                if is_coc_change_structural(b) && !structural.iter().any(|d| d.path == b.path) {
+                    structural.push(b.clone());
+                }
+            }
+            let preferred: Vec<Element> = structural
+                .iter()
+                .filter(|b| change_ctx.iter().any(|c| c.path == b.path))
+                .cloned()
+                .collect();
+            change_ctrls = if !preferred.is_empty() {
+                preferred
+            } else {
+                structural
+            };
+        }
+
+        let mut rows: Vec<CodeOfConductRow> = Vec::new();
+        let mut upsert = |ctrl: Element, kind: &str| {
+            let key = row_key_for_control(&ctrl, &content_texts, root_depth);
+            let pos = rows
+                .iter()
+                .position(|r| r.row_key == key)
+                .unwrap_or_else(|| {
+                    let prefix = format!("{key}/");
+                    let row_texts: Vec<String> = content_texts
+                        .iter()
+                        .filter(|t| t.path == key || t.path.starts_with(&prefix))
+                        .filter_map(plain)
+                        .filter(|t| t != "+" && t != "-")
+                        .collect();
+                    let offence = row_texts
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| format!("row {}", rows.len()));
+                    rows.push(CodeOfConductRow {
+                        index: rows.len(),
+                        row_key: key.clone(),
+                        offence,
+                        texts: row_texts,
+                        increment_btn: None,
+                        decrement_btn: None,
+                        change_ctrl: None,
+                    });
+                    rows.len() - 1
+                });
+            match kind {
+                "inc" => rows[pos].increment_btn = Some(ctrl),
+                "dec" => rows[pos].decrement_btn = Some(ctrl),
+                "chg" => rows[pos].change_ctrl = Some(ctrl),
+                _ => {}
+            }
+        };
+        for b in inc_btns {
+            upsert(b, "inc");
+        }
+        for b in dec_btns {
+            upsert(b, "dec");
+        }
+        for c in change_ctrls {
+            upsert(c, "chg");
+        }
+        rows.sort_by(|a, b| a.row_key.cmp(&b.row_key));
+        for (idx, row) in rows.iter_mut().enumerate() {
+            row.index = idx;
+        }
+
+        Ok((lines, rows))
+    }
+
+    fn match_coc_row<'a>(
+        rows: &'a [CodeOfConductRow],
+        offence: Option<&str>,
+        row_index: Option<usize>,
+    ) -> Option<&'a CodeOfConductRow> {
+        if let Some(idx) = row_index {
+            return rows.get(idx);
+        }
+        if let Some(q) = offence {
+            let ql = q.to_lowercase();
+            if let Some(exact) = rows.iter().find(|r| {
+                r.offence.to_lowercase() == ql || r.texts.iter().any(|t| t.to_lowercase() == ql)
+            }) {
+                return Some(exact);
+            }
+            return rows.iter().find(|r| {
+                r.offence.to_lowercase().contains(&ql)
+                    || r.texts.iter().any(|t| t.to_lowercase().contains(&ql))
+            });
+        }
+        if rows.len() == 1 {
+            return rows.first();
+        }
+        None
+    }
+
+    fn coc_row_json(row: &CodeOfConductRow) -> Value {
+        json!({
+            "row_index": row.index,
+            "offence": row.offence,
+            "texts": row.texts,
+            "can_increment": row.increment_btn.as_ref().is_some_and(|b| b.enabled),
+            "can_decrement": row.decrement_btn.as_ref().is_some_and(|b| b.enabled),
+            "can_set": row.change_ctrl.as_ref().is_some_and(|b| b.enabled),
+        })
+    }
+
+    fn discipline_code_of_conduct(arguments: &Value) -> ToolResult {
+        let offence = arguments
+            .get("offence")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let row_index = arguments
+            .get("row_index")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        if let Some(ref act) = action
+            && !matches!(act.as_str(), "increment" | "decrement" | "set")
+        {
+            return Err(ToolError::invalid(
+                format!("unknown code_of_conduct action {act:?}"),
+                "Pass action as \"increment\", \"decrement\", or \"set\".",
+            ));
+        }
+        let want_value = match arguments.get("value") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) if n.as_u64().is_some() => Some(Value::Number(n.clone())),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                Some(Value::String(s.trim().to_string()))
+            }
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "value must be a non-empty string or 0-based integer index",
+                    "Pass value when action is \"set\".",
+                ));
+            }
+        };
+        if action.as_deref() == Some("set") && want_value.is_none() {
+            return Err(ToolError::invalid(
+                "value is required for action=set",
+                "Pass value (fine option label or 0-based index) when action is \"set\".",
+            ));
+        }
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let root_path = open_squad_first_team_entry(&DISCIPLINE_LABELS, DISCIPLINE_TOOL)?;
+        let tab_button = shown(json!({"type": "SIButton", "under": root_path, "limit": 40}))?
+            .into_iter()
+            .find(|element| element.under("CodeOfConductTab"))
+            .ok_or_else(|| not_confirmed(DISCIPLINE_TOOL, "CodeOfConductTab is not available"))?;
+        press(&tab_button)?;
+        pause();
+
+        let (before_lines, rows) = read_code_of_conduct_rows(&root_path, &tab_button.path)?;
+        let controls_json: Vec<Value> = rows.iter().map(coc_row_json).collect();
+
+        if action.is_none() || !confirm {
+            let selected_row = if offence.is_some() || row_index.is_some() {
+                let Some(r) = match_coc_row(&rows, offence, row_index) else {
+                    return Err(ToolError::new(
+                        Code::NotFound,
+                        Backend::GameBridge,
+                        "no matching code of conduct row found",
+                        "Inspect the returned controls to pick a valid offence or row_index.",
+                    )
+                    .with_details(json!({ "controls": controls_json })));
+                };
+                Some(coc_row_json(r))
+            } else {
+                None
+            };
+            return Ok(json!({
+                "mode": "code_of_conduct",
+                "changed": false,
+                "confirmed": false,
+                "lines": before_lines,
+                "controls_count": controls_json.len(),
+                "controls": controls_json,
+                "selected_row": selected_row,
+                "note": "Dry run: pass action (increment, decrement, or set), offence or row_index, and apply: true to update the code of conduct.",
+            }));
+        }
+
+        let act = action.unwrap();
+        if offence.is_none() && row_index.is_none() && rows.len() != 1 {
+            return Err(ToolError::invalid(
+                "offence or row_index is required to select a code of conduct row",
+                "Call with apply: false first to inspect available offences and row_index values.",
+            )
+            .with_details(json!({ "controls": controls_json })));
+        }
+        let Some(target) = match_coc_row(&rows, offence, row_index) else {
+            return Err(ToolError::new(
+                Code::NotFound,
+                Backend::GameBridge,
+                "no matching code of conduct row found",
+                "Inspect the code of conduct controls to pick a valid offence or row_index.",
+            )
+            .with_details(json!({ "controls": controls_json })));
+        };
+
+        let mut chosen_value: Option<String> = None;
+        match act.as_str() {
+            "increment" => {
+                let Some(btn) = target.increment_btn.as_ref().filter(|b| b.enabled) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "increment fine button is unavailable or disabled for {:?}",
+                            target.offence
+                        ),
+                        "The fine may already be at its maximum or locked for this season.",
+                    ));
+                };
+                press(btn)?;
+            }
+            "decrement" => {
+                let Some(btn) = target.decrement_btn.as_ref().filter(|b| b.enabled) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "decrement fine button is unavailable or disabled for {:?}",
+                            target.offence
+                        ),
+                        "The fine may already be at its minimum or locked for this season.",
+                    ));
+                };
+                press(btn)?;
+            }
+            "set" => {
+                let Some(ctrl) = target.change_ctrl.as_ref().filter(|b| b.enabled) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "fine dropdown is unavailable or disabled for {:?}",
+                            target.offence
+                        ),
+                        "Use increment/decrement if this row uses stepper buttons instead of a dropdown.",
+                    ));
+                };
+                press(ctrl)?;
+                let menu = wait_for(
+                    DISCIPLINE_TOOL,
+                    "code of conduct fine dropdown opening",
+                    || {
+                        Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                            .into_iter()
+                            .find(|el| el.shown && el.children > 0))
+                    },
+                )?;
+                let opt_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+                let labels: Vec<String> = opt_rows.iter().map(|(l, _, _)| l.clone()).collect();
+                let val = want_value.as_ref().unwrap();
+                let Some(idx) = resolve_choice_index(&labels, val) else {
+                    close_floating_menu(Some(ctrl))?;
+                    return Err(ToolError::invalid(
+                        format!("no fine option matching {val}"),
+                        format!("Available options: {}", labels.join(", ")),
+                    )
+                    .with_details(json!({ "options": labels })));
+                };
+                let (lbl, opt_el, _) = &opt_rows[idx];
+                chosen_value = Some(lbl.clone());
+                press(opt_el)?;
+            }
+            _ => unreachable!(),
+        }
+
+        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+        let (changed, after_lines) = read_until(
+            READ_BACK_TRIES,
+            || read_discipline_lines(&root_path),
+            |after| *after != before_lines,
+        )?;
+        if !changed {
+            return Err(not_confirmed(
+                DISCIPLINE_TOOL,
+                format!(
+                    "applied {act} on {:?} but CodeOfConductTab lines did not change",
+                    target.offence
+                ),
+            )
+            .with_details(json!({ "before": before_lines, "after": after_lines })));
+        }
+
+        Ok(json!({
+            "mode": "code_of_conduct",
+            "changed": true,
+            "confirmed": true,
+            "action": act,
+            "offence": target.offence,
+            "row_index": target.index,
+            "value": chosen_value,
+            "before": before_lines,
+            "after": after_lines,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+        }))
+    }
+
+    #[derive(Clone)]
+    struct DiscoveredSanction {
+        key: &'static str,
+        action_id: &'static str,
+        label: String,
+        enabled: bool,
+        owner_tab: Element,
+        parent_dd: Option<Element>,
+        entry_el: Element,
+        child_dd: Option<Element>,
+        submenu_depth: usize,
+        submenu_options: Vec<String>,
+    }
+
+    fn handle_sanction_quick_chat() -> Result<Option<Value>, ToolError> {
+        if !panel_opens(QUICK_CHAT_CARD, 4)? {
+            return Ok(None);
+        }
+        let Some(card_path) = find(json!({ "name": QUICK_CHAT_CARD, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path)
+        else {
+            return Ok(None);
+        };
+        let mut transcript: Vec<Value> = Vec::new();
+        let mut closed = false;
+        for _ in 0..QUICK_CHAT_ROUNDS {
+            let (body_language, bubbles, choices, exit_btn) = read_quick_chat_state(&card_path)?;
+            if choices.is_empty() {
+                if let Some(exit_el) = exit_btn {
+                    press(&exit_el)?;
+                    closed = panel_closes(QUICK_CHAT_CARD, MODAL_TRIES)?;
+                } else {
+                    closed = !panel_open(QUICK_CHAT_CARD)?;
+                }
+                transcript.push(json!({
+                    "body_language": body_language,
+                    "bubbles": bubbles,
+                    "ended": true,
+                }));
+                break;
+            }
+            let (choice_text, choice_el) = &choices[0];
+            transcript.push(json!({
+                "body_language": body_language,
+                "bubbles": bubbles,
+                "spoke": choice_text,
+            }));
+            press(choice_el)?;
+            pause();
+            if !panel_open(QUICK_CHAT_CARD)? {
+                closed = true;
+                break;
+            }
+        }
+        Ok(Some(json!({
+            "closed": closed,
+            "transcript": transcript,
+        })))
+    }
+
+    fn discipline_sanction(arguments: &Value) -> ToolResult {
+        let player = arguments
+            .get("player")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "player is required for mode=sanction",
+                    "Pass the squad player's name (for example from save_squad_list).",
+                )
+            })?;
+        let want_sanction = arguments
+            .get("sanction")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let matched_player = open_squad_player_report(player)?;
+
+        // Resolve each verified ActionID via ui::subtab_action_label first.
+        let mut bound_labels: Vec<Option<String>> = Vec::with_capacity(SANCTION_SPECS.len());
+        let mut preferred_parents: Vec<String> = Vec::new();
+        for spec in &SANCTION_SPECS {
+            bound_labels.push(crate::game::ui::subtab_action_label(spec.action_id)?);
+            if let Some(parent) = subtab_parent_hint(spec.action_id)?
+                && !preferred_parents
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&parent))
+            {
+                preferred_parents.push(parent);
+            }
+        }
+
+        let tabs = ordered_player_report_tabs(
+            &preferred_parents,
+            &[
+                "Dados Pessoais",
+                "Personal Details",
+                "Disciplina",
+                "Discipline",
+                "Interacção",
+                "Interaction",
+                "Desenvolvimento",
+                "Development",
+            ],
+        )?;
+
+        let mut discovered: Vec<DiscoveredSanction> = Vec::new();
+        for (_, tab_el) in &tabs {
+            let Some(menu) = open_player_tab_menu(tab_el)? else {
+                continue;
+            };
+            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+            for (lbl, el, child_dd) in &top_rows {
+                for (i, spec) in SANCTION_SPECS.iter().enumerate() {
+                    if discovered.iter().any(|d| d.key == spec.key) {
+                        continue;
+                    }
+                    if entry_matches_bound_or_fallback(
+                        lbl,
+                        bound_labels[i].as_deref(),
+                        spec.fallback_labels,
+                    ) {
+                        let submenu_options = if let Some(dd) = child_dd {
+                            if let Some(sub) = open_child_submenu(dd, 2)? {
+                                dropdown_rows_under(&sub)?
+                                    .into_iter()
+                                    .map(|(o, _, _)| o)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        discovered.push(DiscoveredSanction {
+                            key: spec.key,
+                            action_id: spec.action_id,
+                            label: lbl.clone(),
+                            enabled: el.enabled,
+                            owner_tab: tab_el.clone(),
+                            parent_dd: None,
+                            entry_el: el.clone(),
+                            child_dd: child_dd.clone(),
+                            submenu_depth: 2,
+                            submenu_options,
+                        });
+                    }
+                }
+            }
+            // Also scan 1-level ChildDropdown submenus (e.g. Interacção -> Warn/Discipline).
+            for (_, _, maybe_dd) in &top_rows {
+                let Some(dd) = maybe_dd else {
+                    continue;
+                };
+                // Skip child dropdowns that were already matched as a sanction entry's own submenu.
+                if discovered
+                    .iter()
+                    .any(|d| d.child_dd.as_ref().is_some_and(|c| c.path == dd.path))
+                {
+                    continue;
+                }
+                let Some(sub_path) = open_child_submenu(dd, 2)? else {
+                    continue;
+                };
+                let sub_rows = dropdown_rows_under(&sub_path)?;
+                for (lbl, el, child_dd) in sub_rows {
+                    for (i, spec) in SANCTION_SPECS.iter().enumerate() {
+                        if discovered.iter().any(|d| d.key == spec.key) {
+                            continue;
+                        }
+                        if entry_matches_bound_or_fallback(
+                            &lbl,
+                            bound_labels[i].as_deref(),
+                            spec.fallback_labels,
+                        ) {
+                            let submenu_options = if let Some(ref nested_dd) = child_dd {
+                                if let Some(nested) = open_child_submenu(nested_dd, 3)? {
+                                    dropdown_rows_under(&nested)?
+                                        .into_iter()
+                                        .map(|(o, _, _)| o)
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            discovered.push(DiscoveredSanction {
+                                key: spec.key,
+                                action_id: spec.action_id,
+                                label: lbl.clone(),
+                                enabled: el.enabled,
+                                owner_tab: tab_el.clone(),
+                                parent_dd: Some(dd.clone()),
+                                entry_el: el.clone(),
+                                child_dd: child_dd.clone(),
+                                submenu_depth: 3,
+                                submenu_options,
+                            });
+                        }
+                    }
+                }
+            }
+            close_floating_menu(Some(tab_el))?;
+            if discovered.len() == SANCTION_SPECS.len() {
+                break;
+            }
+        }
+
+        let available_json: Vec<Value> = discovered
+            .iter()
+            .map(|d| {
+                json!({
+                    "key": d.key,
+                    "action_id": d.action_id,
+                    "label": d.label,
+                    "enabled": d.enabled,
+                    "submenu_options": d.submenu_options,
+                })
+            })
+            .collect();
+
+        if want_sanction.is_none() || !confirm {
+            return Ok(json!({
+                "mode": "sanction",
+                "applied": false,
+                "changed": false,
+                "confirmed": false,
+                "player": matched_player,
+                "available_actions": available_json,
+                "note": "Dry run: pass sanction and apply: true to apply a discipline or warning action.",
+            }));
+        }
+
+        let want = want_sanction.unwrap();
+        let ql = want.to_lowercase();
+        let mut matched: Option<(&DiscoveredSanction, Option<String>)> = None;
+        for d in &discovered {
+            if d.key.eq_ignore_ascii_case(want)
+                || d.action_id.eq_ignore_ascii_case(want)
+                || d.label.to_lowercase() == ql
+            {
+                matched = Some((d, None));
+                break;
+            }
+        }
+        if matched.is_none() {
+            for d in &discovered {
+                if let Some(opt) = d
+                    .submenu_options
+                    .iter()
+                    .find(|o| o.to_lowercase() == ql || o.to_lowercase().contains(&ql))
+                {
+                    matched = Some((d, Some(opt.clone())));
+                    break;
+                }
+            }
+        }
+        if matched.is_none() {
+            for d in &discovered {
+                if d.label.to_lowercase().contains(&ql) {
+                    matched = Some((d, None));
+                    break;
+                }
+            }
+        }
+
+        let Some((target, sub_option)) = matched else {
+            return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("no available discipline/warning sanction matching {want:?} for {matched_player}"),
+            "Check available_actions; FM 27 only enables discipline/warning actions when the player has a recent incident, poor performance, or poor training.",
+        )
+        .with_details(json!({ "available_actions": available_json })));
+        };
+        if !target.enabled {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "{:?} ({}) is currently disabled for {matched_player}",
+                    target.label, target.action_id
+                ),
+                "The player is not currently eligible for this sanction.",
+            )
+            .with_details(json!({ "available_actions": available_json })));
+        }
+
+        // Reopen the owner tab menu fresh so element paths are current before pressing.
+        let menu = open_player_tab_menu(&target.owner_tab)?.ok_or_else(|| {
+            not_confirmed(
+                PLAYER_REPORT,
+                format!("menu did not reopen for {}", target.label),
+            )
+        })?;
+        let entry_rows = if let Some(ref p_dd) = target.parent_dd {
+            let sub = open_child_submenu(p_dd, 2)?
+                .ok_or_else(|| not_confirmed(PLAYER_REPORT, "parent submenu did not reopen"))?;
+            dropdown_rows_under(&sub)?
+        } else {
+            dropdown_rows_under(&format!("{}/0", menu.path))?
+        };
+        let (_, fresh_entry, fresh_child_dd) = entry_rows
+            .into_iter()
+            .find(|(lbl, _, _)| lbl.eq_ignore_ascii_case(&target.label))
+            .unwrap_or_else(|| {
+                (
+                    target.label.clone(),
+                    target.entry_el.clone(),
+                    target.child_dd.clone(),
+                )
+            });
+
+        let executed_label = if let Some(ref opt_want) = sub_option {
+            let dd = fresh_child_dd.ok_or_else(|| {
+                not_confirmed(
+                    PLAYER_REPORT,
+                    format!("{} has no submenu to select {opt_want:?}", target.label),
+                )
+            })?;
+            let sub = open_child_submenu(&dd, target.submenu_depth)?.ok_or_else(|| {
+                not_confirmed(
+                    PLAYER_REPORT,
+                    format!("submenu for {} did not open", target.label),
+                )
+            })?;
+            let sub_rows = dropdown_rows_under(&sub)?;
+            let (lbl, opt_el, _) = sub_rows
+                .into_iter()
+                .find(|(l, _, _)| l.eq_ignore_ascii_case(opt_want))
+                .ok_or_else(|| {
+                    not_confirmed(
+                        PLAYER_REPORT,
+                        format!("submenu option {opt_want:?} disappeared"),
+                    )
+                })?;
+            press(&opt_el)?;
+            lbl
+        } else if fresh_child_dd.is_some() && !target.submenu_options.is_empty() {
+            close_floating_menu(Some(&target.owner_tab))?;
+            return Err(ToolError::invalid(
+                format!(
+                    "{:?} requires choosing one of its submenu options",
+                    target.label
+                ),
+                format!(
+                    "Pass sanction as one of: {}",
+                    target.submenu_options.join(", ")
+                ),
+            )
+            .with_details(json!({ "submenu_options": target.submenu_options })));
+        } else {
+            press(&fresh_entry)?;
+            target.label.clone()
+        };
+
+        let (dialog_title, dialog_message, dialog_confirmed) = wait_for_modal_and_handle(true)?;
+        let quick_chat = handle_sanction_quick_chat()?;
+
+        Ok(json!({
+            "mode": "sanction",
+            "applied": true,
+            "changed": true,
+            "confirmed": true,
+            "player": matched_player,
+            "sanction": target.key,
+            "action_id": target.action_id,
+            "entry": executed_label,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+            "quick_chat": quick_chat,
+        }))
+    }
+
+    /// The `game_discipline_manage` tool:
+    /// - `mode: "code_of_conduct"` opens `DisciplineTool` -> `CodeOfConductTab`, inspects adjustable
+    ///   fine rows (`EventFmxCodeOfConductIncrementFine`, `EventFmxCodeOfConductDecrementFine`,
+    ///   `EventFmxCodeOfConductChangeFine`), previews on dry-run, or applies increment/decrement/set
+    ///   with read-back confirmation.
+    /// - `mode: "sanction"` opens `player`'s `PlayerReport`, checks verified discipline/warning
+    ///   `ActionID`s (`PersonDisciplinePlayer`, `WarnPlayerConduct`, `WarnPlayerPerformance`,
+    ///   `WarnPlayerTrainingDevelopment`), lists available actions on dry-run, or executes the chosen
+    ///   sanction and handles modal/quick-chat confirmation.
+    pub fn discipline_manage(arguments: &Value) -> ToolResult {
+        let explicit_mode = arguments
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let mode = match explicit_mode.as_deref() {
+            Some("code_of_conduct" | "code") => "code_of_conduct",
+            Some("sanction" | "player" | "warn") => "sanction",
+            Some(other) => {
+                return Err(ToolError::invalid(
+                    format!("unknown discipline mode {other:?}"),
+                    "Pass mode as \"code_of_conduct\" or \"sanction\".",
+                ));
+            }
+            None => {
+                let has_player = arguments
+                    .get("player")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let has_sanction = arguments
+                    .get("sanction")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if has_player || has_sanction {
+                    "sanction"
+                } else {
+                    "code_of_conduct"
+                }
+            }
+        };
+
+        if mode == "sanction" {
+            discipline_sanction(arguments)
+        } else {
+            discipline_code_of_conduct(arguments)
+        }
+    }
+}
+
+#[allow(unused_imports)]
+pub use pending_actions::{discipline_manage, friendly_cancel, internationals_manage};
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -6111,5 +7796,834 @@ mod tests {
             "FC Example (B)"
         );
         assert!(super::AGENDA_LABELS.contains(&"Fixture Schedule"));
+    }
+
+    #[test]
+    fn new_club_handlers_validate_arguments_before_bridge() {
+        assert_eq!(
+            super::friendly_cancel(&json!({})).unwrap_err().code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::internationals_manage(&json!({})).unwrap_err().code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::internationals_manage(&json!({ "player": "A. Silva", "instruction": "" }))
+                .unwrap_err()
+                .code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::discipline_manage(&json!({ "mode": "bogus" }))
+                .unwrap_err()
+                .code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::discipline_manage(&json!({ "mode": "code_of_conduct", "action": "bogus" }))
+                .unwrap_err()
+                .code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::discipline_manage(&json!({ "mode": "code_of_conduct", "action": "set" }))
+                .unwrap_err()
+                .code,
+            crate::reply::Code::InvalidArgument
+        );
+        assert_eq!(
+            super::discipline_manage(&json!({ "mode": "sanction" }))
+                .unwrap_err()
+                .code,
+            crate::reply::Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn fixture_date_matches_iso_and_localized_variants() {
+        let texts = vec!["15/07/2026".to_string(), "Almada".to_string()];
+        assert!(super::pending_actions::fixture_date_matches(
+            &texts,
+            "2026-07-15"
+        ));
+        assert!(super::pending_actions::fixture_date_matches(
+            &texts, "15/07"
+        ));
+        assert!(!super::pending_actions::fixture_date_matches(
+            &texts,
+            "2026-07-20"
+        ));
+    }
+
+    #[test]
+    fn friendly_cancel_dry_run_confirmed_and_non_friendly_refusal_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            pressed: Vec<String>,
+            modal_open: bool,
+            friendly_cancelled: bool,
+        }
+
+        let state = Arc::new(Mutex::new(State::default()));
+        let srv_state = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "game_state" => {
+                    let mut panels = vec![super::CALENDAR_FIXTURES_TAB];
+                    if st.modal_open {
+                        panels.push(super::MODAL_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_set_value" => {
+                    let v = req["value"].as_f64().unwrap_or(0.0);
+                    json!({ "value": v, "max": 0.0 })
+                }
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(super::CALENDAR_FIXTURES_TAB) {
+                        matches.push(json!({
+                            "path": "0/cal",
+                            "name": super::CALENDAR_FIXTURES_TAB,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some(super::MODAL_DIALOG) && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal",
+                            "name": super::MODAL_DIALOG,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal/title",
+                            "name": "dialog-title",
+                            "text": "Cancelar Amigável",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/desc",
+                            "name": "dialog-description",
+                            "text": "Cancelar o amigável contra Almada?",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/confirm",
+                            "name": "label",
+                            "text": "Confirmar",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/cal" && kind == Some("SIScrollView") {
+                        matches.push(json!({
+                            "path": "0/cal/scroll",
+                            "name": "list",
+                            "shown": true,
+                            "enabled": true,
+                            "classes": ["virtualised-list__scroll-view"],
+                        }));
+                    } else if under == "0/cal" && name == Some("SelectionCell") {
+                        if !st.friendly_cancelled {
+                            matches.push(json!({
+                                "path": "0/cal/scroll/0/0",
+                                "name": "SelectionCell",
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
+                        matches.push(json!({
+                            "path": "0/cal/scroll/0/1",
+                            "name": "SelectionCell",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/cal" && kind == Some("SIText") {
+                        if !st.friendly_cancelled {
+                            matches.push(json!({
+                                "path": "0/cal/scroll/0/0/date",
+                                "name": "text",
+                                "text": "15/07/2026",
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                            matches.push(json!({
+                                "path": "0/cal/scroll/0/0/opp",
+                                "name": "primary-text",
+                                "text": "AD Almada",
+                                "shown": true,
+                                "enabled": true,
+                                "ancestors": ["ClubLink"],
+                            }));
+                        }
+                        matches.push(json!({
+                            "path": "0/cal/scroll/0/1/date",
+                            "name": "text",
+                            "text": "10/08/2026",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/cal/scroll/0/1/opp",
+                            "name": "primary-text",
+                            "text": "FC Porto",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["ClubLink"],
+                        }));
+                    } else if kind == Some("SIButton")
+                        && !st.friendly_cancelled
+                        && (under == "0/cal/scroll/0/0" || under == "0/cal")
+                    {
+                        matches.push(json!({
+                            "path": "0/cal/scroll/0/0/cancel",
+                            "name": "icon-button",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    let items: Vec<Value> = req["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|path| {
+                            let events = if path == "0/cal/scroll/0/0/cancel" {
+                                json!([{
+                                    "type": "EventToPluginContext",
+                                    "event_name": "EventFmxCancelFriendly"
+                                }])
+                            } else {
+                                json!([])
+                            };
+                            json!({ "path": path, "events": events })
+                        })
+                        .collect();
+                    json!({ "items": items })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("").to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/cal/scroll/0/0/cancel" {
+                        st.modal_open = true;
+                    } else if path == "0/modal/confirm" {
+                        st.modal_open = false;
+                        st.friendly_cancelled = true;
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run on cancellable friendly: presses nothing.
+        let preview = super::friendly_cancel(&json!({
+            "opponent": "AD Almada",
+            "date": "2026-07-15",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["cancelled"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert_eq!(preview["opponent"], json!("AD Almada"));
+        assert_eq!(preview["date"], json!("15/07/2026"));
+        assert_eq!(preview["cancel_enabled"], json!(true));
+        assert!(state.lock().unwrap().pressed.is_empty());
+
+        // 2. Confirmed cancel: presses EventFmxCancelFriendly, accepts modal, verifies removal.
+        let done = super::friendly_cancel(&json!({
+            "opponent": "AD Almada",
+            "date": "2026-07-15",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(done["cancelled"], json!(true));
+        assert_eq!(done["confirmed"], json!(true));
+        assert_eq!(done["dialog_confirmed"], json!(true));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec![
+                "0/cal/scroll/0/0/cancel".to_string(),
+                "0/modal/confirm".to_string(),
+            ]
+        );
+
+        // 3. Competitive fixture (FC Porto): no CancelFriendly button -> PreconditionFailed.
+        let err = super::friendly_cancel(&json!({
+            "opponent": "FC Porto",
+            "confirm": true,
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    }
+
+    #[test]
+    fn internationals_manage_lists_applies_and_refuses_ineligible_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            on_report: bool,
+            eligible: bool,
+            menu_depth: usize,
+            modal_open: bool,
+            applied_path: Option<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            eligible: true,
+            ..State::default()
+        }));
+        let srv_state = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "open_tab" => {
+                    st.on_report = false;
+                    st.menu_depth = 0;
+                    json!({ "ok": true })
+                }
+                "ui_follow_link" => {
+                    st.on_report = true;
+                    st.menu_depth = 0;
+                    json!({ "ok": true })
+                }
+                "game_state" => {
+                    let mut panels = vec![super::SQUAD_SCREEN];
+                    if st.on_report {
+                        panels.push(super::PLAYER_REPORT);
+                    }
+                    if st.modal_open {
+                        panels.push(super::MODAL_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_bindings" => {
+                    let subtabs = if st.eligible {
+                        json!([{
+                            "parent": "Internacional",
+                            "is_valid": true,
+                            "action": "PlayerSetInternationalInstructions",
+                            "items": [{ "Text": "Definir instruções internacionais" }]
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "items": [], "subtabs": subtabs })
+                }
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some("primary-text") && !st.on_report {
+                        matches.push(json!({
+                            "path": "0/squad/row0/name",
+                            "name": "primary-text",
+                            "text": "<link=\"0\">António Silva</link>",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["player-name-button-template"],
+                        }));
+                    } else if name == Some(super::MODAL_DIALOG) && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal",
+                            "name": super::MODAL_DIALOG,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal/title",
+                            "name": "dialog-title",
+                            "text": "Instruções Internacionais",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/confirm",
+                            "name": "label",
+                            "text": "Confirmar",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some(super::MENU) {
+                        if st.menu_depth > 0 {
+                            matches.push(json!({
+                                "path": "0/menu",
+                                "name": super::MENU,
+                                "shown": true,
+                                "enabled": true,
+                                "children": st.menu_depth,
+                            }));
+                        }
+                    } else if kind == Some("SIText") && under.is_empty() && st.on_report {
+                        matches.push(json!({
+                            "path": "0/pr/tabs/intl",
+                            "name": "text",
+                            "text": "Internacional",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": [super::SECONDARY_TABS],
+                        }));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/0" {
+                        if st.eligible {
+                            matches.push(json!({
+                                "path": "0/menu/0/row0",
+                                "name": "DropdownRow",
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
+                    } else if kind == Some("SIText") && under == "0/menu/0/row0" {
+                        matches.push(json!({
+                            "path": "0/menu/0/row0/lbl",
+                            "name": "text",
+                            "text": "Definir instruções internacionais",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some(super::CHILD_DROPDOWN) && under == "0/menu/0/row0" {
+                        matches.push(json!({
+                            "path": "0/menu/0/row0/child",
+                            "name": super::CHILD_DROPDOWN,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/1" {
+                        matches.push(json!({
+                            "path": "0/menu/1/opt0",
+                            "name": "DropdownRow",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/menu/1/opt1",
+                            "name": "DropdownRow",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIText") && under == "0/menu/1/opt0" {
+                        matches.push(json!({
+                            "path": "0/menu/1/opt0/lbl",
+                            "name": "text",
+                            "text": "45 minutos no máximo",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIText") && under == "0/menu/1/opt1" {
+                        matches.push(json!({
+                            "path": "0/menu/1/opt1/lbl",
+                            "name": "text",
+                            "text": "Retirar do plantel",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("");
+                    match path {
+                        "0/squad/row0/name" => {
+                            st.on_report = true;
+                            st.menu_depth = 0;
+                        }
+                        "0/pr/tabs/intl" => {
+                            st.menu_depth = if st.menu_depth == 0 { 1 } else { 0 };
+                        }
+                        "0/menu/0/row0/child" => {
+                            st.menu_depth = 2;
+                        }
+                        "0/menu/1/opt0/lbl" | "0/menu/1/opt1/lbl" => {
+                            st.applied_path = Some(path.to_string());
+                            st.menu_depth = 0;
+                            st.modal_open = true;
+                        }
+                        "0/modal/confirm" => {
+                            st.modal_open = false;
+                        }
+                        _ => {}
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run lists options and closes menu cleanly without applying.
+        let preview = super::internationals_manage(&json!({
+            "player": "António Silva",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["changed"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert_eq!(
+            preview["options"],
+            json!(["45 minutos no máximo", "Retirar do plantel"])
+        );
+        assert_eq!(state.lock().unwrap().menu_depth, 0);
+        assert!(state.lock().unwrap().applied_path.is_none());
+
+        // 2. Confirmed apply selects option and confirms modal.
+        let applied = super::internationals_manage(&json!({
+            "player": "António Silva",
+            "instruction": "45 minutos",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(applied["changed"], json!(true));
+        assert_eq!(applied["confirmed"], json!(true));
+        assert_eq!(applied["instruction"], json!("45 minutos no máximo"));
+        assert_eq!(applied["dialog_confirmed"], json!(true));
+        assert_eq!(
+            state.lock().unwrap().applied_path.as_deref(),
+            Some("0/menu/1/opt0/lbl")
+        );
+
+        // 3. Ineligible player (no international call-up) returns PreconditionFailed.
+        state.lock().unwrap().eligible = false;
+        let err = super::internationals_manage(&json!({
+            "player": "António Silva",
+            "instruction": 0,
+            "confirm": true,
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, crate::reply::Code::PreconditionFailed);
+    }
+
+    #[test]
+    fn discipline_manage_code_of_conduct_and_sanction_via_mock_bridge() {
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::Value;
+
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+
+        #[derive(Default)]
+        struct State {
+            fine_weeks: u32,
+            on_report: bool,
+            menu_depth: usize,
+            modal_open: bool,
+            sanction_pressed: Option<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            fine_weeks: 1,
+            ..State::default()
+        }));
+        let srv_state = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap();
+            let mut st = srv_state.lock().unwrap();
+            let result = match op {
+                "open_tab" => {
+                    st.on_report = false;
+                    st.menu_depth = 0;
+                    json!({ "ok": true })
+                }
+                "ui_follow_link" => {
+                    st.on_report = true;
+                    st.menu_depth = 0;
+                    json!({ "ok": true })
+                }
+                "game_state" => {
+                    let mut panels = vec![super::DISCIPLINE_TOOL, super::SQUAD_SCREEN];
+                    if st.on_report {
+                        panels.push(super::PLAYER_REPORT);
+                    }
+                    if st.modal_open {
+                        panels.push(super::MODAL_DIALOG);
+                    }
+                    json!({ "open_panels": panels })
+                }
+                "ui_bindings" => {
+                    let subtabs = if req.get("subtabs").and_then(Value::as_bool) == Some(true) {
+                        json!([
+                            {
+                                "parent": "Dados Pessoais",
+                                "is_valid": true,
+                                "action": "WarnPlayerConduct",
+                                "items": [{ "Text": "Avisar sobre comportamento" }]
+                            },
+                            {
+                                "parent": "Dados Pessoais",
+                                "is_valid": true,
+                                "action": "PersonDisciplinePlayer",
+                                "items": [{ "Text": "Disciplinar Jogador" }]
+                            }
+                        ])
+                    } else {
+                        json!([])
+                    };
+                    let items: Vec<Value> = req
+                        .get("paths")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|path| {
+                            let events = match path {
+                                "0/disc/rows/0/inc" => json!([{
+                                    "type": "EventToPluginContext",
+                                    "event_name": "EventFmxCodeOfConductIncrementFine"
+                                }]),
+                                "0/disc/rows/0/dec" => json!([{
+                                    "type": "EventToPluginContext",
+                                    "event_name": "EventFmxCodeOfConductDecrementFine"
+                                }]),
+                                _ => json!([]),
+                            };
+                            json!({ "path": path, "events": events })
+                        })
+                        .collect();
+                    json!({ "items": items, "subtabs": subtabs })
+                }
+                "ui_find" => {
+                    let name = req.get("name").and_then(Value::as_str);
+                    let kind = req.get("type").and_then(Value::as_str);
+                    let under = req.get("under").and_then(Value::as_str).unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(super::DISCIPLINE_TOOL) {
+                        matches.push(json!({
+                            "path": "0/disc",
+                            "name": super::DISCIPLINE_TOOL,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/disc" && kind == Some("SIButton") {
+                        matches.push(json!({
+                            "path": "0/disc/tabs/coc",
+                            "name": "tab-btn",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["CodeOfConductTab"],
+                        }));
+                        matches.push(json!({
+                            "path": "0/disc/rows/0/inc",
+                            "name": "inc-btn",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/disc/rows/0/dec",
+                            "name": "dec-btn",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/disc" && kind == Some("SIText") {
+                        matches.push(json!({
+                            "path": "0/disc/rows/0/offence",
+                            "name": "text",
+                            "text": "Cartão vermelho directo",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/disc/rows/0/fine",
+                            "name": "text",
+                            "text": format!("{} semana(s) de salário", st.fine_weeks),
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some("primary-text") && !st.on_report {
+                        matches.push(json!({
+                            "path": "0/squad/row0/name",
+                            "name": "primary-text",
+                            "text": "<link=\"0\">Nicolás Otamendi</link>",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["player-name-button-template"],
+                        }));
+                    } else if kind == Some("SIText") && under.is_empty() && st.on_report {
+                        matches.push(json!({
+                            "path": "0/pr/tabs/dp",
+                            "name": "text",
+                            "text": "Dados Pessoais",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": [super::SECONDARY_TABS],
+                        }));
+                    } else if name == Some(super::MENU) && st.menu_depth > 0 {
+                        matches.push(json!({
+                            "path": "0/menu",
+                            "name": super::MENU,
+                            "shown": true,
+                            "enabled": true,
+                            "children": st.menu_depth,
+                        }));
+                    } else if kind == Some("DropdownRow") && under == "0/menu/0" {
+                        matches.push(json!({
+                            "path": "0/menu/0/warn",
+                            "name": "DropdownRow",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/menu/0/disc",
+                            "name": "DropdownRow",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIText") && under == "0/menu/0/warn" {
+                        matches.push(json!({
+                            "path": "0/menu/0/warn/lbl",
+                            "name": "text",
+                            "text": "Avisar sobre comportamento",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIText") && under == "0/menu/0/disc" {
+                        matches.push(json!({
+                            "path": "0/menu/0/disc/lbl",
+                            "name": "text",
+                            "text": "Disciplinar Jogador",
+                            "shown": true,
+                            "enabled": false,
+                        }));
+                    } else if name == Some(super::MODAL_DIALOG) && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal",
+                            "name": super::MODAL_DIALOG,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if under == "0/modal" && kind == Some("SIText") && st.modal_open {
+                        matches.push(json!({
+                            "path": "0/modal/title",
+                            "name": "dialog-title",
+                            "text": "Código de Conduta",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        matches.push(json!({
+                            "path": "0/modal/confirm",
+                            "name": "label",
+                            "text": "Confirmar",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("");
+                    match path {
+                        "0/squad/row0/name" => {
+                            st.on_report = true;
+                            st.menu_depth = 0;
+                        }
+                        "0/disc/rows/0/inc" => {
+                            st.fine_weeks += 1;
+                            st.modal_open = true;
+                        }
+                        "0/pr/tabs/dp" => {
+                            st.menu_depth = if st.menu_depth == 0 { 1 } else { 0 };
+                        }
+                        "0/menu/0/warn/lbl" => {
+                            st.sanction_pressed = Some(path.to_string());
+                            st.menu_depth = 0;
+                            st.modal_open = true;
+                        }
+                        "0/modal/confirm" => {
+                            st.modal_open = false;
+                        }
+                        _ => {}
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Code of Conduct dry-run lists lines & discovered controls without changing fine.
+        let coc_preview = super::discipline_manage(&json!({
+            "mode": "code_of_conduct",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(coc_preview["changed"], json!(false));
+        assert_eq!(coc_preview["controls_count"], json!(1));
+        assert_eq!(coc_preview["controls"][0]["can_increment"], json!(true));
+        assert_eq!(state.lock().unwrap().fine_weeks, 1);
+
+        // 2. Code of Conduct confirmed increment updates fine and verifies read-back.
+        let coc_done = super::discipline_manage(&json!({
+            "mode": "code_of_conduct",
+            "offence": "Cartão vermelho",
+            "action": "increment",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(coc_done["changed"], json!(true));
+        assert_eq!(coc_done["confirmed"], json!(true));
+        assert_eq!(coc_done["dialog_confirmed"], json!(true));
+        assert_eq!(state.lock().unwrap().fine_weeks, 2);
+        assert_ne!(coc_done["before"], coc_done["after"]);
+
+        // 3. Sanction dry-run lists available/enabled actions without executing.
+        let sanc_preview = super::discipline_manage(&json!({
+            "mode": "sanction",
+            "player": "Nicolás Otamendi",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(sanc_preview["applied"], json!(false));
+        assert_eq!(sanc_preview["changed"], json!(false));
+        assert_eq!(
+            sanc_preview["available_actions"].as_array().unwrap().len(),
+            2
+        );
+        assert!(state.lock().unwrap().sanction_pressed.is_none());
+
+        // 4. Sanction confirmed executes WarnPlayerConduct and confirms modal.
+        let sanc_done = super::discipline_manage(&json!({
+            "mode": "sanction",
+            "player": "Nicolás Otamendi",
+            "sanction": "warn_conduct",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(sanc_done["applied"], json!(true));
+        assert_eq!(sanc_done["changed"], json!(true));
+        assert_eq!(sanc_done["action_id"], json!("WarnPlayerConduct"));
+        assert_eq!(sanc_done["dialog_confirmed"], json!(true));
+        assert_eq!(
+            state.lock().unwrap().sanction_pressed.as_deref(),
+            Some("0/menu/0/warn/lbl")
+        );
     }
 }

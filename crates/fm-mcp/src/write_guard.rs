@@ -155,6 +155,11 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         "game_training_schedule_set" => {
             !has_non_null(arguments, "session") && !bool_true(arguments, "take_control")
         }
+        "game_training_schedule_manage" => {
+            matches!(str_arg(arguments, "action"), None | Some("read"))
+        }
+        "game_internationals_manage" => !has_non_null(arguments, "instruction"),
+        "game_discipline_manage" => !has_any_non_null(arguments, &["action", "sanction", "value"]),
         "game_mentoring_manage" => {
             !has_non_null(arguments, "delete_group")
                 && !bool_true(arguments, "create_empty_group")
@@ -194,7 +199,9 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         }
         "game_scouting_focus_manage" => {
             if str_arg(arguments, "action").is_some_and(|a| {
-                a.eq_ignore_ascii_case("assign_scout") || a.eq_ignore_ascii_case("unassign_scout")
+                a.eq_ignore_ascii_case("assign_scout")
+                    || a.eq_ignore_ascii_case("unassign_scout")
+                    || a.eq_ignore_ascii_case("delete")
             }) {
                 NativeFlag::ConfirmDryRun
             } else {
@@ -219,7 +226,12 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_squad_move_player"
         | "game_job_apply"
         | "game_career_manage"
-        | "game_mentoring_group_set" => NativeFlag::ConfirmDryRun,
+        | "game_mentoring_group_set"
+        | "game_friendly_cancel"
+        | "game_internationals_manage"
+        | "game_discipline_manage"
+        | "game_training_schedule_manage"
+        | "game_new_career_advanced" => NativeFlag::ConfirmDryRun,
         "game_holiday_go" | "game_friendly_arrange" | "game_inbox_respond" => {
             NativeFlag::ConfirmApplyOnly
         }
@@ -256,6 +268,7 @@ pub fn is_live_match_exempt(name: &str) -> bool {
             | "game_load_save"
             | "game_manager_profile_create"
             | "game_new_career"
+            | "game_new_career_advanced"
             | "game_new_career_club"
             | "game_new_career_begin"
             // Low-level diagnostic & UI primitives
@@ -545,6 +558,60 @@ mod tests {
             enforce_and_prepare(priorities, &json!({"action": "coach_assign"})).unwrap(),
             GuardDecision::Run(json!({"action": "coach_assign", "confirm": false}))
         );
+
+        // Newly wired missing-capability tools: native dry-run & read-only modes.
+        let focus = find("game_scouting_focus_manage").unwrap();
+        assert_eq!(
+            enforce_and_prepare(focus, &json!({"action": "delete", "name": "Strikers"})).unwrap(),
+            GuardDecision::Run(json!({"action": "delete", "name": "Strikers", "confirm": false}))
+        );
+        let fc = find("game_friendly_cancel").unwrap();
+        assert_eq!(
+            enforce_and_prepare(fc, &json!({"opponent": "Porto"})).unwrap(),
+            GuardDecision::Run(json!({"opponent": "Porto", "confirm": false}))
+        );
+        let intl = find("game_internationals_manage").unwrap();
+        assert!(matches!(
+            enforce_and_prepare(intl, &json!({"player": "Bah"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+        assert_eq!(
+            enforce_and_prepare(intl, &json!({"player": "Bah", "instruction": "45 minutes"}))
+                .unwrap(),
+            GuardDecision::Run(
+                json!({"player": "Bah", "instruction": "45 minutes", "confirm": false})
+            )
+        );
+        let disc = find("game_discipline_manage").unwrap();
+        assert!(matches!(
+            enforce_and_prepare(disc, &json!({"mode": "code_of_conduct"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+        assert_eq!(
+            enforce_and_prepare(
+                disc,
+                &json!({"mode": "code_of_conduct", "action": "increment"})
+            )
+            .unwrap(),
+            GuardDecision::Run(
+                json!({"mode": "code_of_conduct", "action": "increment", "confirm": false})
+            )
+        );
+        let sched = find("game_training_schedule_manage").unwrap();
+        assert!(matches!(
+            enforce_and_prepare(sched, &json!({"action": "read"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+        assert_eq!(
+            enforce_and_prepare(sched, &json!({"action": "reset_week"})).unwrap(),
+            GuardDecision::Run(json!({"action": "reset_week", "confirm": false}))
+        );
+        let adv = find("game_new_career_advanced").unwrap();
+        assert_eq!(
+            enforce_and_prepare(adv, &json!({"nations": ["Portugal"]})).unwrap(),
+            GuardDecision::Run(json!({"nations": ["Portugal"], "confirm": false}))
+        );
+        assert!(is_live_match_exempt("game_new_career_advanced"));
     }
 
     #[test]

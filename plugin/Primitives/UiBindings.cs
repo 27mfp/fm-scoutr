@@ -272,6 +272,13 @@ internal static class UiBindings
             return info;
         }
 
+        if (ctx.TryCast<FM.GamePlugin.EventToPluginContext>() is { } ep)
+        {
+            info["event_id"] = Safe(() => Convert.ToInt32(ep.m_id));
+            info["event_name"] = Safe(() => ep.m_id.ToString());
+            return info;
+        }
+
         return info;
     }
 
