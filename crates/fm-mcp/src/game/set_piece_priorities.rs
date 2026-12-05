@@ -442,9 +442,120 @@ fn move_player(root: &str, before: &Lists, player: &str, up: bool, confirm: bool
     }))
 }
 
+/// Move `category` one place up or down in the right-hand category-order list (#85).
+/// The first entry (the set piece's taker) is fixed and refused cleanly.
+fn move_category(
+    root: &str,
+    before: &Lists,
+    category: &str,
+    up: bool,
+    confirm: bool,
+) -> ToolResult {
+    let hits: Vec<(usize, &Row)> = before
+        .order
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| same_category(&c.label, category))
+        .collect();
+    let (index, row) = match hits.as_slice() {
+        [one] => *one,
+        _ => {
+            return Err(ToolError::invalid(
+                format!(
+                    "{STEP}: {} rows match {category:?} in category_order",
+                    hits.len()
+                ),
+                "Pass category as one of the categories in lists.category_order.",
+            )
+            .with_details(json!({
+                "category_order": before.order.iter().map(|c| &c.label).collect::<Vec<_>>(),
+            })));
+        }
+    };
+    let action = if up { "move_up" } else { "move_down" };
+    if row.fixed {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "{} is fixed in category order and cannot be moved",
+                row.label
+            ),
+            "Choose another category from lists.category_order with fixed: false.",
+        ));
+    }
+    let button = if up { &row.up } else { &row.down };
+    let Some(button) = button.as_ref().filter(|b| b.enabled) else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "{} is {} movable entry in category order",
+                row.label,
+                if up {
+                    "already the first"
+                } else {
+                    "already the last"
+                },
+            ),
+            "Move the category the other way, or choose another category.",
+        ));
+    };
+    let Some(want) = (if up {
+        index.checked_sub(1)
+    } else {
+        Some(index + 1)
+    }) else {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "{} heads category order yet shows an enabled up button",
+                row.label
+            ),
+        ));
+    };
+    if !confirm {
+        return Ok(json!({
+            "changed": false,
+            "action": action,
+            "category": row.label,
+            "rank_before": index + 1,
+            "rank_after": want + 1,
+            "note": "Nothing was moved: pass confirm: true to move the category.",
+        }));
+    }
+    press(button)?;
+    let (done, after) = read_until(
+        READ_BACK_TRIES,
+        || read_full(root),
+        |l: &Lists| {
+            l.order
+                .get(want)
+                .is_some_and(|c| same_category(&c.label, &row.label))
+        },
+    )?;
+    if !done {
+        return Err(not_confirmed(
+            STEP,
+            format!(
+                "pressed {action} for category {} but category_order did not change",
+                row.label
+            ),
+        ));
+    }
+    Ok(json!({
+        "changed": true,
+        "action": action,
+        "category": row.label,
+        "rank_before": index + 1,
+        "rank_after": want + 1,
+        "after": lists_json(&after),
+    }))
+}
+
 /// The `game_set_piece_priorities` tool: read a category's ranking of the squad and the order of
-/// the categories, and move a player one place up or down. The popup is closed again on every
-/// way out.
+/// the categories, and move a player (or, with `category` and no `player`, a category) one place
+/// up or down. The popup is closed again on every way out.
 pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let text = |key: &str| {
         arguments
@@ -455,6 +566,7 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     };
     let action = text("action");
     let player = text("player");
+    let category = text("category");
     let up = match action {
         None => None,
         Some("move_up") => Some(true),
@@ -466,10 +578,10 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
             ));
         }
     };
-    if up.is_some() && player.is_none() {
+    if up.is_some() && player.is_none() && category.is_none() {
         return Err(ToolError::invalid(
-            "player is required with action",
-            "Pass the player's name as the ranking lists it.",
+            "player or category is required with action",
+            "Pass player to move a player in the ranking, or category (without player) to reorder category_order.",
         ));
     }
     let confirm = arguments
@@ -490,12 +602,15 @@ pub fn set_piece_priorities(arguments: &Value) -> ToolResult {
     let state = shown.get("after").unwrap_or(&shown["state"]).clone();
     let root = open_popup()?;
     let result = (|| {
-        if let Some(category) = text("category") {
-            choose_category(&root, category)?;
+        if let Some(cat) = category
+            && (up.is_none() || player.is_some())
+        {
+            choose_category(&root, cat)?;
         }
         let before = read_full(&root)?;
-        match (up, player) {
-            (Some(up), Some(player)) => move_player(&root, &before, player, up, confirm),
+        match (up, player, category) {
+            (Some(up), Some(player), _) => move_player(&root, &before, player, up, confirm),
+            (Some(up), None, Some(cat)) => move_category(&root, &before, cat, up, confirm),
             _ => Ok(json!({ "changed": false, "lists": lists_json(&before) })),
         }
     })();

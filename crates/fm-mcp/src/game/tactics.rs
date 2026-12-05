@@ -1134,7 +1134,20 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                 .as_str()
                 .map(str::to_string))
         })?;
+        // Let scenario and delivery buttons update their enabled state for the new type (#85).
+        pause();
     }
+
+    let is_control_enabled = |text_el: &Element| -> Result<bool, ToolError> {
+        if !text_el.enabled {
+            return Ok(false);
+        }
+        let buttons = find(json!({ "type": "SIButton", "under": root, "limit": 60 }))?;
+        if let Some(parent_btn) = buttons.iter().find(|b| b.contains(text_el)) {
+            return Ok(parent_btn.enabled);
+        }
+        Ok(true)
+    };
 
     if let Some(ref scen) = want_scenario {
         let anchor = match scen.as_str() {
@@ -1151,6 +1164,12 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|t| t.under(anchor))
         {
+            if !is_control_enabled(&btn)? {
+                return Err(refused(
+                    format!("the {scen} scenario button is disabled for this set piece type"),
+                    "Some set pieces (such as throw-ins) only support attacking routines; leave scenario out or pass \"attacking\".",
+                ));
+            }
             press(&btn)?;
             pause();
         }
@@ -1171,6 +1190,12 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
             .into_iter()
             .find(|t| t.under("deliveryvisible") && t.under(anchor))
         {
+            if !is_control_enabled(&btn)? {
+                return Err(refused(
+                    format!("the {del} delivery button is disabled for this set piece type"),
+                    "This set piece does not allow changing delivery.",
+                ));
+            }
             press(&btn)?;
             pause();
         }

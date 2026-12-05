@@ -2090,10 +2090,11 @@ pub fn list() -> Vec<Value> {
              category header and are refused. The game's tooltip says a category's \
              instructions go to its best-ranked available players, the first to the best; a \
              move swapped two players' instructions in the starting-eleven preview. With player and \
-             action move_up or move_down, move that player one place; without confirm: true \
-             only the move is reported. The ranking is read back, and the popup is closed again. \
-             The ranking is virtualised; the whole squad is read by scrolling it, and a player \
-             anywhere in it can be moved. The category order is read, not changed.",
+             action move_up or move_down, move that player one place; with category (and no \
+             player) and action move_up or move_down, reorder that category in category_order \
+             (the fixed taker entry is refused). Without confirm: true only the move is reported. \
+             The lists are read back, and the popup is closed again. The ranking is virtualised; \
+             the whole squad is read by scrolling it, and a player anywhere in it can be moved.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional: chosen first, as in game_set_pieces_manage."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
@@ -3330,6 +3331,7 @@ pub fn output(name: &str) -> Value {
             "lists": {"type": "object", "description": "Without action: {category, categories, ranking: [{rank, player, number, status, ratings}], category_order: [{rank, category, fixed}]}."},
             "action": {"type": "string"},
             "player": {"type": "string"},
+            "category": {"type": "string"},
             "rank_before": {"type": "integer"},
             "rank_after": {"type": "integer"},
             "after": {"type": "object", "description": "With a confirmed move: the lists read back."},
