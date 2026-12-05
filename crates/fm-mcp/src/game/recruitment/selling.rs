@@ -373,12 +373,26 @@ pub fn transfer_status(arguments: &Value) -> ToolResult {
                 .is_some_and(|shown| shown.eq_ignore_ascii_case(want))
         })
     };
-    if !(kept("transfer_status", transfer) && kept("loan_status", loan)) {
+    let asking_kept = asking.is_none_or(|want| {
+        after["asking_price"]["euros"]
+            .as_i64()
+            .is_some_and(|shown| shown == want)
+    });
+    if !(kept("transfer_status", transfer) && kept("loan_status", loan) && asking_kept) {
         return Err(not_confirmed(
             "status",
-            "the page does not show the status set after confirming",
+            if !asking_kept {
+                "the page does not show the asking price set after confirming"
+            } else {
+                "the page does not show the status set after confirming"
+            },
         )
-        .with_details(json!({ "step": "status", "status": after, "dialog": dialog })));
+        .with_details(json!({
+            "step": "status",
+            "asking_price": asking_set,
+            "status": after,
+            "dialog": dialog,
+        })));
     }
     Ok(json!({
         "player": name,
