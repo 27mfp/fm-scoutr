@@ -455,12 +455,80 @@ fn mentoring_rows(cells: &[Element], toggles: &[Element], names: &[Element]) -> 
         .collect()
 }
 
-/// The editor's player rows as the table builds them (about sixteen at a time).
+/// Merge one scrolled view's mentoring rows into `merged`, preserving first-seen order and
+/// deduplicating by player name. If an overlapping view shows `selected: true`, that state is
+/// preserved.
+fn merge_mentoring_rows(merged: &mut Vec<MentoringRow>, view: Vec<MentoringRow>) {
+    for row in view {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|seen| same_player(&seen.name, &row.name))
+        {
+            existing.selected |= row.selected;
+        } else {
+            merged.push(row);
+        }
+    }
+}
+
+/// The scroll view holding the mentoring editor's virtualised player table: the deepest shown
+/// `SIScrollView` under `card` containing a shown `SelectionCell` (falling back to a shown
+/// `primary-text` under `player-name-button-template`).
+fn mentoring_scroll(card: &str) -> Result<Option<String>, ToolError> {
+    let cells = shown(json!({"type": "SelectionCell", "under": card, "limit": 60}))?;
+    let anchors: Vec<Element> = if !cells.is_empty() {
+        cells
+    } else {
+        shown(json!({"name": "primary-text", "under": card, "limit": 60}))?
+            .into_iter()
+            .filter(|el| el.under("player-name-button-template"))
+            .collect()
+    };
+    Ok(
+        shown(json!({"type": "SIScrollView", "under": card, "limit": 20}))?
+            .into_iter()
+            .filter(|scroll| anchors.iter().any(|el| scroll.contains(el)))
+            .max_by_key(|scroll| scroll.path.len())
+            .map(|scroll| scroll.path),
+    )
+}
+
+/// The editor's currently bound player rows (one scrolled view).
 fn read_mentoring_rows(card: &str) -> Result<Vec<MentoringRow>, ToolError> {
     let cells = shown(json!({"type": "SelectionCell", "under": card, "limit": 60}))?;
     let toggles = shown(json!({"type": "Toggle", "under": card, "limit": 60}))?;
     let names = shown(json!({"name": "primary-text", "under": card, "limit": 60}))?;
     Ok(mentoring_rows(&cells, &toggles, &names))
+}
+
+/// Read every player row in the mentoring editor by scanning its virtualised scroll view from
+/// top to bottom, deduplicating by player name, then resetting the scroll to `0`. Falls back to
+/// a single-view read when the editor has no scroll view.
+fn read_all_mentoring_rows(card: &str) -> Result<Vec<MentoringRow>, ToolError> {
+    let Some(scroll) = mentoring_scroll(card)? else {
+        return read_mentoring_rows(card);
+    };
+    let mut merged = Vec::new();
+    scan_list(&scroll, LIST_STEP, LIST_VIEWS, || {
+        merge_mentoring_rows(&mut merged, read_mentoring_rows(card)?);
+        Ok(None::<()>)
+    })?;
+    bridge::ui_set_value(&scroll, json!(0))?;
+    Ok(merged)
+}
+
+/// Scroll the mentoring editor's table until `name`'s row is bound and return it, leaving the
+/// scroll at that offset so `row.cell` can be toggled.
+fn bind_mentoring_row(card: &str, name: &str) -> Result<Option<MentoringRow>, ToolError> {
+    let find_row = || -> Result<Option<MentoringRow>, ToolError> {
+        Ok(read_mentoring_rows(card)?
+            .into_iter()
+            .find(|row| same_player(&row.name, name)))
+    };
+    match mentoring_scroll(card)? {
+        Some(scroll) => scan_list(&scroll, LIST_STEP, LIST_VIEWS, find_row),
+        None => find_row(),
+    }
 }
 
 fn selected_names(rows: &[MentoringRow]) -> Vec<String> {
@@ -586,20 +654,20 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
         ));
     }
     edit_mentoring_group(&card, group)?;
-    let rows = read_mentoring_rows(&card)?;
-    let before = selected_names(&rows);
+    let before_rows = read_all_mentoring_rows(&card)?;
+    let before = selected_names(&before_rows);
     let missing: Vec<&String> = players
         .iter()
-        .filter(|want| !rows.iter().any(|row| same_player(&row.name, want)))
+        .filter(|want| !before_rows.iter().any(|row| same_player(&row.name, want)))
         .collect();
     if !missing.is_empty() {
-        let shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        let shown: Vec<&str> = before_rows.iter().map(|row| row.name.as_str()).collect();
         let closed = cancel_editor(&card)?;
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
-            format!("the group editor does not show {missing:?}"),
-            "The editor's table builds only the rows it shows (about sixteen); pass players it lists. Nothing was changed.",
+            format!("the group editor does not list {missing:?}"),
+            "Pass players listed by the mentoring group editor (see details.shown). Nothing was changed.",
         )
         .with_details(json!({ "shown": shown, "before": before, "editor_closed": closed })));
     }
@@ -616,24 +684,28 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
     }
 
     // Drop the members not asked for, then add the missing ones, one toggle per row.
-    for row in rows.iter().filter(|row| row.selected) {
-        if !players.iter().any(|want| same_player(&row.name, want)) {
+    // Re-bind each row before toggling so virtualised rows below the fold are scrolled into view.
+    for name in before
+        .iter()
+        .filter(|name| !players.iter().any(|want| same_player(name, want)))
+    {
+        if let Some(row) = bind_mentoring_row(&card, name)?.filter(|row| row.selected) {
             bridge::ui_toggle_row(&row.cell, None)?;
             pause();
         }
     }
-    for want in &players {
-        let row = read_mentoring_rows(&card)?
-            .into_iter()
-            .find(|row| same_player(&row.name, want));
-        if let Some(row) = row.filter(|row| !row.selected) {
+    for want in players
+        .iter()
+        .filter(|want| !before.iter().any(|name| same_player(name, want)))
+    {
+        if let Some(row) = bind_mentoring_row(&card, want)?.filter(|row| !row.selected) {
             bridge::ui_toggle_row(&row.cell, None)?;
             pause();
         }
     }
     let (held, rows) = read_until(
         READ_BACK_TRIES,
-        || read_mentoring_rows(&card),
+        || read_all_mentoring_rows(&card),
         |rows| same_members(&selected_names(rows), &players),
     )?;
     let picked = selected_names(&rows);
@@ -669,7 +741,7 @@ pub fn mentoring_group_set(arguments: &Value) -> ToolResult {
     }
     // Read back: open the editor again, read its selection and leave with Cancel.
     edit_mentoring_group(&card, group)?;
-    let after = selected_names(&read_mentoring_rows(&card)?);
+    let after = selected_names(&read_all_mentoring_rows(&card)?);
     let closed = cancel_editor(&card)?;
     if !same_members(&after, &players) {
         return Err(not_confirmed(
@@ -2742,5 +2814,263 @@ mod tests {
             !card_open.load(Ordering::SeqCst),
             "TrainingSessionSelectCard must be closed before listing returns"
         );
+    }
+
+    #[test]
+    fn merge_mentoring_rows_deduplicates_and_preserves_order_and_selected_state() {
+        let row = |name: &str, cell: &str, selected: bool| MentoringRow {
+            name: name.to_owned(),
+            cell: cell.to_owned(),
+            selected,
+        };
+        let mut merged = Vec::new();
+        merge_mentoring_rows(
+            &mut merged,
+            vec![
+                row("Anatolii Trubin", "0/t/0/0", true),
+                row("António Silva", "0/t/1/0", false),
+                row("João Neves", "0/t/2/0", false),
+            ],
+        );
+        // Second overlapping page repeats António Silva (case-insensitively) and João Neves
+        // (selected observed on the overlap), adds André Silva (distinct surname-mate) and
+        // Tomás Araújo.
+        merge_mentoring_rows(
+            &mut merged,
+            vec![
+                row("antónio silva", "0/t/0/0", false),
+                row("João Neves", "0/t/1/0", true),
+                row("André Silva", "0/t/2/0", false),
+                row("Tomás Araújo", "0/t/3/0", true),
+            ],
+        );
+        // Third overlapping page repeats Anatolii Trubin with selected=false; true stays true.
+        merge_mentoring_rows(
+            &mut merged,
+            vec![
+                row("Anatolii Trubin", "0/t/0/0", false),
+                row("Zé Lucas", "0/t/1/0", false),
+            ],
+        );
+
+        let summary: Vec<(&str, bool)> = merged
+            .iter()
+            .map(|r| (r.name.as_str(), r.selected))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Anatolii Trubin", true),
+                ("António Silva", false),
+                ("João Neves", true),
+                ("André Silva", false),
+                ("Tomás Araújo", true),
+                ("Zé Lucas", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn mentoring_group_set_scrolls_virtualised_table_for_players_below_the_fold() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{Arc, Mutex};
+
+        struct State {
+            editor_open: bool,
+            scroll: f64,
+            // Virtualised table: 4 players; offset < 200 binds [0, 1], offset >= 200 binds [1, 2, 3].
+            selected: [bool; 4],
+            saved: [bool; 4],
+        }
+
+        let names = [
+            "Anatolii Trubin",
+            "António Silva",
+            "João Neves",
+            "Tomás Araújo",
+        ];
+        let state = Arc::new(Mutex::new(State {
+            editor_open: false,
+            scroll: 0.0,
+            selected: [true, false, true, false],
+            saved: [true, false, true, false],
+        }));
+        let state_srv = state.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let mut st = state_srv.lock().unwrap();
+            let visible = |scroll: f64| -> &'static [usize] {
+                if scroll < 200.0 { &[0, 1] } else { &[1, 2, 3] }
+            };
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": [TRAINING_SCREEN, MENTORING_CARD]
+                }),
+                "ui_find" => {
+                    let matches = if req["name"].as_str() == Some(MENTORING_CARD) {
+                        json!([{
+                            "path": "0/card", "name": MENTORING_CARD, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIText") {
+                        json!([{
+                            "path": "0/card/g1", "name": "text", "type": "SIText",
+                            "text": "Group 1", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [GROUPS_LIST], "classes": []
+                        }])
+                    } else if req["name"].as_str() == Some("group_name") {
+                        json!([{
+                            "path": "0/card/hdr/group_name", "name": "group_name", "type": "SIText",
+                            "text": "Group 1", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["frame-mentoring-group"], "classes": []
+                        }])
+                    } else if req["type"].as_str() == Some("SIButton") {
+                        let mut btns = vec![json!({
+                            "path": "0/card/edit", "name": null, "type": "SIButton",
+                            "shown": true, "enabled": true, "children": 0,
+                            "ancestors": ["EditButton", "frame-mentoring-group"], "classes": []
+                        })];
+                        if st.editor_open {
+                            btns.push(json!({
+                                "path": "0/card/confirm", "name": null, "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 0,
+                                "ancestors": ["ConfirmButton", "bottom_panel"], "classes": []
+                            }));
+                            btns.push(json!({
+                                "path": "0/card/cancel", "name": null, "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 0,
+                                "ancestors": ["cancel_button", "bottom_panel"], "classes": []
+                            }));
+                        }
+                        Value::Array(btns)
+                    } else if req["type"].as_str() == Some("SIScrollView") {
+                        if st.editor_open {
+                            json!([
+                                {
+                                    "path": "0/card/outer-scroll", "name": null, "type": "SIScrollView",
+                                    "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                                },
+                                {
+                                    "path": "0/card/outer-scroll/table-scroll", "name": null, "type": "SIScrollView",
+                                    "shown": true, "enabled": true, "children": 3, "ancestors": [], "classes": []
+                                }
+                            ])
+                        } else {
+                            json!([])
+                        }
+                    } else if req["type"].as_str() == Some("SelectionCell") && st.editor_open {
+                        Value::Array(
+                            visible(st.scroll)
+                                .iter()
+                                .enumerate()
+                                .map(|(slot, _)| json!({
+                                    "path": format!("0/card/outer-scroll/table-scroll/row{slot}/0"),
+                                    "name": null, "type": "SelectionCell",
+                                    "shown": true, "enabled": true, "children": 1,
+                                    "ancestors": [], "classes": []
+                                }))
+                                .collect(),
+                        )
+                    } else if req["type"].as_str() == Some("Toggle") && st.editor_open {
+                        Value::Array(
+                            visible(st.scroll)
+                                .iter()
+                                .enumerate()
+                                .map(|(slot, &idx)| json!({
+                                    "path": format!("0/card/outer-scroll/table-scroll/row{slot}/0/0"),
+                                    "name": null, "type": "Toggle",
+                                    "value": if st.selected[idx] { "true" } else { "false" },
+                                    "shown": true, "enabled": true, "children": 0,
+                                    "ancestors": [], "classes": []
+                                }))
+                                .collect(),
+                        )
+                    } else if req["name"].as_str() == Some("primary-text") && st.editor_open {
+                        Value::Array(
+                            visible(st.scroll)
+                                .iter()
+                                .enumerate()
+                                .map(|(slot, &idx)| json!({
+                                    "path": format!("0/card/outer-scroll/table-scroll/row{slot}/1/0"),
+                                    "name": "primary-text", "type": "SIText",
+                                    "text": names[idx],
+                                    "shown": true, "enabled": true, "children": 0,
+                                    "ancestors": ["player-name-button-template"], "classes": []
+                                }))
+                                .collect(),
+                        )
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_set_value" => {
+                    assert_eq!(req["path"], json!("0/card/outer-scroll/table-scroll"));
+                    st.scroll = req["value"].as_f64().unwrap();
+                    json!({ "value": st.scroll, "max": 250.0 })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap();
+                    if req["toggle"] == json!(true) {
+                        let slot: usize = path
+                            .strip_prefix("0/card/outer-scroll/table-scroll/row")
+                            .and_then(|s| s.strip_suffix("/0"))
+                            .and_then(|s| s.parse().ok())
+                            .expect("valid bound row cell path");
+                        let idx = visible(st.scroll)[slot];
+                        st.selected[idx] = !st.selected[idx];
+                    } else {
+                        match path {
+                            "0/card/g1" => {}
+                            "0/card/edit" => {
+                                st.editor_open = true;
+                                st.scroll = 0.0;
+                                st.selected = st.saved;
+                            }
+                            "0/card/confirm" => {
+                                st.saved = st.selected;
+                                st.editor_open = false;
+                            }
+                            "0/card/cancel" => {
+                                st.selected = st.saved;
+                                st.editor_open = false;
+                            }
+                            other => panic!("unexpected press {other}"),
+                        }
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+
+        let _env = BridgeEnv::set(server.addr());
+
+        // Dry run sees players below the fold (João Neves and Tomás Araújo).
+        let preview = mentoring_group_set(&json!({
+            "group": "Group 1",
+            "players": ["Anatolii Trubin", "Tomás Araújo"],
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["changed"], json!(false));
+        assert_eq!(preview["before"], json!(["Anatolii Trubin", "João Neves"]));
+
+        // Apply unticks João Neves (below the fold) and ticks Tomás Araújo (below the fold).
+        let applied = mentoring_group_set(&json!({
+            "group": "Group 1",
+            "players": ["Anatolii Trubin", "Tomás Araújo"],
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(applied["changed"], json!(true));
+        assert_eq!(applied["before"], json!(["Anatolii Trubin", "João Neves"]));
+        assert_eq!(applied["after"], json!(["Anatolii Trubin", "Tomás Araújo"]));
+        assert_eq!(applied["editor_closed"], json!(true));
+        assert_eq!(state.lock().unwrap().saved, [true, false, false, true]);
     }
 }

@@ -583,17 +583,21 @@ pub fn list() -> Vec<Value> {
              which opens the offer card. kind chooses transfer (default) or loan; targets names \
              the clubs, each picked from the card's target categories (interested clubs, pitch \
              opportunities, affiliates, human clubs); without targets the offer goes out with no \
-             club chosen. The card's own terms and checkboxes are left as the game sets them: a \
-             loan card ticks its loan list checkbox, so sending a loan also lists him for loan, \
-             and the listing stays after the clubs answer. submit false (default) shapes the card, \
-             reads it back with the categories and their clubs, then undoes every edit and \
-             leaves, sending nothing. submit true presses \"Oferecer jogador\" / \"Offer \
-             Player\", checks the card closed and that the menu no longer lists the entry. The \
-             clubs answer by inbox message within days; an offer sent cannot be taken back.",
+             club chosen. list_player ticks or unticks the transfer/loan list checkbox (left at \
+             the card's default when omitted; a loan card ticks it by default, so sending a loan \
+             also lists him unless list_player is false); explore_offers ticks or unticks the \
+             keep-exploring-offers checkbox (left at the card's default when omitted). apply \
+             false (default) shapes the card, reads it back with the categories and their clubs, \
+             then undoes every edit and leaves, sending nothing. apply true presses \"Oferecer \
+             jogador\" / \"Offer Player\", checks the card closed and that the menu no longer \
+             lists the entry. The clubs answer by inbox message within days; an offer sent \
+             cannot be taken back.",
             json!({
                 "name": {"type": "string", "description": "The name of one of your players."},
                 "kind": {"type": "string", "enum": ["transfer", "loan"], "default": "transfer", "description": "Offer him for a transfer or a loan."},
-                "targets": {"type": "array", "items": {"type": "string"}, "description": "Club names, as the card's target categories list them (read them with submit false)."},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "Club names, as the card's target categories list them (read them with apply false)."},
+                "list_player": {"type": "boolean", "description": "Optional: tick (true) or untick (false) the card's transfer-list or loan-list checkbox. Omit to keep the card's default."},
+                "explore_offers": {"type": "boolean", "description": "Optional: tick (true) or untick (false) the card's keep-exploring-offers checkbox. Omit to keep the card's default."},
                 "submit": {"type": "boolean", "default": false, "description": "true sends the offer; false (default) only shapes and reads the card, then undoes it."}
             }),
             json!(["name"]),
@@ -2361,13 +2365,12 @@ pub fn list() -> Vec<Value> {
             "game_mentoring_group_set",
             "Make one mentoring group's players exactly the named ones, through the group's editor \
              on MentoringCard (select the group, Edit). An editor left open is closed with Cancel \
-             first, which keeps its group as it was. confirm false (default) reads the group's \
-             current players and closes the editor with Cancel; confirm true unticks the players \
-             not named, ticks the named ones, checks the editor selects exactly them, presses \
-             Confirm and reads the group back from a reopened editor. The game caps a group (3 \
-             players in the live check). The editor's table builds only the rows it shows (about \
-             sixteen), so a player it does not list is refused. Undo by setting the players the \
-             reply reports under before.",
+             first, which keeps its group as it was. apply false (default) reads the group's \
+             current players across the editor's virtualised table and closes the editor with \
+             Cancel; apply true scrolls to and unticks the players not named, scrolls to and \
+             ticks the named ones, checks the editor selects exactly them, presses Confirm and \
+             reads the group back from a reopened editor. The game caps a group (3 players in the \
+             live check). Undo by setting the players the reply reports under before.",
             json!({
                 "group": {"type": "string", "description": "The group's name as game_mentoring_manage lists it."},
                 "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The players the group should hold, by name."},
@@ -2795,12 +2798,12 @@ pub fn output(name: &str) -> Value {
             "actions": {"type": "array", "items": {"type": "string"}},
             "considerations": {"type": "array", "items": {"type": "string"}},
             "player_info": {"type": "object"},
-            "categories": {"type": "array", "items": {"type": "object"}, "description": "With submit false: each target category and the clubs it lists."},
+            "categories": {"type": "array", "items": {"type": "object"}, "description": "With apply false: each target category and the clubs it lists."},
             "submitted": {"type": "boolean"},
             "undone": {"type": "integer"},
             "pressed": {"type": "string"},
             "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after sending."},
-            "note": {"type": "string", "description": "Set when the card's list checkbox is ticked, as the game sets it on a loan: sending also lists him."},
+            "note": {"type": "string", "description": "Set when the card's list checkbox is ticked: sending also lists him."},
             "next_step": {"type": "string"}
         }),
         "game_clause_activate" => json!({
