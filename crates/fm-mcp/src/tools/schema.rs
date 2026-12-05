@@ -934,9 +934,23 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "server_status",
-            "Report the server build and which backends (live game bridge, save files, SQLite \
-             catalog) are configured. Diagnostic only; changes nothing.",
+            "Report the server build, fog-of-war mode and which backends (live game bridge, save \
+             files, SQLite catalog) are configured. Diagnostic only; changes nothing.",
             json!({}),
+        ),
+        tool_requiring(
+            "server_fog_of_war_set",
+            "Set the session fog-of-war mode after asking the user. Full-truth save tools that \
+             return or rank by current/potential ability are refused until this is set, and \
+             blocked while mode is \"on\".",
+            json!({
+                "mode": {
+                    "type": "string",
+                    "enum": ["on", "off"],
+                    "description": "\"on\" restricts analysis to what the game shows (blocking full-truth save tools and other clubs' save reads); \"off\" allows full save data."
+                }
+            }),
+            json!(["mode"]),
         ),
         // bridge
         tool(
@@ -2603,11 +2617,17 @@ pub fn output(name: &str) -> Value {
         }),
         "server_status" => json!({
             "version": {"type": "string"},
+            "fog_of_war": {"type": "string", "enum": ["unset", "on", "off"]},
             "backends": {"type": "object"},
             "game_bridge_addr": {"type": "string"},
             "save_roots": {"type": "array", "items": {"type": "string"}},
             "saves": {"type": "integer"},
             "newest_save": {"type": ["string", "null"]}
+        }),
+        "server_fog_of_war_set" => json!({
+            "fog_of_war": {"type": "string", "enum": ["on", "off"]},
+            "full_truth_tools": {"type": "array", "items": {"type": "string"}},
+            "managed_club_only_with_fog": {"type": "array", "items": {"type": "string"}}
         }),
         "game_launch" => json!({
             "launched": {"type": "boolean"},
