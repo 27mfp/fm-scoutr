@@ -18,8 +18,10 @@ Ask this at the start of every invocation, before any analysis tool runs, and wa
 > attribute ranges, no hidden attributes, no current or potential ability. Off means the save's
 > full truth as well.
 
-The answer holds for the rest of this invocation. When the user changes it, say which earlier
-findings it invalidates.
+The answer holds for the rest of this invocation; record it with `server_fog_of_war_set`
+(`mode: "on"` or `"off"`). The server enforces this choice and refuses full-truth tools until it is
+set. When the user changes it, call `server_fog_of_war_set` again and say which earlier findings it
+invalidates.
 
 ### Tools per mode
 

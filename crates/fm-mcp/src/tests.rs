@@ -109,6 +109,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
         names,
         [
             "server_status",
+            "server_fog_of_war_set",
             "game_launch",
             "game_state",
             "game_load_career",
@@ -845,4 +846,122 @@ fn game_launch_does_not_launch_when_the_bridge_already_answers() {
     assert!(reply["next_step"].as_str().unwrap().contains("game_state"));
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("ping"));
+}
+
+#[test]
+fn full_truth_tools_enforce_fog_of_war_in_every_mode() {
+    use crate::fog::{self, FogOfWar};
+    use crate::instructions::FULL_TRUTH_TOOLS;
+
+    let _env = BridgeEnv::set(&closed_addr());
+    fog::set(FogOfWar::Unset);
+    let status = structured(&tools_call("server_status"));
+    assert_eq!(status["fog_of_war"], json!("unset"));
+
+    let args_for = |tool_name: &str| {
+        if tool_name == "save_transfers_search" {
+            json!({ "name": "___fm_scoutr_fog_test_nonexistent___", "limit": 1 })
+        } else {
+            json!({ "save": "/nonexistent/fm-scoutr-fog-test.fm" })
+        }
+    };
+
+    // Unset: every full-truth tool is refused and names server_fog_of_war_set.
+    for tool_name in FULL_TRUTH_TOOLS {
+        let response = call(tool_name, args_for(tool_name));
+        assert_eq!(response["result"]["isError"], json!(true), "{tool_name}");
+        let err = &structured(&response)["error"];
+        assert_eq!(err["code"], json!("precondition_failed"), "{tool_name}");
+        assert!(
+            err["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("server_fog_of_war_set"),
+            "{tool_name}: {err}"
+        );
+    }
+
+    // Mode "on": every full-truth tool is blocked; no ability fields are ever returned.
+    let set_on = call("server_fog_of_war_set", json!({ "mode": "on" }));
+    assert_eq!(set_on["result"]["isError"], json!(false));
+    assert_eq!(structured(&set_on)["fog_of_war"], json!("on"));
+    assert_eq!(
+        structured(&tools_call("server_status"))["fog_of_war"],
+        json!("on")
+    );
+    for tool_name in FULL_TRUTH_TOOLS {
+        let response = call(tool_name, args_for(tool_name));
+        assert_eq!(response["result"]["isError"], json!(true), "{tool_name}");
+        let body = structured(&response);
+        assert_eq!(
+            body["error"]["code"],
+            json!("precondition_failed"),
+            "{tool_name}"
+        );
+        assert_eq!(
+            body["error"]["details"]["fog_of_war"],
+            json!("on"),
+            "{tool_name}"
+        );
+    }
+
+    // Mode "off": every full-truth tool passes the fog guard and reaches the save reader.
+    let set_off = call("server_fog_of_war_set", json!({ "mode": "off" }));
+    assert_eq!(set_off["result"]["isError"], json!(false));
+    assert_eq!(structured(&set_off)["fog_of_war"], json!("off"));
+    for tool_name in FULL_TRUTH_TOOLS {
+        if tool_name == "save_transfers_search" {
+            // Avoid decoding a large local save file in a unit test; assert fog::enforce allows it.
+            assert!(fog::enforce(tool_name, &args_for(tool_name)).is_ok());
+            continue;
+        }
+        let response = call(tool_name, args_for(tool_name));
+        let err = &structured(&response)["error"];
+        assert_ne!(
+            err["code"],
+            json!("precondition_failed"),
+            "{tool_name} should pass fog guard when mode is off: {err}"
+        );
+    }
+    fog::set(FogOfWar::Unset);
+}
+
+#[test]
+fn managed_club_only_save_tools_block_other_clubs_when_fog_is_on_or_unset() {
+    use crate::fog::{self, FogOfWar, MANAGED_CLUB_ONLY_WITH_FOG};
+
+    let own_club = json!({ "save": "/nonexistent/fm-scoutr-fog-test.fm" });
+    let other_club = json!({
+        "save": "/nonexistent/fm-scoutr-fog-test.fm",
+        "club": "Sporting CP"
+    });
+
+    for mode in [FogOfWar::Unset, FogOfWar::On] {
+        fog::set(mode);
+        for tool_name in MANAGED_CLUB_ONLY_WITH_FOG {
+            let blocked = call(tool_name, other_club.clone());
+            assert_eq!(
+                structured(&blocked)["error"]["code"],
+                json!("precondition_failed"),
+                "{tool_name} in mode {mode:?} with explicit club"
+            );
+            let allowed = call(tool_name, own_club.clone());
+            assert_ne!(
+                structured(&allowed)["error"]["code"],
+                json!("precondition_failed"),
+                "{tool_name} in mode {mode:?} without club"
+            );
+        }
+    }
+
+    fog::set(FogOfWar::Off);
+    for tool_name in MANAGED_CLUB_ONLY_WITH_FOG {
+        let allowed = call(tool_name, other_club.clone());
+        assert_ne!(
+            structured(&allowed)["error"]["code"],
+            json!("precondition_failed"),
+            "{tool_name} with fog off and explicit club"
+        );
+    }
+    fog::set(FogOfWar::Unset);
 }
