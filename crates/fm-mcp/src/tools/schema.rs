@@ -2466,6 +2466,56 @@ pub fn list() -> Vec<Value> {
             }),
             json!(["catalog", "snapshot"]),
         ),
+        tool(
+            "game_tactic_effectiveness_read",
+            "Read the live game's tactical effectiveness scores (overall, tactical understanding \
+             sub-areas, player ability, buy-in, next-match prep, warnings) and per-slot role fit \
+             star ratings across every available in-possession and out-of-possession role from \
+             TacticalPlannerTool bindings without clicking dropdowns. Fog-of-war safe.",
+            json!({
+                "slot": {"type": "integer", "minimum": 0, "maximum": 10, "description": "Optional starting slot index (0-10) to filter the returned role-fit list."},
+                "player": {"type": "string", "description": "Optional player name substring to filter the returned role-fit list."},
+                "include_candidates": {"type": "boolean", "default": false, "description": "Include candidate players and their fit ratings from each slot's PlayerColumnDropdownOptions."},
+                "all_slots": {"type": "boolean", "default": false, "description": "When true and multiple tactic slots exist in tactics-picker, read effectiveness for each tactic slot and restore the active one."}
+            }),
+        ),
+        tool(
+            "save_competition_rankings",
+            "Rank a competition's (league's) players by any decoded season statistic (goals, \
+             assists, expected_goals / xg, expected_assists / xa, tackles_completed, key_passes, \
+             progressive_passes, interceptions, average_rating, and their _per_90 or _percent \
+             rates), filtered by position, age and minutes. Fog-of-war safe: reads only public \
+             season statistics and bio fields, never ability.",
+            json!({
+                "save": {"type": "string", "description": "Path to a .fm save file (defaults to the newest local save)."},
+                "competition_id": {"type": "integer", "minimum": 0, "description": "Optional competition ID from league-tables (defaults to the managed club's league)."},
+                "club": {"type": "string", "description": "Optional club name or UID to resolve the league (or restrict to that club when club_only is true)."},
+                "club_only": {"type": "boolean", "default": false, "description": "When true, rank only players of the resolved club instead of the entire league."},
+                "kind": {"type": "string", "enum": ["league", "overall", "cup", "continental", "international"], "default": "league", "description": "Season statistics split (default \"league\")."},
+                "stat": {"type": "string", "default": "average_rating", "description": "Season stat to rank by (e.g. expected_goals, xg, xg_per_90, expected_assists, tackles_completed, key_passes, progressive_passes, interceptions, average_rating)."},
+                "per_90": {"type": "boolean", "default": false, "description": "Rank by per-90 rate (uses the table's _per_90 column or computes stat * 90 / minutes)."},
+                "position": {"type": "string", "description": "Optional position or line filter (e.g. GK, DC, MC, ST, DEF, MID, ATT)."},
+                "min_age": {"type": "integer", "minimum": 14, "maximum": 55, "description": "Minimum player age."},
+                "max_age": {"type": "integer", "minimum": 14, "maximum": 55, "description": "Maximum player age."},
+                "min_minutes": {"type": "integer", "minimum": 0, "default": 0, "description": "Minimum minutes played in the split."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Maximum number of ranked players to return."}
+            }),
+        ),
+        tool(
+            "save_match_depth_read",
+            "Read per-player match depth (position, role_code, starter vs sub, minutes, \
+             entered_at_minute, left_at_minute, goals, assists, rating, passes) and substitutions \
+             with their minute from the save's player-match-stats joined with fixtures. \
+             Fog-of-war safe: reads only public match records, never ability.",
+            json!({
+                "save": {"type": "string", "description": "Path to a .fm save file (defaults to the newest local save)."},
+                "club": {"type": "string", "description": "Club name or UID (defaults to the managed club)."},
+                "date": {"type": "string", "description": "Optional exact match date (YYYY-MM-DD)."},
+                "opponent": {"type": "string", "description": "Optional opponent club name substring."},
+                "competition_id": {"type": "integer", "minimum": 0, "description": "Optional competition ID filter."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5, "description": "Maximum number of recent matches to return (newest first)."}
+            }),
+        ),
         tool_requiring(
             "save_catalog_table_read",
             "Read a bounded page of archived rows from a committed snapshot.",
@@ -3485,6 +3535,26 @@ pub fn output(name: &str) -> Value {
             "total_matches": {"type": "integer"},
             "returned": {"type": "integer"},
             "staff": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_competition_rankings" => json!({
+            "save": {"type": "string"},
+            "fog_of_war_safe": {"type": "boolean"},
+            "stat": {"type": "string"},
+            "total_matching": {"type": "integer"},
+            "returned": {"type": "integer"},
+            "rankings": {"type": "array", "items": {"type": "object"}}
+        }),
+        "save_match_depth_read" => with(json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "returned": {"type": "integer"},
+            "matches": {"type": "array", "items": {"type": "object"}}
+        })),
+        "game_tactic_effectiveness_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "tactic_slots": {"type": "array", "items": {"type": "object"}},
+            "effectiveness": {"type": "object"},
+            "slots_count": {"type": "integer"},
+            "slots": {"type": "array", "items": {"type": "object"}}
         }),
         _ => json!({}),
     }

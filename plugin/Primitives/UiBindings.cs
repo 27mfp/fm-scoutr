@@ -54,6 +54,7 @@ internal static class UiBindings
             }
         }
         var includeRecords = !string.IsNullOrEmpty(filter) || recordHas.Count > 0;
+        var limit = Math.Clamp(request["limit"]?.GetValue<int>() ?? MaxBoundRecords, 1, 500);
         if (paths.Count == 0 && !includeSubtabs && !includeRecords)
         {
             throw new ArgumentException("ui_bindings needs path, paths, subtabs=true, filter, or record_has");
@@ -75,7 +76,7 @@ internal static class UiBindings
         }
         if (includeRecords)
         {
-            reply["records"] = ReadBoundRecords(filter, recordHas);
+            reply["records"] = ReadBoundRecords(filter, recordHas, limit);
         }
         return reply;
     }
@@ -370,7 +371,7 @@ internal static class UiBindings
     private static Dictionary<string, object> DescribeRecord(SI.Core.Record record, int depth)
     {
         var map = new Dictionary<string, object>();
-        if (record == null || depth > 2) return map;
+        if (record == null || depth > 3) return map;
         try
         {
             var keys = new List<uint>();
@@ -401,7 +402,7 @@ internal static class UiBindings
                     }
                     continue;
                 }
-                if (raw.TryCast<SI.Core.Record>() is { } nested && depth < 2)
+                if (raw.TryCast<SI.Core.Record>() is { } nested && depth < 3)
                 {
                     map[name] = DescribeRecord(nested, depth + 1);
                 }
@@ -501,7 +502,7 @@ internal static class UiBindings
     /// <c>List&lt;TypedValue&gt;</c>) whose binding path matches <paramref name="filter"/> and whose
     /// property names contain every entry in <paramref name="recordHas"/>.
     /// </summary>
-    private static List<object> ReadBoundRecords(string filter, List<string> recordHas)
+    private static List<object> ReadBoundRecords(string filter, List<string> recordHas, int limit)
     {
         var results = new List<object>();
         var root = Inbox.BindingsInstance()?.RootNode;
@@ -510,7 +511,7 @@ internal static class UiBindings
         var pending = new Stack<(IReadOnlyNode Node, string Path)>();
         if (root.FirstChild is { } first) pending.Push((first, ""));
         var visited = 0;
-        for (; pending.Count > 0 && visited < MaxBindingNodes && results.Count < MaxBoundRecords; visited++)
+        for (; pending.Count > 0 && visited < MaxBindingNodes && results.Count < limit; visited++)
         {
             var (node, parentPath) = pending.Pop();
             if (node.NextSibling is { } sibling) pending.Push((sibling, parentPath));
@@ -536,7 +537,7 @@ internal static class UiBindings
             }
             else if (raw.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>() is { } list)
             {
-                for (var i = 0; i < Math.Min(list.Count, 32) && results.Count < MaxBoundRecords; i++)
+                for (var i = 0; i < Math.Min(list.Count, 32) && results.Count < limit; i++)
                 {
                     try
                     {
