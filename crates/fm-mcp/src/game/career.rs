@@ -123,6 +123,9 @@ const MESSAGE_STATES: [&str; 4] = [
 /// silently ("Enviar Adjunto"), but the title-bar button reads "Ir à Conferência de Imprensa" and
 /// would open the conference, not the inbox.
 const PRESS_CONFERENCE: &str = "PressConference";
+/// The flow state after a match round where the title bar's `continue-button` clears the results
+/// screen back into the normal continue loop (live 2026-12-04, #72).
+const RESULTS_STATE: &str = "Results";
 /// The flow states that belong to a match day: the lineup, the tactics and the match itself.
 const MATCH_STATES: [&str; 4] = ["Fixtures", "Tactics", "SubmitTeam", "Match"];
 
@@ -272,6 +275,8 @@ enum Move {
     Wait,
     /// Press Continue once.
     Continue,
+    /// Press the shown `continue-button` to leave the post-match `Results` state.
+    Results,
     /// The inbox holds the game back.
     Messages,
     Stop(Stop),
@@ -279,9 +284,10 @@ enum Move {
 
 /// The advance decision: pure, from the state read and the presses still allowed.
 ///
-/// Continue is pressed only from `CanContinue` and never while the game processes or saves; the
-/// inbox states go to the message handling; a match-day state or any state not named here stops
-/// the advance, because leaving it is another tool's work.
+/// Continue is pressed only from `CanContinue` and never while the game processes or saves;
+/// `Results` clears via the shown `continue-button`; the inbox states go to the message handling;
+/// a match-day state or any state not named here stops the advance, because leaving it is another
+/// tool's work.
 fn decide(flow: &Flow, presses_left: u64) -> Move {
     match flow.phase.as_str() {
         "in_game" => {}
@@ -299,6 +305,13 @@ fn decide(flow: &Flow, presses_left: u64) -> Move {
             Move::Stop(Stop::MaxContinues)
         } else {
             Move::Continue
+        };
+    }
+    if state == RESULTS_STATE {
+        return if presses_left == 0 {
+            Move::Stop(Stop::MaxContinues)
+        } else {
+            Move::Results
         };
     }
     if MESSAGE_STATES.contains(&state) {
@@ -1110,6 +1123,45 @@ fn advance_loop(max: u64, answer: Answer, run: &mut Run) -> ToolResult {
                     "flow_state": reply["flow_state"],
                     "stopped_reason": reply["stopped_reason"],
                 }));
+            }
+            Move::Results => {
+                waits = 0;
+                let button = shown_named(CONTINUE_BUTTON)?
+                    .into_iter()
+                    .find(|button| button.enabled);
+                let Some(button) = button else {
+                    return Ok(report(
+                        run,
+                        &flow,
+                        Stop::UnknownState.code(),
+                        Value::Null,
+                        stop_next_step(Stop::UnknownState, &flow),
+                    ));
+                };
+                press(&button)?;
+                let moved = poll_for(MARK_READ_TRIES, || {
+                    let now = Flow::read()?;
+                    Ok(
+                        (now.processing || now.state.as_deref() != Some(RESULTS_STATE))
+                            .then_some(now),
+                    )
+                })?;
+                run.presses += 1;
+                run.log.push(json!({
+                    "action": "continue_results",
+                    "n": run.presses,
+                    "flow_state": moved.as_ref().and_then(|f| f.state.as_deref()),
+                }));
+                if moved.is_none() {
+                    let now = Flow::read()?;
+                    return Ok(report(
+                        run,
+                        &now,
+                        "stalled",
+                        Value::Null,
+                        "The Results state stayed active after pressing continue-button: call game_state and game_ui_find to see what it waits for.".into(),
+                    ));
+                }
             }
             Move::Messages => {
                 waits = 0;

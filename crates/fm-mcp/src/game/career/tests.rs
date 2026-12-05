@@ -73,6 +73,8 @@ fn the_advance_decision_follows_the_flow_state() {
         decide(&game("CanContinue"), 0),
         Move::Stop(Stop::MaxContinues)
     );
+    assert_eq!(decide(&game("Results"), 3), Move::Results);
+    assert_eq!(decide(&game("Results"), 0), Move::Stop(Stop::MaxContinues));
     for state in [
         "Messages",
         "NextUnreadMessage",
@@ -2217,4 +2219,43 @@ fn open_inbox_leaves_post_match_news_and_dispatches_event_when_panel_was_behind_
     let _env = BridgeEnv::set(server.addr());
     open_inbox().unwrap();
     assert_eq!(stage.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn advance_leaves_results_state_by_pressing_continue_button() {
+    let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = std::sync::Arc::clone(&cleared);
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => json!({
+                "phase": "in_game",
+                "flow_state": if seen.load(std::sync::atomic::Ordering::SeqCst) {
+                    "CanContinue"
+                } else {
+                    "Results"
+                },
+                "is_processing": false,
+                "open_panels": [PORTAL],
+            }),
+            "ui_find" => {
+                let elements = vec![el("0/2", "SIButton", CONTINUE_BUTTON, "", &[])];
+                find_in(&elements, &request)
+            }
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/2"));
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = advance(&json!({"days_or_times": 1})).unwrap();
+    assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(out["stopped"], json!("max_continues"));
+    assert_eq!(out["continues"], json!(1));
+    assert_eq!(out["flow_state"], json!("CanContinue"));
+    assert_eq!(out["log"][0]["action"], json!("continue_results"));
 }

@@ -551,12 +551,7 @@ pub(crate) fn pick_player(matches: Vec<Element>, name: &str) -> Pick {
 /// name as the report shows it. When the screen or the global search shows several players by
 /// the name, the narrower lists are tried with the club's own squad first; if none of them knows
 /// the player either, the candidates come back in an error instead of a guess.
-pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
-    if let Some(shown_name) = report_player()?
-        && same_player(&shown_name, name)
-    {
-        return Ok(shown_name);
-    }
+fn lookup_player_link(name: &str) -> Result<Result<Element, Vec<(String, u64)>>, ToolError> {
     let last = words(name).pop().unwrap_or_default();
     let on_screen: Vec<Element> = shown(json!({ "type": "SIText", "text": last }))?
         .into_iter()
@@ -599,33 +594,77 @@ pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
     if found.is_none() && candidates.is_empty() {
         found = squad_link(name)?;
     }
-    let link = match found {
-        Some(link) => link,
-        None if !candidates.is_empty() => {
-            return Err(ToolError::new(
-                Code::InvalidArgument,
-                Backend::GameBridge,
-                format!("{} players match {name:?}", candidates.len()),
-                "Pass the player's full name as the game shows it; when two players share it, pick one through a screen that lists only one of them (the squad, the scout reports, a shortlist).",
-            )
-            .with_details(json!({
-                "candidates": candidates
-                    .iter()
-                    .map(|(name, id)| json!({ "name": name, "link": id }))
-                    .collect::<Vec<_>>(),
-            })));
+    Ok(match found {
+        Some(link) => Ok(link),
+        None => Err(candidates),
+    })
+}
+
+/// Wait briefly for the game to finish any post-advance refresh before retrying a missed player
+/// lookup (#78).
+fn wait_for_lookup_settle() -> Result<(), ToolError> {
+    let _ = poll_for(WAIT_TRIES, || {
+        let state = bridge::game_state()?;
+        let ready = state["phase"].as_str() == Some("in_game")
+            && !state["is_processing"].as_bool().unwrap_or(false);
+        Ok(ready.then_some(()))
+    })?;
+    pause();
+    Ok(())
+}
+
+pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
+    open_player_with(name, lookup_player_link)
+}
+
+pub(crate) fn open_player_with(
+    name: &str,
+    mut lookup: impl FnMut(&str) -> Result<Result<Element, Vec<(String, u64)>>, ToolError>,
+) -> Result<String, ToolError> {
+    let mut link = None;
+    for attempt in 0..2 {
+        if let Some(shown_name) = report_player()?
+            && same_player(&shown_name, name)
+        {
+            return Ok(shown_name);
         }
-        None => {
-            return Err(ToolError::new(
-                Code::NotFound,
-                Backend::GameBridge,
-                format!(
-                    "no player named {name:?} is on screen, in the global search, in the scout reports, in the player database or in the first-team squad"
-                ),
-                "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
-            ));
+        match lookup(name)? {
+            Ok(found) => {
+                link = Some(found);
+                break;
+            }
+            Err(candidates) if !candidates.is_empty() => {
+                return Err(ToolError::new(
+                    Code::InvalidArgument,
+                    Backend::GameBridge,
+                    format!("{} players match {name:?}", candidates.len()),
+                    "Pass the player's full name as the game shows it; when two players share it, pick one through a screen that lists only one of them (the squad, the scout reports, a shortlist).",
+                )
+                .with_details(json!({
+                    "candidates": candidates
+                        .iter()
+                        .map(|(name, id)| json!({ "name": name, "link": id }))
+                        .collect::<Vec<_>>(),
+                })));
+            }
+            Err(_) if attempt == 0 => {
+                // Right after `game_advance`, a player who just changed club or a refreshing
+                // screen can miss once and succeed on the next pass (#78).
+                wait_for_lookup_settle()?;
+            }
+            Err(_) => {
+                return Err(ToolError::new(
+                    Code::NotFound,
+                    Backend::GameBridge,
+                    format!(
+                        "no player named {name:?} is on screen, in the global search, in the scout reports, in the player database or in the first-team squad"
+                    ),
+                    "The player database lists only players the club's scouting knows; check the name with save_transfers_search, pick another target, or have the scouts cover the player's nation.",
+                ));
+            }
         }
-    };
+    }
+    let link = link.expect("loop exits with link or returns an error");
     let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
     bridge::ui_follow_link(&link.path, None, id)?;
     wait_for("player", &format!("{name}'s player report opening"), || {
@@ -667,6 +706,9 @@ fn global_search(name: &str) -> Result<Pick, ToolError> {
     // The card keeps the last query; the same text again is no change and lists nothing, so the
     // field is cleared first.
     bridge::ui_set_value(&field.path, json!(""))?;
+    if field.value.as_deref().is_some_and(|v| !v.is_empty()) {
+        pause();
+    }
     bridge::ui_set_value(&field.path, json!(search_text(name)))?;
     let matches = || -> Result<Vec<Element>, ToolError> {
         Ok(
