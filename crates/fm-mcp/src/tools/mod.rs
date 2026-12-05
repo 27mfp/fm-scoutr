@@ -23,6 +23,7 @@ use crate::game::save_load;
 use crate::game::scouting;
 use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
+use crate::game::tactic_effectiveness;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::game::training;
@@ -544,6 +545,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: roles::roles_read,
+    },
+    Tool {
+        name: "game_tactic_effectiveness_read",
+        title: "Read tactic effectiveness and role fit",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactic_effectiveness::tactic_effectiveness_read,
     },
     Tool {
         name: "game_role_set",
@@ -1145,6 +1154,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: game::staff_search,
+    },
+    Tool {
+        name: "save_competition_rankings",
+        title: "Rank competition players by season stat",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::competition_rankings,
+    },
+    Tool {
+        name: "save_match_depth_read",
+        title: "Read per-player match depth and substitutions",
+        backend: Backend::SaveReader,
+        read_only: true,
+        destructive: false,
+        run: game::match_depth,
     },
     Tool {
         name: "save_tables_list",
