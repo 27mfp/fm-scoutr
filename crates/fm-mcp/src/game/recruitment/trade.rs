@@ -29,14 +29,24 @@ const ITEM_KIND: &str = "primary-text";
 const SECTION_CONTROL: &str = "label";
 /// The message action that opens the offer ("Ver Prop.").
 const VIEW_ACTION: &[&str] = &["Ver Prop.", "Ver Proposta"];
-/// The card's answers, by the start of their label.
+/// The card's answers, by their bound `ActionResponseValue` FourCC on current bridges (#96,
+/// ADR 0012) and by the start of their label as a fallback on older bridges.
+const RESPONSE_ACCEPT: i64 = 1_852_268_912; // "ngap"
+const RESPONSE_REJECT: i64 = 1_852_273_258; // "ngrj"
+const RESPONSE_ADVICE: i64 = 1_852_268_900; // "ngad"
+const RESPONSE_NEGOTIATE: i64 = 1_852_272_231; // "ngng"
+const RESPONSE_DOF_SUGGESTION: i64 = 1_849_970_502; // "nDOF"
+
 const ACCEPT: &[&str] = &["Aceitar", "Aceitar Proposta"];
 const REJECT: &[&str] = &["Rejeitar", "Rejeitar Proposta"];
-const ADVICE: &[&str] = &["Pedir opinião"];
-const ANSWERS: [(&str, &[&str]); 3] = [("accept", ACCEPT), ("reject", REJECT), ("advice", ADVICE)];
-/// The action that sends the edited terms back as a counteroffer. It shows once the card's terms
-/// differ from the offer's (live 2026-12-04, in Portuguese and English); the labels have no
-/// translation id, so both are given.
+const ADVICE: &[&str] = &["Pedir opinião", "Ask For Advice"];
+const ANSWERS: [(&str, i64, &[&str]); 3] = [
+    ("accept", RESPONSE_ACCEPT, ACCEPT),
+    ("reject", RESPONSE_REJECT, REJECT),
+    ("advice", RESPONSE_ADVICE, ADVICE),
+];
+/// The action that sends the edited terms back as a counteroffer (fallback when an older bridge
+/// predates `ui_bindings`; current bridges match `RESPONSE_NEGOTIATE`, #96).
 const NEGOTIATE: &[&str] = &["Negociar Proposta", "Negotiate Offer"];
 /// Reads while the card closes after a counteroffer.
 const COUNTER_READS: u32 = 20;
@@ -167,9 +177,25 @@ pub(crate) fn is_incoming(actions: &[String]) -> bool {
     actions.iter().any(|action| {
         ANSWERS[..2]
             .iter()
-            .any(|(_, labels)| action_starts_with(action, labels))
+            .any(|(_, _, labels)| action_starts_with(action, labels))
             || action_starts_with(action, NEGOTIATE)
     })
+}
+
+/// Whether the open `TransferOfferTool` carries any incoming-offer SpeakTo response FourCC
+/// (`ngap` accept, `ngrj` reject, `ngng` negotiate) in `SI.Bindable.Bindings` (#96).
+fn has_incoming_bound_action() -> Result<Option<bool>, ToolError> {
+    let Some(reply) = bridge::ui_bound_records(
+        Some("NewsResponseOptionalButtons"),
+        &["ActionTitle", "ActionResponseValue"],
+    )?
+    else {
+        return Ok(None);
+    };
+    let incoming = [RESPONSE_ACCEPT, RESPONSE_REJECT, RESPONSE_NEGOTIATE]
+        .iter()
+        .any(|&val| crate::game::ui::speak_to_action_label_from(&reply, val).is_some());
+    Ok(Some(incoming))
 }
 
 /// Whether an action is the Director of Football's suggestion, which embeds his name: "Usar
@@ -202,6 +228,9 @@ fn trade_root() -> Result<Option<(Card, String)>, ToolError> {
     if panel_open(OFFER_TOOL)?
         && let Some(root) = panel_root(OFFER_TOOL)?
     {
+        if has_incoming_bound_action()? == Some(true) {
+            return Ok(Some((Card::Transfer, root)));
+        }
         let actions: Vec<String> = action_texts(&card_texts(&root)?)
             .into_iter()
             .filter_map(plain)
@@ -282,8 +311,8 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         _ => Some(
             ANSWERS
                 .iter()
-                .find(|(key, _)| *key == action)
-                .map(|(_, label)| *label)
+                .find(|(key, _, _)| *key == action)
+                .map(|(_, response_value, labels)| (*response_value, *labels))
                 .ok_or_else(|| {
                     ToolError::invalid(
                         format!("action {action:?} is not read, accept, reject, advice or counter"),
@@ -310,7 +339,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
         },
     };
     let before = card.parse(&card_texts(&root)?);
-    let Some(labels) = answer else {
+    let Some((response_value, labels)) = answer else {
         let mut reply = before;
         reply["next_step"] = json!(match card {
             Card::Trade => {
@@ -324,9 +353,17 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
     };
 
     let texts = card_texts(&root)?;
+    let bound_label = crate::game::ui::speak_to_action_label(response_value)?;
     let button = action_texts(&texts)
         .into_iter()
-        .find(|text| plain(text).is_some_and(|shown| action_starts_with(&shown, labels)))
+        .find(|text| {
+            plain(text).is_some_and(|shown| {
+                bound_label
+                    .as_deref()
+                    .is_some_and(|want| shown.eq_ignore_ascii_case(want))
+                    || (bound_label.is_none() && action_starts_with(&shown, labels))
+            })
+        })
         .ok_or_else(|| {
             let mut error = ToolError::invalid(
                 format!("the offer shows no {action:?} action"),
@@ -481,14 +518,22 @@ fn undo_counter(before: &Value, error: ToolError) -> ToolError {
     }
 }
 
-/// Press the Director of Football's suggestion, found by its label: on the incoming card a
-/// position could be accept or reject.
+/// Press the Director of Football's suggestion, located by its bound `ActionResponseValue`
+/// (`RESPONSE_DOF_SUGGESTION`, `"nDOF"`, #96) with a label fallback for older bridges.
 fn press_suggestion(root: &str) -> Result<String, ToolError> {
     let texts = card_texts(root)?;
     let actions = action_texts(&texts);
+    let bound_label = crate::game::ui::speak_to_action_label(RESPONSE_DOF_SUGGESTION)?;
     let button = actions
         .iter()
-        .find(|text| plain(text).is_some_and(|label| is_suggestion(&label)))
+        .find(|text| {
+            plain(text).is_some_and(|label| {
+                bound_label
+                    .as_deref()
+                    .is_some_and(|want| label.eq_ignore_ascii_case(want))
+                    || (bound_label.is_none() && is_suggestion(&label))
+            })
+        })
         .ok_or_else(|| {
             let labels: Vec<String> = actions.iter().copied().filter_map(plain).collect();
             ToolError::new(
@@ -618,10 +663,12 @@ fn counter(arguments: &Value) -> ToolResult {
         );
         return Err(undo_counter(&before, error));
     }
-    if !actions
-        .iter()
-        .any(|action| action_starts_with(action, NEGOTIATE))
-    {
+    let bound_negotiate = crate::game::ui::speak_to_action_label(RESPONSE_NEGOTIATE)?;
+    let has_negotiate = bound_negotiate.is_some()
+        || actions
+            .iter()
+            .any(|action| action_starts_with(action, NEGOTIATE));
+    if !has_negotiate {
         let error = ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
@@ -669,9 +716,17 @@ fn counter(arguments: &Value) -> ToolResult {
     }
 
     let texts = card_texts(&root)?;
+    let bound_negotiate = crate::game::ui::speak_to_action_label(RESPONSE_NEGOTIATE)?;
     let button = action_texts(&texts)
         .into_iter()
-        .find(|text| plain(text).is_some_and(|label| action_starts_with(&label, NEGOTIATE)))
+        .find(|text| {
+            plain(text).is_some_and(|label| {
+                bound_negotiate
+                    .as_deref()
+                    .is_some_and(|want| label.eq_ignore_ascii_case(want))
+                    || (bound_negotiate.is_none() && action_starts_with(&label, NEGOTIATE))
+            })
+        })
         .ok_or_else(|| not_confirmed("counter", "the Negociar Proposta action went away"))?;
     let pressed = plain(button);
     press(button)?;

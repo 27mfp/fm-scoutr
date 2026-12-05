@@ -31,7 +31,13 @@ use crate::game::player_actions;
 
 const STEP: &str = "offer to clubs";
 /// The card's action that sends the offer. It has no label id (ADR 0013).
+/// Action labels that send the offer to clubs (fallback when an older bridge predates
+/// `ui_bindings`; on a current bridge `OFFER_PLAYER_RESPONSE` locates the button by its bound
+/// `ActionResponseValue` in any language, #96).
 const OFFER_PLAYER: [&str; 2] = ["Oferecer jogador", "Offer Player"];
+/// FourCC `"ngpp"` (`0x6e677070`): bound `ActionResponseValue` for "Offer Player" / "Oferecer
+/// jogador" on `TransferOfferTool` (`Event: 32`, captured live 2026-12-05, #96).
+const OFFER_PLAYER_RESPONSE: i64 = 1_852_272_752;
 const TARGETS_BUTTON: &str = "propose-clubs-button";
 const TARGETS_BLOCK: &str = "TransferOfferTargetsBlock";
 /// The picker's dropdown opener, inside the targets block.
@@ -495,9 +501,17 @@ pub fn offer_to_clubs(arguments: &Value) -> ToolResult {
     }
 
     let texts = card_texts(&root)?;
+    let bound_label = crate::game::ui::speak_to_action_label(OFFER_PLAYER_RESPONSE)?;
     let Some(button) = action_texts(&texts)
         .into_iter()
-        .find(|text| plain(text).is_some_and(|label| matches_any(&label, &OFFER_PLAYER)))
+        .find(|text| {
+            plain(text).is_some_and(|label| {
+                bound_label
+                    .as_deref()
+                    .is_some_and(|want| label.eq_ignore_ascii_case(want))
+                    || (bound_label.is_none() && matches_any(&label, &OFFER_PLAYER))
+            })
+        })
         .cloned()
     else {
         return Err(abandon_card(

@@ -1428,6 +1428,14 @@ fn player_database_opens_by_select_subtab_event() {
     let mut db_open = false;
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec![RECRUITMENT];
@@ -1515,6 +1523,14 @@ fn transfer_status_opens_by_select_subtab_event_from_player_report() {
     let mut status_open = false;
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec![PLAYER_REPORT];
@@ -1613,6 +1629,14 @@ fn transfer_status_rebinds_when_open_for_another_player() {
     let seen = Arc::clone(&dispatched);
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec![PLAYER_REPORT, "TransferStatus"];
@@ -1740,6 +1764,14 @@ fn transfer_status_falls_back_when_event_not_dispatched() {
     let mut status_open = false;
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "open_bound_secondary_tab" => json!({"dispatched": false}),
             "game_state" => {
@@ -1800,6 +1832,14 @@ fn contract_renewal_resolves_contract_tab_via_label_id() {
     let mut contract_open = false;
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec![PLAYER_REPORT];
@@ -1857,6 +1897,14 @@ fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
     let open_srv = open.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let panels = if open_srv.load(Ordering::SeqCst) {
@@ -1887,6 +1935,12 @@ fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
                 ]}),
                 other => panic!("unexpected ui_find {other:?}"),
             },
+            "ui_bindings" => json!({
+                "records": [
+                    {"path": "x.NewsResponseOptionalButtons1.items0.0.Action", "record": {"ActionTitle": "Aceitar Proposta", "ActionResponseValue": 1_852_268_912_i64}},
+                    {"path": "x.NewsResponseOptionalButtons1.items0.1.Action", "record": {"ActionTitle": "Rejeitar Proposta", "ActionResponseValue": 1_852_273_258_i64}}
+                ]
+            }),
             "ui_press" => {
                 assert_eq!(request["path"], json!("0/offer/a2"));
                 open_srv.store(false, Ordering::SeqCst);
@@ -1924,6 +1978,14 @@ fn trade_offer_with_index_closes_non_matching_open_card_before_opening_inbox() {
     let inbox_read_after_close_srv = inbox_read_after_close.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let panels = if card_open_srv.load(Ordering::SeqCst) {
@@ -1996,6 +2058,14 @@ fn transfer_status_succeeds_without_loan_tab_and_refuses_loan_change() {
     let menu_open_srv = menu_open.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => json!({
                 "phase": "in_game",
@@ -2082,6 +2152,14 @@ fn open_player_retries_once_after_settling_when_first_pass_misses() {
     let settled_polls_srv = settled_polls.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 // Report busy once right after advance, then settled.
@@ -2160,6 +2238,14 @@ fn contract_sign_refuses_exit_only_card_and_cancel_closes_it() {
     let presses_srv = presses.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => json!({
                 "phase": "in_game",
@@ -2220,6 +2306,14 @@ fn ambiguous_common_name_refuses_instead_of_opening_another_clubs_player() {
     let on_squad_srv = on_squad.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec!["PortalScreen"];
@@ -2292,6 +2386,14 @@ fn open_own_player_checks_squad_screen_before_global_search() {
     let report_open_srv = report_open.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec!["PortalScreen"];
@@ -2347,6 +2449,14 @@ fn open_own_player_refuses_ambiguous_squad_matches() {
     let squad_open_srv = squad_open.clone();
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
+        if request["op"] == json!("ui_bindings") {
+            return json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string();
+        }
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
                 let mut panels = vec!["PortalScreen"];
