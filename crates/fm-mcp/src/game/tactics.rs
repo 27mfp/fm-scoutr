@@ -23,8 +23,29 @@ const TEAM_SELECTION: &str = "FullScreenTeamSelection";
 const TEAM_INSTRUCTIONS_BLOCK: &str = "TeamInstructionsBlock";
 const TEAM_INSTRUCTIONS_PITCH: &str = "TeamInstructionsPitch";
 const OPPOSITION_TOOL: &str = "OnThePitchOppositionInstructionsTool";
-const TEAM_INSTRUCTIONS_LABELS: [&str; 2] = ["instruções à equipa", "team instructions"];
-const OPPOSITION_LABELS: [&str; 2] = ["instruções sobre oponentes", "opposition instructions"];
+const SHAPE_AND_INSTRUCTIONS: &str = "FMShapeAndInstructionsButtons";
+const TEAM_SHAPE_BUTTON: &str = "team-shape";
+const TEAM_INSTRUCTIONS_BUTTON: &str = "team-instructions";
+const SECONDARY_TABS_LIST: &str = "SecondaryTabsList";
+const SECONDARY_DROPDOWN: &str = "SecondaryTabDropdownButton";
+/// `SecondaryTabsList` on `FullScreenTeamSelection` appears in two layouts:
+/// - 4-tab bar (4 `SIButton`s, no dropdown): Overview (0), Set Pieces (1), Penalties (2),
+///   Opposition Instructions (3).
+/// - 6-tab bar (5 `SIButton`s + 1 `SecondaryTabDropdownButton` for Opposition): Overview (0),
+///   Set Pieces (1), Penalties (2), Tactical Feedback (3), Data Hub (4); Opposition Instructions
+///   is `NavEntry[0]` inside the unique `SecondaryTabDropdownButton`.
+const TEAM_SELECTION_SHORT_TAB_COUNT: usize = 4;
+const TEAM_SELECTION_FULL_BUTTON_COUNT: usize = 5;
+const SET_PIECES_TAB_INDEX: usize = 1;
+const PENALTIES_TAB_INDEX: usize = 2;
+const OPPOSITION_TAB_INDEX: usize = 3;
+/// Mapped `label_ids.rs` keys used only if `SecondaryTabsList` shows a different tab count.
+const SET_PIECES_KEY: [&str; 1] = ["bolas paradas"];
+const PENALTIES_KEY: [&str; 1] = ["penáltis"];
+const OPPOSITION_KEY: [&str; 1] = ["instruções sobre oponentes"];
+const OPPOSITION_MENU_ENTRY_COUNT: usize = 3;
+const OPPOSITION_INSTRUCTIONS_MENU_INDEX: usize = 0;
+const OPPOSITION_DROPDOWN_ENTRY_KEY: [&str; 1] = ["adversário"];
 const MAX_STEP_CLICKS: usize = 8;
 const MENU_BAR: &str = "MenuBar";
 const TACTICS_BUTTON: &str = "ClubTacticsButton";
@@ -220,22 +241,174 @@ pub fn tactic_choose(arguments: &Value) -> ToolResult {
     }))
 }
 
-/// The team selection's own tab with the pitch slots, which the role and lineup tools read.
-const FORMATION_TAB_LABELS: [&str; 2] = ["esquema táctico", "tactics"];
+/// Pick a direct `SIButton` subtab from `FullScreenTeamSelection`'s `SecondaryTabsList`:
+/// structurally by slot index for the known 4-button (Overview/Set Pieces/Penalties/Opposition)
+/// and 5-button (Overview/Set Pieces/Penalties/Feedback/Data Hub) bars, falling back to a mapped
+/// `label_ids.rs` key otherwise.
+fn pick_team_selection_tab<'a>(
+    buttons: &'a [Element],
+    texts: &'a [Element],
+    slot_index: usize,
+    fallback_key: &[&str],
+) -> Option<&'a Element> {
+    let known_direct = buttons.len() == TEAM_SELECTION_SHORT_TAB_COUNT
+        || (buttons.len() == TEAM_SELECTION_FULL_BUTTON_COUNT && slot_index < OPPOSITION_TAB_INDEX);
+    if known_direct {
+        return buttons.get(slot_index);
+    }
+    texts
+        .iter()
+        .find(|el| plain(el).is_some_and(|s| labels::is_label(&s, fallback_key)))
+}
 
-/// Put the team selection back on its formation tab. With the team instructions tab left open
-/// the game binds no pitch slot, and `game_roles_read`, `game_player_instructions_*` and
-/// `game_lineup_read` all find an empty pitch (live 2026-12-02). Best effort: a missing tab
-/// leaves the screen as it is.
+/// Pick the Opposition Instructions `NavEntry` from the Opposition dropdown menu on the 6-tab
+/// `SecondaryTabsList` bar: structurally slot 0 of the 3-entry menu, with mapped `label_ids.rs`
+/// fallback otherwise.
+fn pick_opposition_instructions_entry(entries: &[Element]) -> Option<&Element> {
+    if entries.len() == OPPOSITION_MENU_ENTRY_COUNT {
+        return entries.get(OPPOSITION_INSTRUCTIONS_MENU_INDEX);
+    }
+    entries
+        .iter()
+        .find(|el| plain(el).is_some_and(|s| labels::is_label(&s, &OPPOSITION_DROPDOWN_ENTRY_KEY)))
+}
+
+/// Open a direct subtab panel (`OnThePitchSetPiecesTool`, `OnThePitchPenaltiesTool`) on
+/// `FullScreenTeamSelection` via `SecondaryTabsList`.
+fn open_team_selection_subtab(
+    step: &str,
+    panel: &str,
+    slot_index: usize,
+    fallback_key: &[&str],
+) -> Result<(), ToolError> {
+    if open_panels()?.iter().any(|p| p == panel) {
+        return Ok(());
+    }
+    if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+        crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+        wait_for_panel(step, TEAM_SELECTION)?;
+        pause();
+    }
+    let tab = wait_for(
+        step,
+        &format!("{panel} tab in {SECONDARY_TABS_LIST}"),
+        || {
+            let Some(bar) = shown(json!({ "name": SECONDARY_TABS_LIST, "limit": 5 }))?
+                .into_iter()
+                .next()
+            else {
+                return Ok(None);
+            };
+            let buttons = shown(json!({ "type": "SIButton", "under": bar.path, "limit": 20 }))?;
+            if let Some(hit) = pick_team_selection_tab(&buttons, &[], slot_index, fallback_key) {
+                return Ok(Some(hit.clone()));
+            }
+            let texts = shown(json!({ "type": "SIText", "under": bar.path, "limit": 20 }))?;
+            Ok(pick_team_selection_tab(&buttons, &texts, slot_index, fallback_key).cloned())
+        },
+    )?;
+    press(&tab)?;
+    wait_for_panel(step, panel)?;
+    pause();
+    Ok(())
+}
+
+/// Open `OnThePitchOppositionInstructionsTool` from `FullScreenTeamSelection`'s
+/// `SecondaryTabsList`: either directly via button slot 3 (4-tab bar) or via the unique
+/// `SecondaryTabDropdownButton` -> `NavEntry[0]` (6-tab bar).
+fn open_opposition_subtab(step: &str) -> Result<(), ToolError> {
+    if open_panels()?.iter().any(|p| p == OPPOSITION_TOOL) {
+        return Ok(());
+    }
+    if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
+        crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
+        wait_for_panel(step, TEAM_SELECTION)?;
+        pause();
+    }
+    enum Target {
+        Direct(Element),
+        Dropdown(Element),
+    }
+    let target = wait_for(
+        step,
+        "the opposition instructions tab in SecondaryTabsList",
+        || {
+            let Some(bar) = shown(json!({ "name": SECONDARY_TABS_LIST, "limit": 5 }))?
+                .into_iter()
+                .next()
+            else {
+                return Ok(None);
+            };
+            let dropdowns =
+                shown(json!({ "name": SECONDARY_DROPDOWN, "under": bar.path, "limit": 10 }))?;
+            if dropdowns.len() == 1 {
+                return Ok(Some(Target::Dropdown(
+                    dropdowns.into_iter().next().unwrap(),
+                )));
+            }
+            let buttons = shown(json!({ "type": "SIButton", "under": bar.path, "limit": 20 }))?;
+            if let Some(hit) =
+                pick_team_selection_tab(&buttons, &[], OPPOSITION_TAB_INDEX, &OPPOSITION_KEY)
+            {
+                return Ok(Some(Target::Direct(hit.clone())));
+            }
+            let texts = shown(json!({ "type": "SIText", "under": bar.path, "limit": 20 }))?;
+            Ok(
+                pick_team_selection_tab(&buttons, &texts, OPPOSITION_TAB_INDEX, &OPPOSITION_KEY)
+                    .cloned()
+                    .map(Target::Direct),
+            )
+        },
+    )?;
+    match target {
+        Target::Direct(tab) => {
+            press(&tab)?;
+        }
+        Target::Dropdown(dropdown) => {
+            press(&dropdown)?;
+            let entry = poll_for(MENU_TRIES, || {
+                let Some(menu) = find(json!({ "name": "FloatingElement", "limit": 5 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0)
+                else {
+                    return Ok(None);
+                };
+                let level = format!("{}/{}", menu.path, menu.children.saturating_sub(1));
+                let entries = shown(json!({ "name": "NavEntry", "under": level, "limit": 15 }))?;
+                if let Some(hit) = pick_opposition_instructions_entry(&entries) {
+                    return Ok(Some(hit.clone()));
+                }
+                let texts = shown(json!({ "type": "SIText", "under": level, "limit": 20 }))?;
+                Ok(pick_opposition_instructions_entry(&texts).cloned())
+            })?
+            .ok_or_else(|| {
+                not_confirmed(step, "the opposition dropdown shows no instructions entry")
+            })?;
+            press(&entry)?;
+        }
+    }
+    wait_for_panel(step, OPPOSITION_TOOL)?;
+    pause();
+    Ok(())
+}
+
+/// Put the team selection back on its formation tab (`team-shape` under
+/// `FMShapeAndInstructionsButtons`). With the team instructions tab left open the game binds no
+/// pitch slot, and `game_roles_read`, `game_player_instructions_*` and `game_lineup_read` all
+/// find an empty pitch (live 2026-12-02). Best effort: a missing button leaves the screen as it
+/// is.
 fn leave_team_instructions() {
-    let Ok(texts) = shown(json!({"type": "SIText", "limit": 100})) else {
+    let Ok(buttons) = shown(json!({
+        "name": TEAM_SHAPE_BUTTON,
+        "type": "SIButton",
+        "limit": 5
+    })) else {
         return;
     };
-    if let Some(tab) = texts.into_iter().find(|el| {
-        el.text
-            .as_deref()
-            .is_some_and(|t| matches_any(&strip_markup(t), &FORMATION_TAB_LABELS))
-    }) {
+    if let Some(tab) = buttons
+        .into_iter()
+        .find(|el| el.under(SHAPE_AND_INSTRUCTIONS))
+    {
         let _ = press(&tab);
         pause();
     }
@@ -250,14 +423,28 @@ fn ensure_team_instructions_open() -> Result<(String, String), ToolError> {
     }
     // `shown`, not `find`: the block stays in the tree, hidden, once the tab is left.
     if shown(json!({"name": TEAM_INSTRUCTIONS_BLOCK, "limit": 3}))?.is_empty() {
-        let btn = wait_for(step, "the Team Instructions button showing", || {
-            Ok(shown(json!({"type": "SIText", "limit": 100}))?
+        // If a FullScreenTeamSelection subtab (Set Pieces, Penalties, Opposition) is covering the
+        // formation header, return to the overview tab (slot 0) first.
+        if shown(json!({"name": SHAPE_AND_INSTRUCTIONS, "limit": 3}))?.is_empty()
+            && let Some(bar) = shown(json!({"name": SECONDARY_TABS_LIST, "limit": 5}))?
                 .into_iter()
-                .find(|el| {
-                    el.text.as_deref().is_some_and(|t| {
-                        labels::is_label(&strip_markup(t), &TEAM_INSTRUCTIONS_LABELS)
-                    })
-                }))
+                .next()
+            && let Some(overview) =
+                shown(json!({"type": "SIButton", "under": bar.path, "limit": 10}))?
+                    .into_iter()
+                    .next()
+        {
+            press(&overview)?;
+            pause();
+        }
+        let btn = wait_for(step, "the team-instructions button showing", || {
+            Ok(shown(json!({
+                "name": TEAM_INSTRUCTIONS_BUTTON,
+                "type": "SIButton",
+                "limit": 5
+            }))?
+            .into_iter()
+            .find(|el| el.under(SHAPE_AND_INSTRUCTIONS)))
         })?;
         press(&btn)?;
         wait_for(step, "TeamInstructionsBlock appearing", || {
@@ -547,25 +734,7 @@ fn team_instructions_set_in(arguments: &Value) -> ToolResult {
 
 fn ensure_opposition_open() -> Result<(String, String), ToolError> {
     let step = "open opposition instructions";
-    if !open_panels()?.iter().any(|p| p == OPPOSITION_TOOL) {
-        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
-            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
-            wait_for_panel(step, TEAM_SELECTION)?;
-            pause();
-        }
-        let tab = wait_for(step, "the Opposition Instructions tab showing", || {
-            Ok(shown(json!({"type": "SIText", "limit": 80}))?
-                .into_iter()
-                .find(|el| {
-                    el.text
-                        .as_deref()
-                        .is_some_and(|t| labels::is_label(&strip_markup(t), &OPPOSITION_LABELS))
-                }))
-        })?;
-        press(&tab)?;
-        wait_for_panel(step, OPPOSITION_TOOL)?;
-        pause();
-    }
+    open_opposition_subtab(step)?;
     let root = find(json!({"name": OPPOSITION_TOOL, "limit": 3}))?
         .into_iter()
         .next()
@@ -792,31 +961,14 @@ pub fn opposition_instructions_set(arguments: &Value) -> ToolResult {
 }
 
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
-const SET_PIECES_TABS: [&str; 2] = ["bolas paradas", "set pieces"];
 
 pub(crate) fn open_set_pieces_tool() -> Result<String, ToolError> {
-    if !open_panels()?.iter().any(|p| p == SET_PIECES_TOOL) {
-        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
-            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
-            wait_for_panel(SET_PIECES_TOOL, TEAM_SELECTION)?;
-            pause();
-        }
-        let tab = wait_for(SET_PIECES_TOOL, "Bolas Paradas tab showing", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                .into_iter()
-                .find(|el| {
-                    el.under("SecondaryTabsList")
-                        && el
-                            .text
-                            .as_deref()
-                            .map(strip_markup)
-                            .is_some_and(|s| labels::is_label(&s, &SET_PIECES_TABS))
-                }))
-        })?;
-        press(&tab)?;
-        wait_for_panel(SET_PIECES_TOOL, SET_PIECES_TOOL)?;
-        pause();
-    }
+    open_team_selection_subtab(
+        SET_PIECES_TOOL,
+        SET_PIECES_TOOL,
+        SET_PIECES_TAB_INDEX,
+        &SET_PIECES_KEY,
+    )?;
     let tool = find(json!({ "name": SET_PIECES_TOOL, "limit": 3 }))?
         .into_iter()
         .next()
@@ -1036,29 +1188,19 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
                 .find(|el| el.shown && el.children > 0))
         })?;
         let target_menu = format!("{}/{}", menu.path, menu.children - 1);
-        let q = aim.to_lowercase();
         let opts = shown(json!({ "type": "SIText", "under": target_menu, "limit": 20 }))?;
-        let opt = opts
+        let labels_shown: Vec<String> = opts
             .iter()
-            .find(|t| {
-                t.text.as_deref().map(strip_markup).is_some_and(|s| {
-                    let l = s.to_lowercase();
-                    l == q
-                        || l.contains(&q)
-                        || (q == "mixed" && labels::is_label(&s, &["misto", "mixed"]))
-                        || (q == "short" && labels::is_label(&s, &["curto", "short"]))
-                        || (q == "near post"
-                            && labels::contains_label(&s, &["1º poste", "near post"]))
-                        || (q == "far post"
-                            && labels::contains_label(&s, &["2º poste", "far post"]))
-                        || (q == "centre" && labels::is_label(&s, &["centro", "centre"]))
-                })
-            })
+            .map(|t| t.text.as_deref().map(strip_markup).unwrap_or_default())
+            .collect();
+        let opt = match_aim_option(&labels_shown, aim)
+            .and_then(|idx| opts.get(idx))
             .cloned()
             .ok_or_else(|| {
-                let names = opts
+                let names = labels_shown
                     .iter()
-                    .filter_map(|t| t.text.as_deref().map(strip_markup))
+                    .filter(|s| !s.is_empty())
+                    .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
                 ToolError::invalid(
@@ -1078,32 +1220,46 @@ pub fn set_pieces_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+/// Match a caller-supplied `aim_for` label against the live dropdown options: exact live label
+/// first, then canonical aliases resolved strictly through mapped `label_ids.rs` keys, then live
+/// substring match.
+fn match_aim_option(options: &[String], want: &str) -> Option<usize> {
+    let q = want.trim().to_lowercase();
+    if let Some(idx) = options.iter().position(|s| s.to_lowercase() == q) {
+        return Some(idx);
+    }
+    let alias: Option<(&[&str], bool)> = match q.as_str() {
+        "mixed" => Some((&["mixed"], false)),
+        "short" => Some((&["curto"], false)),
+        "near post" => Some((&["1º poste"], true)),
+        "far post" => Some((&["2º poste"], true)),
+        "centre" | "center" => Some((&["centro"], false)),
+        _ => None,
+    };
+    if let Some((keys, contains)) = alias
+        && let Some(idx) = options.iter().position(|s| {
+            if contains {
+                labels::contains_label(s, keys)
+            } else {
+                labels::is_label(s, keys)
+            }
+        })
+    {
+        return Some(idx);
+    }
+    options.iter().position(|s| s.to_lowercase().contains(&q))
+}
+
 const PENALTIES_TOOL: &str = "OnThePitchPenaltiesTool";
 const TAKER_POPUP_CARD: &str = "SetPieceTakerPopupCard";
 
 fn open_penalties_tool() -> Result<String, ToolError> {
-    if !open_panels()?.iter().any(|p| p == PENALTIES_TOOL) {
-        if !open_panels()?.iter().any(|p| p == TEAM_SELECTION) {
-            crate::game::bridge::open_tab(Some(TEAM_SELECTION))?;
-            wait_for_panel(PENALTIES_TOOL, TEAM_SELECTION)?;
-            pause();
-        }
-        let tab = wait_for(PENALTIES_TOOL, "Penáltis tab on Tactics screen", || {
-            Ok(shown(json!({ "type": "SIText", "limit": 80 }))?
-                .into_iter()
-                .find(|el| {
-                    el.under("SecondaryTabsList")
-                        && el
-                            .text
-                            .as_deref()
-                            .map(strip_markup)
-                            .is_some_and(|s| labels::is_label(&s, &["penáltis", "penalties"]))
-                }))
-        })?;
-        press(&tab)?;
-        wait_for_panel(PENALTIES_TOOL, PENALTIES_TOOL)?;
-        pause();
-    }
+    open_team_selection_subtab(
+        PENALTIES_TOOL,
+        PENALTIES_TOOL,
+        PENALTIES_TAB_INDEX,
+        &PENALTIES_KEY,
+    )?;
     let root = wait_for(PENALTIES_TOOL, "OnThePitchPenaltiesTool showing", || {
         Ok(find(json!({ "name": PENALTIES_TOOL, "limit": 3 }))?
             .into_iter()
@@ -2493,5 +2649,112 @@ mod tests {
     fn a_slot_out_of_range_is_refused_before_the_game_is_touched() {
         let error = tactic_choose(&json!({"slot": 4})).unwrap_err();
         assert_eq!(error.code, Code::InvalidArgument);
+    }
+
+    #[test]
+    fn team_selection_subtab_picks_by_slot_in_any_language_with_label_fallback() {
+        let buttons: Vec<Element> = (0..4)
+            .map(|i| element("SIButton", &format!("0/tabs/{i}"), None, json!({})))
+            .collect();
+        assert_eq!(
+            pick_team_selection_tab(&buttons, &[], SET_PIECES_TAB_INDEX, &SET_PIECES_KEY)
+                .unwrap()
+                .path,
+            "0/tabs/1"
+        );
+        assert_eq!(
+            pick_team_selection_tab(&buttons, &[], PENALTIES_TAB_INDEX, &PENALTIES_KEY)
+                .unwrap()
+                .path,
+            "0/tabs/2"
+        );
+        assert_eq!(
+            pick_team_selection_tab(&buttons, &[], OPPOSITION_TAB_INDEX, &OPPOSITION_KEY)
+                .unwrap()
+                .path,
+            "0/tabs/3"
+        );
+
+        // 5-button bar (6-tab layout with Opposition as dropdown): slots 1 and 2 are still Set
+        // Pieces and Penalties, while Opposition Instructions is resolved via dropdown menu slot 0.
+        let five_buttons: Vec<Element> = (0..5)
+            .map(|i| element("SIButton", &format!("0/tabs5/{i}"), None, json!({})))
+            .collect();
+        assert_eq!(
+            pick_team_selection_tab(&five_buttons, &[], SET_PIECES_TAB_INDEX, &SET_PIECES_KEY)
+                .unwrap()
+                .path,
+            "0/tabs5/1"
+        );
+        assert_eq!(
+            pick_team_selection_tab(&five_buttons, &[], PENALTIES_TAB_INDEX, &PENALTIES_KEY)
+                .unwrap()
+                .path,
+            "0/tabs5/2"
+        );
+        assert!(
+            pick_team_selection_tab(&five_buttons, &[], OPPOSITION_TAB_INDEX, &OPPOSITION_KEY)
+                .is_none()
+        );
+        let menu_entries: Vec<Element> = ["Adversaire", "Rapport", "Priorités"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                element(
+                    "SIText",
+                    &format!("0/menu/{i}"),
+                    Some("NavEntry"),
+                    json!({"text": t}),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pick_opposition_instructions_entry(&menu_entries)
+                .unwrap()
+                .path,
+            "0/menu/0"
+        );
+
+        let short_buttons = vec![element("SIButton", "0/tabs/0", None, json!({}))];
+        let texts = vec![element(
+            "SIText",
+            "0/tabs/0/txt",
+            None,
+            json!({ "text": "Bolas Paradas" }),
+        )];
+        assert_eq!(
+            pick_team_selection_tab(
+                &short_buttons,
+                &texts,
+                SET_PIECES_TAB_INDEX,
+                &SET_PIECES_KEY
+            )
+            .unwrap()
+            .path,
+            "0/tabs/0/txt"
+        );
+    }
+
+    #[test]
+    fn match_aim_option_prefers_exact_then_alias_then_substring() {
+        let pt: Vec<String> = [
+            "Misto",
+            "Curto",
+            "1º Poste",
+            "2º Poste",
+            "Ficar no Limite da Área",
+            "Centro",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(match_aim_option(&pt, "Misto"), Some(0));
+        assert_eq!(match_aim_option(&pt, "short"), Some(1));
+        assert_eq!(match_aim_option(&pt, "near post"), Some(2));
+        assert_eq!(match_aim_option(&pt, "far post"), Some(3));
+        assert_eq!(match_aim_option(&pt, "limite da área"), Some(4));
+        assert_eq!(match_aim_option(&pt, "centre"), Some(5));
+        assert_eq!(match_aim_option(&pt, "center"), Some(5));
+        assert_eq!(match_aim_option(&pt, "unknown"), None);
     }
 }
