@@ -336,6 +336,10 @@ fn chosen(arguments: &Value, items: &[Item]) -> Result<Vec<usize>, ToolError> {
 
 /// The `game_advice_apply` tool: take the actions of chosen advice items of one message.
 pub fn advice_apply(arguments: &Value) -> ToolResult {
+    let apply = arguments
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (message, _) = open_message(index_arg(arguments))?;
     let (attachments, _, _) = settled_texts(&message.title)?;
     let items = all_items(&attachments)?;
@@ -347,9 +351,45 @@ pub fn advice_apply(arguments: &Value) -> ToolResult {
             "Call game_inbox_view to see what the message holds.",
         ));
     }
+    let selected = chosen(arguments, &items)?;
+    let planned_items: Vec<Value> = selected
+        .iter()
+        .map(|&n| {
+            let item = &items[n];
+            let will_apply = item.action.is_some() && item.applies_at_once;
+            json!({
+                "index": n,
+                "subject": item.subject,
+                "action": item.action.as_ref().map(|(label, _)| label),
+                "applies_at_once": item.applies_at_once,
+                "will_apply": will_apply,
+                "done": item.done,
+            })
+        })
+        .collect();
+    let planned_count = planned_items
+        .iter()
+        .filter(|entry| entry["will_apply"] == json!(true))
+        .count();
+
+    if !apply {
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "message": { "index": message.index, "title": message.title },
+            "planned_count": planned_count,
+            "results": planned_items,
+            "next_step": format!(
+                "Dry run: nothing was pressed. Call game_advice_apply with apply: true and expect: {planned_count} to apply these advice items."
+            ),
+        }));
+    }
+
+    crate::write_guard::check_expect(arguments, planned_count, "advice items")?;
+
     let mut results = Vec::new();
     let mut opened: Option<String> = None;
-    for n in chosen(arguments, &items)? {
+    for n in selected {
         let wanted = &items[n];
         let now = all_items(&attachments)?;
         let Some(current) = now.iter().find(|item| item.same(wanted)) else {

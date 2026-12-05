@@ -260,6 +260,34 @@ fn register_one(scroll: &str, name: &str, register: bool) -> Result<Value, ToolE
     Ok(json!({ "name": shown_name, "registered": register, "changed": true }))
 }
 
+/// Preview one registration change without pressing its checkbox.
+fn plan_register_one(scroll: &str, name: &str, register: bool) -> Result<(Value, bool), ToolError> {
+    let (row, shown_name) = locate(scroll, name)?.ok_or_else(|| not_found(name, REGISTRATION))?;
+    let checkbox = first_of_type("SICheckBox", &row)?.ok_or_else(|| {
+        not_confirmed(REGISTRATION, format!("{shown_name}'s row has no checkbox"))
+    })?;
+    let before = checkbox.value.as_deref() == Some("true");
+    let will_change = before != register;
+    if will_change && !checkbox.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("{shown_name}'s registration is locked: the card does not let it change"),
+            "Leave this player out; a loan or a closed window locks the row.",
+        )
+        .with_details(json!({ "name": shown_name, "registered": before })));
+    }
+    Ok((
+        json!({
+            "name": shown_name,
+            "current_registered": before,
+            "target_registered": register,
+            "will_change": will_change,
+        }),
+        will_change,
+    ))
+}
+
 /// The `game_squad_register` tool: tick (or clear) players on the open registration card, or ask
 /// the assistant to pick the squad, then send the list.
 pub fn squad_register(arguments: &Value) -> ToolResult {
@@ -278,10 +306,11 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         .get("register")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let confirm = arguments
+    let apply = arguments
         .get("confirm")
+        .or_else(|| arguments.get("apply"))
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
     let card = require_panel(REGISTRATION, "Inscrição do Plantel")?;
     let checkbox = wait_for(
         REGISTRATION,
@@ -298,6 +327,35 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         }
     }
 
+    let mut preview = Vec::new();
+    let mut planned_changes = 0usize;
+    for name in &names {
+        let (entry, will_change) = plan_register_one(&scroll, name, register)?;
+        if will_change {
+            planned_changes += 1;
+        }
+        preview.push(entry);
+    }
+    let planned_count = planned_changes + usize::from(ask_assistant);
+    if !apply {
+        let quotas = quotas(&card.path)?;
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "planned_count": planned_count,
+            "asked_assistant": if ask_assistant { Some("planned") } else { None },
+            "players": preview,
+            "quotas": quotas,
+            "window_closed": closed,
+            "sent": null,
+            "next_step": format!(
+                "Dry run: nothing was changed or sent. Call game_squad_register with apply: true and expect: {planned_count} to apply and send the list."
+            ),
+        }));
+    }
+
+    crate::write_guard::check_expect(arguments, planned_count, "registration changes")?;
+
     let asked = if ask_assistant {
         Some(ask_assistant_registration(&card.path)?)
     } else {
@@ -309,28 +367,18 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         players.push(register_one(&scroll, name, register)?);
     }
     let quotas = quotas(&card.path)?;
-    let changed = asked.is_some()
-        || players
-            .iter()
-            .any(|player| player["changed"] == json!(true));
     // Sent even when nothing changed: a new signing arrives ticked, and only sending the list
     // answers his message (live 2026-12-01, Lloris and Hoyos).
-    let sent = if confirm {
-        Some(send_list(&card.path, REGISTRATION)?)
-    } else {
-        None
-    };
+    let sent = Some(send_list(&card.path, REGISTRATION)?);
     Ok(json!({
+        "applied": true,
+        "planned_count": planned_count,
         "asked_assistant": asked,
         "players": players,
         "quotas": quotas,
         "window_closed": closed,
         "sent": sent,
-        "next_step": match (&sent, changed) {
-            (Some(_), _) => "The list was sent: the team selection offers the registered players.",
-            (None, true) => "Nothing was sent: call again with confirm true to send the list.",
-            (None, false) => "Nothing changed and nothing was sent.",
-        },
+        "next_step": "The list was sent: the team selection offers the registered players.",
     }))
 }
 
@@ -568,10 +616,11 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
             "Pass numbers as [{\"name\": \"Hugo Lloris\", \"number\": 13}], or pass ask_assistant true to let the assistant assign them.",
         ));
     }
-    let confirm = arguments
+    let apply = arguments
         .get("confirm")
+        .or_else(|| arguments.get("apply"))
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
     let screen = require_panel(NUMBERS, "Atribuir Numeração")?;
     // The table's dropdowns are the ones inside a scroll view; a filter above it is not.
     let scroll = wait_for(NUMBERS, "the numbers table binding its rows", || {
@@ -582,6 +631,60 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
         }
         Ok(None)
     })?;
+
+    // Plan all requested changes against the current worn table without mutating any control.
+    let mut simulated = worn_numbers(&scroll)?;
+    let mut preview = Vec::new();
+    let mut planned_changes = 0usize;
+    for (name, number) in &wanted {
+        if let Some(holder) = wearer(&simulated, *number, name) {
+            return Err(ToolError::invalid(
+                format!("number {number} belongs to {holder}"),
+                "Pick a free number, or free this one first by giving its holder another.",
+            )
+            .with_details(json!({ "holder": holder, "free": free_numbers(&simulated) })));
+        }
+        let Some((shown_name, current)) = simulated
+            .iter()
+            .find(|(player, _)| same_player(player, name))
+            .cloned()
+        else {
+            return Err(not_found(name, NUMBERS));
+        };
+        let will_change = current != Some(*number);
+        if will_change {
+            planned_changes += 1;
+            if let Some(entry) = simulated
+                .iter_mut()
+                .find(|(player, _)| same_player(player, name))
+            {
+                entry.1 = Some(*number);
+            }
+        }
+        preview.push(json!({
+            "name": shown_name,
+            "current_number": current,
+            "target_number": number,
+            "will_change": will_change,
+        }));
+    }
+    let planned_count = planned_changes + usize::from(ask_assistant);
+
+    if !apply {
+        return Ok(json!({
+            "applied": false,
+            "dry_run": true,
+            "planned_count": planned_count,
+            "asked_assistant": if ask_assistant { Some("planned") } else { None },
+            "players": preview,
+            "sent": null,
+            "next_step": format!(
+                "Dry run: nothing was changed or sent. Call game_squad_numbers_set with apply: true and expect: {planned_count} to apply and send the numbers."
+            ),
+        }));
+    }
+
+    crate::write_guard::check_expect(arguments, planned_count, "squad number changes")?;
 
     let asked = if ask_assistant {
         Some(ask_assistant_numbers(&screen.path)?)
@@ -595,24 +698,14 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
         let worn = worn_numbers(&scroll)?;
         players.push(number_one(&scroll, name, *number, &worn)?);
     }
-    let changed = asked.is_some()
-        || players
-            .iter()
-            .any(|player| player["changed"] == json!(true));
-    let sent = if confirm {
-        Some(send_list(&screen.path, NUMBERS)?)
-    } else {
-        None
-    };
+    let sent = Some(send_list(&screen.path, NUMBERS)?);
     Ok(json!({
+        "applied": true,
+        "planned_count": planned_count,
         "asked_assistant": asked,
         "players": players,
         "sent": sent,
-        "next_step": match (&sent, changed) {
-            (Some(_), _) => "The numbers were sent.",
-            (None, true) => "Nothing was sent: call again with confirm true to send the numbers.",
-            (None, false) => "Nothing changed and nothing was sent.",
-        },
+        "next_step": "The numbers were sent.",
     }))
 }
 

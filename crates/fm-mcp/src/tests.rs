@@ -506,8 +506,9 @@ fn the_inbox_respond_tool_lists_its_write_flags() {
     assert_eq!(properties["option_index"]["type"], json!("integer"));
     assert_eq!(properties["option_index"]["minimum"], json!(0));
     assert_eq!(schema["required"], json!(["index", "option_index"]));
-    assert_eq!(properties["confirm"]["type"], json!("boolean"));
-    assert_eq!(properties["confirm"]["default"], json!(false));
+    assert_eq!(properties["apply"]["type"], json!("boolean"));
+    assert_eq!(properties["apply"]["default"], json!(false));
+    assert!(properties.get("confirm").is_none());
     assert_eq!(properties["accept_confirmation"]["type"], json!("boolean"));
     assert_eq!(properties["accept_confirmation"]["default"], json!(false));
     assert_eq!(respond_tool["annotations"]["readOnlyHint"], json!(false));
@@ -516,20 +517,30 @@ fn the_inbox_respond_tool_lists_its_write_flags() {
 
 #[test]
 fn inbox_respond_forwards_every_write_flag() {
-    let server = TestServer::start(|line| {
-        format!(
-            r#"{{"id":{},"ok":true,"result":{{"dispatched":true}}}}"#,
-            id_of(line)
-        )
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_clone = seen.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let op = request["op"].as_str().unwrap().to_string();
+        seen_clone.lock().unwrap().push(request);
+        let result = match op.as_str() {
+            "game_state" => json!({"phase": "in_game", "is_live_match": false}),
+            "inbox_respond" => json!({"dispatched": true}),
+            other => panic!("unexpected op {other}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
     });
     let _env = BridgeEnv::set(server.addr());
     let response = call(
         "game_inbox_respond",
-        json!({"index": 4, "option_index": 2, "confirm": true, "accept_confirmation": true}),
+        json!({"index": 4, "option_index": 2, "apply": true, "accept_confirmation": true}),
     );
     assert_eq!(response["result"]["isError"], json!(false));
-    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
-    assert_eq!(request["op"], json!("inbox_respond"));
+    let requests = seen.lock().unwrap();
+    let request = requests
+        .iter()
+        .find(|req| req["op"] == json!("inbox_respond"))
+        .expect("inbox_respond sent");
     assert_eq!(request["index"], json!(4));
     assert_eq!(request["option_index"], json!(2));
     assert_eq!(request["confirm"], json!(true));
@@ -537,35 +548,43 @@ fn inbox_respond_forwards_every_write_flag() {
 }
 
 #[test]
-fn inbox_respond_defaults_to_failing_closed() {
-    let server = TestServer::start(|line| {
-        format!(
-            r#"{{"id":{},"ok":false,"error":"inbox_respond needs confirm=true"}}"#,
-            id_of(line)
-        )
-    });
-    let _env = BridgeEnv::set(server.addr());
-    let error = error_of(&call(
-        "game_inbox_respond",
-        json!({"index": 0, "option_index": 0}),
-    ));
-    assert_eq!(error["code"], json!("backend_error"));
-    assert_eq!(error["backend"], json!("game_bridge"));
-    assert!(
-        error["message"].as_str().unwrap().contains("confirm=true"),
-        "{error}"
-    );
-    assert!(
-        error["next_step"]
-            .as_str()
-            .unwrap()
-            .contains("game_inbox_options"),
-        "{error}"
-    );
-    let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
-    assert_eq!(request["op"], json!("inbox_respond"));
-    assert_eq!(request["confirm"], json!(false));
-    assert_eq!(request["accept_confirmation"], json!(false));
+fn inbox_respond_defaults_to_dry_run_without_touching_bridge() {
+    let _env = BridgeEnv::set(&closed_addr());
+    let response = call("game_inbox_respond", json!({"index": 0, "option_index": 0}));
+    assert_eq!(response["result"]["isError"], json!(false), "{response}");
+    let reply = structured(&response);
+    assert_eq!(reply["applied"], json!(false));
+    assert_eq!(reply["dry_run"], json!(true));
+    assert_eq!(reply["tool"], json!("game_inbox_respond"));
+    assert_eq!(reply["planned"]["index"], json!(0));
+    assert_eq!(reply["planned"]["option_index"], json!(0));
+}
+
+#[test]
+fn write_tools_refuse_fail_closed_during_live_match_or_unknown_state() {
+    for state in [
+        json!({"phase": "in_match", "is_live_match": true}),
+        json!({"phase": "in_game"}),
+        json!({"phase": "main_menu", "is_live_match": null}),
+    ] {
+        let state_reply = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                request["op"],
+                json!("game_state"),
+                "write must be blocked before dispatching to the game"
+            );
+            json!({"id": id_of(line), "ok": true, "result": state_reply}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let error = error_of(&call("game_save", json!({"apply": true})));
+        assert_eq!(
+            error["code"],
+            json!("precondition_failed"),
+            "{state}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -681,15 +700,15 @@ fn lineup_read_keeps_the_pitch_the_plugin_read() {
 /// address it tried and `game_launch` as the next step.
 #[test]
 fn game_tools_fail_honestly_without_a_bridge() {
-    for name in [
-        "game_quick_pick",
-        "game_save",
-        "game_lineup_read",
-        "game_state",
+    for (name, args) in [
+        ("game_quick_pick", json!({"apply": true})),
+        ("game_save", json!({"apply": true})),
+        ("game_lineup_read", json!({})),
+        ("game_state", json!({})),
     ] {
         let addr = closed_addr();
         let _env = BridgeEnv::set(&addr);
-        let error = error_of(&tools_call(name));
+        let error = error_of(&call(name, args));
         assert_eq!(error["code"], json!("backend_unavailable"), "{name}");
         assert_eq!(error["backend"], json!("game_bridge"), "{name}");
         assert_eq!(error["retryable"], json!(true), "{name}");
@@ -714,7 +733,10 @@ fn an_experiment_load_never_uses_the_most_recent_save_op() {
     });
     let _env = BridgeEnv::set(server.addr());
     let name = "scoutr-experiment-012345abcdef";
-    let response = call("game_load_career", json!({"experiment": name}));
+    let response = call(
+        "game_load_career",
+        json!({"experiment": name, "apply": true}),
+    );
     assert_eq!(response["result"]["isError"], json!(false));
     let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
     assert_eq!(request["op"], json!("load_experiment_save"));
@@ -735,7 +757,7 @@ fn game_event_log_maps_each_action_to_its_op() {
             )
         });
         let _env = BridgeEnv::set(server.addr());
-        let response = call("game_event_log", json!({"action": action}));
+        let response = call("game_event_log", json!({"action": action, "apply": true}));
         assert_eq!(response["result"]["isError"], json!(false), "{action}");
         let request: Value = serde_json::from_str(&server.request()).expect("the request is JSON");
         assert_eq!(request["op"], json!(op), "{action}");
@@ -746,16 +768,21 @@ fn game_event_log_maps_each_action_to_its_op() {
 fn game_event_log_start_asks_only_for_the_streams_named() {
     let (on, off) = (json!(true), Value::Null);
     for (arguments, ui, writes, contexts) in [
-        (json!({"action": "start"}), &off, &off, &off),
-        (json!({"action": "start", "ui": true}), &on, &off, &off),
+        (json!({"action": "start", "apply": true}), &off, &off, &off),
         (
-            json!({"action": "start", "ui": true, "writes": true}),
+            json!({"action": "start", "ui": true, "apply": true}),
+            &on,
+            &off,
+            &off,
+        ),
+        (
+            json!({"action": "start", "ui": true, "writes": true, "apply": true}),
             &on,
             &on,
             &off,
         ),
         (
-            json!({"action": "start", "contexts": true}),
+            json!({"action": "start", "contexts": true, "apply": true}),
             &off,
             &off,
             &on,
@@ -838,7 +865,7 @@ fn game_launch_does_not_launch_when_the_bridge_already_answers() {
         )
     });
     let _env = BridgeEnv::set(server.addr());
-    let response = tools_call("game_launch");
+    let response = call("game_launch", json!({"apply": true}));
     assert_eq!(response["result"]["isError"], json!(false));
     let reply = structured(&response);
     assert_eq!(reply["launched"], json!(false));
@@ -882,7 +909,10 @@ fn full_truth_tools_enforce_fog_of_war_in_every_mode() {
     }
 
     // Mode "on": every full-truth tool is blocked; no ability fields are ever returned.
-    let set_on = call("server_fog_of_war_set", json!({ "mode": "on" }));
+    let set_on = call(
+        "server_fog_of_war_set",
+        json!({ "mode": "on", "apply": true }),
+    );
     assert_eq!(set_on["result"]["isError"], json!(false));
     assert_eq!(structured(&set_on)["fog_of_war"], json!("on"));
     assert_eq!(
@@ -906,7 +936,10 @@ fn full_truth_tools_enforce_fog_of_war_in_every_mode() {
     }
 
     // Mode "off": every full-truth tool passes the fog guard and reaches the save reader.
-    let set_off = call("server_fog_of_war_set", json!({ "mode": "off" }));
+    let set_off = call(
+        "server_fog_of_war_set",
+        json!({ "mode": "off", "apply": true }),
+    );
     assert_eq!(set_off["result"]["isError"], json!(false));
     assert_eq!(structured(&set_off)["fog_of_war"], json!("off"));
     for tool_name in FULL_TRUTH_TOOLS {
