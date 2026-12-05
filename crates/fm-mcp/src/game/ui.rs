@@ -389,6 +389,70 @@ pub(crate) fn open_panels() -> Result<Vec<String>, ToolError> {
         .unwrap_or_default())
 }
 
+/// Look up the live display label of a valid `FMSubtabActionEntry` in the current screen's
+/// secondary tab dropdowns by its internal `action` id (for example
+/// `"PersonMutualTerminationContract"`, `"PersonApproachToSign"`,
+/// `"PersonReleaseClubFreeTransfer"`, `"PersonOfferContract"`) via `ui_bindings(subtabs: true)`
+/// (#93, ADR 0012). Returns `Ok(None)` on an older bridge that predates `ui_bindings` or when the
+/// action is not valid for the current screen, so callers fall back cleanly.
+pub(crate) fn subtab_action_label(action_id: &str) -> Result<Option<String>, ToolError> {
+    let Some(reply) = bridge::ui_bindings(&[], true)? else {
+        return Ok(None);
+    };
+    Ok(subtab_action_label_from(&reply, action_id))
+}
+
+/// Pure helper extracting the display text for `action_id` from a `ui_bindings(subtabs: true)`
+/// reply.
+pub(crate) fn subtab_action_label_from(reply: &Value, action_id: &str) -> Option<String> {
+    reply
+        .get("subtabs")?
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry.get("is_valid").and_then(Value::as_bool) == Some(true)
+                && entry
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.eq_ignore_ascii_case(action_id))
+        })
+        .and_then(|entry| entry.get("items")?.as_array()?.first())
+        .and_then(|item| item.get("Text")?.as_str())
+        .map(strip_markup)
+        .filter(|s| !s.is_empty())
+}
+
+/// Look up the live display label (`ActionTitle`) of a `NewsResponseOptionalButtons` SpeakTo
+/// action button by its bound `ActionResponseValue` FourCC (for example `1852272752` / `"ngpp"`
+/// for Offer Player, `1849970502` / `"nDOF"` for Director of Football Suggestion) via
+/// `ui_bindings` (#96, ADR 0012). Returns `Ok(None)` on an older bridge or when no active button
+/// carries that response value, so callers fall back cleanly.
+pub(crate) fn speak_to_action_label(response_value: i64) -> Result<Option<String>, ToolError> {
+    let Some(reply) = bridge::ui_bound_records(
+        Some("NewsResponseOptionalButtons"),
+        &["ActionTitle", "ActionResponseValue"],
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(speak_to_action_label_from(&reply, response_value))
+}
+
+/// Pure helper extracting the `ActionTitle` for `response_value` from a `ui_bindings` records
+/// reply.
+pub(crate) fn speak_to_action_label_from(reply: &Value, response_value: i64) -> Option<String> {
+    reply.get("records")?.as_array()?.iter().find_map(|entry| {
+        let rec = entry.get("record")?;
+        let val = rec.get("ActionResponseValue").and_then(Value::as_i64)?;
+        if val != response_value {
+            return None;
+        }
+        let title = rec.get("ActionTitle").and_then(Value::as_str)?;
+        let clean = strip_markup(title);
+        (!clean.is_empty()).then_some(clean)
+    })
+}
+
 /// Pause, then check, up to `tries` times until `check` yields a value. `None` when it never
 /// did: for something optional, or a caller that retries or reports the miss itself.
 pub(crate) fn poll_for<T>(
@@ -737,5 +801,100 @@ mod tests {
         let (held, last) = read_until(5, || Ok(7), |value| *value == 7).unwrap();
         assert!(held);
         assert_eq!(last, 7);
+    }
+
+    #[test]
+    fn subtab_action_label_reads_valid_entry_in_any_language() {
+        let reply = json!({
+            "subtabs": [
+                {
+                    "parent": "Contract",
+                    "action": "PersonMutualTerminationContract",
+                    "is_valid": false,
+                    "items": [{"Text": "Should Be Ignored"}]
+                },
+                {
+                    "parent": "Contract",
+                    "action": "PersonMutualTerminationContract",
+                    "is_valid": true,
+                    "items": [{"Text": "Einvernehmliche Vertragsauflösung"}]
+                },
+                {
+                    "parent": "Contract",
+                    "action": "PersonApproachToSign",
+                    "is_valid": true,
+                    "items": [{"Text": "Vertragsangebot unterbreiten"}]
+                }
+            ]
+        });
+        assert_eq!(
+            subtab_action_label_from(&reply, "PersonMutualTerminationContract").as_deref(),
+            Some("Einvernehmliche Vertragsauflösung")
+        );
+        assert_eq!(
+            subtab_action_label_from(&reply, "PersonApproachToSign").as_deref(),
+            Some("Vertragsangebot unterbreiten")
+        );
+        assert_eq!(subtab_action_label_from(&reply, "UnknownAction"), None);
+    }
+
+    #[test]
+    fn speak_to_action_label_matches_bound_response_value() {
+        let reply = json!({
+            "records": [
+                {
+                    "path": "x.NewsResponseOptionalButtons1.items0.0.Action",
+                    "record": {
+                        "ActionTitle": "Spieler anbieten",
+                        "ActionResponseValue": 1_852_272_752_i64
+                    }
+                },
+                {
+                    "path": "x.NewsResponseOptionalButtons1.items0.1.Action",
+                    "record": {
+                        "ActionTitle": "Vorschlag von Mário Branco nutzen",
+                        "ActionResponseValue": 1_849_970_502_i64
+                    }
+                },
+                {
+                    "path": "x.NewsResponseOptionalButtons1.items0.2.Action",
+                    "record": {
+                        "ActionTitle": "Angebot verhandeln",
+                        "ActionResponseValue": 1_852_272_231_i64
+                    }
+                }
+            ]
+        });
+        assert_eq!(
+            speak_to_action_label_from(&reply, 1_852_272_752).as_deref(),
+            Some("Spieler anbieten")
+        );
+        assert_eq!(
+            speak_to_action_label_from(&reply, 1_849_970_502).as_deref(),
+            Some("Vorschlag von Mário Branco nutzen")
+        );
+        assert_eq!(
+            speak_to_action_label_from(&reply, 1_852_272_231).as_deref(),
+            Some("Angebot verhandeln")
+        );
+        assert_eq!(speak_to_action_label_from(&reply, 999), None);
+    }
+
+    #[test]
+    fn ui_bindings_falls_back_cleanly_on_older_bridge() {
+        let server = ScriptedServer::start(|line| {
+            json!({
+                "id": id_of(line),
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        assert_eq!(
+            subtab_action_label("PersonMutualTerminationContract").unwrap(),
+            None
+        );
+        assert_eq!(speak_to_action_label(1_852_272_752).unwrap(), None);
     }
 }
