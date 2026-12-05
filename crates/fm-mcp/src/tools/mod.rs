@@ -66,6 +66,14 @@ pub const TOOLS: &[Tool] = &[
         run: status::run,
     },
     Tool {
+        name: "server_fog_of_war_set",
+        title: "Set fog of war",
+        backend: Backend::None,
+        read_only: false,
+        destructive: false,
+        run: status::set_fog_of_war,
+    },
+    Tool {
         name: "game_launch",
         title: "Launch game",
         backend: Backend::GameBridge,
@@ -1343,7 +1351,9 @@ pub fn describe() -> Vec<Value> {
 pub fn call(name: &str, arguments: &Value) -> Option<Value> {
     let tool = find(name)?;
     let schema = input_schema(name).unwrap_or_else(|| json!({"type": "object"}));
-    let result = validate::check(name, &schema, arguments).and_then(|()| (tool.run)(arguments));
+    let result = validate::check(name, &schema, arguments)
+        .and_then(|()| crate::fog::enforce(name, arguments))
+        .and_then(|()| (tool.run)(arguments));
     Some(reply::render(result))
 }
 
