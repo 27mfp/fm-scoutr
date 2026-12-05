@@ -1577,11 +1577,17 @@ fn open_offer(name: &str, entry: Option<&str>) -> Result<String, ToolError> {
             .find_map(|wanted| entry_position(&labels, wanted)),
     };
     let Some(chosen) = chosen else {
+        // Read before close_menu: the back button leaves the player report as well.
+        let live_withdraw = subtab_action_label("PersonWithdrawPlayerTransferOffer");
         close_menu("offer")?;
+        let live_withdraw = live_withdraw?;
         // While an offer is out the menu lists withdrawing it in place of making one.
-        let offer_out = labels
-            .iter()
-            .any(|label| crate::game::labels::is_label(label, &player_actions::WITHDRAW_ENTRY));
+        let offer_out = labels.iter().any(|label| {
+            live_withdraw
+                .as_deref()
+                .is_some_and(|want| crate::game::labels::is_label(label, &[want]))
+                || crate::game::labels::is_label(label, &player_actions::WITHDRAW_ENTRY)
+        });
         return Err(ToolError::new(
             Code::NotFound,
             Backend::GameBridge,
@@ -1931,6 +1937,17 @@ fn open_contract_renewal(
     entry: Option<&str>,
 ) -> Result<(String, Option<Value>), ToolError> {
     open_player(name)?;
+    let mut live_renewal = Vec::new();
+    if entry.is_none() {
+        if let Some(label) = subtab_action_label("PersonOfferContract")? {
+            live_renewal.push(label);
+        }
+        if live_renewal.is_empty()
+            && let Some(label) = subtab_action_label("PersonApproachToSign")?
+        {
+            live_renewal.push(label);
+        }
+    }
     let tab = shown_labelled(json!({ "type": "SIText" }), &[CONTRACT_TAB])?
         .into_iter()
         .find(|text| text.under(SECONDARY_TABS))
@@ -1952,9 +1969,14 @@ fn open_contract_renewal(
     let labels: Vec<String> = entries.iter().filter_map(plain).collect();
     let chosen = match entry {
         Some(want) => position(&labels, want),
-        None => RENEWAL_ENTRIES
+        None => live_renewal
             .iter()
-            .find_map(|wanted| entry_position(&labels, wanted)),
+            .find_map(|wanted| entry_position(&labels, wanted))
+            .or_else(|| {
+                RENEWAL_ENTRIES
+                    .iter()
+                    .find_map(|wanted| entry_position(&labels, wanted))
+            }),
     };
     let Some(chosen) = chosen else {
         close_menu(CONTRACT_TOOL)?;
