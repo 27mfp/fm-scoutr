@@ -34,10 +34,10 @@ The checklist of what the agent surface covers in the live game, and its coverag
     progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
     saves too, as its fourth and fifth tabs.
 17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
-    into a copy, verifies every unedited section byte-identical, and reads the value back. **Still
-    open:** variable-length edits (names, contracts, transfers between clubs), the other entities
-    a save holds, and an edit surface in the window. The game loading a written save is no longer
-    an open question: it does.
+    into a copy, verifies every unedited section byte-identical, and reads the value back. The
+    window's edit surface closed in Wave 2 below. **Still open:** variable-length edits (names,
+    contracts, transfers between clubs) and the other entities a save holds. The game loading a
+    written save is no longer an open question: it does.
 
 Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
 now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
@@ -127,6 +127,40 @@ policy above rather than by disk luck: the three snapshots the comparison was me
     - **Still open outside the live MCP surface:** variable-length edits in the `.fm` save writer
       (`fm-core`: names, contracts, transfers between clubs).
 
-22. **Expand MCP coverage by action.** The updated [checklist](progress.md) records unimplemented
-    live actions separately. Offline MCP tools now also expose native tables, catalog snapshots
-    and comparison, backups, verified patches, presets and undo.
+22. **Done — Platform, safety, analysis & set-piece hardening.** Offline MCP tools expose native
+    tables, catalog snapshots and comparison, backups, verified patches, presets and undo. Merged
+    and live-verified on `master`:
+    - **Plugin bindings & startup (PR #109):** `ui_bindings` (subtab actions, response values,
+      bindings depth 3 and `limit` 1..500) and opt-in `SkipIntro` (`FM_AGENT_SKIP_INTRO=1|true`
+      or a `skip-intro` marker beside `FmAgent.dll`).
+    - **Server-enforced fog-of-war & unified write guard (PR #111 / #52):** `server_fog_of_war_set`
+      blocks full-truth `save_*` ability tools while fog is on or unset; `write_guard.rs` enforces
+      `apply: false` default dry-run across every `read_only: false` tool, `expect` count agreement
+      on batch writes, `dialog_accept` on `game_inbox_open_action`, and fail-closed `is_live_match`
+      write refusal.
+    - **Fog-on-safe analysis tools (PR #112 / #53):** `save_competition_rankings`,
+      `save_match_depth_read`, and `game_tactic_effectiveness_read`.
+    - **Plug-and-play setup across Linux & Windows (PR #113 / #54):** `fm-mcp setup`/`doctor`
+      cover Linux (Steam + Proton + Flatpak) and Windows (native Steam) with native Rust ZIP +
+      SHA-256 and verified prebuilt `plugin/dist/FmAgent.dll` + `FmAgent.build` sidecar.
+    - **Set-piece gaps (PR #110 & #114 / #85):** `category_order` reordering and
+      `action: "coach_assign"` in `game_set_piece_priorities`, `side: "left" | "right"` and
+      secondary `held_by` in `game_set_piece_routine`, independent taker check in
+      `game_set_piece_takers_manage`, and clean `precondition_failed` refusals for disabled
+      buttons.
+
+23. **In flight — Closing the remaining capability gaps (163 MCP tools: `127 game_*`, `29 save_*`,
+    `5 desktop_*`, `2 server_*`).** Implemented and unit-tested over scripted mock bridges
+    (pending live FM 27 verification in the isolated session; tracked honestly as `partial` in
+    [`progress.md`](progress.md)):
+    - **Six previously missing capabilities:** `game_scouting_focus_manage` `action: "delete"`,
+      `game_friendly_cancel`, `game_internationals_manage`, `game_discipline_manage`
+      (`code_of_conduct` and `sanction`), `game_training_schedule_manage` (full weekly schedule
+      management), and `game_new_career_advanced` (Advanced Career Setup).
+    - **Partial-gap upgrades:** virtualised table scrolling (`scan_list`) in
+      `game_mentoring_group_set`; optional `list_player` and `explore_offers` checkboxes in
+      `game_player_offer_to_clubs`; `EventToPluginContext` (`event_id`/`event_name`) in
+      `UiBindings.cs` plus `buttons_by_event` and `ActionID` resolution via `ui::subtab_action_label`
+      across residual player actions (`game_player_release`, `game_transfer_offer_withdraw`,
+      `game_loan_recall`, `game_clause_activate`, `game_player_offer_to_clubs`,
+      `game_contract_negotiate`).

@@ -75,15 +75,14 @@ pub fn list() -> Vec<Value> {
             "Open OnThePitchPenaltiesTool (Tactics -> Penáltis), read the ranked penalty takers \
              list, and optionally reorder or remove a taker (`move_up`, `move_down`, `remove`) or \
              add one (`add`). `add` selects the player's row in the squad list beside the takers \
-             and, with `confirm: true`, presses its add button and reads the takers back until \
-             they list the player, who joins at the bottom. Without `confirm` it reports whether the add \
+             and, with `apply: true`, presses its add button and reads the takers back until \
+             they list the player, who joins at the bottom. Without `apply: true` it reports whether the add \
              button is enabled and adds nothing; the row stays selected, since the game cannot \
              clear a selection. A player who is already a taker is refused; `remove` takes an \
              added taker out again.",
             json!({
                 "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
-                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},
-                "confirm": {"type": "boolean", "default": false, "description": "For add: true adds the player; false only previews."}
+                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."}
             }),
         ),
         tool(
@@ -92,8 +91,8 @@ pub fn list() -> Vec<Value> {
              `set_piece_type`, read left-foot and right-foot ranked takers, and optionally reorder \
              or remove a taker (`move_up`, `move_down`, `remove`) or add one (`add`). `add` needs \
              `side` (left, right or both): it selects the player's row in the popup's squad list \
-             and, with `confirm: true`, presses that side's add button and reads the takers back \
-             until the side lists the player, who joins at the bottom. Without `confirm` it reports \
+             and, with `apply: true`, presses that side's add button and reads the takers back \
+             until the side lists the player, who joins at the bottom. Without `apply: true` it reports \
              whether the button is enabled and adds nothing; the row stays selected, since the \
              game cannot clear a selection. A player already on that side is refused, and so is \
              an add when the popup does not show the type asked for. Takers belong to the type \
@@ -107,8 +106,7 @@ pub fn list() -> Vec<Value> {
                 "set_piece_type": {"type": "string", "description": "Optional set piece type as the type menu words it: Cantos, or a type inside a folder, alone or after it (Largo, or Livres / Largo). Chosen on the Bolas Paradas screen with the popup closed, then the popup is reopened on it; without it the screen's type is used. Throw-in types and the defending scenario show no takers and are refused."},
                 "side": {"type": "string", "description": "Foot list: left or right; for add, left, right or both (required)."},
                 "player": {"type": "string", "description": "Optional player: a substring of a taker's name to reorder or remove, or the full name (as the squad list shows it) to add."},
-                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."},
-                "confirm": {"type": "boolean", "default": false, "description": "For add: true adds the player; false only previews."}
+                "action": {"type": "string", "description": "Optional action on `player`: add, move_up, move_down, or remove."}
             }),
         ),
         tool(
@@ -168,7 +166,8 @@ pub fn list() -> Vec<Value> {
             "game_match_sub",
             "During a live match (OverviewPrototype / MatchTactics), read the live lineup and \
              bench (when `out` and `in` are omitted), or substitute starting player/slot `out` \
-             for bench player `in` and optionally confirm changes (`confirm: true`, default).",
+             for bench player `in` (pass `apply: true` to confirm changes; `apply: false` default \
+             previews without confirming).",
             json!({
                 "out": {
                     "type": "string",
@@ -177,11 +176,6 @@ pub fn list() -> Vec<Value> {
                 "in": {
                     "type": "string",
                     "description": "Bench player name (e.g. Duncan McGuire) to bring on."
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "true (default) to press Confirmar Alterações immediately."
                 }
             }),
         ),
@@ -190,7 +184,8 @@ pub fn list() -> Vec<Value> {
             "During a live match (OverviewPrototype / MatchTactics), read the current mentality \
              (when `mentality` and `tactic_slot` are omitted), or change mentality (e.g. \
              Equilibrada, Positiva, Atacar, Balanced, Positive, Attacking) and/or switch active \
-             tactic slot (1..=3), and optionally confirm changes (`confirm: true`, default).",
+             tactic slot (1..=3); pass `apply: true` to confirm changes (`apply: false` default \
+             previews without confirming).",
             json!({
                 "mentality": {
                     "type": "string",
@@ -201,11 +196,6 @@ pub fn list() -> Vec<Value> {
                     "minimum": 1,
                     "maximum": 3,
                     "description": "Optional tactic slot 1..=3 in tactics-picker."
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "true (default) to press Confirmar Alterações immediately."
                 }
             }),
         ),
@@ -263,7 +253,7 @@ pub fn list() -> Vec<Value> {
              silent answer cannot reach (they open a screen: a team meeting, the tactics wizard, \
              the set-piece wizard, a suggested team). Without action it presses the only one, or \
              lists them and presses nothing. When the press asks for confirmation (\"Tem a \
-             certeza…\"), it answers yes, or no with confirm false, and returns the question. \
+             certeza…\"), it answers yes, or no with dialog_accept false, and returns the question. \
              Returns the open panels after the press and the tool to call next.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
@@ -331,29 +321,28 @@ pub fn list() -> Vec<Value> {
             "game_scouting_focus_manage",
             "Create a new recruitment focus through RecruitmentFocusDialogStepOne (action: create, \
              with optional name, positions like [\"ST\", \"AMC\"], and priority: top|standard|ongoing), \
-             complete/archive an active focus (action: complete, by name or 0-based index), rename \
-             one (action: edit), or add or take off one scout (action: assign_scout | \
+             complete/archive an active focus (action: complete, by name or 0-based index), permanently \
+             delete a focus across all scouts via RecruitmentScoutAssignmentsCard (action: delete, by \
+             name or index, optional scout filter; sends EventFmxRecruitmentFocusRemove after modal), \
+             rename one (action: edit), or add or take off one scout (action: assign_scout | \
              unassign_scout, with index and scout); the focus keeps its other scouts, and the \
-             saved focus is read back from a reopened editor. confirm: false makes the scout \
-             change in the editor, reports it as would_be, and discards it.",
+             saved focus is read back from a reopened editor. apply: false (default) previews \
+             delete/assign_scout/unassign_scout without modifying saved assignments.",
             json!({
                 "action": {
                     "type": "string",
-                    "enum": ["create", "complete", "edit", "assign_scout", "unassign_scout"],
-                    "description": "Create, complete, rename an active focus, or assign/unassign one of its scouts."
+                    "enum": ["create", "complete", "delete", "edit", "assign_scout", "unassign_scout"],
+                    "description": "Create, complete/archive, permanently delete, rename an active focus, or assign/unassign one of its scouts."
                 },
                 "scout": {
-                    "type": "string", "description": "Scout name for assign_scout/unassign_scout, as the game shows it (case-insensitive)."
-                },
-                "confirm": {
-                    "type": "boolean", "default": true, "description": "For assign_scout/unassign_scout: false previews the change and discards it."
+                    "type": "string", "description": "Scout name for assign_scout/unassign_scout (required) or delete (optional filter on RecruitmentScoutAssignmentsCard), case-insensitive."
                 },
                 "new_name": {
                     "type": "string", "description": "New focus name for edit. Requires index."
                 },
                 "name": {
                     "type": "string",
-                    "description": "Focus name (for create, max 25 chars; for complete, case-insensitive match)."
+                    "description": "Focus name (for create, max 25 chars; for complete/delete, case-insensitive match)."
                 },
                 "positions": {
                     "type": "array",
@@ -368,7 +357,7 @@ pub fn list() -> Vec<Value> {
                 "index": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "0-based active focus index from game_scouting_read: optional for complete, required for edit, assign_scout and unassign_scout."
+                    "description": "0-based active focus index from game_scouting_read: optional for complete/delete, required for edit, assign_scout and unassign_scout."
                 }
             }),
             json!(["action"]),
@@ -377,17 +366,16 @@ pub fn list() -> Vec<Value> {
             "game_scouting_manage",
             "Change the club's scouting on RecruitmentScreen -> Observação. section range: choose \
              the scouting range package at index (from game_scouting_read section range); the \
-             game asks to confirm the cost, and confirm: false answers No, leaving the range as \
-             it was. section priorities: move_up, move_down, prioritise (first in the list) or \
-             cancel (stop scouting) one player, by name, in the every-scout list (the scout filter \
-             is reset to every scout first); confirm: false checks the action and sends no game \
-             event. Each write is read back.",
+             game asks to confirm the cost, and apply: false (default) answers No, leaving the \
+             range as it was. section priorities: move_up, move_down, prioritise (first in the \
+             list) or cancel (stop scouting) one player, by name, in the every-scout list (the \
+             scout filter is reset to every scout first); apply: false (default) checks the action \
+             and sends no game event. Each write is read back.",
             json!({
                 "section": {"type": "string", "enum": ["range", "priorities"], "description": "range: the scouting range package; priorities: the scout priorities list."},
                 "index": {"type": "integer", "minimum": 0, "description": "Range package index, for section range."},
                 "action": {"type": "string", "enum": ["move_up", "move_down", "prioritise", "cancel"], "description": "For section priorities."},
-                "player": {"type": "string", "description": "Player name from the priorities read, for section priorities (case-insensitive)."},
-                "confirm": {"type": "boolean", "default": true, "description": "false: range answers the game's question with No; priorities send no game event (only the filter view resets)."}
+                "player": {"type": "string", "description": "Player name from the priorities read, for section priorities (case-insensitive)."}
             }),
             json!(["section"]),
         ),
@@ -469,37 +457,36 @@ pub fn list() -> Vec<Value> {
             "Open a player's transfer offer from the report's transfer menu, shape it and send \
              it: a fee, or the director of football's suggested terms, as a transfer or a loan. \
              Returns the director's advice, the terms, the costs, the budgets, the player's \
-             transfer status and the answer to the submission. With submit false the card is \
-             read and left without sending. A transfer can also carry additional fees \
-             (instalments, appearance and goal bonuses) and clauses (sell-on percentages, \
-             buy-back price and others); each is added or updated, set and read back. A loan \
-             sets its terms (loan_terms: monthly fees, wage shares, duration), adds or sets loan \
-             clauses (agreed playing time, preferred position and role, bonuses) and adds or \
-             removes loan options (cup games, recall…), each read back. submit false undoes \
-             every edit, the switch to a loan included, before the card is left, and an edit \
-             that fails is undone the same way.",
+             transfer status and the answer to the submission. With apply false (default) the \
+             card is read and left without sending; pass apply true to send it. A transfer can \
+             also carry additional fees (instalments, appearance and goal bonuses) and clauses \
+             (sell-on percentages, buy-back price and others); each is added or updated, set and \
+             read back. A loan sets its terms (loan_terms: monthly fees, wage shares, duration), \
+             adds or sets loan clauses (agreed playing time, preferred position and role, bonuses) \
+             and adds or removes loan options (cup games, recall…), each read back. apply false \
+             undoes every edit, the switch to a loan included, before the card is left, and an \
+             edit that fails is undone the same way.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it."},
                 "fee": {"type": "integer", "minimum": 0, "description": "The transfer fee in euros, set on the offer's fee field and confirmed by the amount shown; not with kind loan."},
                 "use_suggestion": {"type": "boolean", "description": "Take the director of football's suggested terms; excludes fee."},
                 "kind": {"type": "string", "enum": ["transfer", "loan"], "description": "A permanent transfer (default) or a loan."},
-                "submit": {"type": "boolean", "description": "Send the offer (default true); false reads it and leaves without sending."},
                 "entry": {"type": "string", "description": "The transfer menu entry to open, exactly as the game labels it; default the first offer entry it holds."},
                 "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
-                    "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from a submit false call)."},
+                    "type": {"type": "string", "description": "The type exactly as the add menu lists it (fee_types or clause_types from an apply false call)."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."}
                 }}, "description": "Additional fees to add or update, one per type; transfers only."},
                 "clauses": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
-                    "type": {"type": "string", "description": "The type exactly as a row on the card or the add menu shows it (clauses and clause_types from a submit false call)."},
+                    "type": {"type": "string", "description": "The type exactly as a row on the card or the add menu shows it (clauses and clause_types from an apply false call)."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for types that take one."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's first option list, chosen after the amount is set."},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row, null to leave one; excludes option."},
                     "remove": {"type": "boolean", "description": "Loans only: drop the row with its remove button; excludes amount and options."}
                 }}, "description": "Clauses to add or update, one per type, in the order given: a transfer's additional clauses, or a loan's clauses (a preferred role after its preferred position)."},
                 "loan_terms": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
-                    "type": {"type": "string", "description": "The row's label as loan_terms lists it from a submit false call."},
+                    "type": {"type": "string", "description": "The row's label as loan_terms lists it from an apply false call."},
                     "amount": {"type": "integer", "minimum": 0, "description": "The amount in euros, for a monthly fee."},
                     "option": {"type": "integer", "minimum": 0, "description": "Zero-based index into the row's option list (wage share, duration)."},
                     "options": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 0}, "description": "Zero-based index per option list of the row; excludes option."}
@@ -514,12 +501,11 @@ pub fn list() -> Vec<Value> {
             "game_transfer_offer_withdraw",
             "Withdraw the club's offer for a player through his report's transfer menu \
              (\"Cancelar Proposta de Transferência\"), listed only while an offer is out. \
-             confirm false (default) only checks an offer is out and can be withdrawn, pressing \
-             nothing; confirm true runs the entry, accepts the game's question, and reads the \
+             apply false (default) only checks an offer is out and can be withdrawn, pressing \
+             nothing; apply true runs the entry, accepts the game's question, and reads the \
              menu again to confirm the offer is gone. The game cannot restore a withdrawn offer.",
             json!({
-                "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_activity_read."},
-                "confirm": {"type": "boolean", "default": false, "description": "true withdraws the offer; false (default) only checks one is out."}
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_activity_read."}
             }),
             json!(["name"]),
         ),
@@ -527,17 +513,16 @@ pub fn list() -> Vec<Value> {
             "game_player_release",
             "End an own player's contract now, through his report's contract folder: on a free \
              (\"Release On A Free\": the club pays up his contract) or by mutual termination. \
-             confirm false (default) presses the entry, reads the game's question (what the \
+             apply false (default) presses the entry, reads the game's question (what the \
              release costs) and answers no, then reads the menu back to check the entry is still \
-             listed; confirm true answers yes and acknowledges any notice. On a free it then \
+             listed; apply true answers yes and acknowledges any notice. On a free it then \
              reads the menu back until the entry is gone; mutual termination only offers it to \
              the player, who answers later in the inbox. A question that does not name the player is never \
              accepted. A release cannot be undone. Releasing him when his contract ends is \
              game_player_action with the contract folder's own entry.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_squad_list."},
-                "how": {"type": "string", "enum": ["free", "mutual"], "default": "free", "description": "free: Release On A Free (the club pays up his contract); mutual: Mutual Termination."},
-                "confirm": {"type": "boolean", "default": false, "description": "true releases him; false (default) reads the game's question and answers no."}
+                "how": {"type": "string", "enum": ["free", "mutual"], "default": "free", "description": "free: Release On A Free (the club pays up his contract); mutual: Mutual Termination."}
             }),
             json!(["name"]),
         ),
@@ -545,13 +530,12 @@ pub fn list() -> Vec<Value> {
             "game_loan_recall",
             "End the loan of a player the club has out on loan, through his report's transfer \
              menu (\"Retornar do Empréstimo\" / \"Recall From Loan\"), enabled only when his \
-             loan lets the club recall him. confirm false (default) only checks the entry is \
-             there and enabled, pressing nothing; confirm true runs it, accepts the game's \
+             loan lets the club recall him. apply false (default) only checks the entry is \
+             there and enabled, pressing nothing; apply true runs it, accepts the game's \
              question, acknowledges its notice, and reads the menu again until the entry is no \
              longer enabled. The player returns over the next days. A recall cannot be undone.",
             json!({
-                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_youth_and_loans_list (loaned_out)."},
-                "confirm": {"type": "boolean", "default": false, "description": "true ends the loan; false (default) only checks it can be ended."}
+                "name": {"type": "string", "description": "The player's name as the game shows it, for example from save_youth_and_loans_list (loaned_out)."}
             }),
             json!(["name"]),
         ),
@@ -563,16 +547,15 @@ pub fn list() -> Vec<Value> {
              offers the buy-back price of a player the club sold with a buy-back clause \
              (Transferência -> \"Fazer Proposta de Recompra\" / \"Make Buy Back Offer\", \
              reached from the transfer clauses card). Both entries ask a question naming the \
-             player and the years or the price. confirm false (default) presses the entry, reads \
-             the question and answers no, then checks the entry is still listed. confirm true \
+             player and the years or the price. apply false (default) presses the entry, reads \
+             the question and answers no, then checks the entry is still listed. apply true \
              answers yes, only when the question names the player, and reads the menu back \
              until the entry is gone; a buy-back must then show an offer to withdraw. The menu \
              offers no undo for an extension; a buy-back offer can be withdrawn with \
              game_transfer_offer_withdraw, and the buy-back is offered again after.",
             json!({
                 "name": {"type": "string", "description": "The player's name as the game shows it, for example from game_transfer_clauses_read."},
-                "clause": {"type": "string", "enum": ["contract_extension", "buy_back"], "description": "The clause to use."},
-                "confirm": {"type": "boolean", "default": false, "description": "true answers the game's question yes; false (default) answers it no."}
+                "clause": {"type": "string", "enum": ["contract_extension", "buy_back"], "description": "The clause to use."}
             }),
             json!(["name", "clause"]),
         ),
@@ -583,18 +566,21 @@ pub fn list() -> Vec<Value> {
              which opens the offer card. kind chooses transfer (default) or loan; targets names \
              the clubs, each picked from the card's target categories (interested clubs, pitch \
              opportunities, affiliates, human clubs); without targets the offer goes out with no \
-             club chosen. The card's own terms and checkboxes are left as the game sets them: a \
-             loan card ticks its loan list checkbox, so sending a loan also lists him for loan, \
-             and the listing stays after the clubs answer. submit false (default) shapes the card, \
-             reads it back with the categories and their clubs, then undoes every edit and \
-             leaves, sending nothing. submit true presses \"Oferecer jogador\" / \"Offer \
-             Player\", checks the card closed and that the menu no longer lists the entry. The \
-             clubs answer by inbox message within days; an offer sent cannot be taken back.",
+             club chosen. list_player ticks or unticks the transfer/loan list checkbox (left at \
+             the card's default when omitted; a loan card ticks it by default, so sending a loan \
+             also lists him unless list_player is false); explore_offers ticks or unticks the \
+             keep-exploring-offers checkbox (left at the card's default when omitted). apply \
+             false (default) shapes the card, reads it back with the categories and their clubs, \
+             then undoes every edit and leaves, sending nothing. apply true presses \"Oferecer \
+             jogador\" / \"Offer Player\", checks the card closed and that the menu no longer \
+             lists the entry. The clubs answer by inbox message within days; an offer sent \
+             cannot be taken back.",
             json!({
                 "name": {"type": "string", "description": "The name of one of your players."},
                 "kind": {"type": "string", "enum": ["transfer", "loan"], "default": "transfer", "description": "Offer him for a transfer or a loan."},
-                "targets": {"type": "array", "items": {"type": "string"}, "description": "Club names, as the card's target categories list them (read them with submit false)."},
-                "submit": {"type": "boolean", "default": false, "description": "true sends the offer; false (default) only shapes and reads the card, then undoes it."}
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "Club names, as the card's target categories list them (read them with apply false)."},
+                "list_player": {"type": "boolean", "description": "Optional: tick (true) or untick (false) the card's transfer-list or loan-list checkbox. Omit to keep the card's default."},
+                "explore_offers": {"type": "boolean", "description": "Optional: tick (true) or untick (false) the card's keep-exploring-offers checkbox. Omit to keep the card's default."}
             }),
             json!(["name"]),
         ),
@@ -652,15 +638,14 @@ pub fn list() -> Vec<Value> {
              asks the Director of Football first and keeps the offer open. counter, on a cash or \
              loan offer only, edits its terms (the kind is the card's: a loan's loan_terms, \
              clauses and loan_options, a transfer's fee, fees and clauses; or the Director of \
-             Football's suggestion), reads them back, and with submit true sends them with \
+             Football's suggestion), reads them back, and with apply true sends them with \
              \"Negociar Proposta\", then checks the card closed and the message reads responded. Edits \
              that leave the terms as the offer has them are undone and refused. \
-             submit false undoes every edit and keeps the card open with its original actions; \
+             apply false (default) undoes every edit and keeps the card open with its original actions; \
              an edit that fails is undone the same way. A counteroffer cannot be taken back.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Required with counter."},
                 "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, or counter to send other terms back."},
-                "submit": {"type": "boolean", "description": "counter only, required: true sends the counteroffer, false reads the edited terms back and undoes them."},
                 "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},
                 "fees": {"type": "array", "items": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
@@ -804,13 +789,11 @@ pub fn list() -> Vec<Value> {
              Confirmar and stop: nothing is pressed in the set-piece editor that follows. Opens \
              the set-piece screen when it is not open. Returns what each step offered and chose, \
              and the editor's state read back. While a staff member is responsible for set \
-             pieces it says who and presses nothing; with confirm: true it presses Take Control \
+             pieces it says who and presses nothing; with apply: true it presses Take Control \
              (TakeControlSetter) first. Once in control the screen showed no way to hand set \
              pieces back, and the wizard stays open until finished: a failed walk can be resumed \
              by calling the tool again. With the wizard finished it returns changed: false.",
-            json!({
-                "confirm": {"type": "boolean", "default": false, "description": "While set pieces are delegated: true takes control and walks the wizard; false only says who is responsible."}
-            }),
+            json!({}),
         ),
         tool(
             "game_load_career",
@@ -902,6 +885,23 @@ pub fn list() -> Vec<Value> {
              selects the one whose first name is profile.",
             json!({
                 "profile": {"type": "string", "description": "A profile's first name as the profiles screen lists it; left out, the selected profile."}
+            }),
+        ),
+        tool(
+            "game_new_career_advanced",
+            "Start a new career through Advanced Setup (choosing playable nations/leagues, database \
+             size, start date and advanced start options) from the main menu, profiles screen, or \
+             an already-open Advanced Setup screen. With apply: false (default) inspects the \
+             screen's available nations, database sizes, start dates and options without creating \
+             the world; with apply: true applies the requested selections and starts game creation \
+             (next: game_new_career_begin).",
+            json!({
+                "profile": {"type": "string", "description": "Optional manager profile first name, as on game_new_career."},
+                "nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to select as playable leagues."},
+                "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect."},
+                "database_size": {"type": "string", "description": "Optional database size option label (e.g. Small, Medium, Large / Pequena, Média, Grande)."},
+                "start_date": {"type": "string", "description": "Optional game start date dropdown option label."},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "Optional advanced setup option/checkbox labels to toggle."}
             }),
         ),
         tool(
@@ -1231,7 +1231,7 @@ pub fn list() -> Vec<Value> {
              This is the only inbox tool that writes to the game. It refuses options that need a \
              popup, navigation, a match workflow or a confirmation unless accept_confirmation=true, \
              and it re-reads the message afterwards; verified=false means the game does not yet \
-             report responded=true, not that nothing was sent. Requires confirm=true.",
+             report responded=true, not that nothing was sent. Requires apply: true.",
             json!({
                 "index": {
                     "type": "integer", "minimum": 0,
@@ -1240,10 +1240,6 @@ pub fn list() -> Vec<Value> {
                 "option_index": {
                     "type": "integer", "minimum": 0,
                     "description": "The option's index in game_inbox_options' options list."
-                },
-                "confirm": {
-                    "type": "boolean", "default": false,
-                    "description": "Must be true; the plugin rejects false before touching the game."
                 },
                 "accept_confirmation": {
                     "type": "boolean", "default": false,
@@ -1705,11 +1701,13 @@ pub fn list() -> Vec<Value> {
             "game_squad_register",
             "Register players for the competition on the open squad registration card (a \
              signing message's \"Inscrição do Plantel\" action or a registration inbox blocker), \
-             or ask the assistant to pick the squad (ask_assistant: true), then send the list. \
-             Each row is found by name, set, and read back. A locked row (a loanee, a closed \
-             window) is refused. The reply gives each player's registration, the card's quota \
-             lines and whether the list was sent. A player left unregistered shows NIn in the \
-             team sheet and cannot be picked.",
+             or ask the assistant to pick the squad (ask_assistant: true), then with apply: true \
+             send the list (also when nothing changed: a new signing arrives ticked, and only \
+             sending the list answers his message); apply: false (default) previews without \
+             sending. Each row is found by name, set, and read back. A locked row (a loanee, a \
+             closed window) is refused. The reply gives each player's registration, the card's \
+             quota lines and whether the list was sent. A player left unregistered shows NIn in \
+             the team sheet and cannot be picked.",
             json!({
                 "players": {
                     "type": "array",
@@ -1717,18 +1715,18 @@ pub fn list() -> Vec<Value> {
                     "description": "Player names as the card shows them (full, or initial and last name). Optional when ask_assistant is true."
                 },
                 "ask_assistant": {"type": "boolean", "description": "Ask the assistant to pick the squad registration (CanAskAssistant) before any explicit players overrides and confirmation (default false)."},
-                "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."},
-                "confirm": {"type": "boolean", "description": "Send the list (default true), also when nothing changed: a new signing arrives ticked, and only sending the list answers his message."}
+                "register": {"type": "boolean", "description": "true (default) to register, false to take off the list."}
             }),
         ),
         tool(
             "game_squad_numbers_set",
             "Give players shirt numbers on the open squad numbers screen (a signing message's \
              \"Atribuir Numeração\" action or a squad numbers inbox blocker), or ask the \
-             assistant to auto-assign them (ask_assistant: true), then send the numbers. Each \
-             explicit row is found by name, its number picked from its own list, and read back. \
-             A number another player wears is refused unsent, naming the holder and listing the \
-             free numbers.",
+             assistant to auto-assign them (ask_assistant: true), then with apply: true send the \
+             numbers (also when nothing changed); apply: false (default) previews without sending. \
+             Each explicit row is found by name, its number picked from its own list, and read \
+             back. A number another player wears is refused unsent, naming the holder and listing \
+             the free numbers.",
             json!({
                 "numbers": {
                     "type": "array",
@@ -1742,8 +1740,7 @@ pub fn list() -> Vec<Value> {
                     },
                     "description": "The players and the numbers they should wear. Optional when ask_assistant is true."
                 },
-                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to auto-assign squad numbers before any explicit overrides and confirmation (default false)."},
-                "confirm": {"type": "boolean", "description": "Send the numbers (default true), also when nothing changed."}
+                "ask_assistant": {"type": "boolean", "description": "Ask the assistant to auto-assign squad numbers before any explicit overrides and confirmation (default false)."}
             }),
         ),
         tool(
@@ -1847,15 +1844,11 @@ pub fn list() -> Vec<Value> {
             "game_budget_adjust",
             "Open ClubBudgetAdjustmentDialog (ClubScreen -> Orçamento para transferências/salários) \
              to read the club's transfer and wage budgets, optionally adjust the split via ratio \
-             (0.0 to 1.0 on the slider), and confirm (confirm: true) or cancel (default false).",
+             (0.0 to 1.0 on the slider), and confirm (apply: true) or cancel (apply: false, default).",
             json!({
                 "ratio": {
                     "type": "number", "minimum": 0.0, "maximum": 1.0,
                     "description": "Optional slider position from 0.0 to 1.0; omit to read current budgets only."
-                },
-                "confirm": {
-                    "type": "boolean", "default": false,
-                    "description": "true to confirm the budget adjustment (Entendi), false (default) to cancel."
                 }
             }),
         ),
@@ -1886,7 +1879,7 @@ pub fn list() -> Vec<Value> {
             "game_staff_dismiss",
             "Open a club staff member's NonPlayerReport via ClubScreen -> Equipa Técnica -> \
              Todos os Funcionários, trigger Terminar Contrato (mode: terminate) or Rescisão \
-             Amigável (mode: mutual), and confirm (confirm: true) or cancel (confirm: false, \
+             Amigável (mode: mutual), and confirm (apply: true) or cancel (apply: false, \
              default) the resulting GenericModalDialog.",
             json!({
                 "staff": {
@@ -1898,11 +1891,6 @@ pub fn list() -> Vec<Value> {
                     "enum": ["terminate", "mutual"],
                     "default": "terminate",
                     "description": "Dismissal mode: terminate (Terminar Contrato) or mutual (Rescisão Amigável)."
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "true to confirm dismissal (Sim/Confirmar), false (default) to read the dialog and cancel."
                 }
             }),
             json!(["staff"]),
@@ -1922,16 +1910,15 @@ pub fn list() -> Vec<Value> {
         tool_requiring(
             "game_staff_responsibility_assign",
             "Give one staff responsibility (ClubScreen -> Responsibilities popup) to a named \
-             person through the row's staff dropdown. confirm false (default) opens the dropdown, \
-             lists who it offers and closes it again, changing nothing; confirm true picks the \
+             person through the row's staff dropdown. apply false (default) opens the dropdown, \
+             lists who it offers and closes it again, changing nothing; apply true picks the \
              person, presses the popup's Confirm and reads the row back from a reopened popup. A \
              pick that does not show is undone with the popup's Reset. A disabled dropdown and \
              a name the dropdown does not offer are refused. Undo by assigning the previous \
              holder, which the reply reports under before.",
             json!({
                 "responsibility": {"type": "string", "description": "The responsibility's name from game_staff_responsibilities_read; an exact name wins, else a substring that matches one row."},
-                "person": {"type": "string", "description": "The staff member's name as the dropdown shows it."},
-                "confirm": {"type": "boolean", "default": false, "description": "true assigns and confirms; false (default) lists the offered people."}
+                "person": {"type": "string", "description": "The staff member's name as the dropdown shows it."}
             }),
             json!(["responsibility", "person"]),
         ),
@@ -1994,7 +1981,7 @@ pub fn list() -> Vec<Value> {
              contract extension or release at the end of his contract, training, interaction). \
              Without path, read the menu: each first-level entry and, for folders, the entries \
              they list (read by hover, nothing is pressed). With path, walk those labels to one \
-             action: confirm false (default) only checks it is offered and enabled; confirm true \
+             action: apply false (default) only checks it is offered and enabled; apply true \
              runs it and accepts the confirmation dialog when one opens. Works for any player \
              the report can open, the club's own or another club's.",
             json!({
@@ -2006,11 +1993,6 @@ pub fn list() -> Vec<Value> {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Whole menu labels, exactly as a read of the menu returned them (case aside), from the first level to the action; a partial label is refused with the labels it could mean. E.g. [\"Contrato\", \"Dispensar no final do contracto\"] or [\"Transferência\", \"Oferecer a Cubes Fora da MLS\"]. Omit to read the menu."
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "true to run the action and accept its confirmation; false (default) for a dry run."
                 }
             }),
             json!(["player"]),
@@ -2194,6 +2176,20 @@ pub fn list() -> Vec<Value> {
              expectations and happiness. Read-only.",
             json!({}),
         ),
+        tool_requiring(
+            "game_internationals_manage",
+            "Open a squad player's PlayerReport and read or set international participation \
+             restrictions via PlayerSetInternationalInstructions (e.g. 45 minutes max or withdraw \
+             from friendly squad). Omit instruction or leave apply: false to list available \
+             options without changing anything; pass instruction and apply: true to apply and \
+             confirm any modal dialog. Refuses cleanly when the player has no active international \
+             call-up.",
+            json!({
+                "player": {"type": "string", "description": "Squad player name as listed by save_squad_list or game_internationals_read."},
+                "instruction": {"type": ["string", "integer"], "description": "Optional international instruction option label/substring or 0-based index from the preview."}
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_discipline_read",
             "Open DisciplineTool (SquadScreen -> Equipa Principal -> Disciplina), optionally \
@@ -2204,16 +2200,34 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_discipline_manage",
+            "Manage club discipline in two modes: mode \"code_of_conduct\" opens DisciplineTool -> \
+             CodeOfConductTab to inspect or adjust offence fines (action: increment | decrement | \
+             set via EventFmxCodeOfConduct* controls); mode \"sanction\" opens a squad player's \
+             PlayerReport to inspect or apply player discipline/warning actions \
+             (PersonDisciplinePlayer, WarnPlayerConduct, WarnPlayerPerformance, \
+             WarnPlayerTrainingDevelopment). Default apply: false previews available controls \
+             or actions without mutating; apply: true applies and confirms.",
+            json!({
+                "mode": {"type": "string", "enum": ["code_of_conduct", "sanction"], "description": "Optional: inferred as sanction when player/sanction is passed, otherwise code_of_conduct."},
+                "offence": {"type": "string", "description": "For code_of_conduct: substring matching the offence row."},
+                "row_index": {"type": "integer", "minimum": 0, "description": "For code_of_conduct: 0-based offence row index."},
+                "action": {"type": "string", "enum": ["increment", "decrement", "set"], "description": "For code_of_conduct: fine adjustment action."},
+                "value": {"type": ["string", "integer"], "description": "For code_of_conduct with action set: target fine dropdown label or 0-based index."},
+                "player": {"type": "string", "description": "For sanction: squad player name."},
+                "sanction": {"type": "string", "description": "For sanction: discipline, warn_conduct, warn_performance, warn_training, ActionID, or menu option label."}
+            }),
+        ),
+        tool(
             "game_holiday_go",
             "Open GoOnHolidayCard (PortalScreen -> Calendário -> Ir de Férias), configure \
              holiday duration (`days`), tactics/selection checkboxes, and transfer offer handling, \
-             and start the holiday when `confirm: true` (default false = dry-run).",
+             and start the holiday when `apply: true` (default false = dry-run).",
             json!({
                 "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Number of days to go on holiday (default 1)."},
                 "use_current_tactics": {"type": "boolean", "description": "Optional toggle for using current match tactics while on holiday."},
                 "use_current_selection": {"type": "boolean", "description": "Optional toggle for using current team selection when possible."},
-                "transfers": {"type": "string", "description": "Optional transfer offer handling: reject, accept_asking, or accept_all."},
-                "confirm": {"type": "boolean", "default": false, "description": "When true, presses Confirmar férias to start the holiday; false configures the card without starting."}
+                "transfers": {"type": "string", "description": "Optional transfer offer handling: reject, accept_asking, or accept_all."}
             }),
         ),
         tool(
@@ -2228,16 +2242,15 @@ pub fn list() -> Vec<Value> {
             "game_job_apply",
             "Apply for one vacancy on the job market (JobMarketReport), or declare interest in \
              it. Selects the club's row by its name and checks the advert names the club. \
-             confirm false (default) presses nothing and reports which of the advert's two \
-             buttons is enabled; confirm true presses the button and reads back until it is \
+             apply false (default) presses nothing and reports which of the advert's two \
+             buttons is enabled; apply true presses the button and reads back until it is \
              disabled and, for an application, the header's job count has dropped. The game asks \
              nothing and offers no withdraw, so an application or a declaration cannot be undone. \
              The table builds only the rows it shows (about fifteen); a club further down is \
              refused. A disabled button is refused.",
             json!({
                 "club": {"type": "string", "description": "The club as game_job_market_read names it."},
-                "action": {"type": "string", "enum": ["apply", "declare_interest"], "default": "apply", "description": "apply: Apply For Job; declare_interest: Declare Interest In Job."},
-                "confirm": {"type": "boolean", "default": false, "description": "true presses the button; false (default) only reports its state."}
+                "action": {"type": "string", "enum": ["apply", "declare_interest"], "default": "apply", "description": "apply: Apply For Job; declare_interest: Declare Interest In Job."}
             }),
             json!(["club"]),
         ),
@@ -2245,10 +2258,9 @@ pub fn list() -> Vec<Value> {
             "game_career_manage",
             "Open MyCareerMyContractCard (PortalScreen -> Carreira -> Contrato) to read the \
              manager's contract and board/supporter status, or perform `apply_all` (on \
-             JobMarketReport), `resign`, or `retire` with `confirm: false` dry-run by default.",
+             JobMarketReport), `resign`, or `retire` with `apply: false` dry-run by default.",
             json!({
-                "action": {"type": "string", "description": "Optional action: apply_all, resign, or retire; omit to read contract details."},
-                "confirm": {"type": "boolean", "default": false, "description": "When true, confirms the modal dialog; when false, cancels/dry-runs safely."}
+                "action": {"type": "string", "description": "Optional action: apply_all, resign, or retire; omit to read contract details."}
             }),
         ),
         tool(
@@ -2285,9 +2297,21 @@ pub fn list() -> Vec<Value> {
                 "date": {"type": "string", "description": "Optional available match date in YYYY-MM-DD format."},
                 "venue": {"type": "string", "description": "Optional venue: home or away."},
                 "category": {"type": "string", "description": "Optional opponent category substring (e.g. Clubes Parceiros, Equipas Próximas)."},
-                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."},
-                "confirm": {"type": "boolean", "default": true, "description": "When true (default), presses Confirmar to arrange the friendly; false selects the opponent without confirming."}
+                "opponent": {"type": "string", "description": "Optional opponent club name substring to select; omit to list categories/opponents."}
             }),
+        ),
+        tool_requiring(
+            "game_friendly_cancel",
+            "Open CalendarToolFixturesTab, locate a scheduled friendly matching `opponent` (and \
+             optional `date`), and cancel it via EventFmxCancelFriendly. Refuses competitive \
+             fixtures cleanly (to change a friendly's date, venue or opponent in FM 27, cancel it \
+             here and call game_friendly_arrange). Default apply: false previews without \
+             cancelling; apply: true cancels, confirms the modal dialog, and verifies removal.",
+            json!({
+                "opponent": {"type": "string", "description": "Opponent club name (case-insensitive substring) of the scheduled friendly."},
+                "date": {"type": "string", "description": "Optional date (YYYY-MM-DD or displayed text substring) to disambiguate multiple friendlies against the same club."}
+            }),
+            json!(["opponent"]),
         ),
         tool(
             "game_training_intensity_read",
@@ -2338,6 +2362,22 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_training_schedule_manage",
+            "Manage full weekly training schedules on TrainingScreen / TrainingOverviewCalendar \
+             (beyond single-slot game_training_schedule_set): read available week actions and \
+             schedule presets (action: read), select a weekly schedule preset/custom schedule \
+             (select_schedule), copy/paste/reset/clear a week (copy_week, paste_week, reset_week, \
+             clear_week), or create/delete custom schedules (create_custom, delete_custom). \
+             Default apply: false previews available controls and schedules without mutating; \
+             apply: true executes, handles modals/take_control, and reads back the week summary.",
+            json!({
+                "action": {"type": "string", "enum": ["read", "select_schedule", "copy_week", "paste_week", "reset_week", "clear_week", "create_custom", "delete_custom"], "default": "read", "description": "Full-week schedule action to inspect or perform."},
+                "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Optional target date (YYYY-MM-DD) to navigate the training calendar to that month/week."},
+                "schedule": {"type": "string", "description": "Optional schedule preset or custom schedule name (for select_schedule, create_custom, delete_custom)."},
+                "take_control": {"type": "string", "enum": ["once", "all"], "description": "Optional answer if general training is delegated and the game asks to take control."}
+            }),
+        ),
+        tool(
             "game_mentoring_manage",
             "Open MentoringCard (TrainingScreen -> Orientar) to read the club's mentoring groups \
              and available actions, or pass ask_assistant true to have the assistant assign \
@@ -2361,17 +2401,15 @@ pub fn list() -> Vec<Value> {
             "game_mentoring_group_set",
             "Make one mentoring group's players exactly the named ones, through the group's editor \
              on MentoringCard (select the group, Edit). An editor left open is closed with Cancel \
-             first, which keeps its group as it was. confirm false (default) reads the group's \
-             current players and closes the editor with Cancel; confirm true unticks the players \
-             not named, ticks the named ones, checks the editor selects exactly them, presses \
-             Confirm and reads the group back from a reopened editor. The game caps a group (3 \
-             players in the live check). The editor's table builds only the rows it shows (about \
-             sixteen), so a player it does not list is refused. Undo by setting the players the \
-             reply reports under before.",
+             first, which keeps its group as it was. apply false (default) reads the group's \
+             current players across the editor's virtualised table and closes the editor with \
+             Cancel; apply true scrolls to and unticks the players not named, scrolls to and \
+             ticks the named ones, checks the editor selects exactly them, presses Confirm and \
+             reads the group back from a reopened editor. The game caps a group (3 players in the \
+             live check). Undo by setting the players the reply reports under before.",
             json!({
                 "group": {"type": "string", "description": "The group's name as game_mentoring_manage lists it."},
-                "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The players the group should hold, by name."},
-                "confirm": {"type": "boolean", "default": false, "description": "true changes the group; false (default) reads it and changes nothing."}
+                "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The players the group should hold, by name."}
             }),
             json!(["group", "players"]),
         ),
@@ -2775,7 +2813,7 @@ pub fn output(name: &str) -> Value {
             "loan_options": {"type": "array", "items": {"type": "object"}, "description": "Loan only: the loan option rows, as fees, with enabled."},
             "option_types": {"type": "array", "items": {"type": "string"}, "description": "Loan only: options the add menu can still add."},
             "terms_set": {"type": "array", "items": {"type": "object"}, "description": "Each requested term as read back after it was set, with section and added, or {type, removed}."},
-            "undone": {"type": "integer", "description": "With submit false: edits undone before leaving the card."},
+            "undone": {"type": "integer", "description": "With apply false: edits undone before leaving the card."},
             "submitted": {"type": "boolean"},
             "pressed": {"type": "string"},
             "dialog": {"type": ["object", "null"]},
@@ -2795,12 +2833,12 @@ pub fn output(name: &str) -> Value {
             "actions": {"type": "array", "items": {"type": "string"}},
             "considerations": {"type": "array", "items": {"type": "string"}},
             "player_info": {"type": "object"},
-            "categories": {"type": "array", "items": {"type": "object"}, "description": "With submit false: each target category and the clubs it lists."},
+            "categories": {"type": "array", "items": {"type": "object"}, "description": "With apply false: each target category and the clubs it lists."},
             "submitted": {"type": "boolean"},
             "undone": {"type": "integer"},
             "pressed": {"type": "string"},
             "entry_listed": {"type": "boolean", "description": "Whether the menu still lists the entry after sending."},
-            "note": {"type": "string", "description": "Set when the card's list checkbox is ticked, as the game sets it on a loan: sending also lists him."},
+            "note": {"type": "string", "description": "Set when the card's list checkbox is ticked: sending also lists him."},
             "next_step": {"type": "string"}
         }),
         "game_clause_activate" => json!({
@@ -2912,8 +2950,8 @@ pub fn output(name: &str) -> Value {
             "loan_options": {"type": "array", "items": {"type": "object"}, "description": "counter on a loan: the options after the edits."},
             "fees": {"type": "array", "items": {"type": "object"}, "description": "counter on a transfer: the additional fees after the edits."},
             "submitted": {"type": "boolean", "description": "counter: whether the counteroffer was sent."},
-            "undone": {"type": "integer", "description": "counter with submit false: the Undo presses that restored the offer's terms."},
-            "actions_restored": {"type": "array", "items": {"type": "string"}, "description": "counter with submit false: the card's actions after the undo, the ones it opened with."},
+            "undone": {"type": "integer", "description": "counter with apply false: the Undo presses that restored the offer's terms."},
+            "actions_restored": {"type": "array", "items": {"type": "string"}, "description": "counter with apply false: the card's actions after the undo, the ones it opened with."},
             "message": {"type": ["object", "null"], "description": "counter sent: the offer's message read again, {index, title, body, responded}."},
             "next_step": {"type": "string"}
         }),
@@ -2973,9 +3011,9 @@ pub fn output(name: &str) -> Value {
         }),
         "game_set_pieces_setup" => json!({
             "confirmed": {"type": "boolean", "description": "True once the wizard was confirmed (a wizard still on a step afterwards is an error); false when nothing was pressed."},
-            "changed": {"type": "boolean", "description": "Set to false when nothing was pressed: set pieces still delegated without confirm, or already in control with the wizard finished."},
-            "delegated_to": {"type": ["string", "null"], "description": "Without confirm on the delegated view: the staff member responsible."},
-            "take_control_enabled": {"type": "boolean", "description": "Without confirm on the delegated view: whether Take Control can be pressed."},
+            "changed": {"type": "boolean", "description": "Set to false when nothing was pressed: set pieces still delegated without apply: true, or already in control with the wizard finished."},
+            "delegated_to": {"type": ["string", "null"], "description": "Without apply: true on the delegated view: the staff member responsible."},
+            "take_control_enabled": {"type": "boolean", "description": "Without apply: true on the delegated view: whether Take Control can be pressed."},
             "took_control_from": {"type": ["string", "null"], "description": "Set when this call took control from a staff member."},
             "state": {"type": "object", "description": "The editor read back after the wizard, or as found: set piece type, scenario, delivery, taker, aim."},
             "steps": {"type": "array", "items": {"type": "object"}},
@@ -3219,10 +3257,20 @@ pub fn output(name: &str) -> Value {
             "count": {"type": "integer"},
             "players": {"type": "array", "items": {"type": "object"}}
         }),
+        "game_internationals_manage" => json!({
+            "changed": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
+            "player": {"type": "string"}
+        }),
         "game_discipline_read" => json!({
             "tab": {"type": "string"},
             "lines_count": {"type": "integer"},
             "lines": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_discipline_manage" => json!({
+            "mode": {"type": "string"},
+            "changed": {"type": "boolean"},
+            "confirmed": {"type": "boolean"}
         }),
         "game_holiday_go" => json!({
             "started": {"type": "boolean"},
@@ -3268,6 +3316,19 @@ pub fn output(name: &str) -> Value {
         "game_friendly_arrange" => json!({
             "arranged": {"type": "boolean"},
             "date": {"type": ["string", "null"]}
+        }),
+        "game_friendly_cancel" => json!({
+            "cancelled": {"type": "boolean"},
+            "confirmed": {"type": "boolean"},
+            "opponent": {"type": "string"}
+        }),
+        "game_new_career_advanced" => json!({
+            "confirmed": {"type": "boolean"},
+            "panel": {"type": ["string", "null"]}
+        }),
+        "game_training_schedule_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"}
         }),
         "game_new_career_begin" => json!({
             "phase": {"type": "string", "description": "Always in_game."},
@@ -3333,7 +3394,7 @@ pub fn output(name: &str) -> Value {
             "changed": {"type": "boolean"},
             "before": {"type": "object", "description": "{person, job} holding it before the call."},
             "after": {"type": "object", "description": "{person, job} read back from a reopened popup."},
-            "offered": {"type": "array", "items": {"type": "object"}, "description": "Without confirm, the {name, job} the dropdown offers."},
+            "offered": {"type": "array", "items": {"type": "object"}, "description": "Without apply: true, the {name, job} the dropdown offers."},
             "list_closed": {"type": "boolean"}
         }),
         "game_staff_advert_place" => json!({

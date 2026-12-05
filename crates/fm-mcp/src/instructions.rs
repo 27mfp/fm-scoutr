@@ -23,8 +23,11 @@ conversation, and every change starts by reading the current value with the matc
 3. Change only with agreement: show each change as current value -> new value and wait for the \
 user's yes. Every writing tool (read_only: false) takes `apply` with default `false`: calling it \
 without `apply: true` dry-runs without changing game state (and on batch writes returns \
-`planned_count`, which you pass back as `expect` with `apply: true`). Non-match-day writes are \
-refused during a live match. Saving, continuing, playing a match, spending money and ending a \
+`planned_count`, which you pass back as `expect` with `apply: true`; on \
+`game_inbox_open_action`, `dialog_accept` separately controls how a confirmation dialog is \
+answered). The live-match write guard fails closed: non-match-day writes require \
+`game_state.is_live_match == false` and are refused during a live match or whenever live-match \
+state is unknown. Saving, continuing, playing a match, spending money and ending a \
 contract each need their own yes, unless the user gave a standing instruction that covers them \
 (\"play on until the window closes\"); stop at the first thing it does not cover.
 4. Read back: after a change, read it again and report what the game now shows.

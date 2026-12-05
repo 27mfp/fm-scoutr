@@ -22,22 +22,31 @@ corresponding `FM_SCOUTR_` name.
 | `FM_SCOUTR_NATIONS` | a `database_id,name` CSV for nation names, joined through each snapshot's `nations` table | `nations.csv` in the app's data folder |
 | `FM_SCOUTR_NAMES` | a `database_id,name` CSV for competition names | `names.csv` in the app's data folder |
 | `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
-| `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
+| `FM_BRIDGE_ADDR` | the bridge's `host:port` for the Rust MCP client | `127.0.0.1:27127` |
+| `FM_BRIDGE_PORT` | the TCP port the `FmAgent` plugin listens on inside the game | `27127` |
+| `FM_AGENT_SKIP_INTRO` | opt-in intro/splash skip in `FmAgent` (`1` or `true`; `isolated-session.sh` defaults to `1`) | off (also enabled by a `skip-intro` marker beside `FmAgent.dll`) |
 | `FM_UI_DRIVER` | path to `desktop/linux_ui.py` | the checkout's copy |
 | `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
 | `FM_GAME_DIR` | the game install, for the plugin build and `fm-mcp setup`/`doctor` | the folder Steam's app manifest names |
 | `FM_STEAM_APP_ID` | the Steam app `fm-mcp setup`/`doctor` and the live scripts look for | `4530370` |
-| `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak |
+| `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak Steam, and Windows `Program Files (x86)\Steam` / Steam registry |
+| `USERPROFILE` | Windows home folder, probed by `fm-core` save discovery (`Documents`, `OneDrive/Documents`) and `fm-mcp setup` | unset on Linux; set by Windows |
+| `FM_LIVE_DIR` | state directory for `tools/live/isolated-session.sh` (`session/mcp-env.sh`, logs) | `$XDG_STATE_HOME/fm-scoutr/live` (`~/.local/state/fm-scoutr/live`) |
+| `FM_REA_DIR` | cache directory for `tools/rea/` IL2CPP evidence and pickle index | `/tmp/fm-rea` |
 
 `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `HOME` are honoured as usual: data goes to
 `fm-scoutr/` under the first, settings to `fm-scoutr/` under the second.
 
 ## Save roots
 
-The app and both harnesses share one search order (`tools/harness/save_search.py`): the folder holding the
-**live save** (`<scout>/state/current.fm`), `<scout>/../saves`, and the Proton prefix's `games`
-folder, four folders deep. The game defaults to Steam Cloud, so a save may be under `cloud/games`
-inside the prefix rather than under `Documents/`.
+The window, CLI and MCP server share one discovery walk in `crates/fm-core/src/saves.rs`:
+`FM_SCOUTR_SAVES` if set, otherwise the **live save** (`<scout>/state/current.fm`),
+`<scout>/../saves`, Steam Proton prefixes across standard and Flatpak Steam libraries
+(`compatdata/*/pfx/...`), `~/.wine`, native Linux/macOS `Documents/Sports Interactive` and
+`Library/Application Support/Sports Interactive`, and Windows `$USERPROFILE/Documents` /
+`OneDrive/Documents`. The Python harnesses use `tools/harness/save_search.py`. The game defaults to
+Steam Cloud, so a save may be under `cloud/games` inside the prefix or `AppData/Local` rather than
+under `Documents/`.
 
 ## Build, test and lint
 
@@ -87,13 +96,20 @@ difference from 27.0.0 is the club row's finance block, five bytes longer.
 ## The plugin
 
 The C# bridge host needs a .NET 6 or newer SDK on `PATH` (set `DOTNET_ROOT` too when it is a
-private install, e.g. from `dotnet-install.sh`) and the game install:
+private install, e.g. from `dotnet-install.sh`) and the game install. Build with `plugin/build.sh`
+(which wraps `dotnet build -c Release -o plugin/dist`):
 
 ```sh
-cd plugin
-FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" \
-  dotnet build -c Release -o dist
+FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" ./plugin/build.sh
 ```
+
+`fm-mcp setup` can also install a prebuilt `plugin/dist/FmAgent.dll` (and optional `FmAgent.build`
+sidecar recording the Steam `buildid` it was built against) without a .NET SDK on the target
+machine. Two marker files placed beside `FmAgent.dll` inside `BepInEx/plugins/FmAgent/` toggle
+plugin startup behaviour without touching game files:
+
+- `off` — disables the bridge completely on launch.
+- `skip-intro` — enables the opt-in startup intro skip (equivalent to `FM_AGENT_SKIP_INTRO=1`).
 
 `docs/game/README.md` covers deploying it and the game's launch options; `tools/live/` holds the
 scripts for live tests through MCP and `tools/rea/` the queries over the game's IL2CPP metadata.
@@ -107,8 +123,10 @@ Host state, not part of the build and not expected to be true elsewhere:
   and runs under Proton, with BepInEx 6.0.0-be.793 (IL2CPP) unpacked into that folder and the
   plugin in `BepInEx/plugins/FmAgent/`. Live tests run it in the isolated session that
   `tools/live/isolated-session.sh` starts.
-- The game client must be in Portuguese with the euro as currency: several tools match its
-  Portuguese labels and parse amounts such as `1,9M €`.
+- The game client runs in Portuguese or English (and any language with mapped label IDs /
+  `ui_bindings`, ADR 0013); money parsing handles both Portuguese (`1,9M €`, `23,5m € p/s`) and
+  English (`€1.9M`, `€23.5K p/w`) formats. Live test runs verify both languages via
+  `tools/live/experiment-session.py --language portuguese|english`.
 - Player data, graphics and editor data:
   `~/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/`
 - Saves: the careers in the Proton prefix's Steam Cloud folder

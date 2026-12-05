@@ -804,6 +804,1021 @@ pub fn new_career(arguments: &Value) -> ToolResult {
     }))
 }
 
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+mod advanced_setup {
+    use super::*;
+
+    pub(super) const ADVANCED_BINDINGS_BATCH: usize = 64;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct AdvancedCareerArgs {
+        pub(super) profile: Option<String>,
+        pub(super) nations: Vec<String>,
+        pub(super) deselect_nations: Vec<String>,
+        pub(super) database_size: Option<String>,
+        pub(super) start_date: Option<String>,
+        pub(super) options: Vec<String>,
+        pub(super) confirm: bool,
+    }
+
+    fn parse_optional_string(arguments: &Value, key: &str) -> Result<Option<String>, ToolError> {
+        match arguments.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+            }
+            Some(_) => Err(ToolError::invalid(
+                format!("{key} must be a string"),
+                format!("Pass {key} as a string or omit it."),
+            )),
+        }
+    }
+
+    fn parse_string_list(arguments: &Value, key: &str) -> Result<Vec<String>, ToolError> {
+        match arguments.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err(ToolError::invalid(
+                            format!("{key} entries must be strings"),
+                            format!("Pass {key} as an array of non-empty strings."),
+                        ));
+                    };
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(ToolError::invalid(
+                            format!("{key} must not contain blank entries"),
+                            format!("Pass {key} as an array of non-empty strings."),
+                        ));
+                    }
+                    out.push(trimmed.to_owned());
+                }
+                Ok(out)
+            }
+            Some(_) => Err(ToolError::invalid(
+                format!("{key} must be an array of strings"),
+                format!("Pass {key} as an array of strings, or omit it."),
+            )),
+        }
+    }
+
+    pub(super) fn parse_advanced_args(arguments: &Value) -> Result<AdvancedCareerArgs, ToolError> {
+        let profile = parse_optional_string(arguments, "profile")?;
+        let nations = parse_string_list(arguments, "nations")?;
+        let deselect_nations = parse_string_list(arguments, "deselect_nations")?;
+        for want in &nations {
+            if deselect_nations
+                .iter()
+                .any(|drop| drop.eq_ignore_ascii_case(want))
+            {
+                return Err(ToolError::invalid(
+                    format!("nation {want:?} appears in both nations and deselect_nations"),
+                    "List each nation in only one of nations or deselect_nations.",
+                ));
+            }
+        }
+        let database_size = parse_optional_string(arguments, "database_size")?;
+        let start_date = parse_optional_string(arguments, "start_date")?;
+        let options = parse_string_list(arguments, "options")?;
+        let confirm = match arguments.get("confirm") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "confirm must be a boolean",
+                    "Pass confirm as true or false.",
+                ));
+            }
+        };
+        Ok(AdvancedCareerArgs {
+            profile,
+            nations,
+            deselect_nations,
+            database_size,
+            start_date,
+            options,
+            confirm,
+        })
+    }
+
+    /// Detect whether `panels` already includes an Advanced Setup screen: any `GameCreation*`
+    /// screen other than `PROFILES`, `START_JOURNEY`, `TEAM_CHOICE`, or `WORLD_CREATION`.
+    pub(super) fn advanced_setup_panel_name(panels: &[String]) -> Option<String> {
+        panels
+            .iter()
+            .find(|panel| {
+                panel.starts_with("GameCreation")
+                    && !matches!(
+                        panel.as_str(),
+                        PROFILES | START_JOURNEY | TEAM_CHOICE | WORLD_CREATION
+                    )
+            })
+            .cloned()
+    }
+
+    /// Collect event names / types / identifiers from one `ui_bindings` item.
+    fn binding_item_events(item: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |s: &str| {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        };
+        if let Some(events) = item.get("events").and_then(Value::as_array) {
+            for ev in events {
+                for key in ["event_name", "event", "type", "action", "action_id"] {
+                    if let Some(s) = ev.get(key).and_then(Value::as_str) {
+                        push(s);
+                    }
+                }
+                if let Some(bound) = ev.get("bound").and_then(Value::as_object) {
+                    for val in bound.values() {
+                        if let Some(s) = val.as_str()
+                            && (s.starts_with("Event") || s.contains("SetupGame"))
+                        {
+                            push(s);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(bindings) = item.get("bindings").and_then(Value::as_array) {
+            for entry in bindings {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    push(name);
+                }
+                if let Some(values) = entry.get("values").and_then(Value::as_object) {
+                    for (k, val) in values {
+                        push(k);
+                        if let Some(s) = val.as_str() {
+                            push(s);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Inspect a JSON subtree for a boolean `IsQuickStart` / `is_quick_start` flag.
+    fn find_is_quick_start_flag(value: &Value) -> Option<bool> {
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if (k.eq_ignore_ascii_case("IsQuickStart")
+                        || k.eq_ignore_ascii_case("is_quick_start"))
+                        && let Some(flag) = v.as_bool()
+                    {
+                        return Some(flag);
+                    }
+                }
+                map.values().find_map(find_is_quick_start_flag)
+            }
+            Value::Array(arr) => arr.iter().find_map(find_is_quick_start_flag),
+            _ => None,
+        }
+    }
+
+    fn is_under_quick_start(el: &Element) -> bool {
+        el.name.as_deref() == Some(QUICK_START_TILE) || el.under(QUICK_START_TILE)
+    }
+
+    fn is_advanced_tile_binding(item: &Value) -> bool {
+        let Some(events) = item.get("events").and_then(Value::as_array) else {
+            return false;
+        };
+        for ev in events {
+            let matches_adv = ["event_name", "event", "type", "action"]
+                .iter()
+                .filter_map(|k| ev.get(*k).and_then(Value::as_str))
+                .any(|s| s.eq_ignore_ascii_case("EventFmxLoadDatabaseAdvancedStart"));
+            if matches_adv {
+                return true;
+            }
+            let is_load_db = ["event_name", "event", "type"]
+                .iter()
+                .filter_map(|k| ev.get(*k).and_then(Value::as_str))
+                .any(|s| s.eq_ignore_ascii_case("NewGameLoadDatabaseEvent"));
+            if is_load_db && find_is_quick_start_flag(ev) == Some(false) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_quick_start_tile_binding(item: &Value) -> bool {
+        let Some(events) = item.get("events").and_then(Value::as_array) else {
+            return false;
+        };
+        for ev in events {
+            let is_qs_event = ["event_name", "event", "type", "action"]
+                .iter()
+                .filter_map(|k| ev.get(*k).and_then(Value::as_str))
+                .any(|s| s.eq_ignore_ascii_case("EventFmxLoadDatabaseQuickStart"));
+            if is_qs_event {
+                return true;
+            }
+            let is_load_db = ["event_name", "event", "type"]
+                .iter()
+                .filter_map(|k| ev.get(*k).and_then(Value::as_str))
+                .any(|s| s.eq_ignore_ascii_case("NewGameLoadDatabaseEvent"));
+            if is_load_db && find_is_quick_start_flag(ev) == Some(true) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Select the **Advanced Setup** tile on `GameCreationStartJourneyScreen` (never
+    /// `QuickStartTilePanel`):
+    /// 1. Prefer an element whose `ui_bindings` emits `EventFmxLoadDatabaseAdvancedStart` or
+    ///    `NewGameLoadDatabaseEvent` with `IsQuickStart == false`.
+    /// 2. Fall back structurally to a shown `TILE_CONTENT` (`main-container`) or tile `SIButton`
+    ///    outside `QuickStartTilePanel`.
+    ///
+    /// Returns `(element, use_submit)` where `use_submit` is `true` for tile content containers
+    /// (matching `new_career`'s submit press on `QuickStartTilePanel`).
+    pub(super) fn select_advanced_tile(
+        buttons: &[Element],
+        tile_contents: &[Element],
+        binding_items: &[Value],
+    ) -> Option<(Element, bool)> {
+        let item_for = |path: &str| {
+            binding_items
+                .iter()
+                .find(|item| item.get("path").and_then(Value::as_str) == Some(path))
+        };
+
+        // 1. Prefer explicit bound event on buttons, then tile contents.
+        for btn in buttons {
+            if btn.shown
+                && btn.enabled
+                && !is_under_quick_start(btn)
+                && item_for(&btn.path).is_some_and(is_advanced_tile_binding)
+            {
+                return Some((btn.clone(), false));
+            }
+        }
+        for content in tile_contents {
+            if content.shown
+                && !is_under_quick_start(content)
+                && item_for(&content.path).is_some_and(is_advanced_tile_binding)
+            {
+                return Some((content.clone(), true));
+            }
+        }
+
+        // 2. Structural fallback: non-QuickStartTilePanel `main-container` tile content.
+        let tile_candidates: Vec<&Element> = tile_contents
+            .iter()
+            .filter(|el| {
+                el.shown
+                    && !is_under_quick_start(el)
+                    && !item_for(&el.path).is_some_and(is_quick_start_tile_binding)
+            })
+            .collect();
+        if let Some(adv) = tile_candidates.iter().find(|el| {
+            el.ancestors.iter().any(|a| {
+                let lower = a.to_ascii_lowercase();
+                lower.contains("advanced") || lower.contains("tilepanel") || lower.contains("tile")
+            })
+        }) {
+            return Some(((*adv).clone(), true));
+        }
+        if let Some(first) = tile_candidates.first() {
+            return Some(((*first).clone(), true));
+        }
+
+        // 3. Structural button fallback outside QuickStartTilePanel.
+        buttons
+            .iter()
+            .find(|btn| {
+                btn.shown
+                    && btn.enabled
+                    && !is_under_quick_start(btn)
+                    && !item_for(&btn.path).is_some_and(is_quick_start_tile_binding)
+                    && (btn
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.to_ascii_lowercase().contains("advanced"))
+                        || btn.ancestors.iter().any(|a| {
+                            let lower = a.to_ascii_lowercase();
+                            lower.contains("advanced") || lower.contains("tilepanel")
+                        }))
+            })
+            .map(|btn| (btn.clone(), false))
+    }
+
+    fn has_advanced_setup_binding(items: &[Value]) -> bool {
+        items.iter().any(|item| {
+            binding_item_events(item).iter().any(|ev| {
+                ev.eq_ignore_ascii_case("EventFmxConfirmDatabase")
+                    || ev.eq_ignore_ascii_case("EventFmxCreateGame")
+                    || ev.to_ascii_lowercase().contains("setupgame")
+            })
+        })
+    }
+
+    fn ui_bindings_batched(paths: &[String]) -> Result<Option<Vec<Value>>, ToolError> {
+        if paths.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut items = Vec::new();
+        for chunk in paths.chunks(ADVANCED_BINDINGS_BATCH) {
+            let Some(reply) = bridge::ui_bindings(chunk, false)? else {
+                return Ok(None);
+            };
+            if let Some(batch) = reply.get("items").and_then(Value::as_array) {
+                items.extend(batch.iter().cloned());
+            }
+        }
+        Ok(Some(items))
+    }
+
+    /// Detect whether the game is already showing an Advanced Setup screen via `open_panels` or
+    /// live `ui_bindings` (`SetupGame` / `EventFmxConfirmDatabase` / `EventFmxCreateGame`).
+    fn detect_advanced_setup_panel() -> Result<Option<String>, ToolError> {
+        let panels = open_panels()?;
+        if let Some(panel) = advanced_setup_panel_name(&panels) {
+            return Ok(Some(panel));
+        }
+        if panels.iter().any(|p| {
+            matches!(
+                p.as_str(),
+                PROFILES | START_JOURNEY | TEAM_CHOICE | WORLD_CREATION
+            )
+        }) {
+            return Ok(None);
+        }
+        let buttons = shown(json!({ "type": "SIButton", "limit": 64 }))?;
+        let paths: Vec<String> = buttons.iter().map(|b| b.path.clone()).collect();
+        if let Some(items) = ui_bindings_batched(&paths)?
+            && has_advanced_setup_binding(&items)
+        {
+            return Ok(Some(
+                panels
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "SetupGame".to_owned()),
+            ));
+        }
+        Ok(None)
+    }
+
+    #[derive(Clone, Debug)]
+    struct SetupToggle {
+        label: String,
+        selected: bool,
+        element: Element,
+        event: Option<String>,
+    }
+
+    fn is_nation_control(el: &Element, binding_item: Option<&Value>) -> bool {
+        if let Some(item) = binding_item
+            && binding_item_events(item).iter().any(|ev| {
+                ev.eq_ignore_ascii_case("EventSelectNation")
+                    || ev.eq_ignore_ascii_case("EventDeselectNation")
+            })
+        {
+            return true;
+        }
+        let matches_hint = |s: &str| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("nation")
+                || lower.contains("country")
+                || lower.contains("playableleague")
+                || lower.contains("leagueselection")
+        };
+        el.name.as_deref().is_some_and(matches_hint) || el.ancestors.iter().any(|a| matches_hint(a))
+    }
+
+    fn classify_setup_dropdown(
+        el: &Element,
+        label: &str,
+        binding_item: Option<&Value>,
+    ) -> Option<&'static str> {
+        let is_db = |s: &str| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("database") || lower.contains("dbsize") || lower.contains("db_size")
+        };
+        let is_date = |s: &str| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("startdate")
+                || lower.contains("start_date")
+                || lower.contains("gamedate")
+        };
+        if el.name.as_deref().is_some_and(is_db) || el.ancestors.iter().any(|a| is_db(a)) {
+            return Some("database_size");
+        }
+        if el.name.as_deref().is_some_and(is_date) || el.ancestors.iter().any(|a| is_date(a)) {
+            return Some("start_date");
+        }
+        if let Some(item) = binding_item {
+            let evs = binding_item_events(item);
+            if evs.iter().any(|e| is_db(e)) {
+                return Some("database_size");
+            }
+            if evs.iter().any(|e| is_date(e)) {
+                return Some("start_date");
+            }
+        }
+        let lower_lbl = label.trim().to_ascii_lowercase();
+        if matches!(
+            lower_lbl.as_str(),
+            "small"
+                | "medium"
+                | "large"
+                | "custom"
+                | "pequena"
+                | "média"
+                | "media"
+                | "grande"
+                | "personalizada"
+        ) {
+            return Some("database_size");
+        }
+        if label
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|part| part.len() == 4 && part.starts_with("20"))
+        {
+            return Some("start_date");
+        }
+        None
+    }
+
+    fn find_advanced_start_button(
+        buttons: &[Element],
+        binding_items: &[Value],
+    ) -> Option<(Element, Option<String>)> {
+        let item_for = |path: &str| {
+            binding_items
+                .iter()
+                .find(|item| item.get("path").and_then(Value::as_str) == Some(path))
+        };
+        for want_event in ["EventFmxCreateGame", "EventFmxConfirmDatabase"] {
+            if let Some(btn) = buttons.iter().find(|btn| {
+                btn.shown
+                    && item_for(&btn.path).is_some_and(|item| {
+                        binding_item_events(item)
+                            .iter()
+                            .any(|ev| ev.eq_ignore_ascii_case(want_event))
+                    })
+            }) {
+                return Some((btn.clone(), Some(want_event.to_owned())));
+            }
+        }
+        if let Some(btn) = buttons.iter().find(|btn| {
+            btn.shown
+                && (btn.name.as_deref() == Some(GAME_START_BUTTON) || btn.under(GAME_START_BUTTON))
+        }) {
+            return Some((btn.clone(), None));
+        }
+        buttons
+            .iter()
+            .find(|btn| {
+                btn.shown
+                    && btn.name.as_deref() == Some(NEXT_BUTTON)
+                    && !btn.under(START_CAREER_ANCESTOR)
+            })
+            .map(|btn| (btn.clone(), None))
+    }
+
+    struct AdvancedSetupSnapshot {
+        nations: Vec<SetupToggle>,
+        options: Vec<SetupToggle>,
+        dropdowns: Vec<(Option<&'static str>, Element, String)>,
+        start_button: Option<(Element, Option<String>)>,
+    }
+
+    fn read_advanced_setup_state() -> Result<AdvancedSetupSnapshot, ToolError> {
+        let buttons = shown(json!({ "type": "SIButton", "limit": 120 }))?;
+        let toggles = shown(json!({ "type": "Toggle", "limit": 120 }))?;
+        let radios = shown(json!({ "type": "SIRadioButton", "limit": 120 }))?;
+        let checkboxes = shown(json!({ "name": CHECKBOX, "limit": 120 }))?;
+        let dropdowns_raw = shown(json!({ "type": "SIDropdown", "limit": 30 }))?;
+
+        let mut binding_paths: Vec<String> = Vec::new();
+        for el in buttons
+            .iter()
+            .chain(&toggles)
+            .chain(&radios)
+            .chain(&checkboxes)
+            .chain(&dropdowns_raw)
+        {
+            if !binding_paths.iter().any(|p| p == &el.path) {
+                binding_paths.push(el.path.clone());
+            }
+        }
+        let binding_items = ui_bindings_batched(&binding_paths)?.unwrap_or_default();
+        let item_for = |path: &str| {
+            binding_items
+                .iter()
+                .find(|item| item.get("path").and_then(Value::as_str) == Some(path))
+        };
+
+        let mut toggle_candidates: Vec<Element> = Vec::new();
+        for el in toggles.into_iter().chain(radios).chain(checkboxes) {
+            if !toggle_candidates.iter().any(|seen| seen.path == el.path) {
+                toggle_candidates.push(el);
+            }
+        }
+        for btn in &buttons {
+            if item_for(&btn.path).is_some_and(|item| {
+                binding_item_events(item).iter().any(|ev| {
+                    ev.eq_ignore_ascii_case("EventSelectNation")
+                        || ev.eq_ignore_ascii_case("EventDeselectNation")
+                })
+            }) && !toggle_candidates.iter().any(|seen| seen.path == btn.path)
+            {
+                toggle_candidates.push(btn.clone());
+            }
+        }
+
+        let toggle_labels = labels(&toggle_candidates)?;
+        let mut nations = Vec::new();
+        let mut options = Vec::new();
+        for (el, lbl) in toggle_candidates.into_iter().zip(toggle_labels) {
+            let label = lbl
+                .map(|t| strip_markup(&t))
+                .or_else(|| plain(&el))
+                .unwrap_or_default();
+            if label.is_empty() {
+                continue;
+            }
+            let b_item = item_for(&el.path);
+            let nation_event = b_item.and_then(|item| {
+                binding_item_events(item).into_iter().find(|ev| {
+                    ev.eq_ignore_ascii_case("EventSelectNation")
+                        || ev.eq_ignore_ascii_case("EventDeselectNation")
+                })
+            });
+            let selected = match nation_event.as_deref() {
+                Some(ev) if ev.eq_ignore_ascii_case("EventDeselectNation") => true,
+                Some(ev) if ev.eq_ignore_ascii_case("EventSelectNation") => false,
+                _ => el.value.as_deref() == Some("true"),
+            };
+            let entry = SetupToggle {
+                label,
+                selected,
+                element: el.clone(),
+                event: nation_event,
+            };
+            if is_nation_control(&el, b_item) {
+                nations.push(entry);
+            } else {
+                options.push(entry);
+            }
+        }
+
+        let dd_labels = labels(&dropdowns_raw)?;
+        let dropdowns = dropdowns_raw
+            .into_iter()
+            .zip(dd_labels)
+            .map(|(el, lbl)| {
+                let label = lbl.map(|t| strip_markup(&t)).unwrap_or_default();
+                let role = classify_setup_dropdown(&el, &label, item_for(&el.path));
+                (role, el, label)
+            })
+            .collect();
+
+        let start_button = find_advanced_start_button(&buttons, &binding_items);
+        Ok(AdvancedSetupSnapshot {
+            nations,
+            options,
+            dropdowns,
+            start_button,
+        })
+    }
+
+    fn find_toggle_match<'a>(controls: &'a [SetupToggle], want: &str) -> Option<&'a SetupToggle> {
+        let needle = want.trim().to_lowercase();
+        controls
+            .iter()
+            .find(|c| c.label.trim().to_lowercase() == needle)
+            .or_else(|| {
+                controls
+                    .iter()
+                    .find(|c| c.label.trim().to_lowercase().contains(&needle))
+            })
+    }
+
+    fn select_setup_dropdown(
+        step: &str,
+        dropdown: &Element,
+        before: &str,
+        want: &str,
+    ) -> Result<String, ToolError> {
+        if before.trim().eq_ignore_ascii_case(want.trim()) {
+            return Ok(before.to_owned());
+        }
+        if !dropdown.enabled {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("{step}: the dropdown is currently disabled"),
+                "Check that the Advanced Setup screen has finished loading.",
+            ));
+        }
+        let list = open_list(step, || press(dropdown))?;
+        let (rows, options) = list_rows(&list)?;
+        let needle = want.trim().to_lowercase();
+        let idx = position(&options, want).or_else(|| {
+            options
+                .iter()
+                .position(|opt| opt.trim().to_lowercase().contains(&needle))
+        });
+        let Some(idx) = idx else {
+            let keep = position(&options, before)
+                .and_then(|i| rows.get(i))
+                .or_else(|| rows.iter().find(|r| r.enabled));
+            if let Some(fallback) = keep {
+                let _ = press(fallback);
+            }
+            return Err(invalid_choice(step, want, &options));
+        };
+        let chosen = options[idx].clone();
+        press(&rows[idx])?;
+        pause();
+        let _ = read_until(
+            READ_BACK_TRIES,
+            || {
+                Ok(labels(std::slice::from_ref(dropdown))?
+                    .pop()
+                    .flatten()
+                    .map(|t| strip_markup(&t))
+                    .unwrap_or_default())
+            },
+            |after: &String| {
+                after.trim().eq_ignore_ascii_case(&chosen) || after.to_lowercase().contains(&needle)
+            },
+        )?;
+        Ok(chosen)
+    }
+
+    pub(super) fn run(arguments: &Value) -> ToolResult {
+        let args = parse_advanced_args(arguments)?;
+
+        let mut selected_profile_name: Option<String> = None;
+        let panel = if let Some(existing) = detect_advanced_setup_panel()? {
+            existing
+        } else {
+            if !panel_open(START_JOURNEY)? {
+                open_profiles()?;
+                let profile_labels = shown(json!({ "name": PROFILE_FIRST_NAME }))?;
+                if let Some(want) = args.profile.as_deref() {
+                    let names: Vec<String> = profile_labels
+                        .iter()
+                        .filter_map(|label| label.text.clone())
+                        .collect();
+                    let matching: Vec<&Element> = profile_labels
+                        .iter()
+                        .filter(|label| {
+                            label
+                                .text
+                                .as_deref()
+                                .is_some_and(|name| name.trim().eq_ignore_ascii_case(want.trim()))
+                        })
+                        .collect();
+                    match matching.as_slice() {
+                        [label] => {
+                            press(label)?;
+                            pause();
+                        }
+                        [] => {
+                            return Err(ToolError::new(
+                                Code::NotFound,
+                                Backend::GameBridge,
+                                format!("no manager profile named {want:?}"),
+                                "Pass one of the listed first names, or create one with game_manager_profile_create.",
+                            )
+                            .with_details(json!({ "profiles": names })));
+                        }
+                        _ => {
+                            return Err(ToolError::invalid(
+                                format!(
+                                    "{} profiles share the first name {want:?}",
+                                    matching.len()
+                                ),
+                                "Select the profile with game_ui_press, then call game_new_career_advanced without profile.",
+                            )
+                            .with_details(json!({ "profiles": names })));
+                        }
+                    }
+                }
+                selected_profile_name = selected_profile(&profile_labels)?;
+                if let (Some(want), Some(selected)) =
+                    (args.profile.as_deref(), selected_profile_name.as_deref())
+                    && !selected.trim().eq_ignore_ascii_case(want.trim())
+                {
+                    return Err(not_confirmed(
+                        "profile",
+                        format!("selecting {want:?} left {selected:?} selected"),
+                    ));
+                }
+
+                let start = shown(json!({ "name": NEXT_BUTTON }))?
+                    .into_iter()
+                    .find(|button| button.under(START_CAREER_ANCESTOR) && button.enabled)
+                    .ok_or_else(|| {
+                        not_confirmed(
+                            "start",
+                            "the start career button is not enabled; is a profile selected?",
+                        )
+                    })?;
+                press(&start)?;
+                wait_for_panel("start", START_JOURNEY)?;
+            }
+
+            let journey_buttons = shown(json!({ "type": "SIButton", "limit": 64 }))?;
+            let tile_contents = shown(json!({ "name": TILE_CONTENT, "limit": 20 }))?;
+            let mut tile_paths: Vec<String> =
+                journey_buttons.iter().map(|b| b.path.clone()).collect();
+            for c in &tile_contents {
+                if !tile_paths.iter().any(|p| p == &c.path) {
+                    tile_paths.push(c.path.clone());
+                }
+            }
+            let tile_bindings = ui_bindings_batched(&tile_paths)?.unwrap_or_default();
+            let Some((tile, use_submit)) =
+                select_advanced_tile(&journey_buttons, &tile_contents, &tile_bindings)
+            else {
+                return Err(not_confirmed(
+                    "advanced_setup",
+                    "the advanced setup tile is not on GameCreationStartJourneyScreen",
+                ));
+            };
+            bridge::ui_press(&tile.path, None, use_submit)?;
+            wait_tries(
+                "advanced_setup",
+                "the advanced setup screen loading",
+                DATABASE_TRIES,
+                detect_advanced_setup_panel,
+            )?
+        };
+
+        let snapshot = read_advanced_setup_state()?;
+        let selected_nations: Vec<String> = snapshot
+            .nations
+            .iter()
+            .filter(|n| n.selected)
+            .map(|n| n.label.clone())
+            .collect();
+        let available_nations: Vec<String> =
+            snapshot.nations.iter().map(|n| n.label.clone()).collect();
+        let current_db_size = snapshot
+            .dropdowns
+            .iter()
+            .find(|(role, _, _)| *role == Some("database_size"))
+            .map(|(_, _, label)| label.clone());
+        let current_start_date = snapshot
+            .dropdowns
+            .iter()
+            .find(|(role, _, _)| *role == Some("start_date"))
+            .map(|(_, _, label)| label.clone());
+        let options_json: Vec<Value> = snapshot
+            .options
+            .iter()
+            .map(|o| {
+                json!({
+                    "label": o.label,
+                    "checked": o.selected,
+                    "enabled": o.element.enabled,
+                    "path": o.element.path,
+                })
+            })
+            .collect();
+        let dropdowns_json: Vec<Value> = snapshot
+            .dropdowns
+            .iter()
+            .map(|(role, el, label)| {
+                json!({
+                    "role": role,
+                    "label": label,
+                    "enabled": el.enabled,
+                    "path": el.path,
+                })
+            })
+            .collect();
+        let can_start = snapshot
+            .start_button
+            .as_ref()
+            .is_some_and(|(btn, _)| btn.enabled);
+
+        if !args.confirm {
+            return Ok(json!({
+                "panel": panel,
+                "profile": selected_profile_name,
+                "selected_nations": selected_nations,
+                "available_nations": available_nations,
+                "database_size": current_db_size,
+                "start_date": current_start_date,
+                "options": options_json,
+                "dropdowns": dropdowns_json,
+                "can_start": can_start,
+                "confirmed": false,
+                "requested": {
+                    "nations": args.nations,
+                    "deselect_nations": args.deselect_nations,
+                    "database_size": args.database_size,
+                    "start_date": args.start_date,
+                    "options": args.options,
+                },
+            }));
+        }
+
+        // Apply nation additions.
+        let mut added_nations: Vec<String> = Vec::new();
+        for want in &args.nations {
+            let Some(ctrl) = find_toggle_match(&snapshot.nations, want) else {
+                return Err(invalid_choice("nations", want, &available_nations));
+            };
+            if !ctrl.selected
+                || ctrl
+                    .event
+                    .as_deref()
+                    .is_some_and(|ev| ev.eq_ignore_ascii_case("EventSelectNation"))
+            {
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!("nation control {:?} is disabled", ctrl.label),
+                        "Check whether another setting prevents selecting this nation.",
+                    ));
+                }
+                press(&ctrl.element)?;
+                pause();
+                added_nations.push(ctrl.label.clone());
+            }
+        }
+
+        // Apply nation removals.
+        let mut removed_nations: Vec<String> = Vec::new();
+        for want in &args.deselect_nations {
+            let Some(ctrl) = find_toggle_match(&snapshot.nations, want) else {
+                return Err(invalid_choice("deselect_nations", want, &available_nations));
+            };
+            if ctrl.selected
+                || ctrl
+                    .event
+                    .as_deref()
+                    .is_some_and(|ev| ev.eq_ignore_ascii_case("EventDeselectNation"))
+            {
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!("nation control {:?} is disabled", ctrl.label),
+                        "Check whether at least one playable nation must remain selected.",
+                    ));
+                }
+                press(&ctrl.element)?;
+                pause();
+                removed_nations.push(ctrl.label.clone());
+            }
+        }
+
+        // Apply database size dropdown.
+        let mut applied_db_size = current_db_size.clone();
+        if let Some(want_db) = args.database_size.as_deref() {
+            let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("database_size"))
+            else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no database size dropdown was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_json })));
+            };
+            applied_db_size = Some(select_setup_dropdown("database_size", dd, before, want_db)?);
+        }
+
+        // Apply start date dropdown.
+        let mut applied_start_date = current_start_date.clone();
+        if let Some(want_date) = args.start_date.as_deref() {
+            let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("start_date"))
+            else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no start date dropdown was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_json })));
+            };
+            applied_start_date = Some(select_setup_dropdown("start_date", dd, before, want_date)?);
+        }
+
+        // Toggle requested advanced options.
+        let mut toggled_options: Vec<String> = Vec::new();
+        let option_labels: Vec<String> = snapshot.options.iter().map(|o| o.label.clone()).collect();
+        for want in &args.options {
+            let Some(ctrl) = find_toggle_match(&snapshot.options, want) else {
+                return Err(invalid_choice("options", want, &option_labels));
+            };
+            if !ctrl.element.enabled {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!("advanced setup option {:?} is disabled", ctrl.label),
+                    "Inspect options from a dry-run call to see enabled options.",
+                ));
+            }
+            press(&ctrl.element)?;
+            pause();
+            toggled_options.push(ctrl.label.clone());
+        }
+
+        // Re-read the start button in case selecting nations enabled it, then press confirm/start.
+        let after_buttons = shown(json!({ "type": "SIButton", "limit": 120 }))?;
+        let after_paths: Vec<String> = after_buttons.iter().map(|b| b.path.clone()).collect();
+        let after_bindings = ui_bindings_batched(&after_paths)?.unwrap_or_default();
+        let start_entry =
+            find_advanced_start_button(&after_buttons, &after_bindings).or(snapshot.start_button);
+        let Some((start_btn, start_event)) = start_entry else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the advanced setup confirm/start button is unavailable",
+                "Check open_panels and ensure at least one playable nation is selected.",
+            ));
+        };
+        if !start_btn.enabled {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the advanced setup confirm/start button is disabled",
+                "Select at least one playable nation before confirming.",
+            ));
+        }
+
+        press(&start_btn)?;
+        let (dialog_title, dialog_message, dialog_handled) =
+            crate::game::club::wait_for_modal_and_handle(true)?;
+
+        let resulting_panels = poll_for(MENU_TRIES, || {
+            let now = open_panels()?;
+            if now.iter().any(|p| p == WORLD_CREATION) || !now.iter().any(|p| p == &panel) {
+                return Ok(Some(now));
+            }
+            Ok(None)
+        })?
+        .unwrap_or(open_panels()?);
+        let creating_world = resulting_panels.iter().any(|p| p == WORLD_CREATION);
+        let resulting_screen = if creating_world {
+            WORLD_CREATION.to_owned()
+        } else {
+            resulting_panels
+                .last()
+                .cloned()
+                .unwrap_or_else(|| panel.clone())
+        };
+        let next_step = if creating_world {
+            "The game is creating the world: call game_new_career_begin with wait_seconds, or poll it, until it presses the start career button."
+        } else {
+            "Check open_panels; call game_new_career_advanced again to continue setup, or game_new_career_begin once GameCreationLoadingScreen opens."
+        };
+
+        Ok(json!({
+            "panel": panel,
+            "screen": resulting_screen,
+            "open_panels": resulting_panels,
+            "profile": selected_profile_name,
+            "confirmed": true,
+            "start_event": start_event,
+            "added_nations": added_nations,
+            "removed_nations": removed_nations,
+            "database_size": applied_db_size,
+            "start_date": applied_start_date,
+            "toggled_options": toggled_options,
+            "modal": dialog_handled.then(|| json!({
+                "title": dialog_title,
+                "message": dialog_message,
+            })),
+            "next_step": next_step,
+        }))
+    }
+}
+
+/// The `game_new_career_advanced` tool: open (or reuse) the Advanced Career Setup / Database
+/// screen, inspect its playable nations, database size, start date and advanced options, and on
+/// `confirm: true` apply requested changes and press confirm/start game.
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+pub fn new_career_advanced(arguments: &Value) -> ToolResult {
+    advanced_setup::run(arguments)
+}
+
 fn require_panel(panel: &str, next_step: &str) -> Result<Vec<String>, ToolError> {
     let panels = open_panels()?;
     if panels.iter().any(|open| open == panel) {
@@ -1550,5 +2565,463 @@ mod tests {
         let sibling = Element::parse(&json!({"path": "0/1/31/0"}));
         assert!(row.contains(&inside));
         assert!(!row.contains(&sibling));
+    }
+
+    #[test]
+    fn parse_advanced_args_validates_types_and_conflicts() {
+        use advanced_setup::parse_advanced_args;
+        let parsed = parse_advanced_args(&json!({
+            "profile": "Miguel",
+            "nations": ["Portugal", "England"],
+            "deselect_nations": ["France"],
+            "database_size": "Large",
+            "start_date": "Portugal (July 2026)",
+            "options": ["Disable First Window Transfer Activity"],
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(parsed.profile.as_deref(), Some("Miguel"));
+        assert_eq!(parsed.nations, vec!["Portugal", "England"]);
+        assert_eq!(parsed.deselect_nations, vec!["France"]);
+        assert_eq!(parsed.database_size.as_deref(), Some("Large"));
+        assert_eq!(parsed.start_date.as_deref(), Some("Portugal (July 2026)"));
+        assert_eq!(
+            parsed.options,
+            vec!["Disable First Window Transfer Activity"]
+        );
+        assert!(parsed.confirm);
+
+        // Default confirm is false.
+        assert!(!parse_advanced_args(&json!({})).unwrap().confirm);
+
+        // Conflicting nation in both nations and deselect_nations is rejected.
+        let conflict = parse_advanced_args(&json!({
+            "nations": ["Portugal"],
+            "deselect_nations": ["portugal"],
+        }))
+        .unwrap_err();
+        assert_eq!(conflict.code, Code::InvalidArgument);
+
+        // Invalid types are rejected before touching the bridge.
+        assert_eq!(
+            parse_advanced_args(&json!({"nations": "Portugal"}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            parse_advanced_args(&json!({"confirm": "yes"}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            parse_advanced_args(&json!({"options": [""]}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn select_advanced_tile_prefers_bound_event_and_never_picks_quick_start() {
+        use advanced_setup::{advanced_setup_panel_name, select_advanced_tile};
+        let qs_btn = Element::parse(&json!({
+            "path": "0/journey/qs/btn",
+            "name": "QuickBtn",
+            "shown": true,
+            "enabled": true,
+            "ancestors": [QUICK_START_TILE]
+        }));
+        let adv_btn = Element::parse(&json!({
+            "path": "0/journey/adv/btn",
+            "name": "AdvBtn",
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["AdvancedSetupTilePanel"]
+        }));
+        let qs_content = Element::parse(&json!({
+            "path": "0/journey/qs/main",
+            "name": TILE_CONTENT,
+            "shown": true,
+            "enabled": true,
+            "ancestors": [QUICK_START_TILE]
+        }));
+        let adv_content = Element::parse(&json!({
+            "path": "0/journey/adv/main",
+            "name": TILE_CONTENT,
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["AdvancedSetupTilePanel"]
+        }));
+
+        // 1. Bound EventFmxLoadDatabaseAdvancedStart wins.
+        let bindings_adv = vec![
+            json!({
+                "path": "0/journey/qs/btn",
+                "events": [{"type": "NewGameLoadDatabaseEvent", "bound": {"IsQuickStart": true}}]
+            }),
+            json!({
+                "path": "0/journey/adv/btn",
+                "events": [{"type": "GenericActionEventContext", "event_name": "EventFmxLoadDatabaseAdvancedStart"}]
+            }),
+        ];
+        let (picked, submit) = select_advanced_tile(
+            &[qs_btn.clone(), adv_btn.clone()],
+            &[qs_content.clone(), adv_content.clone()],
+            &bindings_adv,
+        )
+        .unwrap();
+        assert_eq!(picked.path, "0/journey/adv/btn");
+        assert!(!submit);
+
+        // 2. Bound NewGameLoadDatabaseEvent with IsQuickStart == false wins on tile content too.
+        let bindings_flag = vec![
+            json!({
+                "path": "0/journey/qs/main",
+                "events": [{"type": "NewGameLoadDatabaseEvent", "bound": {"IsQuickStart": true}}]
+            }),
+            json!({
+                "path": "0/journey/adv/main",
+                "events": [{"type": "NewGameLoadDatabaseEvent", "bound": {"IsQuickStart": false}}]
+            }),
+        ];
+        let (picked2, submit2) = select_advanced_tile(
+            &[],
+            &[qs_content.clone(), adv_content.clone()],
+            &bindings_flag,
+        )
+        .unwrap();
+        assert_eq!(picked2.path, "0/journey/adv/main");
+        assert!(submit2);
+
+        // 3. Structural fallback with no bindings still skips QuickStartTilePanel.
+        let (picked3, submit3) =
+            select_advanced_tile(&[qs_btn], &[qs_content.clone(), adv_content], &[]).unwrap();
+        assert_eq!(picked3.path, "0/journey/adv/main");
+        assert!(submit3);
+
+        // 4. Only QuickStartTilePanel present returns None.
+        assert!(select_advanced_tile(&[], &[qs_content], &[]).is_none());
+
+        // Panel helper detects GameCreation* advanced panels and skips the four fixed ones.
+        assert_eq!(
+            advanced_setup_panel_name(&[
+                PROFILES.to_owned(),
+                "GameCreationAdvancedSetupScreen".to_owned(),
+            ]),
+            Some("GameCreationAdvancedSetupScreen".to_owned())
+        );
+        assert_eq!(
+            advanced_setup_panel_name(&[
+                PROFILES.to_owned(),
+                START_JOURNEY.to_owned(),
+                TEAM_CHOICE.to_owned(),
+                WORLD_CREATION.to_owned(),
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn new_career_advanced_dry_run_and_confirmed_flow_over_scripted_bridge() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU8, Ordering},
+        };
+
+        // Screen stage: 0 = StartJourney, 1 = AdvancedSetup, 2 = WorldCreation
+        let stage = Arc::new(AtomicU8::new(0));
+        let england_selected = Arc::new(AtomicBool::new(false));
+        let fake_players = Arc::new(AtomicBool::new(false));
+        let db_dropdown_open = Arc::new(AtomicBool::new(false));
+        let db_size = Arc::new(Mutex::new("Medium".to_owned()));
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let stage_srv = stage.clone();
+        let england_srv = england_selected.clone();
+        let fake_srv = fake_players.clone();
+        let dd_open_srv = db_dropdown_open.clone();
+        let db_size_srv = db_size.clone();
+        let pressed_srv = pressed.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let st = stage_srv.load(Ordering::SeqCst);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let panels = match st {
+                        0 => json!([START_JOURNEY]),
+                        1 => json!(["GameCreationAdvancedSetupScreen"]),
+                        _ => json!([WORLD_CREATION]),
+                    };
+                    json!({ "phase": "main_menu", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if st == 0 {
+                        if kind == Some("SIButton") {
+                            json!([
+                                {
+                                    "path": "0/journey/qs/btn", "name": "QuickStartButton",
+                                    "type": "SIButton", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [QUICK_START_TILE], "classes": []
+                                },
+                                {
+                                    "path": "0/journey/adv/btn", "name": "AdvancedSetupButton",
+                                    "type": "SIButton", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["AdvancedSetupTilePanel"], "classes": []
+                                }
+                            ])
+                        } else if name == Some(TILE_CONTENT) {
+                            json!([
+                                {
+                                    "path": "0/journey/qs/main", "name": TILE_CONTENT,
+                                    "type": "VisualElement", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [QUICK_START_TILE], "classes": []
+                                },
+                                {
+                                    "path": "0/journey/adv/main", "name": TILE_CONTENT,
+                                    "type": "VisualElement", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["AdvancedSetupTilePanel"], "classes": []
+                                }
+                            ])
+                        } else {
+                            json!([])
+                        }
+                    } else if st == 1 {
+                        if kind == Some("SIButton") {
+                            json!([{
+                                "path": "0/adv/start", "name": GAME_START_BUTTON,
+                                "type": "SIButton", "shown": true, "enabled": true,
+                                "children": 1, "ancestors": ["Footer"], "classes": []
+                            }])
+                        } else if kind == Some("Toggle") {
+                            let eng = if england_srv.load(Ordering::SeqCst) {
+                                "true"
+                            } else {
+                                "false"
+                            };
+                            let fake = if fake_srv.load(Ordering::SeqCst) {
+                                "true"
+                            } else {
+                                "false"
+                            };
+                            json!([
+                                {
+                                    "path": "0/adv/nations/pt", "name": "NationTogglePT",
+                                    "type": "Toggle", "value": "true", "shown": true,
+                                    "enabled": true, "children": 1,
+                                    "ancestors": ["NationsList"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/nations/en", "name": "NationToggleEN",
+                                    "type": "Toggle", "value": eng, "shown": true,
+                                    "enabled": true, "children": 1,
+                                    "ancestors": ["NationsList"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/opts/fake", "name": "FakePlayersOpt",
+                                    "type": "Toggle", "value": fake, "shown": true,
+                                    "enabled": true, "children": 1,
+                                    "ancestors": ["AdvancedOptions"], "classes": []
+                                }
+                            ])
+                        } else if kind == Some("SIDropdown") {
+                            json!([
+                                {
+                                    "path": "0/adv/db_dd", "name": "DatabaseSizeDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["DatabaseSection"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/date_dd", "name": "StartDateDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["DateSection"], "classes": []
+                                }
+                            ])
+                        } else if kind == Some("DropdownRow") {
+                            if dd_open_srv.load(Ordering::SeqCst) {
+                                json!([
+                                    {
+                                        "path": "0/dd/scroll/list/0", "name": null,
+                                        "type": "DropdownRow", "shown": true, "enabled": true,
+                                        "children": 1, "ancestors": [], "classes": []
+                                    },
+                                    {
+                                        "path": "0/dd/scroll/list/1", "name": null,
+                                        "type": "DropdownRow", "shown": true, "enabled": true,
+                                        "children": 1, "ancestors": [], "classes": []
+                                    },
+                                    {
+                                        "path": "0/dd/scroll/list/2", "name": null,
+                                        "type": "DropdownRow", "shown": true, "enabled": true,
+                                        "children": 1, "ancestors": [], "classes": []
+                                    }
+                                ])
+                            } else {
+                                json!([])
+                            }
+                        } else if kind == Some("SIText") {
+                            let cur_db = db_size_srv.lock().unwrap().clone();
+                            let all_texts = vec![
+                                json!({
+                                    "path": "0/adv/nations/pt/t", "type": "SIText",
+                                    "text": "Portugal", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/adv/nations/en/t", "type": "SIText",
+                                    "text": "England", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/adv/opts/fake/t", "type": "SIText",
+                                    "text": "Use Fake Players", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/adv/db_dd/t", "type": "SIText",
+                                    "text": cur_db, "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/adv/date_dd/t", "type": "SIText",
+                                    "text": "Portugal (July 2026)", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/dd/scroll/list/0/t", "type": "SIText",
+                                    "text": "Small", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/dd/scroll/list/1/t", "type": "SIText",
+                                    "text": "Medium", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                                json!({
+                                    "path": "0/dd/scroll/list/2/t", "type": "SIText",
+                                    "text": "Large", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": [], "classes": []
+                                }),
+                            ];
+                            let filtered: Vec<Value> = match under {
+                                Some(prefix) => {
+                                    let p = format!("{prefix}/");
+                                    all_texts
+                                        .into_iter()
+                                        .filter(|el| {
+                                            el["path"]
+                                                .as_str()
+                                                .is_some_and(|path| path.starts_with(&p))
+                                        })
+                                        .collect()
+                                }
+                                None => all_texts,
+                            };
+                            Value::Array(filtered)
+                        } else {
+                            json!([])
+                        }
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    if st == 0 {
+                        json!({
+                            "items": [
+                                {
+                                    "path": "0/journey/qs/btn",
+                                    "events": [{ "type": "NewGameLoadDatabaseEvent", "bound": { "IsQuickStart": true } }]
+                                },
+                                {
+                                    "path": "0/journey/adv/btn",
+                                    "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxLoadDatabaseAdvancedStart" }]
+                                }
+                            ]
+                        })
+                    } else {
+                        json!({
+                            "items": [
+                                {
+                                    "path": "0/adv/start",
+                                    "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxCreateGame" }]
+                                }
+                            ]
+                        })
+                    }
+                }
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    pressed_srv.lock().unwrap().push(p.clone());
+                    match p.as_str() {
+                        "0/journey/adv/btn" => stage_srv.store(1, Ordering::SeqCst),
+                        "0/adv/nations/en" => england_srv.store(true, Ordering::SeqCst),
+                        "0/adv/opts/fake" => fake_srv.store(true, Ordering::SeqCst),
+                        "0/adv/db_dd" => dd_open_srv.store(true, Ordering::SeqCst),
+                        "0/dd/scroll/list/2" => {
+                            *db_size_srv.lock().unwrap() = "Large".to_owned();
+                            dd_open_srv.store(false, Ordering::SeqCst);
+                        }
+                        "0/adv/start" => stage_srv.store(2, Ordering::SeqCst),
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run: navigates from StartJourney -> Advanced Setup, reads state, does NOT press start.
+        let dry = new_career_advanced(&json!({
+            "nations": ["England"],
+            "database_size": "Large",
+            "options": ["Use Fake Players"],
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(dry["panel"], json!("GameCreationAdvancedSetupScreen"));
+        assert_eq!(dry["selected_nations"], json!(["Portugal"]));
+        assert_eq!(dry["database_size"], json!("Medium"));
+        assert_eq!(dry["start_date"], json!("Portugal (July 2026)"));
+        assert_eq!(dry["options"][0]["label"], json!("Use Fake Players"));
+        assert_eq!(dry["options"][0]["checked"], json!(false));
+        assert_eq!(dry["can_start"], json!(true));
+        assert_eq!(dry["confirmed"], json!(false));
+        assert_eq!(stage.load(Ordering::SeqCst), 1);
+        assert_eq!(*pressed.lock().unwrap(), vec!["0/journey/adv/btn"]);
+
+        // 2. Confirmed run: reuses Advanced Setup panel, toggles nation & option, sets db size, presses start.
+        let run = new_career_advanced(&json!({
+            "nations": ["England"],
+            "database_size": "Large",
+            "options": ["Use Fake Players"],
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(run["confirmed"], json!(true));
+        assert_eq!(run["screen"], json!(WORLD_CREATION));
+        assert_eq!(run["start_event"], json!("EventFmxCreateGame"));
+        assert_eq!(run["added_nations"], json!(["England"]));
+        assert_eq!(run["database_size"], json!("Large"));
+        assert_eq!(run["toggled_options"], json!(["Use Fake Players"]));
+        assert!(
+            run["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("game_new_career_begin")
+        );
+        assert_eq!(stage.load(Ordering::SeqCst), 2);
+        assert!(england_selected.load(Ordering::SeqCst));
+        assert!(fake_players.load(Ordering::SeqCst));
     }
 }
