@@ -1990,6 +1990,869 @@ pub fn training_schedule_set(arguments: &Value) -> ToolResult {
     }))
 }
 
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+mod schedule_manage {
+    use super::*;
+
+    const UI_BINDINGS_BATCH: usize = 64;
+
+    /// Actions supported by `game_training_schedule_manage`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum ScheduleAction {
+        Read,
+        SelectSchedule,
+        CopyWeek,
+        PasteWeek,
+        ResetWeek,
+        ClearWeek,
+        CreateCustom,
+        DeleteCustom,
+    }
+
+    impl ScheduleAction {
+        pub(super) fn parse(text: &str) -> Option<Self> {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "read" => Some(Self::Read),
+                "select_schedule" => Some(Self::SelectSchedule),
+                "copy_week" => Some(Self::CopyWeek),
+                "paste_week" => Some(Self::PasteWeek),
+                "reset_week" => Some(Self::ResetWeek),
+                "clear_week" => Some(Self::ClearWeek),
+                "create_custom" => Some(Self::CreateCustom),
+                "delete_custom" => Some(Self::DeleteCustom),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_str(self) -> &'static str {
+            match self {
+                Self::Read => "read",
+                Self::SelectSchedule => "select_schedule",
+                Self::CopyWeek => "copy_week",
+                Self::PasteWeek => "paste_week",
+                Self::ResetWeek => "reset_week",
+                Self::ClearWeek => "clear_week",
+                Self::CreateCustom => "create_custom",
+                Self::DeleteCustom => "delete_custom",
+            }
+        }
+    }
+
+    /// A weekly training schedule control discovered via `ui_bindings` `InteropEventIDs`.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct ScheduleControl {
+        pub(super) action: &'static str,
+        pub(super) event: String,
+        pub(super) element: Element,
+    }
+
+    /// Map a verified FM 27 training schedule `InteropEventID` to its logical action key.
+    pub(super) fn match_schedule_event_action(event_name: &str) -> Option<&'static str> {
+        let trimmed = event_name.trim();
+        if trimmed.eq_ignore_ascii_case("EventFmxCopyTrainingWeek") {
+            Some("copy_week")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxPasteTrainingWeek") {
+            Some("paste_week")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxResetTrainingWeek") {
+            Some("reset_week")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxClearTrainingSchedule") {
+            Some("clear_week")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxCreateCustomTrainingSchedule")
+            || trimmed.eq_ignore_ascii_case("EventFmxBeginCustomTrainingSchedule")
+        {
+            Some("create_custom")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxSaveCustomTrainingSchedule")
+            || trimmed.eq_ignore_ascii_case("EventFmxConfirmTrainingSchedule")
+        {
+            Some("save_custom")
+        } else if trimmed.eq_ignore_ascii_case("EventFmxDeleteCustomTrainingSchedule")
+            || trimmed.eq_ignore_ascii_case("EventFmxRequestDeleteCustomTrainingSchedule")
+        {
+            Some("delete_custom")
+        } else {
+            None
+        }
+    }
+
+    /// Collect event names / types carried by one item of a `ui_bindings` response.
+    fn binding_item_event_names(item: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push_unique = |s: &str| {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        };
+        if let Some(events) = item.get("events").and_then(Value::as_array) {
+            for ev in events {
+                for key in ["event_name", "event", "type", "action", "action_id"] {
+                    if let Some(s) = ev.get(key).and_then(Value::as_str) {
+                        push_unique(s);
+                    }
+                }
+                if let Some(bound) = ev.get("bound").and_then(Value::as_object) {
+                    for val in bound.values() {
+                        if let Some(s) = val.as_str()
+                            && s.starts_with("EventFmx")
+                        {
+                            push_unique(s);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(bindings) = item.get("bindings").and_then(Value::as_array) {
+            for entry in bindings {
+                if let Some(values) = entry.get("values").and_then(Value::as_object) {
+                    for val in values.values() {
+                        if let Some(s) = val.as_str()
+                            && s.starts_with("EventFmx")
+                        {
+                            push_unique(s);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Match `buttons` against `ui_bindings` `items` to discover weekly training schedule controls.
+    pub(super) fn discover_schedule_actions(
+        buttons: &[Element],
+        items: &[Value],
+    ) -> Vec<ScheduleControl> {
+        let mut controls = Vec::new();
+        for item in items {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(element) = buttons.iter().find(|b| b.path == path && b.shown) else {
+                continue;
+            };
+            for event in binding_item_event_names(item) {
+                if let Some(action) = match_schedule_event_action(&event) {
+                    let duplicate = controls.iter().any(|c: &ScheduleControl| {
+                        c.action == action && c.element.path == element.path
+                    });
+                    if !duplicate {
+                        controls.push(ScheduleControl {
+                            action,
+                            event,
+                            element: element.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        controls
+    }
+
+    /// Extract schedule names from `CustomTrainingScheduleBinding` / `TrainingCalendarBinding`
+    /// records.
+    pub(super) fn extract_bound_schedules(reply: &Value) -> Vec<String> {
+        const NAME_KEYS: &[&str] = &[
+            "ScheduleName",
+            "CustomScheduleName",
+            "CurrentSchedule",
+            "SelectedSchedule",
+            "Name",
+            "Title",
+        ];
+        let mut names = Vec::new();
+        let Some(records) = reply.get("records").and_then(Value::as_array) else {
+            return names;
+        };
+        for entry in records {
+            let Some(rec) = entry.get("record").and_then(Value::as_object) else {
+                continue;
+            };
+            for (key, value) in rec {
+                if NAME_KEYS.iter().any(|want| key.eq_ignore_ascii_case(want))
+                    && let Some(raw) = value.as_str()
+                {
+                    let clean = strip_markup(raw);
+                    if !clean.is_empty()
+                        && !names
+                            .iter()
+                            .any(|s: &String| s.eq_ignore_ascii_case(&clean))
+                    {
+                        names.push(clean);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Select the 7-day week slice from `days`: the week containing `target_day` when given,
+    /// otherwise the first week containing an editable slot (or the first week).
+    fn select_week_days(days: &[CalendarDay], target_day: Option<u32>) -> &[CalendarDay] {
+        if days.is_empty() {
+            return &[];
+        }
+        if days.len() <= 7 {
+            return days;
+        }
+        if let Some(day_num) = target_day
+            && let Some(lead) = days.iter().position(|cell| cell.number == Some(1))
+            && let Some(offset) = days[lead..]
+                .iter()
+                .position(|cell| cell.number == Some(day_num))
+        {
+            let start = ((lead + offset) / 7) * 7;
+            return &days[start..(start + 7).min(days.len())];
+        }
+        for chunk in days.chunks(7) {
+            if chunk
+                .iter()
+                .any(|day| day.slots.iter().any(|(_, btn)| btn.enabled))
+            {
+                return chunk;
+            }
+        }
+        &days[..7.min(days.len())]
+    }
+
+    /// Query `bridge::ui_bindings` in batches of [`UI_BINDINGS_BATCH`], returning `Ok(None)` when
+    /// the bridge predates `ui_bindings`.
+    fn ui_bindings_batched(paths: &[String]) -> Result<Option<Vec<Value>>, ToolError> {
+        if paths.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut items = Vec::new();
+        for chunk in paths.chunks(UI_BINDINGS_BATCH) {
+            let Some(reply) = bridge::ui_bindings(chunk, false)? else {
+                return Ok(None);
+            };
+            if let Some(batch) = reply.get("items").and_then(Value::as_array) {
+                items.extend(batch.iter().cloned());
+            }
+        }
+        Ok(Some(items))
+    }
+
+    /// Collect shown non-session `SIButton`s on `TrainingOverviewCalendar` and its enclosing
+    /// `TrainingScreen` (so toolbar buttons alongside the calendar are also inspected).
+    fn training_toolbar_buttons(cal: &str) -> Result<Vec<Element>, ToolError> {
+        let mut buttons: Vec<Element> =
+            find(json!({ "type": "SIButton", "under": cal, "limit": 200 }))?
+                .into_iter()
+                .filter(|el| el.shown && !el.under(SESSION_ITEM_ANCHOR))
+                .collect();
+        if let Some(screen) = find(json!({ "name": TRAINING_SCREEN, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+        {
+            for el in find(json!({ "type": "SIButton", "under": screen.path, "limit": 200 }))? {
+                if el.shown
+                    && !el.under(SESSION_ITEM_ANCHOR)
+                    && !el.under(SECONDARY_TABS)
+                    && !buttons.iter().any(|seen| seen.path == el.path)
+                {
+                    buttons.push(el);
+                }
+            }
+        }
+        Ok(buttons)
+    }
+
+    /// Discover non-month `SIDropdown` controls on `TrainingOverviewCalendar` / `TrainingScreen`.
+    fn training_schedule_dropdowns(cal: &str) -> Result<Vec<(Element, String)>, ToolError> {
+        let mut dropdowns: Vec<Element> =
+            shown(json!({ "type": "SIDropdown", "under": cal, "limit": 20 }))?
+                .into_iter()
+                .filter(|el| {
+                    el.name.as_deref() != Some(MONTH_DROPDOWN)
+                        && !el.under(MONTH_DROPDOWN)
+                        && !el.under(SESSION_ITEM_ANCHOR)
+                })
+                .collect();
+        if dropdowns.is_empty()
+            && let Some(screen) = find(json!({ "name": TRAINING_SCREEN, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+        {
+            dropdowns = shown(json!({ "type": "SIDropdown", "under": screen.path, "limit": 20 }))?
+                .into_iter()
+                .filter(|el| {
+                    el.name.as_deref() != Some(MONTH_DROPDOWN)
+                        && !el.under(MONTH_DROPDOWN)
+                        && !el.under(SESSION_ITEM_ANCHOR)
+                        && !el.under(SECONDARY_TABS)
+                })
+                .collect();
+        }
+        let dd_labels = labels(&dropdowns)?;
+        Ok(dropdowns
+            .into_iter()
+            .zip(dd_labels)
+            .map(|(el, l)| (el, l.map(|t| strip_markup(&t)).unwrap_or_default()))
+            .collect())
+    }
+
+    /// Read the current calendar week summary around `target_day` (or the first editable week).
+    fn read_week_summary(cal: &str, target_day: Option<u32>) -> Result<Value, ToolError> {
+        let (month_label, days) = read_calendar(cal)?;
+        let week_slice = select_week_days(&days, target_day);
+        let mut week_days = Vec::with_capacity(week_slice.len());
+        for day in week_slice {
+            let mut slots = Vec::with_capacity(day.slots.len());
+            for (slot_num, btn) in &day.slots {
+                slots.push(json!({
+                    "slot": slot_num,
+                    "session": slot_name(btn)?,
+                    "editable": btn.enabled,
+                }));
+            }
+            week_days.push(json!({
+                "day": day.number,
+                "column": day.column,
+                "slots": slots,
+            }));
+        }
+        Ok(json!({
+            "month": month_label,
+            "day_count": week_days.len(),
+            "days": week_days,
+        }))
+    }
+
+    #[derive(Debug, Default)]
+    struct ScheduleModalResult {
+        took_control: Option<&'static str>,
+        title: Option<String>,
+        message: Option<String>,
+        handled: bool,
+    }
+
+    /// Handle a `GenericModalDialog` after a weekly training schedule action:
+    /// - If a 3-choice delegated training take-control modal opens (`si-visible-tertiary` present),
+    ///   answer it through [`answer_take_control`].
+    /// - Otherwise confirm the standard modal through
+    ///   [`crate::game::club::wait_for_modal_and_handle`] and then check once for a follow-up
+    ///   take-control prompt via [`take_control_if_asked`].
+    fn handle_schedule_modal(
+        take_control: Option<TakeControl>,
+    ) -> Result<ScheduleModalResult, ToolError> {
+        if !panel_opens(MODAL_DIALOG, MODAL_TRIES)? {
+            return Ok(ScheduleModalResult::default());
+        }
+        let is_take_control = find(json!({ "name": MODAL_DIALOG, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|modal| -> Result<bool, ToolError> {
+                Ok(
+                    find(json!({ "type": "SIButton", "under": modal.path, "limit": 10 }))?
+                        .into_iter()
+                        .any(|b| b.shown && b.under("si-visible-tertiary")),
+                )
+            })
+            .transpose()?
+            .unwrap_or(false);
+
+        if is_take_control {
+            let question = answer_take_control(take_control)?;
+            return Ok(ScheduleModalResult {
+                took_control: take_control.map(TakeControl::key),
+                title: question["title"].as_str().map(str::to_owned),
+                message: question["message"].as_str().map(str::to_owned),
+                handled: true,
+            });
+        }
+
+        let (title, message, handled) = crate::game::club::wait_for_modal_and_handle(true)?;
+        let took_control = take_control_if_asked(take_control)?;
+        Ok(ScheduleModalResult {
+            took_control,
+            title,
+            message,
+            handled,
+        })
+    }
+
+    /// Open a schedule `SIDropdown`, select the option matching `want`, and read the label back.
+    fn pick_schedule_dropdown(
+        cal: &str,
+        dropdown: &Element,
+        before: &str,
+        want: &str,
+    ) -> Result<(String, String, bool), ToolError> {
+        press(dropdown)?;
+        let options = poll_for(MENU_TRIES, || {
+            let rows = shown(json!({ "type": "DropdownRow", "limit": 40 }))?;
+            if !rows.is_empty() {
+                return Ok(Some(rows));
+            }
+            if let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            {
+                let texts = shown(json!({ "type": "SIText", "under": menu.path, "limit": 40 }))?;
+                if !texts.is_empty() {
+                    return Ok(Some(texts));
+                }
+            }
+            Ok(None)
+        })?
+        .ok_or_else(|| {
+            not_confirmed(
+                TRAINING_CALENDAR,
+                "the training schedule dropdown did not open any options",
+            )
+        })?;
+
+        let mut option_labels: Vec<Option<String>> = Vec::with_capacity(options.len());
+        let has_direct_text = options.iter().any(|el| plain(el).is_some());
+        if has_direct_text {
+            for el in &options {
+                option_labels.push(plain(el));
+            }
+        } else {
+            option_labels = labels(&options)?;
+        }
+
+        let needle = want.trim().to_lowercase();
+        let matched = options
+            .iter()
+            .zip(&option_labels)
+            .find(|(_, label)| {
+                label
+                    .as_deref()
+                    .is_some_and(|t| strip_markup(t).to_lowercase() == needle)
+            })
+            .or_else(|| {
+                options.iter().zip(&option_labels).find(|(_, label)| {
+                    label
+                        .as_deref()
+                        .is_some_and(|t| strip_markup(t).to_lowercase().contains(&needle))
+                })
+            });
+
+        let Some((option_el, matched_raw)) = matched else {
+            let keep = options
+                .iter()
+                .zip(&option_labels)
+                .find(|(_, label)| {
+                    label
+                        .as_deref()
+                        .is_some_and(|t| strip_markup(t).eq_ignore_ascii_case(before))
+                })
+                .map(|(el, _)| el)
+                .or_else(|| options.iter().find(|o| o.enabled));
+            if let Some(fallback) = keep {
+                let _ = press(fallback);
+            }
+            let offered: Vec<String> = option_labels
+                .into_iter()
+                .flatten()
+                .map(|t| strip_markup(&t))
+                .collect();
+            return Err(ToolError::invalid(
+                format!("{want:?} is not an available training schedule option"),
+                "Pass one of the listed training schedules.",
+            )
+            .with_details(json!({ "options": offered })));
+        };
+
+        let matched_label = matched_raw
+            .as_deref()
+            .map(strip_markup)
+            .unwrap_or_else(|| want.to_owned());
+        press(option_el)?;
+        let (_, after) = read_until(
+            READ_BACK_TRIES,
+            || {
+                Ok(training_schedule_dropdowns(cal)?
+                    .into_iter()
+                    .find(|(el, _)| el.path == dropdown.path)
+                    .map(|(_, l)| l)
+                    .unwrap_or_default())
+            },
+            |after: &String| {
+                let lower = after.to_lowercase();
+                lower == matched_label.to_lowercase() || lower.contains(&needle)
+            },
+        )?;
+        let changed = !after.eq_ignore_ascii_case(before);
+        Ok((matched_label, after, changed))
+    }
+
+    fn schedule_actions_json(
+        controls: &[ScheduleControl],
+        control_labels: &[Option<String>],
+        dropdowns: &[(Element, String)],
+    ) -> Vec<Value> {
+        let mut out: Vec<Value> = controls
+            .iter()
+            .zip(control_labels)
+            .map(|(ctrl, lbl)| {
+                json!({
+                    "action": ctrl.action,
+                    "event": ctrl.event,
+                    "enabled": ctrl.element.enabled,
+                    "label": lbl.as_deref().map(strip_markup),
+                    "path": ctrl.element.path,
+                })
+            })
+            .collect();
+        if let Some((dd, label)) = dropdowns.first() {
+            out.push(json!({
+                "action": "select_schedule",
+                "event": "SIDropdown",
+                "enabled": dd.enabled,
+                "label": label,
+                "path": dd.path,
+            }));
+        }
+        out
+    }
+
+    pub(super) fn run(arguments: &Value) -> ToolResult {
+        let action_raw = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("read");
+        let action = ScheduleAction::parse(action_raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown training schedule action {action_raw:?}"),
+                "Pass action as read, select_schedule, copy_week, paste_week, reset_week, clear_week, create_custom, or delete_custom.",
+            )
+        })?;
+
+        let date = match arguments.get("date").and_then(Value::as_str).map(str::trim) {
+            Some(text) if !text.is_empty() => {
+                Some(super::super::profile::parse_date(text).ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("date {text:?} is not a calendar date"),
+                        "Pass date as YYYY-MM-DD, e.g. 2029-12-10.",
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        let date_text = date.map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"));
+
+        let schedule_arg = arguments
+            .get("schedule")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let take_control = match arguments.get("take_control").and_then(Value::as_str) {
+            Some(text) => Some(TakeControl::parse(text).ok_or_else(|| {
+                ToolError::invalid(
+                    format!("take_control {text:?} is not once or all"),
+                    "Pass take_control \"once\" or \"all\".",
+                )
+            })?),
+            None => None,
+        };
+
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if action == ScheduleAction::SelectSchedule && confirm && schedule_arg.is_none() {
+            return Err(ToolError::invalid(
+                "schedule is required for action \"select_schedule\" when confirm is true",
+                "Pass schedule as the preset or custom schedule label to select.",
+            ));
+        }
+
+        close_session_card()?;
+        let cal = calendar_path()?;
+        if let Some((year, month, _day)) = date {
+            show_month(&cal, (year, month))?;
+        }
+
+        let buttons = training_toolbar_buttons(&cal)?;
+        let paths: Vec<String> = buttons.iter().map(|b| b.path.clone()).collect();
+        let binding_items = ui_bindings_batched(&paths)?;
+        let bindings_supported = binding_items.is_some();
+        let controls = discover_schedule_actions(&buttons, binding_items.as_deref().unwrap_or(&[]));
+        let control_elements: Vec<Element> = controls.iter().map(|c| c.element.clone()).collect();
+        let control_labels = labels(&control_elements)?;
+
+        let dropdowns = training_schedule_dropdowns(&cal)?;
+        let mut bound_schedules: Vec<String> = Vec::new();
+        if bindings_supported {
+            for filter in ["CustomTrainingSchedule", "TrainingCalendar"] {
+                if let Some(reply) = bridge::ui_bound_records(Some(filter), &[])? {
+                    for name in extract_bound_schedules(&reply) {
+                        if !bound_schedules
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case(&name))
+                        {
+                            bound_schedules.push(name);
+                        }
+                    }
+                }
+            }
+        }
+
+        let available_actions = schedule_actions_json(&controls, &control_labels, &dropdowns);
+        let dropdowns_json: Vec<Value> = dropdowns
+            .iter()
+            .map(|(el, label)| {
+                json!({
+                    "label": label,
+                    "enabled": el.enabled,
+                    "path": el.path,
+                })
+            })
+            .collect();
+        let target_day = date.map(|(_, _, d)| d);
+        let week_before = read_week_summary(&cal, target_day)?;
+
+        if action == ScheduleAction::Read || !confirm {
+            let ready = match action {
+                ScheduleAction::Read => true,
+                ScheduleAction::SelectSchedule => dropdowns.iter().any(|(dd, _)| dd.enabled),
+                other => controls
+                    .iter()
+                    .any(|c| c.action == other.as_str() && c.element.enabled),
+            };
+            return Ok(json!({
+                "action": action.as_str(),
+                "confirmed": false,
+                "date": date_text,
+                "schedule": schedule_arg,
+                "ready": ready,
+                "available_actions": available_actions,
+                "schedule_dropdowns": dropdowns_json,
+                "bound_schedules": bound_schedules,
+                "week": week_before,
+            }));
+        }
+
+        match action {
+            ScheduleAction::Read => unreachable!(),
+            ScheduleAction::SelectSchedule => {
+                let want = schedule_arg.expect("validated non-empty schedule above");
+                let Some((dropdown, before)) = dropdowns.iter().find(|(dd, _)| dd.enabled) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        "no enabled training schedule dropdown is available on the current calendar view",
+                        "Check if general training is delegated or inspect available_actions.",
+                    )
+                    .with_details(json!({
+                        "available_actions": available_actions,
+                        "schedule_dropdowns": dropdowns_json,
+                    })));
+                };
+                let (matched, after, changed) =
+                    pick_schedule_dropdown(&cal, dropdown, before, want)?;
+                let modal = handle_schedule_modal(take_control)?;
+                let week_after = read_week_summary(&cal, target_day)?;
+                Ok(json!({
+                    "action": action.as_str(),
+                    "confirmed": true,
+                    "date": date_text,
+                    "schedule": matched,
+                    "before": before,
+                    "after": after,
+                    "changed": changed,
+                    "took_control": modal.took_control,
+                    "modal": modal.handled.then(|| json!({
+                        "title": modal.title,
+                        "message": modal.message,
+                    })),
+                    "available_actions": available_actions,
+                    "week": week_after,
+                }))
+            }
+            ScheduleAction::CopyWeek
+            | ScheduleAction::PasteWeek
+            | ScheduleAction::ResetWeek
+            | ScheduleAction::ClearWeek => {
+                let target_key = action.as_str();
+                let Some(ctrl) = controls.iter().find(|c| c.action == target_key) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "training schedule action {target_key:?} is unavailable on the current calendar view"
+                        ),
+                        "Check available_actions for the controls bound on this view.",
+                    )
+                    .with_details(json!({
+                        "available_actions": available_actions,
+                        "schedule_dropdowns": dropdowns_json,
+                    })));
+                };
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "training schedule action {target_key:?} ({}) is currently disabled",
+                            ctrl.event
+                        ),
+                        "Ensure the target week is editable (and a week has been copied before paste_week).",
+                    )
+                    .with_details(json!({
+                        "event": ctrl.event,
+                        "available_actions": available_actions,
+                    })));
+                }
+                press(&ctrl.element)?;
+                let modal = handle_schedule_modal(take_control)?;
+                pause();
+                let week_after = read_week_summary(&cal, target_day)?;
+                Ok(json!({
+                    "action": target_key,
+                    "confirmed": true,
+                    "event": ctrl.event,
+                    "date": date_text,
+                    "took_control": modal.took_control,
+                    "modal": modal.handled.then(|| json!({
+                        "title": modal.title,
+                        "message": modal.message,
+                    })),
+                    "available_actions": available_actions,
+                    "week": week_after,
+                }))
+            }
+            ScheduleAction::CreateCustom => {
+                let Some(ctrl) = controls.iter().find(|c| c.action == "create_custom") else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        "custom training schedule creation is unavailable on the current calendar view",
+                        "Check available_actions for the controls bound on this view.",
+                    )
+                    .with_details(json!({ "available_actions": available_actions })));
+                };
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "custom training schedule creation ({}) is currently disabled",
+                            ctrl.event
+                        ),
+                        "Check if general training is delegated or another schedule editor is open.",
+                    )
+                    .with_details(json!({
+                        "event": ctrl.event,
+                        "available_actions": available_actions,
+                    })));
+                }
+                press(&ctrl.element)?;
+                pause();
+
+                let mut named = None;
+                if let Some(name) = schedule_arg
+                    && let Some(field) = shown(json!({ "type": "TextField", "limit": 10 }))?
+                        .into_iter()
+                        .find(|f| f.enabled)
+                {
+                    bridge::ui_set_value(&field.path, json!(name))?;
+                    pause();
+                    named = Some(name.to_owned());
+                }
+
+                let mut saved_event = None;
+                let after_buttons = training_toolbar_buttons(&cal)?;
+                let after_paths: Vec<String> =
+                    after_buttons.iter().map(|b| b.path.clone()).collect();
+                if let Some(after_items) = ui_bindings_batched(&after_paths)? {
+                    let after_controls = discover_schedule_actions(&after_buttons, &after_items);
+                    if let Some(save) = after_controls
+                        .into_iter()
+                        .find(|c| c.action == "save_custom" && c.element.enabled)
+                    {
+                        press(&save.element)?;
+                        saved_event = Some(save.event);
+                    }
+                }
+                let modal = handle_schedule_modal(take_control)?;
+                pause();
+                let week_after = read_week_summary(&cal, target_day)?;
+                Ok(json!({
+                    "action": "create_custom",
+                    "confirmed": true,
+                    "event": ctrl.event,
+                    "saved_event": saved_event,
+                    "schedule": named.or_else(|| schedule_arg.map(str::to_owned)),
+                    "date": date_text,
+                    "took_control": modal.took_control,
+                    "modal": modal.handled.then(|| json!({
+                        "title": modal.title,
+                        "message": modal.message,
+                    })),
+                    "available_actions": available_actions,
+                    "week": week_after,
+                }))
+            }
+            ScheduleAction::DeleteCustom => {
+                if let Some(want) = schedule_arg
+                    && let Some((dd, before)) = dropdowns.iter().find(|(dd, _)| dd.enabled)
+                    && !before.eq_ignore_ascii_case(want)
+                {
+                    let _ = pick_schedule_dropdown(&cal, dd, before, want)?;
+                    pause();
+                }
+                let Some(ctrl) = controls.iter().find(|c| c.action == "delete_custom") else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        "custom training schedule deletion is unavailable on the current calendar view",
+                        "Select a custom schedule first or check available_actions.",
+                    )
+                    .with_details(json!({ "available_actions": available_actions })));
+                };
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "custom training schedule deletion ({}) is currently disabled",
+                            ctrl.event
+                        ),
+                        "Only custom schedules can be deleted; select a custom schedule first.",
+                    )
+                    .with_details(json!({
+                        "event": ctrl.event,
+                        "available_actions": available_actions,
+                    })));
+                }
+                press(&ctrl.element)?;
+                let modal = handle_schedule_modal(take_control)?;
+                pause();
+                let week_after = read_week_summary(&cal, target_day)?;
+                Ok(json!({
+                    "action": "delete_custom",
+                    "confirmed": true,
+                    "event": ctrl.event,
+                    "schedule": schedule_arg,
+                    "date": date_text,
+                    "took_control": modal.took_control,
+                    "modal": modal.handled.then(|| json!({
+                        "title": modal.title,
+                        "message": modal.message,
+                    })),
+                    "available_actions": available_actions,
+                    "week": week_after,
+                }))
+            }
+        }
+    }
+}
+
+/// The `game_training_schedule_manage` tool: inspect or manage full weekly training schedules on
+/// `TrainingScreen` / `TrainingOverviewCalendar` (select schedule preset, copy/paste/reset/clear
+/// week, create/delete custom schedule).
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+pub fn training_schedule_manage(arguments: &Value) -> ToolResult {
+    schedule_manage::run(arguments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3072,5 +3935,365 @@ mod tests {
         assert_eq!(applied["after"], json!(["Anatolii Trubin", "Tomás Araújo"]));
         assert_eq!(applied["editor_closed"], json!(true));
         assert_eq!(state.lock().unwrap().saved, [true, false, false, true]);
+    }
+
+
+    #[test]
+    fn schedule_event_matching_maps_verified_fm27_interop_events() {
+        use schedule_manage::{
+            discover_schedule_actions, extract_bound_schedules, match_schedule_event_action,
+        };
+        assert_eq!(
+            match_schedule_event_action("EventFmxCopyTrainingWeek"),
+            Some("copy_week")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxPasteTrainingWeek"),
+            Some("paste_week")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxResetTrainingWeek"),
+            Some("reset_week")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxClearTrainingSchedule"),
+            Some("clear_week")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxCreateCustomTrainingSchedule"),
+            Some("create_custom")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxBeginCustomTrainingSchedule"),
+            Some("create_custom")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxSaveCustomTrainingSchedule"),
+            Some("save_custom")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxConfirmTrainingSchedule"),
+            Some("save_custom")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxDeleteCustomTrainingSchedule"),
+            Some("delete_custom")
+        );
+        assert_eq!(
+            match_schedule_event_action("EventFmxRequestDeleteCustomTrainingSchedule"),
+            Some("delete_custom")
+        );
+        assert_eq!(match_schedule_event_action("EventFmxContinueGame"), None);
+
+        let copy_btn = element("0/cal/tb/copy", Some("CopyWeekBtn"), "", None, &[]);
+        let mut hidden_btn = element("0/cal/tb/hidden", None, "", None, &[]);
+        hidden_btn.shown = false;
+        let reset_btn = element("0/cal/tb/reset", Some("ResetWeekBtn"), "", None, &[]);
+        let items = vec![
+            json!({
+                "path": "0/cal/tb/copy",
+                "events": [{"type": "GenericActionEventContext", "event_name": "EventFmxCopyTrainingWeek"}]
+            }),
+            json!({
+                "path": "0/cal/tb/hidden",
+                "events": [{"type": "GenericActionEventContext", "event_name": "EventFmxClearTrainingSchedule"}]
+            }),
+            json!({
+                "path": "0/cal/tb/reset",
+                "events": [{"type": "EventToPluginContext", "event_name": "EventFmxResetTrainingWeek"}]
+            }),
+        ];
+        let discovered = discover_schedule_actions(&[copy_btn, hidden_btn, reset_btn], &items);
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered[0].action, "copy_week");
+        assert_eq!(discovered[0].element.path, "0/cal/tb/copy");
+        assert_eq!(discovered[1].action, "reset_week");
+        assert_eq!(discovered[1].element.path, "0/cal/tb/reset");
+
+        let records = json!({
+            "records": [
+                {"path": "Training.CustomTrainingScheduleBinding", "record": {"ScheduleName": "Gegenpress Custom"}},
+                {"path": "Training.TrainingCalendarBinding", "record": {"CurrentSchedule": "Balanced"}}
+            ]
+        });
+        assert_eq!(
+            extract_bound_schedules(&records),
+            vec!["Gegenpress Custom".to_owned(), "Balanced".to_owned()]
+        );
+    }
+
+    #[test]
+    fn training_schedule_manage_validates_arguments_before_the_game() {
+        let code = |args: Value| training_schedule_manage(&args).unwrap_err().code;
+        assert_eq!(code(json!({"action": "bogus"})), Code::InvalidArgument);
+        assert_eq!(code(json!({"date": "2029-99-01"})), Code::InvalidArgument);
+        assert_eq!(
+            code(json!({"action": "reset_week", "take_control": "never"})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"action": "select_schedule", "confirm": true})),
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn training_schedule_manage_read_dry_run_and_confirmed_reset_with_modal() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let modal_open = Arc::new(AtomicBool::new(false));
+        let reset_applied = Arc::new(AtomicBool::new(false));
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let modal_srv = modal_open.clone();
+        let reset_srv = reset_applied.clone();
+        let pressed_srv = pressed.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![TRAINING_SCREEN];
+                    if modal_srv.load(Ordering::SeqCst) {
+                        panels.push(MODAL_DIALOG);
+                    }
+                    json!({ "phase": "in_game", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if name == Some(TRAINING_CALENDAR) {
+                        json!([{
+                            "path": "0/cal", "name": TRAINING_CALENDAR, "type": "VisualElement",
+                            "shown": true, "enabled": true, "children": 3, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some(TRAINING_SCREEN) {
+                        json!([{
+                            "path": "0/screen", "name": TRAINING_SCREEN, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some(MODAL_DIALOG) {
+                        if modal_srv.load(Ordering::SeqCst) {
+                            json!([{
+                                "path": "0/modal", "name": MODAL_DIALOG, "type": "Panel",
+                                "shown": true, "enabled": true, "children": 3, "ancestors": [], "classes": []
+                            }])
+                        } else {
+                            json!([])
+                        }
+                    } else if name == Some(MONTH_DROPDOWN) {
+                        json!([{
+                            "path": "0/cal/month", "name": MONTH_DROPDOWN, "type": "SIDropdown",
+                            "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIButton") && under == Some("0/modal") {
+                        json!([
+                            {
+                                "path": "0/modal/confirm", "name": "confirm", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1,
+                                "ancestors": ["si-visible-primary"], "classes": []
+                            },
+                            {
+                                "path": "0/modal/cancel", "name": "cancel", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1,
+                                "ancestors": ["si-visible-secondary"], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under == Some("0/modal") {
+                        json!([
+                            {
+                                "path": "0/modal/title", "name": "dialog-title", "type": "SIText",
+                                "text": "Reset Training Week", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/desc", "name": "dialog-description", "type": "SIText",
+                                "text": "Reset all sessions in this week to default?", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/confirm/lbl", "name": null, "type": "SIText",
+                                "text": "Confirm", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["si-visible-primary"], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIButton")
+                        && (under == Some("0/cal") || under == Some("0/screen"))
+                    {
+                        json!([
+                            {
+                                "path": "0/cal/tb/copy", "name": "CopyBtn", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/tb/paste", "name": "PasteBtn", "type": "SIButton",
+                                "shown": true, "enabled": false, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/tb/reset", "name": "ResetBtn", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/w0/1/0/1/0/0/b", "name": null, "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1,
+                                "ancestors": [SESSION_ITEM_ANCHOR], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIDropdown") && under == Some("0/cal") {
+                        json!([
+                            {
+                                "path": "0/cal/month", "name": MONTH_DROPDOWN, "type": "SIDropdown",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/sched_dd", "name": "ScheduleDropdown", "type": "SIDropdown",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under == Some("0/cal/month") {
+                        json!([{
+                            "path": "0/cal/month/t", "name": null, "type": "SIText",
+                            "text": "December 2029", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/cal/sched_dd") {
+                        json!([{
+                            "path": "0/cal/sched_dd/t", "name": null, "type": "SIText",
+                            "text": "Balanced", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/cal/tb") {
+                        json!([
+                            {
+                                "path": "0/cal/tb/copy/t", "name": null, "type": "SIText",
+                                "text": "Copy Week", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/tb/paste/t", "name": null, "type": "SIText",
+                                "text": "Paste Week", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/cal/tb/reset/t", "name": null, "type": "SIText",
+                                "text": "Reset Week", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else if name == Some("Name") && under == Some("0/cal/w0/1/0/1/0/0/b") {
+                        let session = if reset_srv.load(Ordering::SeqCst) {
+                            "General - Overall"
+                        } else {
+                            "Physical - Quickness"
+                        };
+                        json!([{
+                            "path": "0/cal/w0/1/0/1/0/0/b/t", "name": "Name", "type": "SIText",
+                            "text": session, "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") {
+                        json!([{
+                            "path": "0/cal/w0/1/0/0/0", "name": null, "type": "SIText",
+                            "text": "10", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["Header"], "classes": []
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    if req.get("filter").is_some() {
+                        json!({
+                            "items": [],
+                            "records": [{
+                                "path": "Training.CustomTrainingScheduleBinding",
+                                "record": { "ScheduleName": "Custom High Press" }
+                            }]
+                        })
+                    } else {
+                        json!({
+                            "items": [
+                                {
+                                    "path": "0/cal/tb/copy",
+                                    "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxCopyTrainingWeek" }]
+                                },
+                                {
+                                    "path": "0/cal/tb/paste",
+                                    "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxPasteTrainingWeek" }]
+                                },
+                                {
+                                    "path": "0/cal/tb/reset",
+                                    "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxResetTrainingWeek" }]
+                                }
+                            ]
+                        })
+                    }
+                }
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    pressed_srv.lock().unwrap().push(p.clone());
+                    match p.as_str() {
+                        "0/cal/tb/reset" => modal_srv.store(true, Ordering::SeqCst),
+                        "0/modal/confirm" | "0/modal/confirm/lbl" => {
+                            modal_srv.store(false, Ordering::SeqCst);
+                            reset_srv.store(true, Ordering::SeqCst);
+                        }
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Read action: presses nothing, reports available actions, dropdowns, bound schedules, and week.
+        let read = training_schedule_manage(&json!({})).unwrap();
+        assert_eq!(read["action"], json!("read"));
+        assert_eq!(read["confirmed"], json!(false));
+        assert_eq!(read["bound_schedules"], json!(["Custom High Press"]));
+        assert_eq!(read["schedule_dropdowns"][0]["label"], json!("Balanced"));
+        assert_eq!(
+            read["week"]["days"][0]["slots"][0]["session"],
+            json!("Physical - Quickness")
+        );
+        assert!(pressed.lock().unwrap().is_empty());
+
+        // 2. Dry-run copy_week and reset_week: presses nothing, marks ready.
+        let dry_copy = training_schedule_manage(&json!({"action": "copy_week"})).unwrap();
+        assert_eq!(dry_copy["confirmed"], json!(false));
+        assert_eq!(dry_copy["ready"], json!(true));
+        let dry_reset =
+            training_schedule_manage(&json!({"action": "reset_week", "confirm": false})).unwrap();
+        assert_eq!(dry_reset["confirmed"], json!(false));
+        assert_eq!(dry_reset["ready"], json!(true));
+        assert!(pressed.lock().unwrap().is_empty());
+
+        // 3. Confirmed paste_week when disabled returns PreconditionFailed with available_actions.
+        let disabled_err =
+            training_schedule_manage(&json!({"action": "paste_week", "confirm": true}))
+                .unwrap_err();
+        assert_eq!(disabled_err.code, Code::PreconditionFailed);
+        assert!(disabled_err.details.as_ref().unwrap()["available_actions"].is_array());
+
+        // 4. Confirmed reset_week presses reset button, confirms modal, and reads updated week back.
+        let done =
+            training_schedule_manage(&json!({"action": "reset_week", "confirm": true})).unwrap();
+        assert_eq!(done["confirmed"], json!(true));
+        assert_eq!(done["event"], json!("EventFmxResetTrainingWeek"));
+        assert_eq!(done["modal"]["title"], json!("Reset Training Week"));
+        assert_eq!(
+            done["week"]["days"][0]["slots"][0]["session"],
+            json!("General - Overall")
+        );
+        assert_eq!(pressed.lock().unwrap()[0], "0/cal/tb/reset");
     }
 }
