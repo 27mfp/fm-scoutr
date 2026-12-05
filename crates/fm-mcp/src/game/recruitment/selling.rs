@@ -108,7 +108,7 @@ pub(super) fn open_status(name: &str) -> Result<String, ToolError> {
     if let Some(root) = status_root(name)? {
         return Ok(root);
     }
-    open_player(name)?;
+    open_own_player(name)?;
     // Let PlayerReport's SecondaryTabsList finish binding the viewed player's id.
     pause();
     if secondary_tabs::open_current_by_event(STATUS_PANEL)?
@@ -294,7 +294,13 @@ pub fn transfer_status(arguments: &Value) -> ToolResult {
         ));
     }
     let root = open_status(&name)?;
-    let has_transfer_tab = has_tab(&root, TRANSFER_STATUS_TAB)?;
+    // `status_root` accepts `LeftFrame` so read-only pages do not time out waiting for absent
+    // edit tabs; give editable pages a few frames to finish binding `transfer-status-tab` before
+    // concluding it is absent (#71).
+    let has_transfer_tab = poll_for(READ_BACK_TRIES, || {
+        Ok(has_tab(&root, TRANSFER_STATUS_TAB)?.then_some(()))
+    })?
+    .is_some();
     let has_loan_tab = has_tab(&root, LOAN_STATUS_TAB)?;
     if !has_transfer_tab && (transfer.is_some() || asking.is_some()) {
         let current = parse_transfer_status(&status_texts(&root)?);
