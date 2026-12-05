@@ -857,6 +857,16 @@ fn namesakes_are_never_guessed_between() {
         pick_player(found, "João Silva"),
         Pick::Ambiguous(vec![("João Silva".into(), 11), ("João Silva".into(), 12)])
     );
+    // In live FM 27, every GlobalSearchCard PlayerResult carries `<link="0">`: two distinct rows
+    // with the same name must still be reported as ambiguous (#71).
+    let link_zero = vec![
+        result("s/0/name", 0, "Rui Silva"),
+        result("s/1/name", 0, "Rui Silva"),
+    ];
+    assert_eq!(
+        pick_player(link_zero, "Rui Silva"),
+        Pick::Ambiguous(vec![("Rui Silva".into(), 0), ("Rui Silva".into(), 0)])
+    );
     // An initial reads as several players: none is chosen.
     let found = vec![
         result("s/0", 11, "João Silva"),
@@ -1593,17 +1603,28 @@ fn transfer_status_rebinds_when_open_for_another_player() {
 
     use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
 
-    // TransferStatus is open for Vangelis Pavlidis; asking for Heorhii Sudakov opens Sudakov's
-    // PlayerReport (hiding TransferStatus) and dispatches open_bound_secondary_tab to rebind it.
+    // TransferStatus is open for Vangelis Pavlidis; asking for Heorhii Sudakov looks in
+    // SquadScreen first (#71), opens Sudakov's PlayerReport (hiding TransferStatus), and
+    // dispatches open_bound_secondary_tab to rebind it.
     let mut current_player = "Vangelis Pavlidis";
     let mut status_in_front = true;
+    let mut squad_open = false;
     let dispatched = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&dispatched);
     let server = ScriptedServer::start(move |line| {
         let request: Value = serde_json::from_str(line).unwrap();
         let result = match request["op"].as_str().unwrap() {
             "game_state" => {
-                json!({"phase": "in_game", "open_panels": [PLAYER_REPORT, "TransferStatus"]})
+                let mut panels = vec![PLAYER_REPORT, "TransferStatus"];
+                if squad_open {
+                    panels.push(SQUAD_SCREEN);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(SQUAD_SCREEN));
+                squad_open = true;
+                json!({"opened": true})
             }
             "open_bound_secondary_tab" => {
                 assert_eq!(request["panel"], json!("TransferStatus"));
@@ -1621,8 +1642,8 @@ fn transfer_status_rebinds_when_open_for_another_player() {
                 Some("transfer-status-tab") => json!({"matches": [
                     {"path": "0/8/0/tab", "name": "transfer-status-tab", "shown": status_in_front, "enabled": true}
                 ]}),
-                None if request["text"] == json!("sudakov") => json!({"matches": [
-                    {"path": "0/5/link", "type": "SIText", "text": "<link=\"71108249\">Heorhii Sudakov</link>", "shown": true, "enabled": true}
+                Some(TERM_LABEL) => json!({"matches": [
+                    {"path": "0/5/link", "name": TERM_LABEL, "type": "SIText", "text": "<link=\"71108249\">Heorhii Sudakov</link>", "shown": true, "enabled": true, "ancestors": [PLAYER_NAME_CELL]}
                 ]}),
                 _ => json!({"matches": []}),
             },
@@ -2183,4 +2204,179 @@ fn contract_sign_refuses_exit_only_card_and_cancel_closes_it() {
     assert_eq!(cancelled["outcome"]["closed"], json!(true));
     assert_eq!(presses.load(Ordering::SeqCst), 1);
     assert!(!open.load(Ordering::SeqCst));
+}
+
+#[test]
+fn ambiguous_common_name_refuses_instead_of_opening_another_clubs_player() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let search_open = Arc::new(AtomicBool::new(false));
+    let search_open_srv = search_open.clone();
+    let on_squad = Arc::new(AtomicBool::new(false));
+    let on_squad_srv = on_squad.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec!["PortalScreen"];
+                if search_open_srv.load(Ordering::SeqCst) {
+                    panels.push(GLOBAL_SEARCH_CARD);
+                }
+                if on_squad_srv.load(Ordering::SeqCst) {
+                    panels.push(SQUAD_SCREEN);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => {
+                // Must only ever open SquadScreen to check own squad — never RecruitmentScreen /
+                // PlayerDatabase once global_search already proved the name is ambiguous (#71).
+                assert_eq!(request["panel"], json!(SQUAD_SCREEN));
+                on_squad_srv.store(true, Ordering::SeqCst);
+                json!({"opened": true})
+            }
+            "ui_find" => match (
+                request["name"].as_str(),
+                request["type"].as_str(),
+                request["under"].as_str(),
+            ) {
+                (Some(GLOBAL_SEARCH_BUTTON), _, _) => json!({"matches": [
+                    {"path": "0/search_btn", "name": GLOBAL_SEARCH_BUTTON, "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                (Some(GLOBAL_SEARCH_CARD), _, _) => json!({"matches": [
+                    {"path": "0/search", "name": GLOBAL_SEARCH_CARD, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("TextField"), Some("0/search")) => json!({"matches": [
+                    {"path": "0/search/input", "name": null, "type": "TextField", "value": "", "shown": true, "enabled": true, "ancestors": ["SearchInputPanel"]}
+                ]}),
+                (Some("primary-text"), _, Some("0/search")) => json!({"matches": [
+                    {"path": "0/search/r0", "name": "primary-text", "type": "SIText", "text": "<link=\"101\">Rui Silva</link>", "shown": true, "enabled": true, "ancestors": ["PlayerResult"]},
+                    {"path": "0/search/r1", "name": "primary-text", "type": "SIText", "text": "<link=\"202\">Rui Silva</link>", "shown": true, "enabled": true, "ancestors": ["PlayerResult"]}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/search_btn"));
+                search_open_srv.store(true, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "ui_set_value" => json!({"value": request["value"]}),
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = open_player("Rui Silva").unwrap_err();
+    assert_eq!(err.code, Code::InvalidArgument);
+    assert!(
+        err.message.contains("2 players match"),
+        "got {}",
+        err.message
+    );
+}
+
+#[test]
+fn open_own_player_checks_squad_screen_before_global_search() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let squad_open = Arc::new(AtomicBool::new(false));
+    let squad_open_srv = squad_open.clone();
+    let report_open = Arc::new(AtomicBool::new(false));
+    let report_open_srv = report_open.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec!["PortalScreen"];
+                if squad_open_srv.load(Ordering::SeqCst) {
+                    panels.push(SQUAD_SCREEN);
+                }
+                if report_open_srv.load(Ordering::SeqCst) {
+                    panels.push(PLAYER_REPORT);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(SQUAD_SCREEN));
+                squad_open_srv.store(true, Ordering::SeqCst);
+                json!({"opened": true})
+            }
+            "ui_find" => match request["name"].as_str() {
+                Some(GLOBAL_SEARCH_BUTTON) => {
+                    panic!("open_own_player must check SquadScreen before global search (#71)")
+                }
+                Some(TITLE_PLAYER_NAME) if report_open_srv.load(Ordering::SeqCst) => {
+                    json!({"matches": [
+                        {"path": "0/3/name", "name": TITLE_PLAYER_NAME, "text": "João Silva", "shown": true, "enabled": true}
+                    ]})
+                }
+                Some(TERM_LABEL) => json!({"matches": [
+                    {"path": "0/5/row0", "name": TERM_LABEL, "type": "SIText", "text": "<link=\"0\">João Silva</link>", "shown": true, "enabled": true, "ancestors": [PLAYER_NAME_CELL]}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/5/row0"));
+                report_open_srv.store(true, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    assert_eq!(open_own_player("João Silva").unwrap(), "João Silva");
+}
+
+#[test]
+fn open_own_player_refuses_ambiguous_squad_matches() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let squad_open = Arc::new(AtomicBool::new(false));
+    let squad_open_srv = squad_open.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let mut panels = vec!["PortalScreen"];
+                if squad_open_srv.load(Ordering::SeqCst) {
+                    panels.push(SQUAD_SCREEN);
+                }
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "open_tab" => {
+                assert_eq!(request["panel"], json!(SQUAD_SCREEN));
+                squad_open_srv.store(true, Ordering::SeqCst);
+                json!({"opened": true})
+            }
+            "ui_find" => match request["name"].as_str() {
+                Some(TERM_LABEL) => json!({"matches": [
+                    {"path": "0/5/row0", "name": TERM_LABEL, "type": "SIText", "text": "<link=\"0\">João Silva</link>", "shown": true, "enabled": true, "ancestors": [PLAYER_NAME_CELL]},
+                    {"path": "0/5/row1", "name": TERM_LABEL, "type": "SIText", "text": "<link=\"0\">Jorge Silva</link>", "shown": true, "enabled": true, "ancestors": [PLAYER_NAME_CELL]}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = open_own_player("J. Silva").unwrap_err();
+    assert_eq!(err.code, Code::InvalidArgument);
+    assert!(
+        err.message.contains("2 players match"),
+        "got {}",
+        err.message
+    );
 }

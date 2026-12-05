@@ -5193,7 +5193,62 @@ pub fn transfer_history_read(_arguments: &Value) -> ToolResult {
 
 const ARRANGE_FRIENDLY_CARD: &str = "ArrangeFriendlyCard";
 const CALENDAR_FIXTURES_TAB: &str = "CalendarToolFixturesTab";
-const AGENDA_LABELS: [&str; 2] = ["Agenda", "Fixtures"];
+const AGENDA_LABELS: [&str; 3] = ["Agenda", "Fixture Schedule", "Fixtures"];
+
+/// Strip a trailing fee suffix such as `" (€31.95K)"` or `" (31,95m €)"` from an opponent row in
+/// `ArrangeFriendlyCard`, while keeping non-fee parentheticals intact.
+pub(crate) fn friendly_club_name(label: &str) -> &str {
+    let trimmed = label.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(" (")
+        && let Some(inner) = tail.strip_suffix(')')
+        && (inner.contains('€')
+            || inner.contains('£')
+            || inner.contains('$')
+            || inner.chars().any(|c| c.is_ascii_digit()))
+    {
+        return head.trim();
+    }
+    trimmed
+}
+
+/// Check whether `opponent` appears as a scheduled fixture on `CalendarToolFixturesTab` (scanning
+/// any virtualised fixture list so dates further down the month are not missed, #88).
+fn fixture_in_schedule(opponent: &str) -> Result<bool, ToolError> {
+    let club = friendly_club_name(opponent).to_lowercase();
+    if club.is_empty() {
+        return Ok(false);
+    }
+    let Some(tab) = find(json!({ "name": CALENDAR_FIXTURES_TAB, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown && el.name.as_deref() == Some(CALENDAR_FIXTURES_TAB))
+    else {
+        return Ok(false);
+    };
+    let check_view = || -> Result<Option<()>, ToolError> {
+        let texts = shown(json!({ "type": "SIText", "under": tab.path, "limit": 240 }))?;
+        let found = texts.iter().any(|el| {
+            plain(el).is_some_and(|text| {
+                let lower = text.to_lowercase();
+                lower == club || (el.under("ClubLink") && lower.contains(&club))
+            })
+        });
+        Ok(found.then_some(()))
+    };
+    let scroll = find(json!({ "type": "SIScrollView", "under": tab.path, "limit": 6 }))?
+        .into_iter()
+        .find(|el| {
+            el.shown
+                && el
+                    .classes
+                    .iter()
+                    .any(|c| c == "virtualised-list__scroll-view")
+        });
+    if let Some(scroll) = scroll {
+        Ok(scan_list(&scroll.path, LIST_STEP, 10, check_view)?.is_some())
+    } else {
+        Ok(check_view()?.is_some())
+    }
+}
 
 /// The `game_friendly_arrange` tool: open `ArrangeFriendlyCard` (`PortalScreen` -> `Calendário`
 /// -> `Agenda` -> `ArrangeFriendly`), optionally set `venue` (`home`/`away`), list available
@@ -5429,15 +5484,41 @@ pub fn friendly_arrange(arguments: &Value) -> ToolResult {
     let (dialog_title, dialog_message, dialog_handled) = wait_for_modal_and_handle(true)?;
 
     let closed = panel_closes(ARRANGE_FRIENDLY_CARD, 15)?;
+    if !closed && !dialog_handled {
+        return Err(not_confirmed(
+            ARRANGE_FRIENDLY_CARD,
+            "Confirm was pressed but ArrangeFriendlyCard did not close",
+        ));
+    }
+
+    // Read back from CalendarToolFixturesTab instead of reporting arranged purely from the card
+    // closing (#88): internal friendlies appear immediately, while external clubs answer a
+    // proposal via inbox over the next 1-2 days.
+    let fixture_found =
+        poll_for(6, || Ok(fixture_in_schedule(&matched_opp)?.then_some(())))?.is_some();
+    let status = if fixture_found {
+        "confirmed"
+    } else {
+        "pending"
+    };
+    let next_step = if fixture_found {
+        "The friendly appears in the Fixture Schedule."
+    } else {
+        "The friendly proposal was sent and the card closed, but the fixture does not appear in the Fixture Schedule yet. External clubs answer friendly proposals via inbox over the next 1-2 days (call game_advance, then game_inbox_list)."
+    };
 
     Ok(json!({
-        "arranged": closed || dialog_handled,
+        "arranged": fixture_found,
+        "proposed": true,
+        "status": status,
+        "fixture_found": fixture_found,
         "date": date,
         "venue": want_venue,
         "category": matched_cat,
         "opponent": matched_opp,
         "dialog_title": dialog_title,
         "dialog_message": dialog_message,
+        "next_step": next_step,
     }))
 }
 
@@ -5956,5 +6037,26 @@ mod tests {
         );
         assert_eq!(rows[1]["group"], serde_json::json!("Contratos"));
         assert_eq!(last_group.as_deref(), Some("Contratos"));
+    }
+
+    #[test]
+    fn friendly_club_name_strips_fee_suffix_and_agenda_includes_english_label() {
+        assert_eq!(
+            super::friendly_club_name("AD Almada 2015 (€31.95K)"),
+            "AD Almada 2015"
+        );
+        assert_eq!(
+            super::friendly_club_name("Atlético CP B (32,02m €)"),
+            "Atlético CP B"
+        );
+        assert_eq!(
+            super::friendly_club_name("Benfica Under 19s"),
+            "Benfica Under 19s"
+        );
+        assert_eq!(
+            super::friendly_club_name("FC Example (B)"),
+            "FC Example (B)"
+        );
+        assert!(super::AGENDA_LABELS.contains(&"Fixture Schedule"));
     }
 }

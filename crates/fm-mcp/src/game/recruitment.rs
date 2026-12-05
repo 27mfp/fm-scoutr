@@ -529,9 +529,13 @@ pub(crate) fn pick_player(matches: Vec<Element>, name: &str) -> Pick {
             continue;
         };
         let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
-        let seen = distinct.iter().any(|(other, other_id, _)| {
+        let seen = distinct.iter().any(|(other, other_id, other_el)| {
             if id != 0 && *other_id != 0 {
                 *other_id == id
+            } else if link.under("PlayerResult") && other_el.under("PlayerResult") {
+                // Every PlayerResult row in GlobalSearchCard is a distinct player even though
+                // FM 27 uses `<link="0">` (link slot 0 within each SIText) on every row (#71).
+                other_el.path == link.path
             } else {
                 words(other) == words(&label)
             }
@@ -597,12 +601,14 @@ fn lookup_player_link(name: &str) -> Result<Result<Element, Vec<(String, u64)>>,
     }
     if found.is_none() && !candidates.is_empty() {
         // Several players by this name: the club's own squad is the likeliest one a manager means.
+        // Do not fall through to scout reports or the global player database when ambiguous, since
+        // those pick the first matching namesake from another club (#71).
         found = squad_link(name)?;
     }
-    if found.is_none() {
+    if found.is_none() && candidates.is_empty() {
         found = read_scout_reports(Some(name))?.1;
     }
-    if found.is_none() {
+    if found.is_none() && candidates.is_empty() {
         found = search_database(name)?;
     }
     if found.is_none() && candidates.is_empty() {
@@ -625,6 +631,34 @@ fn wait_for_lookup_settle() -> Result<(), ToolError> {
     })?;
     pause();
     Ok(())
+}
+
+/// Open one of the club's own players' reports: reuse an already-open report for `name`, otherwise
+/// search the club's own squads first (first team on `SquadScreen`, then reserve/youth squads via
+/// `TeamSquadReport`) before falling back to global search for loaned-out players (#71). Ambiguous
+/// matches are never guessed between.
+pub(crate) fn open_own_player(name: &str) -> Result<String, ToolError> {
+    open_player_with(name, lookup_own_player_link)
+}
+
+/// Look up one of the club's own players, checking the club's squads before global search so a
+/// common name like "João Silva" or "Rui Silva" never opens another club's player (#71).
+fn lookup_own_player_link(name: &str) -> Result<Result<Element, Vec<(String, u64)>>, ToolError> {
+    match squad_pick(name)? {
+        Pick::One(link) => return Ok(Ok(link)),
+        Pick::Ambiguous(seen) => return Ok(Err(seen)),
+        Pick::None => {}
+    }
+    match reserve_squad_pick(name)? {
+        Pick::One(link) => return Ok(Ok(link)),
+        Pick::Ambiguous(seen) => return Ok(Err(seen)),
+        Pick::None => {}
+    }
+    match global_search(name)? {
+        Pick::One(link) => Ok(Ok(link)),
+        Pick::Ambiguous(seen) => Ok(Err(seen)),
+        Pick::None => Ok(Err(Vec::new())),
+    }
 }
 
 pub(crate) fn open_player(name: &str) -> Result<String, ToolError> {
@@ -750,11 +784,105 @@ fn global_search(name: &str) -> Result<Pick, ToolError> {
     Ok(pick_player(settled(READ_BACK_TRIES, matches)?, name))
 }
 
-/// The squad screen's name link that is `name`, for the club's own first-team players.
-fn squad_link(name: &str) -> Result<Option<Element>, ToolError> {
+/// Tabs on `SquadScreen`'s secondary bar that are not reserve/youth squad dropdowns.
+const SQUAD_NON_TEAM_TABS: [&str; 16] = [
+    "visão geral",
+    "overview",
+    "equipa principal",
+    "first team",
+    "dinâmica",
+    "dynamics",
+    "empréstimos",
+    "loans",
+    "camadas jovens",
+    "youth",
+    "centro médico",
+    "medical centre",
+    "internacionais",
+    "internationals",
+    "equipa técnica",
+    "staff",
+];
+
+/// The squad screen's name link(s) that match `name`, for the club's own first-team players.
+fn squad_pick(name: &str) -> Result<Pick, ToolError> {
     bridge::open_tab(Some(SQUAD_SCREEN))?;
     wait_for_panel("player", SQUAD_SCREEN)?;
-    table_link(name)
+    table_pick(name, None)
+}
+
+/// The squad screen's name link that is `name`, for the club's own first-team players.
+fn squad_link(name: &str) -> Result<Option<Element>, ToolError> {
+    Ok(match squad_pick(name)? {
+        Pick::One(link) => Some(link),
+        Pick::None | Pick::Ambiguous(_) => None,
+    })
+}
+
+/// Search the club's reserve and youth squads (`TeamSquadReport` tabs on `SquadScreen`) for
+/// `name`. Assumes `SquadScreen` is already open (called right after `squad_pick`).
+fn reserve_squad_pick(name: &str) -> Result<Pick, ToolError> {
+    let tab_labels: Vec<String> = shown(json!({ "type": "SIText", "limit": 120 }))?
+        .into_iter()
+        .filter(|el| el.under(SECONDARY_TABS))
+        .filter_map(|el| plain(&el))
+        .filter(|label| !labels::is_label(label, &SQUAD_NON_TEAM_TABS))
+        .collect();
+    for label in tab_labels {
+        let Some(tab) = shown(json!({ "type": "SIText", "limit": 120 }))?
+            .into_iter()
+            .find(|el| {
+                el.under(SECONDARY_TABS)
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|text| text.eq_ignore_ascii_case(&label))
+            })
+        else {
+            continue;
+        };
+        press(&tab)?;
+        let Some(entry) = poll_for(READ_BACK_TRIES, || {
+            let Some(menu) = find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+            else {
+                return Ok(None);
+            };
+            Ok(shown(json!({
+                "type": "SIText",
+                "under": format!("{}/0", menu.path),
+                "limit": 20,
+            }))?
+            .into_iter()
+            .find(|el| named(el, "NavEntry")))
+        })?
+        else {
+            continue;
+        };
+        press(&entry)?;
+        let opened = poll_for(READ_BACK_TRIES, || {
+            Ok(panel_open("TeamSquadReport")?.then_some(()))
+        })?;
+        if opened.is_none() {
+            continue;
+        }
+        pause();
+        let Some(root) = find(json!({ "name": "TeamSquadReport", "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path)
+        else {
+            continue;
+        };
+        match table_pick(name, Some(&root))? {
+            Pick::None => {
+                bridge::open_tab(Some(SQUAD_SCREEN))?;
+                wait_for_panel("player", SQUAD_SCREEN)?;
+            }
+            found => return Ok(found),
+        }
+    }
+    Ok(Pick::None)
 }
 
 /// The text field of the condition row labelled `condition`: of the card's fields, the one that
@@ -878,10 +1006,18 @@ pub(crate) fn apply_name_search(query: &str) -> Result<(), ToolError> {
     wait_for_panel_closed("search", SEARCH_CARD)
 }
 
-/// The name link that is `name` in the player table on screen (the filtered database or the
-/// squad), scrolling the table: it binds only the rows in view.
-fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
-    let names = || shown(json!({ "type": "SIText", "name": TERM_LABEL }));
+/// The name link(s) matching `name` in the player table on screen (the filtered database or a
+/// squad), scrolling the table: it binds only the rows in view. Scans the whole table so two
+/// teammates matching an abbreviated query ("J. Silva") are reported as `Pick::Ambiguous` rather
+/// than guessed between (#71).
+fn table_pick(name: &str, under: Option<&str>) -> Result<Pick, ToolError> {
+    let names = || -> Result<Vec<Element>, ToolError> {
+        let mut query = json!({ "type": "SIText", "name": TERM_LABEL, "limit": 200 });
+        if let Some(root) = under {
+            query["under"] = json!(root);
+        }
+        shown(query)
+    };
     let is_player = |text: &Element| {
         text.under(PLAYER_NAME_CELL) && plain(text).is_some_and(|label| same_player(&label, name))
     };
@@ -895,7 +1031,7 @@ fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
         }
     }
     let Some(first) = cells.iter().find(|text| text.under(PLAYER_NAME_CELL)) else {
-        return Ok(None);
+        return Ok(Pick::None);
     };
     let scroll = scroll_of(first)?;
     let max = match &scroll {
@@ -904,11 +1040,57 @@ fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
             .unwrap_or(0.0),
         None => 0.0,
     };
+    let mut distinct: Vec<(String, u64, f64, Element)> = Vec::new();
     let mut offset = 0.0;
     for _ in 0..SCOUT_SCROLLS {
         pause();
-        if let Some(link) = names()?.into_iter().find(|text| is_player(text)) {
-            return Ok(Some(link));
+        let visible: Vec<Element> = names()?
+            .into_iter()
+            .filter(|text| is_player(text))
+            .collect();
+        // Two matching rows visible simultaneously at different paths are distinct players even
+        // when they share the exact same name and `<link="0">`.
+        if visible.len() > 1 {
+            let mut same_view = Vec::new();
+            for link in &visible {
+                let Some(label) = plain(link) else { continue };
+                let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
+                if !same_view
+                    .iter()
+                    .any(|(_, other_id, other_path): &(String, u64, String)| {
+                        (id != 0 && *other_id == id) || other_path == &link.path
+                    })
+                {
+                    same_view.push((label, id, link.path.clone()));
+                }
+            }
+            if same_view.len() > 1 {
+                let whole: Vec<usize> = (0..same_view.len())
+                    .filter(|&i| words(&same_view[i].0) == words(name))
+                    .collect();
+                if whole.len() != 1 {
+                    return Ok(Pick::Ambiguous(
+                        same_view
+                            .into_iter()
+                            .map(|(label, id, _)| (label, id))
+                            .collect(),
+                    ));
+                }
+            }
+        }
+        for link in visible {
+            let Some(label) = plain(&link) else { continue };
+            let id = link.text.as_deref().and_then(first_link).unwrap_or(0);
+            let seen = distinct.iter().any(|(other, other_id, _, _)| {
+                if id != 0 && *other_id != 0 {
+                    *other_id == id
+                } else {
+                    words(other) == words(&label)
+                }
+            });
+            if !seen {
+                distinct.push((label, id, offset, link));
+            }
         }
         let Some(scroll) = &scroll else { break };
         if offset >= max {
@@ -917,7 +1099,44 @@ fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
         offset = (offset + SCROLL_STEP).min(max);
         bridge::ui_set_value(scroll, json!(offset))?;
     }
-    Ok(None)
+    let whole: Vec<usize> = (0..distinct.len())
+        .filter(|&at| words(&distinct[at].0) == words(name))
+        .collect();
+    let chosen = match (distinct.len(), whole.as_slice()) {
+        (0, _) => return Ok(Pick::None),
+        (1, _) => 0,
+        (_, [only]) => *only,
+        _ => {
+            return Ok(Pick::Ambiguous(
+                distinct
+                    .into_iter()
+                    .map(|(label, id, _, _)| (label, id))
+                    .collect(),
+            ));
+        }
+    };
+    let (label, _, win_offset, el) = distinct.swap_remove(chosen);
+    if let Some(scroll) = &scroll
+        && (win_offset - offset).abs() > f64::EPSILON
+    {
+        bridge::ui_set_value(scroll, json!(win_offset))?;
+        pause();
+        if let Some(refreshed) = names()?.into_iter().find(|text| {
+            text.under(PLAYER_NAME_CELL) && plain(text).is_some_and(|l| words(&l) == words(&label))
+        }) {
+            return Ok(Pick::One(refreshed));
+        }
+    }
+    Ok(Pick::One(el))
+}
+
+/// The name link that is `name` in the player table on screen (the filtered database or the
+/// squad), scrolling the table: it binds only the rows in view.
+fn table_link(name: &str) -> Result<Option<Element>, ToolError> {
+    Ok(match table_pick(name, None)? {
+        Pick::One(link) => Some(link),
+        Pick::None | Pick::Ambiguous(_) => None,
+    })
 }
 
 /// The report's attribute sections, positions, roles and the profile beside them.
