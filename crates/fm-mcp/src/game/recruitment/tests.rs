@@ -1823,3 +1823,142 @@ fn contract_renewal_resolves_contract_tab_via_label_id() {
     assert_eq!(entry, "Vertragsverhandlungen aufnehmen");
     assert!(dialog.is_none());
 }
+
+#[test]
+fn trade_offer_with_index_reuses_matching_open_card_for_read_and_reject() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let open = Arc::new(AtomicBool::new(true));
+    let open_srv = open.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalScreen"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "inbox_list" => json!({
+                "messages": [{
+                    "index": 0,
+                    "id": "1970170212:639835",
+                    "title": "Stoke make offer for Lawrence Ennali",
+                    "body": "Stoke have made an offer for Lawrence Ennali.",
+                    "responded": false
+                }]
+            }),
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Aceitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/a2", "name": "text", "type": "SIText", "text": "Rejeitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Stoke", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Lawrence Ennali)", "shown": true, "enabled": true}
+                ]}),
+                other => panic!("unexpected ui_find {other:?}"),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/offer/a2"));
+                open_srv.store(false, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let read = trade::trade_offer(&json!({"index": 0, "action": "read"})).unwrap();
+    assert_eq!(read["club"], json!("Stoke"));
+    assert_eq!(read["player"], json!("Lawrence Ennali"));
+    assert!(open.load(Ordering::SeqCst));
+
+    let rejected = trade::trade_offer(&json!({"index": 0, "action": "reject"})).unwrap();
+    assert_eq!(rejected["pressed"], json!("Rejeitar Proposta"));
+    assert_eq!(rejected["closed"], json!(true));
+    assert!(!open.load(Ordering::SeqCst));
+}
+
+#[test]
+fn trade_offer_with_index_closes_non_matching_open_card_before_opening_inbox() {
+    use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let card_open = Arc::new(AtomicBool::new(true));
+    let card_open_srv = card_open.clone();
+    let left_card = Arc::new(AtomicBool::new(false));
+    let left_card_srv = left_card.clone();
+    let inbox_read_after_close = Arc::new(AtomicBool::new(false));
+    let inbox_read_after_close_srv = inbox_read_after_close.clone();
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let panels = if card_open_srv.load(Ordering::SeqCst) {
+                    vec![OFFER_TOOL]
+                } else {
+                    vec!["PortalScreen"]
+                };
+                json!({"phase": "in_game", "open_panels": panels})
+            }
+            "inbox_list" => {
+                if !card_open_srv.load(Ordering::SeqCst) {
+                    inbox_read_after_close_srv.store(true, Ordering::SeqCst);
+                }
+                json!({
+                    "messages": [{
+                        "index": 0,
+                        "id": "1970170212:639835",
+                        "title": "Stoke make offer for Lawrence Ennali",
+                        "body": "Stoke have made an offer for Lawrence Ennali.",
+                        "responded": false
+                    }]
+                })
+            }
+            "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                (Some(OFFER_TOOL), _) => json!({"matches": [
+                    {"path": "0/offer", "name": OFFER_TOOL, "type": "Panel", "shown": true, "enabled": true}
+                ]}),
+                (None, Some("0/offer")) => json!({"matches": [
+                    {"path": "0/offer/a1", "name": "text", "type": "SIText", "text": "Aceitar Proposta", "shown": true, "enabled": true, "ancestors": ["TitleFrame", "StandardButton"]},
+                    {"path": "0/offer/club", "name": "club-player-text", "type": "SIText", "text": "Stoke", "shown": true, "enabled": true},
+                    {"path": "0/offer/player", "name": "player-text", "type": "SIText", "text": "(Lawrence Ennali)", "shown": true, "enabled": true}
+                ]}),
+                (Some(BACK_BUTTON), _) => json!({"matches": [
+                    {"path": "0/bar/back", "name": BACK_BUTTON, "type": "SIButton", "shown": true, "enabled": true}
+                ]}),
+                _ => json!({"matches": []}),
+            },
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/bar/back"));
+                card_open_srv.store(false, Ordering::SeqCst);
+                left_card_srv.store(true, Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let err = trade::trade_offer(&json!({"index": 1, "action": "read"})).unwrap_err();
+    assert!(left_card.load(Ordering::SeqCst));
+    assert!(!card_open.load(Ordering::SeqCst));
+    assert!(inbox_read_after_close.load(Ordering::SeqCst));
+    assert_eq!(err.code, Code::NotFound);
+    assert!(
+        err.message.contains("no message with index 1"),
+        "got {}",
+        err.message
+    );
+}
