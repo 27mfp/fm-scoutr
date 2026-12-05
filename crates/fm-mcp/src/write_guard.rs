@@ -108,6 +108,7 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         }
         "game_set_piece_routine" => {
             matches!(str_arg(arguments, "action"), None | Some("read"))
+                && !has_any_non_null(arguments, &["slot", "instruction"])
         }
         "game_match_sub" => !has_any_non_null(arguments, &["out", "in"]),
         "game_match_tactics" => !has_any_non_null(arguments, &["mentality", "tactic_slot"]),
@@ -520,6 +521,30 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(write, GuardDecision::DryRun(_)));
+
+        // game_set_piece_routine: reading / previewing with side is read-only; slot writes and
+        // create/duplicate/remove dry-run unless apply: true (#52, #85).
+        let routine = find("game_set_piece_routine").unwrap();
+        assert!(matches!(
+            enforce_and_prepare(routine, &json!({"preview": true, "side": "right"})).unwrap(),
+            GuardDecision::Run(_)
+        ));
+        assert!(matches!(
+            enforce_and_prepare(routine, &json!({"slot": "A1", "instruction": "Near Post"}))
+                .unwrap(),
+            GuardDecision::DryRun(_)
+        ));
+        assert!(matches!(
+            enforce_and_prepare(routine, &json!({"action": "duplicate"})).unwrap(),
+            GuardDecision::DryRun(_)
+        ));
+
+        // game_set_piece_priorities: coach_assign runs native dry-run (confirm: false) by default.
+        let priorities = find("game_set_piece_priorities").unwrap();
+        assert_eq!(
+            enforce_and_prepare(priorities, &json!({"action": "coach_assign"})).unwrap(),
+            GuardDecision::Run(json!({"action": "coach_assign", "confirm": false}))
+        );
     }
 
     #[test]
