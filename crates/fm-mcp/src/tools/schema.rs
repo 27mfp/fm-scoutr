@@ -2054,27 +2054,31 @@ pub fn list() -> Vec<Value> {
              and the instruction each slot of the current routine has: A slots in the box \
              (Ameaças aéreas, Ameaças na grande área), C creators and D defensive recoverers \
              outside it, the D slots with a fallback instruction. Optionally choose the set \
-             piece and scenario first (as game_set_pieces_manage does), create a routine from a \
-             template, duplicate or remove the current one, or set one of its slots' \
-             instruction (or, with secondary, its fallback) and confirm it by reading the row \
-             back. A wrong instruction or template returns the options; an instruction the menu \
-             greys out, because another slot holds one only a single slot may hold, is refused \
-             with the slots holding it and the menu closed. Edits apply to the current \
-             routine; switching to another one is not supported (the game's routine toggles \
-             answer only a pointer click). With preview, also read the starting-eleven preview: \
-             which player takes each instruction, with number and position, and the taker; \
-             the preview is turned off again. Which player fills a slot follows from the slot's \
-             category and the squad's ranking for it (game_set_piece_priorities); the game moves \
-             instructions between categories only by dragging, which this tool cannot do.",
+             piece and scenario first (as game_set_pieces_manage does), switch the left/right side \
+             (read from SetPieceSide via ui_bindings), create a routine from a template, \
+             duplicate or remove the current one, or set one of its slots' instruction (or, with \
+             secondary, its fallback) and confirm it by reading the row back. A wrong instruction \
+             or template returns the options; an instruction the menu greys out, because another \
+             slot holds one (as primary or secondary) that only a single slot may hold, is refused \
+             with the slots holding it and the menu closed. Edits apply to the current routine; \
+             switching to another one is not supported (the game's routine toggles are bare \
+             VisualElements with no bound events and answer only a pointer click). With preview, \
+             also read the starting-eleven preview across attacking/defending corners and free \
+             kicks: which player takes each instruction (with number and position), the active \
+             side (left/right), and the taker (for attacking routines); the preview is turned off \
+             again. Which player fills a slot follows from the slot's category and the squad's \
+             ranking for it (game_set_piece_priorities); the game moves instructions between \
+             categories only by dragging, which this tool cannot do.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional, chosen first: a type of the set-piece type menu: Cantos / Corners, or a type inside the Livres / Free Kicks or Lançamentos / Throw-Ins folder (Largo / Wide, Terço central / Middle Third), alone or as \"Folder / Type\". A folder alone or an unknown type returns every option."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
+                "side": {"type": "string", "enum": ["left", "right"], "description": "Optional: switch the pitch/preview side (left / right, Esquerdo / Direito) and confirm via SetPieceSide."},
                 "action": {"type": "string", "enum": ["create", "duplicate", "remove"], "description": "Optional: create a new routine from template, duplicate the current one, or remove the current one (its confirmation is accepted; the game allows it only with more than one)."},
                 "template": {"type": "string", "description": "For create: the starting routine, e.g. Primeiro Poste (Efeito Para Fora); a wrong one returns the options."},
                 "slot": {"type": "string", "description": "Slot code to change, e.g. A1, C2, D3."},
                 "instruction": {"type": "string", "description": "The instruction label for slot, e.g. Atacar 2º Poste."},
                 "secondary": {"type": "boolean", "default": false, "description": "true to set a D slot's fallback instruction instead."},
-                "preview": {"type": "boolean", "default": false, "description": "true to also read the starting-eleven preview (player, number, position, instruction; taker)."}
+                "preview": {"type": "boolean", "default": false, "description": "true to also read the starting-eleven preview (player, number, position, instruction, side, taker)."}
             }),
         ),
         tool(
@@ -2092,16 +2096,18 @@ pub fn list() -> Vec<Value> {
              move swapped two players' instructions in the starting-eleven preview. With player and \
              action move_up or move_down, move that player one place; with category (and no \
              player) and action move_up or move_down, reorder that category in category_order \
-             (the fixed taker entry is refused). Without confirm: true only the move is reported. \
-             The lists are read back, and the popup is closed again. The ranking is virtualised; \
-             the whole squad is read by scrolling it, and a player anywhere in it can be moved.",
+             (the fixed taker entry is refused); with action coach_assign, ask the set-piece coach \
+             to assign all categories (omit category) or one category (pass category) via \
+             SIDropdown_AskSetPieceCoachToAssign. Without apply: true only the planned change and \
+             options are reported. The lists are read back, and the popup is closed again. The \
+             ranking is virtualised; the whole squad is read by scrolling it, and a player \
+             anywhere in it can be moved.",
             json!({
                 "set_piece_type": {"type": "string", "description": "Optional: chosen first, as in game_set_pieces_manage."},
                 "scenario": {"type": "string", "description": "Optional: attacking or defending, chosen first."},
-                "category": {"type": "string", "description": "Optional: the category tab to show, e.g. Criadores; default the one the popup opens on. A wrong one returns the categories."},
-                "player": {"type": "string", "description": "With action: the player to move, as the ranking lists them."},
-                "action": {"type": "string", "enum": ["move_up", "move_down"], "description": "Optional: move player one place up or down the category's ranking."},
-                "confirm": {"type": "boolean", "default": false, "description": "true to move; otherwise the move is only reported."}
+                "category": {"type": "string", "description": "Optional: the category tab to show (or assign with coach_assign), e.g. Criadores; default the one the popup opens on (or all categories for coach_assign). A wrong one returns the categories."},
+                "player": {"type": "string", "description": "With action move_up/move_down: the player to move, as the ranking lists them."},
+                "action": {"type": "string", "enum": ["move_up", "move_down", "coach_assign"], "description": "Optional: move player/category one place up or down, or coach_assign to ask the set-piece coach to assign one or all categories."}
             }),
         ),
         tool_requiring(

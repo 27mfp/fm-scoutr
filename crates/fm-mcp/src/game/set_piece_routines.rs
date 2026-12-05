@@ -7,6 +7,7 @@
 
 use serde_json::{Value, json};
 
+use crate::game::bridge;
 use crate::game::club::wait_for_modal_and_handle;
 use crate::game::tactics::{
     open_set_pieces_tool, refuse_delegated_set_pieces, set_pieces_manage, set_preview,
@@ -20,6 +21,7 @@ use crate::reply::{Backend, Code, ToolError, ToolResult};
 const INSTRUCTIONS: &str = "SetPieceInstructions";
 const ROUTINES: &str = "SetPieceRoutine";
 const MENU: &str = "FloatingElement";
+const SIDE_HOST: &str = "Left-Right";
 const STEP: &str = "set-piece routine";
 /// The "+" next to the routines: create or duplicate a routine.
 const ADD_MENU: &str = "SIDropdown_AddPlan";
@@ -100,6 +102,122 @@ pub(crate) fn press_category_header() -> Result<(), ToolError> {
         .ok_or_else(|| not_confirmed(STEP, "the instructions show no category header to open"))?;
     press(&header)?;
     Ok(())
+}
+
+/// Whether `SetPieceInstructions` currently shows any category header (`OpenCardButton`).
+/// Throw-ins lay their screen out without A/C/D category headers; corners and free kicks show them.
+pub(crate) fn has_category_headers() -> Result<bool, ToolError> {
+    let Some(root) = find(json!({ "name": INSTRUCTIONS, "limit": 3 }))?
+        .into_iter()
+        .find(|el| el.shown)
+        .map(|el| el.path)
+    else {
+        return Ok(false);
+    };
+    Ok(
+        shown(json!({ "type": "SIText", "under": root, "limit": 150 }))?
+            .into_iter()
+            .any(|el| el.under("OpenCardButton")),
+    )
+}
+
+/// Read the active set-piece routine record (`SetPieceType`, `SetPieceSide`, `SetPieceScenario`,
+/// `SetPieceTaker`, `SetPieceRoutineName`...) from live `ui_bindings` (#85).
+/// Returns `Ok(None)` on an older bridge that predates `ui_bindings` or when no routine is bound.
+pub(crate) fn read_routine_binding() -> Result<Option<Value>, ToolError> {
+    let Some(reply) = bridge::ui_bound_records(Some("Routine"), &["SetPieceSide"])? else {
+        return Ok(None);
+    };
+    Ok(reply
+        .get("records")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("record"))
+                .find(|rec| rec.get("SetPieceSide").is_some())
+                .cloned()
+        }))
+}
+
+/// Decode the active side (`"left"` or `"right"`) from a routine binding record's `SetPieceSide`.
+/// Verified live in FM 27 on 2026-12-05: `0` = Left (`Esquerdo`), `1` = Right (`Direito`).
+pub(crate) fn parse_side(record: &Value) -> Option<&'static str> {
+    match record.get("SetPieceSide").and_then(Value::as_i64) {
+        Some(0) => Some("left"),
+        Some(1) => Some("right"),
+        _ => None,
+    }
+}
+
+fn normalize_side(raw: &str) -> Result<&'static str, ToolError> {
+    match raw.trim().to_lowercase().as_str() {
+        "left" | "esquerdo" | "esquerda" => Ok("left"),
+        "right" | "direito" | "direita" => Ok("right"),
+        other => Err(ToolError::invalid(
+            format!("unknown side {other:?}"),
+            "Pass side as \"left\" or \"right\".",
+        )),
+    }
+}
+
+/// Read the active preview side (`"left"` or `"right"`) from the routine's live binding.
+fn current_side() -> Result<Option<&'static str>, ToolError> {
+    Ok(read_routine_binding()?.as_ref().and_then(parse_side))
+}
+
+/// Switch the pitch/preview side (`Esquerdo` / `Direito` / `Left` / `Right`) via the two
+/// `SIButton`s under `Left-Right` (`[0]` = left, `[1]` = right) and confirm via `SetPieceSide`.
+fn set_preview_side(tool: &str, want: &'static str) -> Result<&'static str, ToolError> {
+    let Some(now) = current_side()? else {
+        return Err(not_confirmed(
+            STEP,
+            "cannot read active side (SetPieceSide) from ui_bindings; ensure the current FmAgent.dll is installed",
+        ));
+    };
+    if now == want {
+        return Ok(now);
+    }
+    let buttons: Vec<Element> = shown(json!({ "type": "SIButton", "under": tool, "limit": 80 }))?
+        .into_iter()
+        .filter(|el| el.under(SIDE_HOST))
+        .collect();
+    let idx = usize::from(want == "right");
+    let Some(btn) = buttons.get(idx) else {
+        return Err(not_confirmed(
+            STEP,
+            format!("the set-piece screen shows no {want} side button under {SIDE_HOST}"),
+        ));
+    };
+    if !btn.enabled {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!("the {want} side button is disabled here"),
+            "Some set pieces do not allow switching side.",
+        ));
+    }
+    press(btn)?;
+    let (confirmed, after) = read_until(READ_BACK_TRIES, current_side, |s| *s == Some(want))?;
+    if !confirmed {
+        return Err(not_confirmed(
+            STEP,
+            format!("pressed {want} side button but SetPieceSide read {after:?}"),
+        ));
+    }
+    Ok(want)
+}
+
+/// Slots (other than `slot_code`) currently holding `label` as either their primary or secondary
+/// instruction, so `Choice::Disabled` reports accurate `held_by` for both primary and fallback
+/// dropdowns (#85).
+fn disabled_holders<'a>(slots: &'a [Slot], slot_code: &str, label: &str) -> Vec<&'a str> {
+    slots
+        .iter()
+        .filter(|s| {
+            s.code != slot_code && (s.instruction == label || s.secondary.as_deref() == Some(label))
+        })
+        .map(|s| s.code.as_str())
+        .collect()
 }
 
 /// The routine bar: one numbered toggle button per routine ("1", "2"…), and the current
@@ -412,6 +530,14 @@ fn open_menu() -> Result<Option<Element>, ToolError> {
 /// The `game_set_piece_routine` tool: read the routines and each slot's instruction, select a
 /// routine, or set one slot's instruction (or a defensive recoverer's fallback) and read it back.
 pub fn set_piece_routine(arguments: &Value) -> ToolResult {
+    let want_side = arguments
+        .get("side")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_side)
+        .transpose()?;
+
     // Choose the set piece and scenario first, through the screen's own tool.
     if arguments.get("set_piece_type").is_some() || arguments.get("scenario").is_some() {
         let mut switch = serde_json::Map::new();
@@ -424,6 +550,9 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
     }
     let tool = open_set_pieces_tool()?;
     refuse_delegated_set_pieces(&tool)?;
+    if let Some(side) = want_side {
+        set_preview_side(&tool, side)?;
+    }
 
     let mut action_done = None;
     if let Some(action) = arguments.get("action").and_then(Value::as_str) {
@@ -535,11 +664,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
                 .with_details(json!({ "options": options })));
             }
             Choice::Disabled(label) => {
-                let holders: Vec<&str> = before
-                    .iter()
-                    .filter(|s| s.code != slot.code && s.instruction == label)
-                    .map(|s| s.code.as_str())
-                    .collect();
+                let holders = disabled_holders(&before, &slot.code, &label);
                 let next_step = if holders.is_empty() {
                     "The game does not offer this instruction to this slot now; pass one of the other options."
                 } else {
@@ -585,16 +710,17 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
 
     let slots = read_slots(&root)?;
     let (numbers, current) = routine_bar(&tool)?;
+    let active_side = current_side()?;
     let preview = if arguments
         .get("preview")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        // The set piece and scenario the preview plays; the side (Esquerdo / Direito) is not read.
         let state = set_pieces_manage(&json!({}))?;
         let mut preview = read_preview(&tool)?;
         preview["set_piece_type"] = state["state"]["set_piece_type"].clone();
         preview["scenario"] = state["state"]["scenario"].clone();
+        preview["side"] = json!(active_side);
         Some(preview)
     } else {
         None
@@ -606,6 +732,7 @@ pub fn set_piece_routine(arguments: &Value) -> ToolResult {
     );
     Ok(json!({
         "note": note,
+        "side": active_side,
         "preview": preview,
         "routines": numbers.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
         "current_routine": current,
@@ -739,5 +866,57 @@ mod tests {
         let remove = remove_row_text(&routine_rows, &routine_texts).unwrap();
         assert_eq!(remove.path, "0/19/0/0/1");
         assert!(!remove.enabled);
+    }
+
+    #[test]
+    fn parse_side_and_normalize_side_handle_both_sides() {
+        assert_eq!(parse_side(&json!({ "SetPieceSide": 0 })), Some("left"));
+        assert_eq!(parse_side(&json!({ "SetPieceSide": 1 })), Some("right"));
+        assert_eq!(parse_side(&json!({ "SetPieceSide": 9 })), None);
+        assert_eq!(parse_side(&json!({})), None);
+
+        assert_eq!(normalize_side("left").unwrap(), "left");
+        assert_eq!(normalize_side("Esquerdo").unwrap(), "left");
+        assert_eq!(normalize_side("right").unwrap(), "right");
+        assert_eq!(normalize_side("Direito").unwrap(), "right");
+        assert_eq!(
+            normalize_side("middle").unwrap_err().code,
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn disabled_holders_finds_both_primary_and_secondary_holders() {
+        let slots = vec![
+            Slot {
+                code: "C1".into(),
+                instruction: "Lurk Outside Area (Near)".into(),
+                ..Slot::default()
+            },
+            Slot {
+                code: "D1".into(),
+                instruction: "Stay Back If Needed".into(),
+                secondary: Some("Go Forward".into()),
+                ..Slot::default()
+            },
+            Slot {
+                code: "D3".into(),
+                instruction: "Stay Back If Needed".into(),
+                secondary: Some("Lurk Outside Area (Centre)".into()),
+                ..Slot::default()
+            },
+        ];
+        // D1 asking for C1's primary instruction -> held by C1.
+        assert_eq!(
+            disabled_holders(&slots, "D1", "Lurk Outside Area (Near)"),
+            vec!["C1"]
+        );
+        // D1 asking for D3's secondary instruction -> held by D3.
+        assert_eq!(
+            disabled_holders(&slots, "D1", "Lurk Outside Area (Centre)"),
+            vec!["D3"]
+        );
+        // D3 itself is excluded when checking D3.
+        assert!(disabled_holders(&slots, "D3", "Lurk Outside Area (Centre)").is_empty());
     }
 }

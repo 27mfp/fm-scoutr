@@ -1462,6 +1462,66 @@ fn read_set_piece_takers_side(
     Ok(out)
 }
 
+/// Decide whether a missing `taker-button` is an expected refusal (defending routine or throw-in
+/// layout) or a late/undrawn screen (`not_confirmed`), using the live routine binding
+/// (`SetPieceScenario`, `SetPieceTaker`) and category-header presence independently of
+/// `taker-button` (#85).
+fn classify_missing_taker_button(
+    state: &Value,
+    routine: Option<&Value>,
+    has_category_headers: bool,
+) -> ToolError {
+    let scenario_code = routine
+        .and_then(|r| r.get("SetPieceScenario"))
+        .and_then(Value::as_i64);
+    let has_bound_taker = routine
+        .and_then(|r| r.get("SetPieceTaker"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty() && !s.contains("NullReference"));
+
+    // Attacking corner/free-kick: scenario == 1, A/C/D category headers present, and bound taker
+    // non-null -> the button should exist, so a missing button is a late/undrawn screen.
+    if scenario_code == Some(1) && has_category_headers && has_bound_taker {
+        return not_confirmed(
+            SET_PIECES_TOOL,
+            format!(
+                "the attacking {} routine binds a taker but taker-button did not appear on screen",
+                state["set_piece_type"].as_str().unwrap_or("set-piece")
+            ),
+        );
+    }
+    if !state["taker"].is_null() {
+        return not_confirmed(
+            SET_PIECES_TOOL,
+            format!(
+                "the Bolas Paradas screen names the taker {} but shows no takers button",
+                state["taker"]
+            ),
+        );
+    }
+    let reason = if scenario_code == Some(2) {
+        "defending routines have no takers"
+    } else if !has_category_headers {
+        "throw-ins show no takers button on the Bolas Paradas screen"
+    } else {
+        "this set piece shows no takers"
+    };
+    ToolError::new(
+        Code::PreconditionFailed,
+        Backend::GameBridge,
+        format!(
+            "the Bolas Paradas screen shows no takers for {} ({}): {reason}",
+            state["set_piece_type"].as_str().unwrap_or("this set piece"),
+            state["scenario"].as_str().unwrap_or("scenario not read"),
+        ),
+        "Pass set_piece_type as a corner or free kick type (attacking scenario); throw-ins and defending routines have no takers here.",
+    )
+    .with_details(json!({
+        "set_piece_type": state["set_piece_type"],
+        "scenario": state["scenario"],
+    }))
+}
+
 /// Open `SetPieceTakerPopupCard` from the Bolas Paradas screen, unless it is already open.
 fn open_taker_popup() -> Result<Element, ToolError> {
     if !open_panels()?.iter().any(|p| p == TAKER_POPUP_CARD) {
@@ -1474,32 +1534,18 @@ fn open_taker_popup() -> Result<Element, ToolError> {
                     .find(|el| el.under("taker-button") && el.name.as_deref() == Some("label")),
             )
         })?;
-        // Live 2026-12-04 the screen showed no takers button on throw-ins, nor on defending
-        // corners and free kicks; there it shows no taker either, while an attacking corner or
-        // free kick names one. A missing button with a taker shown is a screen not yet drawn.
+        // Live 2026-12-04/05: throw-ins (no category headers) and defending routines
+        // (SetPieceScenario == 2, NullReference taker) genuinely have no taker-button, whereas an
+        // attacking corner/free-kick binds a PersonReference taker and category headers, so a
+        // missing button there fails as not_confirmed instead of a false "no takers" refusal.
         let Some(taker_btn) = taker_btn else {
             let state = read_set_pieces_state(&sp_root)?;
-            if !state["taker"].is_null() {
-                return Err(not_confirmed(
-                    SET_PIECES_TOOL,
-                    format!(
-                        "the Bolas Paradas screen names the taker {} but shows no takers button",
-                        state["taker"]
-                    ),
-                ));
-            }
-            return Err(ToolError::new(
-                Code::PreconditionFailed,
-                Backend::GameBridge,
-                format!(
-                    "the Bolas Paradas screen shows no takers for {} ({})",
-                    state["set_piece_type"].as_str().unwrap_or("this set piece"),
-                    state["scenario"].as_str().unwrap_or("scenario not read"),
-                ),
-                "Pass set_piece_type as a corner or free kick type; throw-ins have no takers here.",
-            )
-            .with_details(
-                json!({ "set_piece_type": state["set_piece_type"], "scenario": state["scenario"] }),
+            let routine = crate::game::set_piece_routines::read_routine_binding()?;
+            let has_headers = crate::game::set_piece_routines::has_category_headers()?;
+            return Err(classify_missing_taker_button(
+                &state,
+                routine.as_ref(),
+                has_headers,
             ));
         };
         press(&taker_btn)?;
@@ -2781,5 +2827,45 @@ mod tests {
         assert_eq!(match_aim_option(&pt, "centre"), Some(5));
         assert_eq!(match_aim_option(&pt, "center"), Some(5));
         assert_eq!(match_aim_option(&pt, "unknown"), None);
+    }
+
+    #[test]
+    fn classify_missing_taker_button_separates_late_button_from_genuine_refusal() {
+        let atk_corners = json!({
+            "set_piece_type": "Corners",
+            "scenario": "Attacking",
+            "taker": null
+        });
+        let atk_binding = json!({
+            "SetPieceType": 5,
+            "SetPieceScenario": 1,
+            "SetPieceTaker": "FM.UI.PersonReference"
+        });
+        // Attacking corner with bound taker + category headers -> late/undrawn screen (BackendError).
+        let late = classify_missing_taker_button(&atk_corners, Some(&atk_binding), true);
+        assert_eq!(late.code, Code::NotConfirmed);
+
+        // Throw-in (attacking scenario, bound taker, NO category headers) -> genuine refusal.
+        let throw_in = json!({
+            "set_piece_type": "Middle Third",
+            "scenario": "Attacking",
+            "taker": null
+        });
+        let throw_err = classify_missing_taker_button(&throw_in, Some(&atk_binding), false);
+        assert_eq!(throw_err.code, Code::PreconditionFailed);
+
+        // Defending corner (scenario == 2, NullReference taker) -> genuine refusal.
+        let def_corners = json!({
+            "set_piece_type": "Corners",
+            "scenario": "Defending",
+            "taker": null
+        });
+        let def_binding = json!({
+            "SetPieceType": 0,
+            "SetPieceScenario": 2,
+            "SetPieceTaker": "SI.Bindable.NullReference"
+        });
+        let def_err = classify_missing_taker_button(&def_corners, Some(&def_binding), true);
+        assert_eq!(def_err.code, Code::PreconditionFailed);
     }
 }
