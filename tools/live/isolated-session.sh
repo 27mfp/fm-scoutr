@@ -67,6 +67,8 @@ fi
 
 # Steam runs inside the nested session so the game opens there and inherits FM_BRIDGE_PORT;
 # WINEDLLOVERRIDES loads BepInEx (the winhttp proxy) only for this Steam, not the host's.
-WINEDLLOVERRIDES="winhttp=n,b" setsid steam "$@" >"$dir/steam.log" 2>&1 &
+# FM_AGENT_SKIP_INTRO=1 skips splash videos and the photosensitivity pause in live test sessions
+# (override with FM_AGENT_SKIP_INTRO=0 if testing startup itself).
+FM_AGENT_SKIP_INTRO="${FM_AGENT_SKIP_INTRO:-1}" WINEDLLOVERRIDES="winhttp=n,b" setsid steam "$@" >"$dir/steam.log" 2>&1 &
 echo "isolated session ready ($dir/session/mcp-env.sh):"
 cat "$dir/session/mcp-env.sh"

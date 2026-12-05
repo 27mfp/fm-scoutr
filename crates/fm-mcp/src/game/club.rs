@@ -1888,15 +1888,26 @@ pub fn staff_dismiss(arguments: &Value) -> ToolResult {
             .find(|el| el.shown && el.children > 0))
     })?;
     let rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+    // Prefer the bound `FMSubtabActionEntry` action id via `ui_bindings(subtabs: true)` so the
+    // entry is located independently of client language (#93), falling back to label matching on
+    // older bridges.
+    let action_id = if mode == "mutual" {
+        "PersonMutualTerminationContract"
+    } else {
+        "PersonReleaseClubFreeTransfer"
+    };
+    let bound_label = crate::game::ui::subtab_action_label(action_id)?;
     let target_labels: &[&str] = if mode == "mutual" {
         &MUTUAL_LABELS
     } else {
         &TERMINATE_LABELS
     };
-    let Some((matched_entry, entry_el, _)) = rows
-        .into_iter()
-        .find(|(label, _, _)| matches_any_label(label, target_labels))
-    else {
+    let Some((matched_entry, entry_el, _)) = rows.into_iter().find(|(label, _, _)| {
+        bound_label
+            .as_deref()
+            .is_some_and(|want| label.eq_ignore_ascii_case(want))
+            || (bound_label.is_none() && matches_any_label(label, target_labels))
+    }) else {
         return Err(not_confirmed(
             NON_PLAYER_REPORT,
             format!("Contrato menu for {matched_name} has no {mode} entry"),
@@ -2459,10 +2470,19 @@ pub fn staff_hire(arguments: &Value) -> ToolResult {
             .find(|el| el.shown && el.children > 0))
     })?;
     let rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
-    let Some((matched_entry, entry_el, _)) = rows
-        .into_iter()
-        .find(|(label, _, _)| matches_any_label(label, &APPROACH_SIGN_LABELS))
-    else {
+    // Prefer the bound `FMSubtabActionEntry` action id via `ui_bindings(subtabs: true)` so
+    // "Approach To Sign" / "Offer Contract" is located independently of client language (#93),
+    // falling back to label matching on older bridges.
+    let bound_label = match crate::game::ui::subtab_action_label("PersonApproachToSign")? {
+        Some(label) => Some(label),
+        None => crate::game::ui::subtab_action_label("PersonOfferContract")?,
+    };
+    let Some((matched_entry, entry_el, _)) = rows.into_iter().find(|(label, _, _)| {
+        bound_label
+            .as_deref()
+            .is_some_and(|want| label.eq_ignore_ascii_case(want))
+            || (bound_label.is_none() && matches_any_label(label, &APPROACH_SIGN_LABELS))
+    }) else {
         return Err(not_confirmed(
             NON_PLAYER_REPORT,
             format!("Contrato menu for {matched_name} has no Approach to Sign entry"),
