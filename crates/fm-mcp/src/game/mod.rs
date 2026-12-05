@@ -20,6 +20,7 @@ pub(crate) mod scouting;
 pub(crate) mod secondary_tabs;
 pub(crate) mod set_piece_priorities;
 pub(crate) mod set_piece_routines;
+pub(crate) mod tactic_effectiveness;
 pub(crate) mod tactics;
 pub(crate) mod team_sheet;
 pub(crate) mod training;

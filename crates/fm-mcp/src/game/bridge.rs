@@ -445,12 +445,24 @@ pub fn ui_bound_records(
     filter: Option<&str>,
     record_has: &[&str],
 ) -> Result<Option<Value>, ToolError> {
+    ui_bound_records_limit(filter, record_has, None)
+}
+
+/// Like [`ui_bound_records`], with an optional upper bound on returned records (plugin clamps to 500).
+pub fn ui_bound_records_limit(
+    filter: Option<&str>,
+    record_has: &[&str],
+    limit: Option<u32>,
+) -> Result<Option<Value>, ToolError> {
     let mut fields = Map::new();
     if let Some(f) = filter {
         fields.insert("filter".into(), json!(f));
     }
     if !record_has.is_empty() {
         fields.insert("record_has".into(), json!(record_has));
+    }
+    if let Some(n) = limit {
+        fields.insert("limit".into(), json!(n));
     }
     match request("ui_bindings", fields) {
         Ok(reply) => Ok(Some(reply)),
