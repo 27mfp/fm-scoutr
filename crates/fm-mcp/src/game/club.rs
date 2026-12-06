@@ -406,6 +406,7 @@ fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
             .collect();
     let mut wage_budget = None;
     let mut transfer_budget = None;
+    let mut scouting_budget = None;
     let mut current_spend = None;
     for (i, (name, text)) in texts.iter().enumerate() {
         if is_label(text, &["salários", "wage budget"])
@@ -416,6 +417,10 @@ fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
             && let Some((_, next)) = texts.get(i + 1)
         {
             transfer_budget = Some(next.clone());
+        } else if is_label(text, &["orçamento de observação", "scouting budget"])
+            && let Some((_, next)) = texts.get(i + 1)
+        {
+            scouting_budget = Some(next.clone());
         } else if name.as_deref() == Some("CurrentSpendText") {
             current_spend = Some(text.clone());
         }
@@ -423,6 +428,7 @@ fn read_budget_dialog(dlg: &str) -> Result<Value, ToolError> {
     Ok(json!({
         "wage_budget": wage_budget,
         "transfer_budget": transfer_budget,
+        "scouting_budget": scouting_budget,
         "current_spend": current_spend,
     }))
 }
@@ -455,11 +461,57 @@ fn close_budget_dialog(dlg: &str, confirm: bool) -> Result<String, ToolError> {
     Ok(label)
 }
 
-/// The `game_budget_adjust` tool: open `ClubBudgetAdjustmentDialog` from `ClubScreen`, read
-/// transfer and wage budgets, optionally move the `SISlider` to `ratio` (0.0 = max transfer,
-/// 1.0 = max wage, or whatever the game's slider range maps to), and either confirm (`confirm:
-/// true`) or cancel (`confirm: false`, default).
+fn open_scouting_budget_dialog() -> Result<(), ToolError> {
+    const FINANCES_CARD: &str = "ClubFinancesCard";
+    if !crate::game::secondary_tabs::open_by_event(CLUB_SCREEN, FINANCES_CARD)? {
+        bridge::open_tab(Some(CLUB_SCREEN))?;
+        wait_for_panel(FINANCES_CARD, CLUB_SCREEN)?;
+        pause();
+    }
+    dismiss_tutorial_dialog()?;
+    let card = wait_for(FINANCES_CARD, "ClubFinancesCard showing", || {
+        Ok(find(json!({ "name": FINANCES_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown))
+    })?;
+    let btn = wait_for(
+        BUDGET_DIALOG,
+        "Adjust Scouting Budget button on ClubFinancesCard",
+        || {
+            let texts = shown(json!({ "type": "SIText", "under": card.path, "limit": 200 }))?;
+            Ok(texts.into_iter().find(|el| {
+                el.under("GenericActionButtonDataPopupWidget")
+                    && plain(el).is_some_and(|t| {
+                        let l = t.to_lowercase();
+                        (l.contains("observa") || l.contains("scout"))
+                            && (l.contains("ajustar") || l.contains("adjust"))
+                    })
+            }))
+        },
+    )?;
+    press(&btn)?;
+    wait_for_panel(BUDGET_DIALOG, BUDGET_DIALOG)?;
+    pause();
+    Ok(())
+}
+
+/// The `game_budget_adjust` tool: open `ClubBudgetAdjustmentDialog` from `ClubScreen` (either the
+/// Transfer/Wage budget split or `kind: "scouting"` for Scouting/Transfer budget on
+/// `ClubFinancesCard`), read the budgets, optionally move the `SISlider` to `ratio` (0.0..=1.0),
+/// and either confirm (`confirm: true`) or cancel (`confirm: false`, default).
 pub fn budget_adjust(arguments: &Value) -> ToolResult {
+    let kind = arguments
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("transfer_wage");
+    if !matches!(kind, "transfer_wage" | "scouting") {
+        return Err(ToolError::invalid(
+            format!("unknown budget_adjust kind {kind:?}"),
+            "Pass kind as \"transfer_wage\" or \"scouting\".",
+        ));
+    }
     let ratio = arguments.get("ratio").and_then(Value::as_f64);
     if let Some(r) = ratio
         && !(0.0..=1.0).contains(&r)
@@ -475,9 +527,13 @@ pub fn budget_adjust(arguments: &Value) -> ToolResult {
         .unwrap_or(false);
 
     if !panel_open(BUDGET_DIALOG)? {
-        press_club_action_tile(BUDGET_DIALOG, BUDGET_TILE_ICON)?;
-        wait_for_panel(BUDGET_DIALOG, BUDGET_DIALOG)?;
-        pause();
+        if kind == "scouting" {
+            open_scouting_budget_dialog()?;
+        } else {
+            press_club_action_tile(BUDGET_DIALOG, BUDGET_TILE_ICON)?;
+            wait_for_panel(BUDGET_DIALOG, BUDGET_DIALOG)?;
+            pause();
+        }
     }
     let dlg = find(json!({"name": BUDGET_DIALOG, "limit": 3}))?
         .into_iter()
@@ -491,10 +547,19 @@ pub fn budget_adjust(arguments: &Value) -> ToolResult {
             .into_iter()
             .next()
             .ok_or_else(|| not_confirmed(BUDGET_DIALOG, "no SISlider on budget dialog"))?;
-        // Probe current range, then set value = min + r * (max - min).
-        let probe = bridge::ui_set_value(&slider.path, json!(0.0))?;
-        let min = probe["min"].as_f64().unwrap_or(0.0);
-        let max = probe["max"].as_f64().unwrap_or(100.0);
+        // Probe current range, then set value = min + r * (max - min). When the bridge omits
+        // `max` on a Unity Slider, probing a large number discovers the clamped upper bound.
+        let probe_low = bridge::ui_set_value(&slider.path, json!(0.0))?;
+        let min = probe_low["min"]
+            .as_f64()
+            .or_else(|| probe_low["value"].as_f64())
+            .unwrap_or(0.0);
+        let max = if let Some(explicit_max) = probe_low["max"].as_f64() {
+            explicit_max
+        } else {
+            let probe_high = bridge::ui_set_value(&slider.path, json!(1_000_000.0))?;
+            probe_high["value"].as_f64().unwrap_or(100.0)
+        };
         let target = min + r * (max - min);
         let set = bridge::ui_set_value(&slider.path, json!(target))?;
         pause();
@@ -507,6 +572,7 @@ pub fn budget_adjust(arguments: &Value) -> ToolResult {
     let closed_with = close_budget_dialog(&dlg, confirm)?;
 
     Ok(json!({
+        "kind": kind,
         "confirmed": confirm,
         "closed_with": closed_with,
         "before": before,
@@ -7942,8 +8008,9 @@ fn parse_finances_card(texts: &[Element]) -> Value {
     let monthly_income_total = by_name("IncomeValue");
     let monthly_expenditure_total = by_name("ExpenditureValue");
 
-    // Extract the three budget tiles (Transfer, Wage, Scouting) by their structural container
-    // ancestors (`AvailableBudget`, `tile-states-wage-budget-small`, `AvailableBudgetFrame`).
+    // Extract the three budget tiles (Transfer, Wage, Scouting) by their structural tile-state
+    // ancestors (`tile-states-{transfer,wage,scouting}-budget-{small,medium,large}`), falling back
+    // to inner frame names when a fixture omits tile-state ancestors.
     let mut transfer_budget: Option<String> = None;
     let mut wage_budget: Option<String> = None;
     let mut scouting_budget: Option<String> = None;
@@ -7952,9 +8019,14 @@ fn parse_finances_card(texts: &[Element]) -> Value {
         .filter(|t| t.name.as_deref() == Some("AvailableValueText"))
     {
         let Some(val) = plain(el) else { continue };
-        if el.under("tile-states-wage-budget-small") {
+        let has_ancestor = |needle: &str| el.ancestors.iter().any(|a| a.contains(needle));
+        if has_ancestor("tile-states-wage-budget") {
             wage_budget = Some(val);
-        } else if el.under("Frame1000003019") {
+        } else if has_ancestor("tile-states-transfer-budget") {
+            transfer_budget = Some(val);
+        } else if has_ancestor("tile-states-scouting-budget") {
+            scouting_budget = Some(val);
+        } else if el.under("Frame1000003019") && transfer_budget.is_none() {
             transfer_budget = Some(val);
         } else if el.under("AvailableValueFrame") && transfer_budget.is_some() {
             scouting_budget = Some(val);
@@ -10094,6 +10166,30 @@ mod tests {
                 "last_month_change": "0%",
             }])
         );
+
+        // 1920x1080 fullscreen uses `tile-states-*-budget-medium` and puts `Frame1000003019` on
+        // both Transfer and Wage tiles; tile-state classes must disambiguate them.
+        let medium = vec![
+            mk(
+                Some("AvailableValueText"),
+                "10,93m €",
+                &["Frame1000003019", "tile-states-transfer-budget-medium"],
+            ),
+            mk(
+                Some("AvailableValueText"),
+                "47,34m €",
+                &["AvailableValueFrame", "tile-states-scouting-budget-medium"],
+            ),
+            mk(
+                Some("AvailableValueText"),
+                "975 € p/s",
+                &["Frame1000003019", "tile-states-wage-budget-medium"],
+            ),
+        ];
+        let parsed_medium = super::parse_finances_card(&medium);
+        assert_eq!(parsed_medium["transfer_budget"], json!("10,93m €"));
+        assert_eq!(parsed_medium["wage_budget"], json!("975 € p/s"));
+        assert_eq!(parsed_medium["scouting_budget"], json!("47,34m €"));
     }
 
     #[test]
@@ -10168,5 +10264,128 @@ mod tests {
         assert_eq!(matched, "Paulinho");
         assert!(scrolled.load(std::sync::atomic::Ordering::SeqCst));
         assert!(opened_report.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn budget_adjust_scouting_opens_finances_and_probes_clamped_slider() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        let dialog_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_open = std::sync::Arc::clone(&dialog_open);
+        let slider_val = std::sync::Arc::new(std::sync::Mutex::new(0.0_f64));
+        let seen_val = std::sync::Arc::clone(&slider_val);
+        let confirmed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_confirm = std::sync::Arc::clone(&confirmed);
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "open_tab" | "send_event" => json!({"dispatched": true}),
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": if seen_open.load(std::sync::atomic::Ordering::SeqCst) {
+                        vec![CLUB_SCREEN, "ClubFinancesCard", BUDGET_DIALOG]
+                    } else {
+                        vec![CLUB_SCREEN, "ClubFinancesCard"]
+                    }
+                }),
+                "ui_bindings" => json!({
+                    "subtabs": [{"action_id": "ClubFinancesCard", "text": "Finanças"}]
+                }),
+                "ui_find" => match (
+                    req["name"].as_str(),
+                    req["type"].as_str(),
+                    req["under"].as_str(),
+                ) {
+                    (Some("ClubFinancesCard"), _, _) => json!({"matches": [{
+                        "path": "0/club/finances",
+                        "name": "ClubFinancesCard",
+                        "type": "VisualElement",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": []
+                    }]}),
+                    (Some("ClubBudgetAdjustmentDialog"), _, _) => json!({"matches": [{
+                        "path": "0/dlg",
+                        "name": "ClubBudgetAdjustmentDialog",
+                        "type": "VisualElement",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": []
+                    }]}),
+                    (_, Some("SIText"), Some("0/club/finances")) => json!({"matches": [{
+                        "path": "0/club/finances/btn",
+                        "name": "Text",
+                        "type": "SIText",
+                        "text": "Ajustar Orçamento para Observações",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": ["GenericActionButtonDataPopupWidget"]
+                    }]}),
+                    (_, Some("SIText"), Some("0/dlg")) => {
+                        let v = *seen_val.lock().unwrap();
+                        let (scout, transfer) = if v >= 15.0 {
+                            ("0 €", "112m €")
+                        } else {
+                            ("112m €", "0 €")
+                        };
+                        json!({"matches": [
+                            {"path": "0/dlg/t1", "name": "L1", "type": "SIText", "text": "Orçamento de Observação", "shown": true, "enabled": true, "ancestors": []},
+                            {"path": "0/dlg/t2", "name": "V1", "type": "SIText", "text": scout, "shown": true, "enabled": true, "ancestors": []},
+                            {"path": "0/dlg/t3", "name": "L2", "type": "SIText", "text": "Transferências", "shown": true, "enabled": true, "ancestors": []},
+                            {"path": "0/dlg/t4", "name": "V2", "type": "SIText", "text": transfer, "shown": true, "enabled": true, "ancestors": []},
+                        ]})
+                    }
+                    (_, Some("SISlider"), Some("0/dlg")) => json!({"matches": [{
+                        "path": "0/dlg/slider",
+                        "name": "Slider",
+                        "type": "SISlider",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": []
+                    }]}),
+                    (Some("label"), _, Some("0/dlg")) => json!({"matches": [{
+                        "path": "0/dlg/confirm/label",
+                        "name": "label",
+                        "type": "SIText",
+                        "text": "Confirmar",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": ["ConfirmButton"]
+                    }]}),
+                    _ => json!({"matches": []}),
+                },
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap_or("");
+                    if p == "0/club/finances/btn" {
+                        seen_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                    } else if p == "0/dlg/confirm/label" {
+                        seen_confirm.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    json!({"pressed": true})
+                }
+                "ui_set_value" => {
+                    let raw = req["value"].as_f64().unwrap_or(0.0);
+                    let clamped = raw.clamp(0.0, 15.0);
+                    *seen_val.lock().unwrap() = clamped;
+                    // Bridge omits `max` on Unity Slider; tool probes 1_000_000.0 to discover 15.0.
+                    json!({"set": true, "value": clamped})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let out = super::budget_adjust(&json!({
+            "kind": "scouting",
+            "ratio": 1.0,
+            "confirm": true
+        }))
+        .unwrap();
+        assert_eq!(out["kind"], json!("scouting"));
+        assert_eq!(out["before"]["scouting_budget"], json!("112m €"));
+        assert_eq!(out["after"]["scouting_budget"], json!("0 €"));
+        assert_eq!(out["after"]["transfer_budget"], json!("112m €"));
+        assert_eq!(out["slider"]["value"], json!(15.0));
+        assert!(confirmed.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

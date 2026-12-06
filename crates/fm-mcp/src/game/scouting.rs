@@ -3087,6 +3087,240 @@ pub fn agent_offers_manage(arguments: &Value) -> ToolResult {
     }))
 }
 
+const PLAYER_SEARCH_REPORT: &str = "PlayerSearchReport";
+
+/// Map canonical quick-filter names to their fixed 0-based slot in `quick-filters-dropdown`
+/// on `PlayerSearchReport` (recorded live on FM 27, 2026-12-06; language-independent).
+fn quick_filter_slot(name: &str) -> Option<(usize, &'static str)> {
+    match name.trim().to_lowercase().as_str() {
+        "transfer_listed" | "transfer" => Some((0, "transfer_listed")),
+        "loan_listed" | "loan" => Some((1, "loan_listed")),
+        "no_work_permit" => Some((2, "no_work_permit")),
+        "free_agents" | "expired_contract" | "expired" => Some((3, "expired_contract")),
+        "expiring_contract" | "expiring" => Some((4, "expiring_contract")),
+        "homegrown" => Some((5, "homegrown")),
+        "eu" => Some((6, "eu")),
+        "non_eu" => Some((7, "non_eu")),
+        "unhappy" => Some((8, "unhappy")),
+        "two_footed" => Some((9, "two_footed")),
+        "goalkeepers" | "gk" => Some((10, "goalkeepers")),
+        "defenders" | "def" => Some((11, "defenders")),
+        "midfielders" | "mid" => Some((12, "midfielders")),
+        "forwards" | "att" | "strikers" => Some((13, "forwards")),
+        "all" | "full" => Some((14, "all")),
+        _ => None,
+    }
+}
+
+fn is_unknown_cell(s: &str) -> bool {
+    let l = s.to_lowercase();
+    matches!(l.as_str(), "desconhecido" | "unknown" | "n/d" | "n/a" | "-")
+}
+
+fn parse_player_search_rows(texts: &[Element], limit: usize) -> Vec<Value> {
+    let player_indices: Vec<usize> = texts
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| {
+            el.name.as_deref() == Some("primary-text") && el.under("player-name-button-template")
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut out = Vec::new();
+    for (pos, &start) in player_indices.iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(name) = plain(&texts[start]) else {
+            continue;
+        };
+        let status = start
+            .checked_sub(1)
+            .and_then(|prev| texts.get(prev))
+            .filter(|el| el.under("pc-button"))
+            .and_then(plain);
+        let end = player_indices.get(pos + 1).copied().unwrap_or(texts.len());
+        let slice = &texts[start + 1..end];
+
+        // Find the player's age cell (pure integer 14..=55) to anchor columns cleanly even when
+        // club or position cells are omitted/unknown.
+        let age_idx = slice.iter().position(|el| {
+            !el.under("pc-button")
+                && plain(el)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .is_some_and(|n| (14..=55).contains(&n))
+        });
+        let age = age_idx.and_then(|i| plain(&slice[i]).and_then(|s| s.parse::<u32>().ok()));
+
+        let before_age = match age_idx {
+            Some(i) => &slice[..i],
+            None => &[],
+        };
+        let club = before_age
+            .iter()
+            .find(|el| el.under("CellButton") && el.name.as_deref() == Some("primary-text"))
+            .and_then(plain)
+            .filter(|s| !is_unknown_cell(s));
+        let position = before_age
+            .iter()
+            .rev()
+            .find(|el| {
+                !el.under("pc-button")
+                    && !(el.under("CellButton") && el.name.as_deref() == Some("primary-text"))
+            })
+            .and_then(plain)
+            .filter(|s| !is_unknown_cell(s));
+
+        let after_age = match age_idx {
+            Some(i) => &slice[i + 1..],
+            None => slice,
+        };
+        let mut estimated_value: Option<String> = None;
+        let mut wage: Option<String> = None;
+        let mut recommendation: Option<u32> = None;
+        for el in after_age {
+            if el.under("pc-button") {
+                continue;
+            }
+            let Some(val) = plain(el) else { continue };
+            if is_unknown_cell(&val) {
+                continue;
+            }
+            let lower = val.to_lowercase();
+            if lower.contains("p/s") || lower.contains("p/w") || lower.contains("p/m") {
+                if wage.is_none() {
+                    wage = Some(val);
+                }
+            } else if val.contains('€') || val.contains('£') || val.contains('$') {
+                if estimated_value.is_none() {
+                    estimated_value = Some(val);
+                }
+            } else if let Ok(n) = val.parse::<u32>()
+                && (1..=20).contains(&n)
+            {
+                recommendation = Some(n);
+            }
+        }
+
+        out.push(json!({
+            "name": name,
+            "status": status,
+            "club": club,
+            "position": position,
+            "age": age,
+            "estimated_value": estimated_value,
+            "wage": wage,
+            "recommendation": recommendation,
+        }));
+    }
+    out
+}
+
+/// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
+/// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
+/// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
+/// `expiring_contract`, `unhappy`, `goalkeepers`, `defenders`, `midfielders`, `forwards`, etc.),
+/// and return the visible fog-of-war-safe player rows.
+pub fn player_search(arguments: &Value) -> ToolResult {
+    let quick_filter = arguments
+        .get("quick_filter")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let slot = match quick_filter {
+        Some(q) => match quick_filter_slot(q) {
+            Some(pair) => Some(pair),
+            None => {
+                return Err(ToolError::invalid(
+                    format!("unknown quick_filter {q:?}"),
+                    "Pass one of: transfer_listed, loan_listed, free_agents (expired_contract), expiring_contract, no_work_permit, homegrown, eu, non_eu, unhappy, two_footed, goalkeepers, defenders, midfielders, forwards, all.",
+                ));
+            }
+        },
+        None => None,
+    };
+    let clear = arguments
+        .get("clear")
+        .and_then(Value::as_bool)
+        .unwrap_or(slot.is_some());
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 100))
+        .unwrap_or(25);
+
+    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT)? {
+        bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
+        wait_for_panel(PLAYER_SEARCH_REPORT, RECRUITMENT_SCREEN)?;
+        pause();
+    }
+    let root = wait_for(PLAYER_SEARCH_REPORT, "PlayerSearchReport showing", || {
+        Ok(find(json!({ "name": PLAYER_SEARCH_REPORT, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+    pause();
+
+    if clear
+        && let Some(clear_btn) = shown(json!({ "name": "label", "under": root, "limit": 40 }))?
+            .into_iter()
+            .find(|el| el.under("clear-filter-enabled"))
+    {
+        press(&clear_btn)?;
+        pause();
+        pause();
+    }
+
+    let mut applied_filter: Option<&'static str> = None;
+    let mut applied_label: Option<String> = None;
+    if let Some((idx, canonical)) = slot {
+        let dropdown = shown(json!({ "type": "SIText", "under": root, "limit": 120 }))?
+            .into_iter()
+            .find(|el| el.under("quick-filters-dropdown"))
+            .ok_or_else(|| {
+                not_confirmed(
+                    PLAYER_SEARCH_REPORT,
+                    "quick-filters-dropdown not found on PlayerSearchReport",
+                )
+            })?;
+        press(&dropdown)?;
+        let menu = wait_for(PLAYER_SEARCH_REPORT, "Quick Filters menu opening", || {
+            Ok(find(json!({ "name": MENU, "limit": 5 }))?
+                .into_iter()
+                .find(|el| el.shown)
+                .map(|el| el.path))
+        })?;
+        let items = shown(json!({ "type": "SIText", "under": menu, "limit": 40 }))?;
+        let Some(choice) = items.get(idx) else {
+            return Err(not_confirmed(
+                PLAYER_SEARCH_REPORT,
+                format!(
+                    "Quick Filters menu had only {} entries (wanted slot {idx})",
+                    items.len()
+                ),
+            ));
+        };
+        applied_label = plain(choice);
+        press(choice)?;
+        applied_filter = Some(canonical);
+        pause();
+        pause();
+        pause();
+    }
+
+    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
+    let players = parse_player_search_rows(&texts, limit);
+    Ok(json!({
+        "fog_of_war_safe": true,
+        "quick_filter": applied_filter,
+        "quick_filter_label": applied_label,
+        "count": players.len(),
+        "players": players,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3606,5 +3840,59 @@ mod tests {
             state.lock().unwrap().pressed,
             vec!["0/offers/item1/dismiss".to_string()]
         );
+    }
+
+    #[test]
+    fn player_search_parses_free_agents_and_loan_rows() {
+        let mk = |name: Option<&str>, text: &str, ancestors: &[&str]| -> Element {
+            Element::parse(&json!({
+                "path": "0/ps/x",
+                "name": name,
+                "type": "SIText",
+                "text": text,
+                "shown": true,
+                "enabled": true,
+                "ancestors": ancestors,
+            }))
+        };
+        let texts = vec![
+            mk(None, "JL", &["pc-button"]),
+            mk(
+                Some("primary-text"),
+                "<link=\"0\">Renzo Saravia</link>",
+                &["player-name-button-template"],
+            ),
+            mk(Some("text"), "D (D)", &["View"]),
+            mk(Some("text"), "33", &["View"]),
+            mk(Some("text"), "0 €", &["View"]),
+            mk(None, "N/D", &["View"]),
+            mk(Some("text"), "15", &["View"]),
+            mk(None, "Emp", &["pc-button"]),
+            mk(
+                Some("primary-text"),
+                "<link=\"0\">Mateo Tanlongo</link>",
+                &["player-name-button-template"],
+            ),
+            mk(Some("primary-text"), "Sporting CP", &["CellButton"]),
+            mk(Some("text"), "M (C)", &["View"]),
+            mk(Some("text"), "22", &["View"]),
+            mk(Some("text"), "85m € - 850m €", &["View"]),
+            mk(Some("text"), "6,25m € p/s", &["View"]),
+        ];
+        let rows = parse_player_search_rows(&texts, 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], json!("Renzo Saravia"));
+        assert_eq!(rows[0]["status"], json!("JL"));
+        assert_eq!(rows[0]["club"], json!(null));
+        assert_eq!(rows[0]["position"], json!("D (D)"));
+        assert_eq!(rows[0]["age"], json!(33));
+        assert_eq!(rows[0]["estimated_value"], json!("0 €"));
+        assert_eq!(rows[0]["recommendation"], json!(15));
+        assert_eq!(rows[1]["name"], json!("Mateo Tanlongo"));
+        assert_eq!(rows[1]["club"], json!("Sporting CP"));
+        assert_eq!(rows[1]["position"], json!("M (C)"));
+        assert_eq!(rows[1]["age"], json!(22));
+        assert_eq!(rows[1]["estimated_value"], json!("85m € - 850m €"));
+        assert_eq!(rows[1]["wage"], json!("6,25m € p/s"));
     }
 }
