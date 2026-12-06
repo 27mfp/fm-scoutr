@@ -182,6 +182,16 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       across residual player actions (`game_player_release`, `game_transfer_offer_withdraw`,
       `game_loan_recall`, `game_clause_activate`, `game_player_offer_to_clubs`,
       `game_contract_negotiate`).
+    - **Season 2 dogfooding & offseason fixes (`feat/season2-dogfood`):** `game_squad_register` and
+      `game_squad_numbers_set` self-navigation from any screen via `SelectSubtabEvent` plus clean
+      disabled-Confirm handling ([#120](https://github.com/27mfp/fm-scoutr/issues/120)),
+      `game_player_search` virtualised `playertable` scrolling pagination (40+ unique rows per
+      query, [#121](https://github.com/27mfp/fm-scoutr/issues/121)), `game_tactics_set` mentality /
+      instruction updates without requiring `formation` ([#123](https://github.com/27mfp/fm-scoutr/issues/123)),
+      `game_inbox_open_action` `GenericDropdown` (`SelectionField`) support in `ActionBar` with
+      optional `choice` ([#124](https://github.com/27mfp/fm-scoutr/issues/124)), `game_advance`
+      exclusion of `ClubVisionNegotiationCard` from `game_meeting` ([#125](https://github.com/27mfp/fm-scoutr/issues/125)),
+      and `game_meeting` badge deduplication inside `StandardButton`.
     - **Scope decision ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** matches
       are simulated via `game_match_play` (instant result), and further live match-engine UI
       controls are intentionally deferred until explicitly requested.

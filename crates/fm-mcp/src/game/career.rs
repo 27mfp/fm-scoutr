@@ -585,6 +585,11 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
             .iter()
             .any(|word| text.contains(word.as_str()))
     };
+    if panels.iter().any(|p| p == "ClubVisionNegotiationCard")
+        || has(&["visão do clube", "visão e expectativas", "club vision"])
+    {
+        return None;
+    }
     if has(VIEW_OFFER) || has(&["propõe troca"]) {
         Some("game_trade_offer")
     } else if has(&["bola parada", "bolas paradas", "set piece", "set-piece"]) {
@@ -1253,14 +1258,17 @@ fn find_headline(headlines: &[Element], title: &str) -> Option<usize> {
     })
 }
 
-/// The action buttons the open message offers: the `Title` texts of the action bar, in order.
+/// The action buttons the open message offers: the `Title` texts of the action bar plus any
+/// `GenericDropdown` (`SelectionField`) triggers inside `ActionBar` (e.g. "Confirmar datas da
+/// pré-época"), in screen order.
 fn action_titles(elements: &[Element]) -> Vec<Element> {
     elements
         .iter()
         .filter(|element| {
             element.shown
-                && element.name.as_deref() == Some(ACTION_TITLE)
                 && ACTION_BARS.iter().any(|bar| element.under(bar))
+                && (element.name.as_deref() == Some(ACTION_TITLE)
+                    || (element.under("SelectionField") && element.under("GenericDropdown")))
                 && element
                     .text
                     .as_deref()
@@ -1271,9 +1279,25 @@ fn action_titles(elements: &[Element]) -> Vec<Element> {
 }
 
 fn read_actions() -> Result<Vec<Element>, ToolError> {
-    Ok(action_titles(&find(
-        json!({ "type": "SIText", "name": ACTION_TITLE }),
-    )?))
+    let mut actions = action_titles(&find(json!({ "type": "SIText", "name": ACTION_TITLE }))?);
+    // Also include any `GenericDropdown` (`SelectionField`) trigger sitting in `ActionBar`
+    // alongside or instead of plain `Title` buttons (e.g. pre-season dates, pitch dimensions).
+    let dropdowns: Vec<Element> = find(json!({ "name": "SelectionField", "limit": 40 }))?
+        .into_iter()
+        .filter(|el| {
+            el.shown && el.under("GenericDropdown") && ACTION_BARS.iter().any(|b| el.under(b))
+        })
+        .collect();
+    for dd in dropdowns {
+        for txt in shown(json!({ "type": "SIText", "under": dd.path, "limit": 5 }))? {
+            if txt.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                && !actions.iter().any(|a| a.path == txt.path)
+            {
+                actions.push(txt);
+            }
+        }
+    }
+    Ok(actions)
 }
 
 fn action_labels(actions: &[Element]) -> Vec<String> {
@@ -1599,6 +1623,7 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
     let panels_before = open_panels()?;
 
     let want = text_arg(arguments, "action");
+    let want_choice = text_arg(arguments, "choice");
     let dialog_accept = arguments
         .get("dialog_accept")
         .and_then(Value::as_bool)
@@ -1624,8 +1649,64 @@ pub fn inbox_open_action(arguments: &Value) -> ToolResult {
         }));
     };
 
+    let is_dropdown =
+        actions[chosen].under("SelectionField") && actions[chosen].under("GenericDropdown");
     press(&actions[chosen])?;
     pause();
+
+    if is_dropdown {
+        let floating = wait_for("action", "the inbox dropdown menu opening", || {
+            Ok(find(json!({ "name": "FloatingElement", "limit": 5 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0)
+                .map(|el| el.path))
+        })?;
+        let items: Vec<Element> =
+            shown(json!({ "type": "SIText", "under": floating, "limit": 40 }))?
+                .into_iter()
+                .filter(|el| el.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+                .collect();
+        let choice_labels: Vec<String> = items
+            .iter()
+            .filter_map(|el| el.text.as_deref().map(strip_markup))
+            .collect();
+        let Some(want_choice) = want_choice else {
+            return Ok(json!({
+                "pressed": labels[chosen],
+                "message": { "index": message.index, "title": message.title },
+                "actions": labels,
+                "dropdown_choices": choice_labels,
+                "open_panels": open_panels()?,
+                "opened": [],
+                "dialog": Value::Null,
+                "next_step": "Call game_inbox_open_action again with action and choice set to one of dropdown_choices.",
+            }));
+        };
+        let picked_idx = position(&choice_labels, want_choice).or_else(|| {
+            want_choice
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&i| i < items.len())
+        });
+        let Some(picked_idx) = picked_idx else {
+            return Err(invalid_choice("choice", want_choice, &choice_labels));
+        };
+        press(&items[picked_idx])?;
+        pause();
+        let panels = open_panels()?;
+        return Ok(json!({
+            "pressed": labels[chosen],
+            "choice_selected": choice_labels[picked_idx],
+            "message": { "index": message.index, "title": message.title },
+            "actions": labels,
+            "dropdown_choices": choice_labels,
+            "open_panels": panels,
+            "opened": [],
+            "dialog": Value::Null,
+            "next_step": "The dropdown choice was selected: continue with game_advance.",
+        }));
+    }
     let panels = wait_for("action", "the screen changing after the press", || {
         let panels = open_panels()?;
         if panels != panels_before {
@@ -1777,10 +1858,42 @@ fn is_end_label(label: &str) -> bool {
     labelled_as(label, &MEETING_END)
 }
 
+/// The path of the nearest `StandardButton` ancestor around `text`, so badge texts inside the
+/// same button (e.g. a `"Promessa"` / `"Promise"` pill next to the option label) share a key.
+fn option_button_key(text: &Element) -> Option<String> {
+    let pos = text.ancestors.iter().position(|a| a == OPTION_BUTTON)?;
+    let segs: Vec<&str> = text.path.split('/').collect();
+    let keep = segs.len().saturating_sub(pos + 1);
+    (keep > 0).then(|| segs[..keep].join("/"))
+}
+
+/// Collapse multiple `text` elements inside the same `StandardButton` (such as a `"Promessa"`
+/// badge beside the real choice text) to the single longest label per button, in tree order.
+fn dedup_meeting_options(
+    candidates: Vec<(Option<String>, String, String)>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(Option<String>, String, String)> = Vec::new();
+    for (btn_key, path, label) in candidates {
+        if let Some(key) = btn_key.as_deref()
+            && let Some(existing) = out.iter_mut().find(|(k, _, _)| k.as_deref() == Some(key))
+        {
+            if label.chars().count() > existing.2.chars().count() {
+                existing.1 = path;
+                existing.2 = label;
+            }
+            continue;
+        }
+        out.push((btn_key, path, label));
+    }
+    out.into_iter()
+        .map(|(_, path, label)| (path, label))
+        .collect()
+}
+
 /// The options on the meeting card now, grouped under their titles.
 fn read_meeting() -> Result<Vec<Group>, ToolError> {
     let mut titles = Vec::new();
-    let mut options = Vec::new();
+    let mut raw_options = Vec::new();
     let mut seen = BTreeSet::new();
     for container in shown_named(MEETING_OPTIONS)? {
         for text in shown(json!({ "type": "SIText", "under": container.path }))? {
@@ -1793,10 +1906,11 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
             if text.name.as_deref() == Some(GROUP_TITLE) {
                 titles.push((text.path.clone(), label));
             } else if text.name.as_deref() == Some(OPTION_TEXT) && text.under(OPTION_BUTTON) {
-                options.push((text.path.clone(), label));
+                raw_options.push((option_button_key(&text), text.path.clone(), label));
             }
         }
     }
+    let options = dedup_meeting_options(raw_options);
     Ok(group_options(&titles, &options))
 }
 

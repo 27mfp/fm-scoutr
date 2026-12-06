@@ -56,14 +56,19 @@ const QUOTA_MARKS: [&str; 2] = ["Máx.", "Mín."];
 /// The registration card's notice when the window is shut ("Inscrição fechada").
 const REGISTRATION_CLOSED: &str = "Inscrição fechada";
 
+const SQUAD_SCREEN: &str = "SquadScreen";
+
 fn require_panel(panel: &str, action: &str) -> Result<Element, ToolError> {
-    if !panel_open(panel)? {
+    if !panel_open(panel)?
+        && !crate::game::secondary_tabs::open_by_event(SQUAD_SCREEN, panel)?
+        && !panel_open(panel)?
+    {
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
             format!("the {panel} screen is not open"),
             format!(
-                "Open it from the signing's message: game_inbox_open_action with action \"{action}\", then retry."
+                "Open it from SquadScreen or from the signing's message: game_inbox_open_action with action \"{action}\", then retry."
             ),
         ));
     }
@@ -369,7 +374,16 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
     let quotas = quotas(&card.path)?;
     // Sent even when nothing changed: a new signing arrives ticked, and only sending the list
     // answers his message (live 2026-12-01, Lloris and Hoyos).
-    let sent = Some(send_list(&card.path, REGISTRATION)?);
+    let sent = send_list(&card.path, REGISTRATION)?;
+    let confirmed = sent
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let next_step = if confirmed {
+        "The list was sent: the team selection offers the registered players."
+    } else {
+        "The confirm button is disabled: check quotas for an unmet rule (e.g. U-23 maximum) or no unsent changes."
+    };
     Ok(json!({
         "applied": true,
         "planned_count": planned_count,
@@ -377,8 +391,8 @@ pub fn squad_register(arguments: &Value) -> ToolResult {
         "players": players,
         "quotas": quotas,
         "window_closed": closed,
-        "sent": sent,
-        "next_step": "The list was sent: the team selection offers the registered players.",
+        "sent": Some(sent),
+        "next_step": next_step,
     }))
 }
 
@@ -420,6 +434,13 @@ fn send_list(screen: &str, panel: &str) -> Result<Value, ToolError> {
                 not_confirmed(panel, format!("the {panel} screen shows no confirm button"))
             })?
     };
+    if !button.enabled {
+        return Ok(json!({
+            "confirmed": false,
+            "unchanged": true,
+            "note": "confirm button is disabled (unchanged list or unmet registration quota)",
+        }));
+    }
     let closes_on_confirm = !button.under("DontCloseOnConfirm");
     press(&button)?;
     let dialog = answer_dialog(true)?;
@@ -698,14 +719,23 @@ pub fn squad_numbers_set(arguments: &Value) -> ToolResult {
         let worn = worn_numbers(&scroll)?;
         players.push(number_one(&scroll, name, *number, &worn)?);
     }
-    let sent = Some(send_list(&screen.path, NUMBERS)?);
+    let sent = send_list(&screen.path, NUMBERS)?;
+    let confirmed = sent
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let next_step = if confirmed {
+        "The numbers were sent."
+    } else {
+        "The confirm button is disabled: no unsent squad-number changes."
+    };
     Ok(json!({
         "applied": true,
         "planned_count": planned_count,
         "asked_assistant": asked,
         "players": players,
-        "sent": sent,
-        "next_step": "The numbers were sent.",
+        "sent": Some(sent),
+        "next_step": next_step,
     }))
 }
 
@@ -832,5 +862,30 @@ mod tests {
             pick_confirm_button(&num_buttons, NUMBERS).unwrap().path,
             "0/n/3"
         );
+    }
+
+    #[test]
+    fn send_list_returns_unchanged_when_confirm_button_is_disabled() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        let server = ScriptedServer::start(|line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "ui_find" => json!({"matches": [{
+                    "path": "0/reg/confirm",
+                    "name": PRIMARY_LABEL_BUTTON,
+                    "type": "SIButton",
+                    "text": "Confirmar",
+                    "shown": true,
+                    "enabled": false,
+                    "ancestors": [CAN_CONFIRM, "DontCloseOnConfirm"]
+                }]}),
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let out = send_list("0/reg", REGISTRATION).unwrap();
+        assert_eq!(out["confirmed"], json!(false));
+        assert_eq!(out["unchanged"], json!(true));
     }
 }
