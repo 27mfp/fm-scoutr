@@ -33,7 +33,7 @@ places them.
 
 | Piece | Where | Role |
 |---|---|---|
-| Desktop window | `crates/fm-app` | GPUI window over the readers and the catalog; the `fm-scoutr` binary |
+| Desktop window | `crates/fm-app` | GPUI window over the save readers, SQLite catalog and `fm_mcp::engine` live bridge; manages careers directly without an MCP client; the `fm-scoutr` binary |
 | Command line | `crates/fm-cli` | the same readers and writer from a terminal; the `fm` binary |
 | Catalog | `crates/fm-store` | SQLite snapshots, row hashes, name search and comparison |
 | MCP server | `crates/fm-mcp` | stdio JSON-RPC in `lib.rs`; the tool registry and schemas in `tools/`; one folder per backend: `save/` (save reader), `game/` (game bridge and the flows composed on it), `desktop.rs` (desktop fallback) |

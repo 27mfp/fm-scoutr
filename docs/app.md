@@ -18,21 +18,25 @@ saves inside them run newest-written first. Selecting one shows its identity and
 snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports each of the 32 ported tables
 as it lands. `FM_SCOUTR_CATALOG` points the app at a custom catalog.
 
-Three tables read that snapshot and two further tabs work on the saves themselves, switched by
-the tabs above them or by `Alt+1` to `Alt+7`:
+Three tables read that snapshot and seven further tabs work on comparisons, backups, raw tables,
+the squad, the live game, the manager overview and fixtures — ten tabs in total, switched by the
+tab bar above them or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs, `Alt+3` Staff,
+`Alt+4` Compare, `Alt+5` Saves, `Alt+6` Tables, `Alt+7` Squad, `Alt+8` Manage, `Alt+9` Home,
+`Alt+0` Fixtures), plus `Ctrl+K` for the **Command Palette** and `Ctrl+B` to toggle the sidebar:
 
 - **Players** — virtualized, with an FTS5 name search, club and position filters, a CA/PA range,
-  subtle highlighting for the human manager's club and a CSV export of the filtered rows to
-  `~/.local/share/fm-scoutr/exports/`. The rows are
-  decoded through `fm-store`'s player reader, which resolves each club name once per snapshot.
+  subtle highlighting for the human manager's club, bidirectional live **shortlist** sync, and a CSV
+  export of the filtered rows to `~/.local/share/fm-scoutr/exports/`. The rows are decoded through
+  `fm-store`'s player reader, which resolves each club name once per snapshot.
 - **Clubs** — 34,246 rows of name, short name, nation and reputation, in name order.
-  Clicking a club opens a read-only **profile drawer** over the still-mounted table: club details,
-  monthly finances, facilities, owned stadiums, sponsorships, affiliate groups and staff from the
-  selected snapshot. Related records are joined on their projected club UID; affiliate groups
-  are matched by membership. A table absent from the snapshot says *Not imported in this snapshot*;
-  an imported table with no matching records says *None recorded*. Stadiums are matched by ownership,
-  so a rented ground may not appear. **Back** or the backdrop closes the drawer; **View squad**
-  opens that club in the Squad tab. Late profile reads for another club or snapshot are dropped.
+  Clicking a club opens a **profile drawer** over the still-mounted table: club details,
+  monthly finances, facilities, owned stadiums, sponsorships, affiliate groups, staff from the
+  selected snapshot, and per-career **Club Notes**. Related records are joined on their projected
+  club UID; affiliate groups are matched by membership. A table absent from the snapshot says *Not
+  imported in this snapshot*; an imported table with no matching records says *None recorded*.
+  Stadiums are matched by ownership, so a rented ground may not appear. **Back** or the backdrop
+  closes the drawer; **View squad** opens that club in the Squad tab. Late profile reads for
+  another club or snapshot are dropped.
 - **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
   last so the first screen is not a run of empty names. Clicking a row opens a read-only
   **profile drawer** with that staff member's archived row from the selected snapshot, grouped
@@ -122,7 +126,7 @@ The name is pinned on the left, and its width is bounded by the remaining viewpo
 window still has a horizontally scrollable region. The built-in horizontal scrollbar remains
 visible, and the column dividers can be dragged to override starting widths. Search/filter and
 graphics refreshes do not reset manually chosen widths. The layout bends rather than truncates
-where it can: the seven tabs wrap onto a second line in a
+where it can: the ten tabs wrap onto a second line in a
 narrow window, the sidebar's save rows drop the career name their group already carries
 (`before-logos.fm`, not `Miguel Paulo - Benfica-before-logos.fm`) — a file named for its career
 alone, such as `123.fm` in the career `123`, keeps its whole name — career names wrap rather
@@ -148,10 +152,14 @@ Clicking any Players row opens a profile drawer above the still-mounted table. G
 ordinal; the catalog reads only the corresponding archived JSON profile with an indexed
 `(save_id, ordinal)` lookup and verifies the player's UID. A background worker decompresses
 just that row using the imported table's zstd dictionary. The panel shows a graphics-pack portrait
-when available, club and key stats. Its own navigation switches between **Attributes**
+when available, club, key stats, and top FM **Role Suitability** badges scored across 19 FM roles
+from the player's attributes. Its own navigation switches between **Attributes**
 (Technical, Mental, Physical, Goalkeeping, Set Pieces in the FM taxonomy),
-**Info** (player, club, eligibility, foot ratings, hidden attributes and personality),
-**Traits**, **Contract** (readable terms, loan, clauses and registration history) and **History**.
+**Info** (player, club, eligibility, foot ratings, hidden attributes, personality, and per-career
+**Manager Notes**),
+**Traits**, **Contract** (readable terms, loan, clauses and registration history), **History**
+(including on-demand multi-snapshot **Progression** across imported snapshots of the same career),
+and **All fields**.
 Each category has compact, readable rows; lower-priority hidden ratings stay outside visible
 attribute categories. Monetary amounts retain raw save units rather than assuming a currency
 or wage period, and contract calendar dates use the app's date preference. **All fields** is a
@@ -174,7 +182,9 @@ international, friendly), newest season first, with appearances (starts plus sub
 appearances), goals, assists and average rating; a value the row does not carry is a dash, not a
 zero. It is read when the tab is first shown, on a worker, by `Catalog::player_season_history`,
 which finds the player's rows by the projected `player_uid` column and decompresses only those.
-A snapshot imported without that table says so instead of showing an empty list. A reply for
+A snapshot imported without that table says so instead of showing an empty list. Beside season
+history, **Progression** loads the player's attribute and ability trajectory across multiple
+imported snapshots of the same **career** from the catalog on a worker thread. A reply for
 another player or snapshot, or a second reply for the same one, is dropped; a failed read is
 tried again the next time the tab is shown.
 
@@ -267,15 +277,20 @@ drawer's **All fields** table — keys in words, values right-aligned, an empty 
 The squad summary counts first-team and other team slots, groups each player's first natural
 position by line, and shows average age and numeric CA/PA. Position counts and averages use the
 first team when present, otherwise all loaded players. The same scope counts contracts ending
-between the in-game date and six calendar months later, incoming loans (`on_loan`), and players
-with suspension records. Unknown positions and missing averages stay explicit; negative PA range
-codes are excluded from the average. Suspension records do not promise an active ban in the next
-competition. The player reader does not expose injuries or players loaned out to another club,
-so those counts are not shown.
+between the in-game date and six calendar months later, active typed **Injured** players (decoded
+from the save's `injuries` table, excluding historical injury log entries), incoming loans
+(`on_loan`), **Loaned-out** players, and players with suspension records. Unknown positions and
+missing averages stay explicit; negative PA range codes are excluded from the average. Suspension
+records do not promise an active ban in the next competition.
+
+A collapsible **Best XI & Roles** solver inside **Squad** scores the loaded players across 19 FM
+roles and 6 formations, renders the solved starting eleven on a 2D pitch, and links directly to
+**Manage** to apply the lineup in the live game.
 
 **Saves** is the fifth tab (`Alt+5`) and it does what `fm backup`, `fm restore` and
 `fm catalog-prune` do, on the save selected in the sidebar: back it up and show every copy with
-the date it holds, restore one, or prune the catalog. A copy older than the save asks before it
+the date it holds, restore one, prune the catalog, or open the save directly with **Load in Live
+Game**. A copy older than the save asks before it
 is put back — the question names both dates, and *Restore anyway* is the `--force` path — and a
 refused restore keeps the list it came from, and the line about what Restore does appears only
 once there is a copy to restore. The backups are counted in words; the backup folder's path sits
@@ -286,8 +301,10 @@ catalog, the catalog file's size and how many a prune would take, so a catalog w
 prune never reads as an empty one. A snapshot records the size of the save it came from, not of
 its rows, so a listed snapshot says *148 MB save* and no byte count is promised before a prune;
 the outcome names the catalog's size before and after the vacuum. The list is counted again
-whenever the catalog's snapshots change, after an import as after a prune. Each of the three runs on a worker thread and disables only
-its own buttons.
+whenever the catalog's snapshots change, after an import as after a prune. Each action runs on a
+worker thread and disables only its own buttons. Below backups and pruning, **Edit History & Undo**
+scans `<catalog_dir>/edits/*.jsonl` so past **patch** **journals** remain inspectable and undoable
+across app restarts.
 
 **Compare** is the fourth tab (`Alt+4`), and it reads what `fm compare` reads: one row per table
 either snapshot imported, with the rows and keys unchanged, added, removed and changed, then the
@@ -344,7 +361,14 @@ finishes. Naming a new career
 distinctly in the game keeps its shortlist apart. It is written to
 `~/.local/share/fm-scoutr/shortlist.json` (or under `$XDG_DATA_HOME`) through a temporary file and a
 rename, so an interrupted write leaves the previous list; a failed write is said above the table.
-Nothing about it is written into a save or the catalog.
+Nothing about it is written into a save or the catalog. When the live **game bridge** is connected,
+**Sync from Live Game** pulls the live in-game shortlist into the career's local shortlist, and
+player actions can push starred targets back to the live game's shortlist.
+
+**Manager Notes and Club Notes.** Per-career reader notes attach to any player (in the Players
+**profile drawer**) or club (in the Clubs **profile drawer**). Like the shortlist, notes are keyed
+by career name, entity kind and UID, stored atomically in `~/.local/share/fm-scoutr/notes.json`
+(or under `$XDG_DATA_HOME`), survive re-imports, and never modify a save or the catalog.
 
 **Saved filters.** The `Saved filters` toggle opens a row with a name field, **Save filter** (or
 Enter) and one chip per saved filter. Saving keeps the text of every filter input that holds some,
@@ -372,13 +396,19 @@ original → staged, and Apply sends the changed `(uid, Field, value)` triples t
 `fm_core::patch::apply` on a worker. The worker writes a new `.fm` beside the source and a JSONL
 journal under the catalog's `edits/` folder, verifies every unedited section, and reads every
 field back before the window shows the result. The drawer then offers **Undo this edit**, which
-calls the journal undo path and writes a restored copy. Editing is refused when the save is newer
+calls the journal undo path and writes a restored copy, as well as **Load edited copy in Live
+Game** to open the written `.fm` copy directly in the running game via the bridge. Editing is refused when the save is newer
 than the imported snapshot — the **Edit** button is disabled before any click, with the reason
 written under it — and a borrowed layout needs an explicit acknowledgement, said in the same
 warning notice the identity uses.
 
-**Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()`: Match fit
-(condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1. The
+**Squad actions** in the Squad tab expose `fm_core::patch::builtin_presets()` — Match fit
+(condition and sharpness to 100%), Potential at least 170, Physical +1 and Technical +1 — plus a
+direct **Edit stats** button on any selected squad player and a full 63-field **Custom Edit**
+builder (ability, match readiness, club/physical metadata, reputation, both feet, and all 52
+attributes). Custom edits support multi-field drafts (`Set`, `At least`, or `Add` per field) and
+reusable saved custom **presets** persisted atomically in
+`~/.config/fm-scoutr/custom-presets.json` (or under `$XDG_CONFIG_HOME`). The
 scope is first team only by default; the toggle includes every team the club runs. The card says
 which players that is — `Applies to 26 first-team players of the 105 in the squad` — so its count
 and the squad's never read as two answers to one question. A preset is
@@ -390,9 +420,11 @@ with the same gate, verification and journal as a player edit. While it runs the
 verifying it, reading it back. A phase from a preset or player edit the window has moved on from
 is dropped. A player edit reports its phases the same way through `apply_with_progress`; the
 window keeps the open player's phase for the edit panel. The CLI still calls `apply` and
-`apply_preset`, which report nothing. The result keeps its journal and offers the same undo.
+`apply_preset`, which report nothing. The result keeps its journal, offers the same undo, and
+offers **Load edited copy in Live Game**.
 
-**Settings** now carries appearance, money and automatic imports beside dates and time. Theme
+**Settings** carries **Language** (English / Português), appearance, money, automatic imports,
+dates and time, and **Live Game Bridge** configuration. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
 the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
 a currency code and a divisor for raw values (1 as stored, 10, 100 or 1,000) format profile and
@@ -403,7 +435,11 @@ no longer shares the Local data card's. The warnings under a save's identity —
 and newer save data — sit on a tinted panel with a warning rule and are written in the body text
 colour, readable in both themes. Automatic import is opt-in and off by default; when on,
 a save the game has written since its snapshot is imported by the existing worker, and the
-revision it tried is remembered so a failed import does not loop.
+revision it tried is remembered so a failed import does not loop. **Settings → Live Game Bridge**
+configures a custom bridge address (default `127.0.0.1:27127`), **Fog of War** mode, the opt-in
+**Auto-poll (5s)** live bridge toggle, copies the Steam launch option, runs the **Bridge Doctor**
+installation check (`Steam` → game folder → `BepInEx` → `FmAgent.dll` → bridge), and previews or
+installs BepInEx and the `FmAgent` plugin directly from the app.
 
 The window also names competitions, from the same two-column map `fm import --names` takes:
 `$FM_SCOUTR_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
@@ -412,6 +448,77 @@ by the next import; a map that is there but does not read stops the import with 
 error, because an import that quietly leaves every competition unnamed is the worse trap. The
 window's editor writes only fixed-width fields to a new copy; variable-length edits remain the
 next boundary.
+
+**Manage** is the eighth tab (`Alt+8`), also reachable directly from **Manage Game** in the sidebar
+even before any `.fm` save is discovered or selected. It links directly against `fm_mcp::engine`
+in-process — zero external MCP server, stdio transport or AI client dependency — so the entire save
+and live career can be managed straight from the desktop window:
+
+- **Live game control bar & Blocker Alert Banner:** shows the **game bridge** connection state
+  (`127.0.0.1:27127` by default), in-game `phase`, **continue flow state** (`flow_state`) and
+  `Live match active` badge, with one-click shortcuts to **Check State**, **Launch**, **Load
+  Career**, **Load Selected**, **Save**, **Continue**, **Advance**, an opt-in **Auto-poll (5s)**
+  toggle, a **Fog of War** toggle, and a **Cancel** button to abort a waiting in-flight action.
+  Whenever the live game reports an active match or a non-`CanContinue` flow state, a **Blocker
+  Alert Banner** surfaces the blocker with one-click recovery actions. When the bridge is offline,
+  **Check Bridge Setup** runs the built-in **Bridge Doctor**.
+- **Twelve domain sub-tabs covering all 158 live and save actions:** **Career**, **Inbox**,
+  **Tactics**, **Match Day**, **Squad**, **Recruitment**, **Club & Board**, **Staff**,
+  **Training**, **Save Tools**, **Diagnostics**, and **All Actions** (a live searchable workbench
+  over every registered action).
+- **Interactive domain boards & 2D tactical pitch:** every domain opens with one-click read and
+  common workflow shortcuts, and populates purpose-built interactive boards above the workbench —
+  **Inbox** (clickable messages, response options, **staff advice**), **Tactics** (tactic slots,
+  per-slot **tactical role** fit table, and a 2D tactical pitch view), **Team & Opposition
+  Instructions**, **Set Pieces** (**set-piece routines**, **set-piece takers**, penalties,
+  priorities), **Match Day & Team Sheet** (starting XI and bench with Clear/Pick, live match
+  scoreboard, shouts, team talk, press conference choices), **Squad** (captains, squad planner,
+  dynamics alerts), **Recruitment & Transfers/Clauses/Scouting** (scout reports, shortlist,
+  incoming offers, transfer clauses, scouting focuses, contract negotiation cards), **Club Vision
+  & Standings** (club vision, league standings, board requests, job market), **Data Hub**,
+  **Opposition Report**, **Staff & Responsibilities** (toggles and assignments), and **Training &
+  Intensity** (intensity, individual training, mentoring groups).
+- **Schema-driven forms, structured JSON editors & write guardrails:** selecting any action builds
+  typed controls (enum chips, tri-state booleans, numeric/text fields, plus structured visual
+  editors for array and object JSON parameters with a **Raw JSON** toggle). Mutating actions run
+  behind the unified write guard: **Preview (Dry Run)** runs with `apply: false`, shows a
+  structured preview banner with **Apply Now**, and automatically carries `planned_count` into
+  `expect` on batch writes (`game_squad_register`, `game_squad_numbers_set`, `game_career_manage`,
+  `game_advice_apply`) while refusing non-match-day writes during a live match.
+- **Structured result viewer & session log:** responses render as KPI cards, striped tables for
+  object arrays, lists, nested key-value blocks, and **Copy JSON**; recent runs stay clickable in
+  **Recent Actions**.
+- **Cross-tab live shortcuts:** Player profiles, Staff profiles and the Squad tab carry **Live**
+  action buttons that jump straight into **Manage** pre-filled with that person's name.
+
+**Home** is the ninth tab (`Alt+9`), a manager dashboard aggregating offline save tables
+(`players`, `fixtures`, `finances`, `injuries`) alongside live **game bridge** status (and
+available even before a save is selected for checking the live game):
+
+- **Next match & recent results:** upcoming fixture with date, competition, opponent and venue,
+  beside recent played results with scores and W/D/L tags.
+- **Squad health:** first-team and total squad counts, average age and CA, contracts expiring
+  within six months, active typed **Injured** players (count and list), incoming and **Loaned-out**
+  counts, and suspension records.
+- **Finances snapshot:** latest recorded month's balance, total income and total expenditure
+  formatted with the Settings money preference.
+- **Live bridge status, Blocker Alert Banner & quick navigation:** surfaces live bridge state, the
+  same **Blocker Alert Banner** when a live match or non-`CanContinue` blocker is active, and
+  one-click jumps to Fixtures, Manage, Players and Squad.
+
+**Fixtures** is the tenth tab (`Alt+0`), reading the **managed club**'s schedule from the save's
+`fixtures` and `player-match-stats` tables:
+
+- **Schedule & filters:** lists upcoming and played matches with date, competition and round
+  (named through the competition name map when supplied), opponent, venue, score and W/D/L tag,
+  filtered by `All`, `Upcoming` and `Played` chips.
+- **Per-player match depth stats:** clicking any played fixture loads its `player-match-stats`
+  rows on a worker thread, showing starters and substitutes with position, minutes played,
+  entry/exit minutes, goals, assists and match rating.
+
+**Command Palette (`Ctrl+K`).** Pressing `Ctrl+K` anywhere in the window opens a keyboard-driven
+launcher overlay (`Escape` closes it) that searches and jumps straight to any of the 10 tabs,
+loaded players, clubs and staff from the active snapshot, and all 158 **Manage** actions.
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

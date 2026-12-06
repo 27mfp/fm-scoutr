@@ -151,7 +151,14 @@ fn an_empty_root_list_offers_a_save_folder(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("choose-save-folder").is_none());
+    // GPUI 0.2.2's double-buffered `Frame::clear()` never clears `debug_bounds`, so an odd number
+    // of redraws can expose stale selector bounds from frame 1; asserting the selected save state
+    // and that `render_selected`'s chrome laid out proves `render_empty_saves` was replaced.
+    assert!(cx.update(|_, app| {
+        let this = view.read(app);
+        this.selected_entry().map(|entry| &entry.path) == Some(&path) && !this.saves.is_empty()
+    }));
+    assert!(cx.debug_bounds("remove-save-action").is_some());
     std::fs::remove_dir_all(&folder).expect("remove the chosen folder");
 }
 
@@ -1238,6 +1245,9 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
     select_a_save(&view, cx);
 
     for (keys, expected) in [
+        ("alt-9", View::Home),
+        ("alt-0", View::Fixtures),
+        ("alt-8", View::Manage),
         ("alt-7", View::Squad),
         ("alt-2", View::Catalog(fm_store::View::Clubs)),
         ("alt-3", View::Catalog(fm_store::View::Staff)),
@@ -1262,6 +1272,9 @@ fn every_tab_answers_its_key(cx: &mut TestAppContext) {
             "saves" => "tab-saves",
             "tables" => "tab-tables",
             "squad" => "tab-squad",
+            "manage" => "tab-manage",
+            "home" => "tab-home",
+            "fixtures" => "tab-fixtures",
             other => panic!("the {other} tab has no selector in this test"),
         };
         assert!(
@@ -1316,14 +1329,29 @@ fn the_sidebar_groups_saves_by_career_and_lists_the_newest_file_first(cx: &mut T
             Some(bounds) => bounds,
             None => panic!("{selector} did not lay out"),
         };
+
+    // Careers start minimized on launch, ordered by most recently played (Benfica above Chelsea).
     let benfica = bounds(cx, "career-Miguel Paulo - Benfica");
+    let chelsea_collapsed = bounds(cx, "career-Miguel Paulo - Chelsea");
+    assert!(
+        benfica.top() < chelsea_collapsed.top(),
+        "the Benfica career did not stay above Chelsea's"
+    );
+    assert!(
+        cx.debug_bounds("save-2").is_none(),
+        "careers should start minimized on app launch"
+    );
+    assert!(
+        cx.debug_bounds("career-Miguel Paulo - Porto").is_none(),
+        "a career nobody has drew a heading"
+    );
+
+    // Clicking a career heading expands its saves (newest file first) and pushes Chelsea down.
+    cx.simulate_click(benfica.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     let newest = bounds(cx, "save-2");
     let older = bounds(cx, "save-0");
-    let chelsea = bounds(cx, "career-Miguel Paulo - Chelsea");
-    let backup = bounds(cx, "save-1");
-
-    // One heading per career, the more recently written career first, and inside a career the
-    // file written last above the file written before it.
+    let chelsea_open = bounds(cx, "career-Miguel Paulo - Chelsea");
     assert!(
         benfica.top() < newest.top(),
         "the newest Benfica save drew above its own career heading"
@@ -1333,40 +1361,35 @@ fn the_sidebar_groups_saves_by_career_and_lists_the_newest_file_first(cx: &mut T
         "the older Benfica save drew above the newer one"
     );
     assert!(
-        older.top() < chelsea.top(),
-        "the Benfica career did not stay above Chelsea's"
+        older.top() < chelsea_open.top(),
+        "the Benfica saves did not stay above Chelsea's heading"
     );
     assert!(
-        chelsea.top() < backup.top(),
-        "Chelsea's only save drew above its heading"
-    );
-    assert!(
-        cx.debug_bounds("career-Miguel Paulo - Porto").is_none(),
-        "a career nobody has drew a heading"
+        chelsea_open.top() > chelsea_collapsed.top(),
+        "expanding Benfica did not push Chelsea down"
     );
 
-    // A heading folds its saves away and gives them back, and it stays to be clicked again. The
-    // test platform keeps the last bounds an element drew, so a folded row cannot be read by its
-    // absence: the fold shows as the career below moving up into the space the rows gave back.
-    let chelsea_before = chelsea.top();
-    cx.simulate_click(benfica.center(), gpui::Modifiers::none());
+    // Expanding Chelsea reveals its save beneath its heading.
+    cx.simulate_click(chelsea_open.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    let chelsea_folded = bounds(cx, "career-Miguel Paulo - Chelsea").top();
+    let backup = bounds(cx, "save-1");
     assert!(
-        chelsea_folded < chelsea_before,
-        "a click on the heading did not fold its saves away"
+        chelsea_open.top() < backup.top(),
+        "Chelsea's only save drew above its heading"
     );
+
+    // Clicking Benfica again folds its saves away and moves Chelsea back up.
     let benfica = bounds(cx, "career-Miguel Paulo - Benfica");
-    assert!(
-        benfica.top() < chelsea_folded,
-        "the heading folded itself away with its saves"
-    );
     cx.simulate_click(benfica.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    let chelsea_open = bounds(cx, "career-Miguel Paulo - Chelsea").top();
+    let chelsea_refolded = bounds(cx, "career-Miguel Paulo - Chelsea").top();
     assert!(
-        chelsea_open > chelsea_folded,
-        "a second click did not open the career again"
+        chelsea_refolded < chelsea_open.top(),
+        "a second click on the heading did not fold its saves away"
+    );
+    assert!(
+        benfica.top() < chelsea_refolded,
+        "the heading folded itself away with its saves"
     );
     let _ = std::fs::remove_file(&catalog);
 }
@@ -1576,20 +1599,24 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
         size_bytes: 0,
         imported_at: String::new(),
     };
-    let loading = |this: &FmScoutr| matches!(this.catalog_state, super::LoadState::Loading);
+    let loading = |this: &FmScoutr, view: Browsed| {
+        matches!(this.catalog(view).state, super::LoadState::Loading)
+    };
 
     // A first import, with Clubs open: nothing asked for rows before there was a snapshot.
+    // Once imported, both Clubs and Staff slots are preloaded for snapshot 5.
     cx.update(|_, app| {
         view.update(app, |this, cx| {
             let source = this.saves[0].path.display().to_string();
             this.set_view(View::Catalog(Browsed::Clubs), cx);
-            assert_eq!(this.catalog_loaded, None);
+            assert_eq!(this.catalog(Browsed::Clubs).loaded_for, None);
             this.apply(vec![super::Worker::Imported(snapshot(5, source))], cx);
             assert_eq!(this.selected_snapshot_id(), Some(5));
             assert_eq!(this.loaded_for, Some(5));
-            assert_eq!(this.catalog_loaded, Some((5, Browsed::Clubs)));
+            assert_eq!(this.catalog(Browsed::Clubs).loaded_for, Some(5));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(5));
             assert!(
-                loading(this),
+                loading(this, Browsed::Clubs),
                 "the first import did not schedule the open Clubs tab"
             );
         })
@@ -1601,13 +1628,14 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
         view.update(app, |this, cx| {
             let source = this.saves[0].path.display().to_string();
             this.set_view(View::Catalog(Browsed::Staff), cx);
-            assert_eq!(this.catalog_loaded, Some((5, Browsed::Staff)));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(5));
             this.apply(vec![super::Worker::Imported(snapshot(9, source))], cx);
             assert_eq!(this.selected_snapshot_id(), Some(9));
             assert_eq!(this.loaded_for, Some(9));
-            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(9));
+            assert_eq!(this.catalog(Browsed::Clubs).loaded_for, Some(9));
             assert!(
-                loading(this),
+                loading(this, Browsed::Staff),
                 "the re-import did not schedule the open Staff tab"
             );
             assert_eq!(
@@ -1629,8 +1657,8 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
             );
             assert_eq!(this.selected_snapshot_id(), Some(9));
             assert_eq!(this.loaded_for, Some(9));
-            assert_eq!(this.catalog_loaded, Some((9, Browsed::Staff)));
-            assert!(loading(this));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(9));
+            assert!(loading(this, Browsed::Staff));
         })
     });
 
@@ -1639,7 +1667,7 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
         view.update(app, |this, cx| {
             let source = this.saves[0].path.display().to_string();
             this.apply(vec![super::Worker::Imported(snapshot(15, source))], cx);
-            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(15));
             this.apply(
                 vec![super::Worker::CatalogRowsFailed {
                     view: Browsed::Staff,
@@ -1648,9 +1676,9 @@ fn import_refreshes_active_catalog_view(cx: &mut TestAppContext) {
                 }],
                 cx,
             );
-            assert_eq!(this.catalog_loaded, Some((15, Browsed::Staff)));
+            assert_eq!(this.catalog(Browsed::Staff).loaded_for, Some(15));
             assert!(
-                loading(this),
+                loading(this, Browsed::Staff),
                 "a reply for the replaced snapshot changed the new read"
             );
         })

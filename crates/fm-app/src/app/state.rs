@@ -14,6 +14,9 @@ pub(super) enum View {
     Saves,
     Tables,
     Squad,
+    Manage,
+    Home,
+    Fixtures,
 }
 
 impl View {
@@ -27,6 +30,9 @@ impl View {
             View::Saves => "Saves",
             View::Tables => "Tables",
             View::Squad => "Squad",
+            View::Manage => "Manage",
+            View::Home => "Home",
+            View::Fixtures => "Fixtures",
         }
     }
 
@@ -40,6 +46,9 @@ impl View {
             View::Saves => "backups",
             View::Tables => "rows",
             View::Squad => "squad players",
+            View::Manage => "actions",
+            View::Home => "cards",
+            View::Fixtures => "fixtures",
         }
     }
 
@@ -53,6 +62,9 @@ impl View {
             View::Saves => "backup",
             View::Tables => "row",
             View::Squad => "player",
+            View::Manage => "action",
+            View::Home => "card",
+            View::Fixtures => "fixture",
         }
     }
 
@@ -66,11 +78,30 @@ impl View {
             View::Saves => "saves",
             View::Tables => "tables",
             View::Squad => "squad",
+            View::Manage => "manage",
+            View::Home => "home",
+            View::Fixtures => "fixtures",
+        }
+    }
+
+    /// Shortcut hint for tooltips.
+    pub(super) fn shortcut_hint(self) -> &'static str {
+        match self {
+            View::Players => "Alt+1",
+            View::Catalog(CatalogView::Clubs) => "Alt+2",
+            View::Catalog(CatalogView::Staff) => "Alt+3",
+            View::Compare => "Alt+4",
+            View::Saves => "Alt+5",
+            View::Tables => "Alt+6",
+            View::Squad => "Alt+7",
+            View::Manage => "Alt+8",
+            View::Home => "Alt+9",
+            View::Fixtures => "Alt+0",
         }
     }
 
     /// The views a reader can pick, in the order the switcher lists them.
-    pub(super) const ALL: [View; 7] = [
+    pub(super) const ALL: [View; 10] = [
         View::Players,
         View::Catalog(CatalogView::Clubs),
         View::Catalog(CatalogView::Staff),
@@ -78,6 +109,9 @@ impl View {
         View::Saves,
         View::Tables,
         View::Squad,
+        View::Manage,
+        View::Home,
+        View::Fixtures,
     ];
 }
 
@@ -91,7 +125,7 @@ pub(super) struct ImportState {
     pub(super) error: Option<String>,
 }
 
-pub(super) enum LoadState {
+pub(crate) enum LoadState {
     Empty,
     Loading,
     Ready,
@@ -130,6 +164,19 @@ pub(super) enum HistoryLoad {
     /// The snapshot was imported without the `player-season-history` table.
     NotImported,
     Ready(Vec<super::player_profile_data::SeasonLine>),
+    Failed(String),
+}
+
+/// Multi-snapshot career progression for the currently open player.
+pub(super) struct PlayerProgression {
+    pub(super) career: String,
+    pub(super) uid: i64,
+    pub(super) load: ProgressionLoad,
+}
+
+pub(super) enum ProgressionLoad {
+    Loading,
+    Ready(Vec<fm_store::PlayerProgressionPoint>),
     Failed(String),
 }
 

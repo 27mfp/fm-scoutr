@@ -195,7 +195,7 @@ slower from branch pressure and was reverted.
 
 
 ```
-fm perf ~/Games/FM27-test/scout/state/current.fm
+fm perf current.fm
   open (head)    0.84 ms
   metadata       7.18 ms
   all sections   763.65 ms (430.6 MiB decompressed)
@@ -314,7 +314,7 @@ agrees with the verifier: of the save's 80 sections, exactly one differs.
 
 And the game loads it. A save carrying five written attributes for one player — Prestianni's
 acceleration, pace, stamina, strength and agility at 20, where the save it came from holds 16,
-13, 14, 11 and 17 — was loaded in the game (then running in a QEMU lab, since retired), in FM27 build 27.0.0+2493426 at 25
+13, 14, 11 and 17 — was loaded in FM27 build 27.0.0+2493426 at 25
 July 2028. His profile shows 20 for each of the five, with the attributes beside them untouched
 (`Balance 16`, `Jumping Reach 3`), so the change reached the game as the change and nothing else
 moved.

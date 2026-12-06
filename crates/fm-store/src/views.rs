@@ -16,6 +16,8 @@
 //! rather than typed cells keeps one table widget: the alternative is a delegate per view, and
 //! these views sort by nothing and sum nothing.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Catalog, Error, Result, schema};
@@ -31,10 +33,13 @@ pub const CLUB_HEADERS: &[&str] = &["Name", "Short name", "Nation id", "Reputati
 /// The staff view's headers, in the order its cells come.
 pub const STAFF_HEADERS: &[&str] = &["Name", "Club", "Job", "Age", "CA", "PA"];
 
-/// One row of a browsable view: the uid it joins by, and its cells in header order.
+/// One row of a browsable view: the uid it joins by, optional artwork ids, and its cells in
+/// header order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRow {
     pub uid: i64,
+    pub unique_id: Option<i64>,
+    pub club_uid: Option<i64>,
     pub cells: Vec<Option<String>>,
 }
 
@@ -114,6 +119,34 @@ fn ability_field(json: &str, key: &str) -> Option<i64> {
     number_field(block, key)
 }
 
+/// Fast check for whether a JSON integer array field contains `target`, avoiding full JSON
+/// parsing for non-matching archived rows.
+fn json_array_has_i64(json: &str, key: &str, target: i64) -> bool {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(at) = rest.find(&needle) {
+        rest = &rest[at + needle.len()..];
+        let after_key = rest.trim_start();
+        let Some(after_colon) = after_key.strip_prefix(':') else {
+            continue;
+        };
+        let after_colon = after_colon.trim_start();
+        let Some(inside) = after_colon.strip_prefix('[') else {
+            continue;
+        };
+        let Some(close) = inside.find(']') else {
+            return false;
+        };
+        if inside[..close]
+            .split(',')
+            .any(|item| item.trim().parse::<i64>().ok() == Some(target))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl Catalog {
     /// Every club of one snapshot, in name order.
     pub fn club_table(&self, save_id: i64) -> Result<CatalogTable> {
@@ -134,6 +167,7 @@ impl Catalog {
         let mut archive: Option<Archive> = None;
         let mut clubs = Vec::new();
         while let Some(row) = rows.next()? {
+            let uid: i64 = row.get(0)?;
             let mut short_name: Option<String> = row.get(2)?;
             if short_name.is_none() {
                 let compressed = row.get_ref(5)?.as_blob().map_err(rusqlite::Error::from)?;
@@ -146,7 +180,9 @@ impl Catalog {
                     text_field(archive.row(compressed, size)?, "short_name").map(String::from);
             }
             clubs.push(CatalogRow {
-                uid: row.get(0)?,
+                uid,
+                unique_id: None,
+                club_uid: Some(uid),
                 cells: vec![
                     row.get(1)?,
                     short_name,
@@ -167,43 +203,68 @@ impl Catalog {
         schema::table("staff")?;
         let clubs = self.club_names(save_id)?;
         let current = schema::check(&self.connection)? >= VIEW_COLUMNS_VERSION;
-        let sql = if current {
-            "SELECT uid, name, club_uid, job, age, current_ability, potential_ability,
-                    payload, payload_bytes
-             FROM staff WHERE save_id = ?1
-             ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
-        } else {
-            "SELECT uid, name, club_uid, job, NULL, NULL, NULL, payload, payload_bytes
-             FROM staff WHERE save_id = ?1
-             ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
+        let has_unique_id: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('staff') WHERE name = 'unique_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        let sql = match (current, has_unique_id) {
+            (true, true) => {
+                "SELECT uid, unique_id, name, club_uid, job, age, current_ability,
+                        potential_ability, payload, payload_bytes
+                 FROM staff WHERE save_id = ?1
+                 ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
+            }
+            (true, false) => {
+                "SELECT uid, NULL, name, club_uid, job, age, current_ability,
+                        potential_ability, payload, payload_bytes
+                 FROM staff WHERE save_id = ?1
+                 ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
+            }
+            (false, true) => {
+                "SELECT uid, unique_id, name, club_uid, job, NULL, NULL, NULL,
+                        payload, payload_bytes
+                 FROM staff WHERE save_id = ?1
+                 ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
+            }
+            (false, false) => {
+                "SELECT uid, NULL, name, club_uid, job, NULL, NULL, NULL,
+                        payload, payload_bytes
+                 FROM staff WHERE save_id = ?1
+                 ORDER BY (name IS NULL), name COLLATE NOCASE, uid"
+            }
         };
         let mut statement = self.connection.prepare(sql)?;
         let mut rows = statement.query(params![save_id])?;
         let mut archive: Option<Archive> = None;
         let mut staff = Vec::new();
         while let Some(row) = rows.next()? {
-            let club_uid: Option<i64> = row.get(2)?;
-            let mut age: Option<i64> = row.get(4)?;
-            let mut current: Option<i64> = row.get(5)?;
-            let mut potential: Option<i64> = row.get(6)?;
+            let mut unique_id: Option<i64> = row.get(1)?;
+            let club_uid: Option<i64> = row.get(3)?;
+            let mut age: Option<i64> = row.get(5)?;
+            let mut current: Option<i64> = row.get(6)?;
+            let mut potential: Option<i64> = row.get(7)?;
             if age.is_none() || current.is_none() || potential.is_none() {
-                let compressed = row.get_ref(7)?.as_blob().map_err(rusqlite::Error::from)?;
-                let size: i64 = row.get(8)?;
+                let compressed = row.get_ref(8)?.as_blob().map_err(rusqlite::Error::from)?;
+                let size: i64 = row.get(9)?;
                 let archive = match archive.as_mut() {
                     Some(archive) => archive,
                     None => archive.insert(Archive::open(self, save_id, "staff")?),
                 };
                 let json = archive.row(compressed, size)?;
+                unique_id = unique_id.or_else(|| number_field(json, "unique_id"));
                 age = age.or_else(|| number_field(json, "age"));
                 current = current.or_else(|| ability_field(json, "current"));
                 potential = potential.or_else(|| ability_field(json, "potential"));
             }
             staff.push(CatalogRow {
                 uid: row.get(0)?,
+                unique_id,
+                club_uid,
                 cells: vec![
-                    row.get(1)?,
+                    row.get(2)?,
                     club_uid.and_then(|uid| clubs.get(&uid).cloned()),
-                    row.get(3)?,
+                    row.get(4)?,
                     number(age),
                     number(current),
                     number(potential),
@@ -229,7 +290,6 @@ impl Catalog {
         for (table, column) in [
             ("finances", "club_uid"),
             ("facilities", "club_uid"),
-            ("stadiums", "owner_club_uid"),
             ("sponsorships", "club_uid"),
             ("staff", "club_uid"),
         ] {
@@ -239,6 +299,11 @@ impl Catalog {
                 rows.map_or(serde_json::Value::Null, serde_json::Value::Array),
             );
         }
+        let stadiums = self.club_stadiums(save_id, uid)?;
+        profile.insert(
+            "stadiums".into(),
+            stadiums.map_or(serde_json::Value::Null, serde_json::Value::Array),
+        );
         let affiliates = self.profile_rows(save_id, "affiliates", "1", 1)?;
         profile.insert(
             "affiliates".into(),
@@ -255,6 +320,53 @@ impl Catalog {
             }),
         );
         Ok(Some(serde_json::Value::Object(profile).to_string()))
+    }
+
+    /// Stadiums owned by `club_uid` or listing `club_uid` in their `home_club_uids` array,
+    /// deduplicated by stadium `uid`.
+    fn club_stadiums(&self, save_id: i64, club_uid: i64) -> Result<Option<Vec<serde_json::Value>>> {
+        let imported: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM imported_tables WHERE save_id = ?1 AND name = 'stadiums')",
+            params![save_id],
+            |row| row.get(0),
+        )?;
+        if !imported {
+            return Ok(None);
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT uid, owner_club_uid, payload, payload_bytes
+             FROM stadiums WHERE save_id = ?1 ORDER BY ordinal",
+        )?;
+        let mut rows = statement.query([save_id])?;
+        let mut archive = Archive::open(self, save_id, "stadiums")?;
+        let mut seen = HashSet::new();
+        let mut matched = Vec::new();
+        while let Some(row) = rows.next()? {
+            let stadium_uid: Option<i64> = row.get(0)?;
+            let owner_club_uid: Option<i64> = row.get(1)?;
+            let payload = row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?;
+            let json = archive.row(payload, row.get(3)?)?;
+            let owned = owner_club_uid == Some(club_uid);
+            if !owned && !json_array_has_i64(json, "home_club_uids", club_uid) {
+                continue;
+            }
+            let value: serde_json::Value = serde_json::from_str(json).map_err(|error| {
+                Error::WrongCatalog(format!("stadiums: invalid archived JSON: {error}"))
+            })?;
+            let is_home = value["home_club_uids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(club_uid)));
+            if !owned && !is_home {
+                continue;
+            }
+            if let Some(suid) = stadium_uid.or_else(|| value["uid"].as_i64())
+                && !seen.insert(suid)
+            {
+                continue;
+            }
+            matched.push(value);
+        }
+        Ok(Some(matched))
     }
 
     // Callers supply only fixed, internal projection names. Decompress matching records alone.
@@ -375,7 +487,7 @@ mod tests {
         )
         .unwrap();
         let staff = [
-            r#"{"uid":11,"name":"Ana Silva","club_uid":7,"job":"manager","age":44,"ability":{"current":120,"potential":140}}"#,
+            r#"{"uid":11,"name":"Ana Silva","unique_id":7711,"club_uid":7,"job":"manager","age":44,"ability":{"current":120,"potential":140}}"#,
             r#"{"uid":12,"name":"Bo Nunes","club_uid":99,"job":null,"ability":{"current":30}}"#,
         ];
         insert_table(
@@ -398,6 +510,10 @@ mod tests {
             table.rows.iter().map(|row| row.uid).collect::<Vec<_>>(),
             [2, 7]
         );
+        assert_eq!(table.rows[0].unique_id, None);
+        assert_eq!(table.rows[0].club_uid, Some(2));
+        assert_eq!(table.rows[1].unique_id, None);
+        assert_eq!(table.rows[1].club_uid, Some(7));
         // A club whose reputation the save does not store has no cell, not a zero.
         assert_eq!(table.rows[0].cells[3], None);
         assert_eq!(table.rows[1].cells[3], Some(String::from("5000")));
@@ -410,15 +526,52 @@ mod tests {
         assert_eq!(table.headers, STAFF_HEADERS);
         assert_eq!(table.rows.len(), 2);
         let ana = &table.rows[0];
+        assert_eq!(ana.unique_id, Some(7711));
+        assert_eq!(ana.club_uid, Some(7));
         assert_eq!(ana.cells[0], Some(String::from("Ana Silva")));
         assert_eq!(ana.cells[1], Some(String::from("Zeta FC")));
         assert_eq!(ana.cells[4], Some(String::from("120")));
         assert_eq!(ana.cells[5], Some(String::from("140")));
         // A club uid no club claims leaves the name empty rather than showing the uid.
         let bo = &table.rows[1];
+        assert_eq!(bo.unique_id, None);
+        assert_eq!(bo.club_uid, Some(99));
         assert_eq!(bo.cells[1], None);
         assert_eq!(bo.cells[2], None);
         assert_eq!(bo.cells[5], None);
+    }
+
+    #[test]
+    fn club_profile_finds_owned_and_rented_home_stadiums_without_duplicates() {
+        let (mut catalog, save) = catalog();
+        let tx = catalog.connection.transaction().unwrap();
+        let stadiums = [
+            // Owned by club 7 and also lists 7 as a home club: must appear once.
+            r#"{"uid":501,"name":"Estádio Zeta","owner_club_uid":7,"home_club_uids":[7]}"#,
+            // Municipal/shared stadium not owned by club 7, but club 7 plays home games there.
+            r#"{"uid":502,"name":"Estádio Municipal","owner_club_uid":null,"home_club_uids":[2,7]}"#,
+            // Duplicate row for uid 502 to ensure deduplication by uid.
+            r#"{"uid":502,"name":"Estádio Municipal","owner_club_uid":null,"home_club_uids":[7]}"#,
+            // Another club's ground: must not match club 7 (even though 70 contains '7').
+            r#"{"uid":503,"name":"Alpha Park","owner_club_uid":2,"home_club_uids":[2,70]}"#,
+        ];
+        insert_table(
+            &tx,
+            schema::table("stadiums").unwrap(),
+            save,
+            &stadiums.map(String::from),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let profile: serde_json::Value =
+            serde_json::from_str(&catalog.club_profile(save, 7).unwrap().unwrap()).unwrap();
+        let grounds = profile["stadiums"].as_array().unwrap();
+        let uids: Vec<i64> = grounds
+            .iter()
+            .filter_map(|row| row["uid"].as_i64())
+            .collect();
+        assert_eq!(uids, [501, 502]);
     }
 
     #[test]

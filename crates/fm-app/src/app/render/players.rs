@@ -210,6 +210,8 @@ impl FmScoutr {
         let show_abilities = self.show_ability_filters;
         let show_more = self.show_more_filters;
         let show_saved = self.show_saved_filters;
+        let show_columns = self.show_column_picker;
+        let columns_label = self.tr("Columns");
         let my_club_filter = self.my_club_filter;
         let same_gender_filter = self.same_gender_filter;
         let managed_club_gender = self.managed_club_gender();
@@ -294,7 +296,8 @@ impl FmScoutr {
                                 .child({
                                     let button = Button::new("toggle-shortlist-filter")
                                         .small()
-                                        .label("★ Shortlist only");
+                                        .icon(Glyph::Star)
+                                        .label("Shortlist only");
                                     let button = if shortlist_filter {
                                         button.primary()
                                     } else {
@@ -308,9 +311,32 @@ impl FmScoutr {
                                         }))
                                 }),
                         )
+                        .child(
+                            div()
+                                .debug_selector(|| String::from("shortlist-sync-live"))
+                                .child(
+                                    Button::new("sync-shortlist-live")
+                                        .small()
+                                        .outline()
+                                        .icon(Glyph::Refresh)
+                                        .label(if self.shortlist_sync_running {
+                                            "Syncing…"
+                                        } else {
+                                            "Sync from Live Game"
+                                        })
+                                        .disabled(self.shortlist_sync_running)
+                                        .tooltip(
+                                            "Import shortlisted players from the running Football Manager session",
+                                        )
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.start_shortlist_import_from_game(cx);
+                                        })),
+                                ),
+                        )
                         .child(filter_group_toggle(
                             "ability-filter-toggle",
                             "Ability filters",
+                            Glyph::SlidersHorizontal,
                             show_abilities,
                             ToggleCount::Active(abilities_active),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -321,6 +347,7 @@ impl FmScoutr {
                         .child(filter_group_toggle(
                             "more-filter-toggle",
                             "More filters",
+                            Glyph::Filter,
                             show_more,
                             ToggleCount::Active(more_active),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -331,6 +358,7 @@ impl FmScoutr {
                         .child(filter_group_toggle(
                             "saved-filter-toggle",
                             "Saved filters",
+                            Glyph::Filter,
                             show_saved,
                             ToggleCount::Saved(self.saved_filters.filters.len()),
                             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -338,6 +366,24 @@ impl FmScoutr {
                                 cx.notify();
                             }),
                         ))
+                        .child({
+                            use gpui_component::Selectable as _;
+                            div()
+                                .debug_selector(|| String::from("players-columns-toggle"))
+                                .child(
+                                    Button::new("players-columns-toggle")
+                                        .small()
+                                        .outline()
+                                        .icon(Glyph::Columns)
+                                        .label(columns_label)
+                                        .selected(show_columns)
+                                        .tooltip("Choose optional columns for the Players table")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.show_column_picker = !this.show_column_picker;
+                                            cx.notify();
+                                        })),
+                                )
+                        })
                         .child(
                             div()
                                 .debug_selector(|| String::from("clear-player-filters"))
@@ -367,6 +413,49 @@ impl FmScoutr {
                         ),
                 ),
         );
+        if show_columns {
+            let mut row = h_flex()
+                .debug_selector(|| String::from("players-columns-bar"))
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Columns:"),
+                );
+            for (index, &key) in preferences::OPTIONAL_PLAYER_COLUMNS.iter().enumerate() {
+                let active = self
+                    .display_preferences
+                    .player_columns
+                    .iter()
+                    .any(|col| col == key);
+                let label = players_table::optional_column_label(key);
+                let button = Button::new(("player-column-chip", index))
+                    .small()
+                    .label(if active {
+                        format!("✓ {label}")
+                    } else {
+                        label.to_owned()
+                    });
+                let button = if active {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                row = row.child(
+                    div()
+                        .debug_selector(move || format!("player-column-{key}"))
+                        .child(button.on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                this.toggle_player_column(key, cx);
+                            },
+                        ))),
+                );
+            }
+            bar = bar.child(row);
+        }
         if show_saved {
             bar = bar.child(self.render_saved_filters(cx));
         }
@@ -437,6 +526,19 @@ impl FmScoutr {
                              Wage and value are raw save units.",
                             ),
                     ),
+            );
+        }
+        if let Some(sync_status) = &self.shortlist_sync_status {
+            let (color, message) = match sync_status {
+                Ok(msg) => (cx.theme().success, msg.clone()),
+                Err(err) => (cx.theme().danger, err.clone()),
+            };
+            bar = bar.child(
+                div()
+                    .debug_selector(|| String::from("shortlist-sync-status"))
+                    .text_xs()
+                    .text_color(color)
+                    .child(message),
             );
         }
         bar.into_any_element()
@@ -551,19 +653,41 @@ impl FmScoutr {
                     .as_ref()
                     .filter(|_| self.highlight_my_club)
                     .map(|(uid, _)| *uid);
+                let enabled_optional = self.display_preferences.player_columns.clone();
+                let nations = self.nations_map.clone();
+                let preferences = self.display_preferences.clone();
+                let save_year = self
+                    .selected_entry()
+                    .and_then(|entry| entry.info.as_ref())
+                    .and_then(|info| info.game_date)
+                    .map(|date| date.year as i32)
+                    .or_else(|| {
+                        self.selected_snapshot()
+                            .and_then(|snapshot| snapshot.game_date.as_deref())
+                            .and_then(|date| date.get(0..4))
+                            .and_then(|year| year.parse::<i32>().ok())
+                    });
                 let table = cx.new(|cx| {
-                    players_table::state(
+                    players_table::state_with_columns(
                         players,
                         visible,
                         graphics,
                         sidebar_collapsed,
                         highlight_club_uid,
+                        &enabled_optional,
+                        nations,
+                        preferences,
+                        save_year,
                         window,
                         cx,
                     )
                 });
                 self.player_table_subscription =
                     Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                        if let TableEvent::ColumnWidthsChanged(_) = event {
+                            table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
+                            return;
+                        }
                         if let TableEvent::SelectRow(index) = event {
                             let player = table
                                 .read(cx)
@@ -585,6 +709,12 @@ impl FmScoutr {
                 .table
                 .clone()
                 .expect("the player table state was just created");
+            let available = table_available_width(window, self.sidebar_collapsed);
+            table.update(cx, |state, cx| {
+                if state.delegate_mut().fit_to(available) {
+                    state.refresh(cx);
+                }
+            });
             let height = self.data_table_height(window, true);
             // The table's scrollbars paint on a layer of their own, above an overlay drawn over
             // the table; while the drawer or the comparison covers it, they are not drawn.
@@ -596,6 +726,7 @@ impl FmScoutr {
                 .child(
                     div().h(height).w_full().child(
                         Table::new(&table)
+                            .large()
                             // Striped by the delegate, without the component's filler rows.
                             .stripe(false)
                             .bordered(false)
@@ -631,6 +762,7 @@ pub(crate) fn filter_toggle_label(label: &str, count: ToggleCount) -> String {
 fn filter_group_toggle(
     selector: &'static str,
     label: &'static str,
+    icon: Glyph,
     expanded: bool,
     count: ToggleCount,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -643,11 +775,7 @@ fn filter_group_toggle(
             Button::new(selector)
                 .small()
                 .outline()
-                .icon(if expanded {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::Filter
-                })
+                .icon(if expanded { Glyph::ChevronDown } else { icon })
                 .label(label)
                 .selected(expanded)
                 .on_click(on_click),

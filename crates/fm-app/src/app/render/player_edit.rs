@@ -95,36 +95,65 @@ impl FmScoutr {
                 output,
                 journal,
                 edits,
-            } => v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().success)
-                        .child(format!("Wrote {edits} edit(s) to {}", output.display())),
-                )
-                .when_some(journal.as_ref(), |status, journal| {
-                    status.child(
+            } => {
+                let load_output = output.clone();
+                v_flex()
+                    .gap_1()
+                    .child(
                         div()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Journal: {}", journal.display())),
+                            .text_color(cx.theme().success)
+                            .child(format!("Wrote {edits} edit(s) to {}", output.display())),
                     )
-                })
-                .child(
-                    div()
-                        .debug_selector(|| String::from("player-edit-undo"))
-                        .child(
-                            Button::new("undo-player-edit")
-                                .small()
-                                .outline()
-                                .label("Undo this edit")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.start_player_edit_undo(cx);
-                                })),
-                        ),
-                )
-                .into_any_element(),
+                    .when_some(journal.as_ref(), |status, journal| {
+                        status.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Journal: {}", journal.display())),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("player-edit-undo"))
+                                    .child(
+                                        Button::new("undo-player-edit")
+                                            .small()
+                                            .outline()
+                                            .label("Undo this edit")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.start_player_edit_undo(cx);
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("player-edit-load-live"))
+                                    .child(
+                                        Button::new("load-player-edit-live")
+                                            .small()
+                                            .outline()
+                                            .label("Load edited copy in Live Game")
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, window, cx| {
+                                                    this.open_load_path_in_game(
+                                                        &load_output,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
             EditStatus::Undoing => div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)

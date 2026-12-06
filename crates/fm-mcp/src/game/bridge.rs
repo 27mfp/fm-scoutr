@@ -12,6 +12,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -36,8 +37,33 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Request ids for this process. Every call takes the next value, so no two calls share one.
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 
-/// The address the bridge listens on: [`ADDR_ENV`] when set, [`DEFAULT_ADDR`] otherwise.
+/// Optional runtime override set by in-process consumers such as the desktop app.
+static ADDR_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Override the bridge address for this process (`None` or blank restores env/default resolution).
+pub fn set_addr_override(addr: Option<String>) {
+    let cleaned = addr
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let mut guard = ADDR_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = cleaned;
+}
+
+/// The active runtime override, if one has been set.
+pub fn addr_override() -> Option<String> {
+    ADDR_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The address the bridge listens on: runtime override, then [`ADDR_ENV`], then [`DEFAULT_ADDR`].
 pub fn addr() -> String {
+    if let Some(override_addr) = addr_override() {
+        return override_addr;
+    }
     std::env::var(ADDR_ENV)
         .ok()
         .filter(|addr| !addr.trim().is_empty())

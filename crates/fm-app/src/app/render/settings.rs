@@ -171,7 +171,7 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Dates & time"),
+                            .child(self.tr("Dates & time")),
                     ),
             )
             .child(
@@ -299,7 +299,7 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Appearance & updates"),
+                            .child(self.tr("Appearance & updates")),
                     ),
             )
             .child(
@@ -414,7 +414,7 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Money & wages"),
+                            .child(self.tr("Money & wages")),
                     ),
             )
             .child(
@@ -445,12 +445,71 @@ impl FmScoutr {
             .into_any_element()
     }
 
+    /// Language / Idioma selector card (English / Português).
+    pub(crate) fn render_language_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.display_preferences.language;
+        let mut buttons = h_flex().gap_2().items_center().flex_wrap();
+        for (idx, lang) in Language::ALL.into_iter().enumerate() {
+            let selected = current == lang;
+            let btn = Button::new(("settings-lang", idx))
+                .small()
+                .label(lang.label());
+            let btn = if selected {
+                btn.primary()
+            } else {
+                btn.outline()
+            };
+            let code = lang.code();
+            buttons = buttons.child(
+                div()
+                    .debug_selector(move || format!("settings-lang-{code}"))
+                    .child(
+                        btn.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_language(lang, cx);
+                        })),
+                    ),
+            );
+        }
+        v_flex()
+            .debug_selector(|| String::from("settings-language-card"))
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(Glyph::Settings).with_size(gpui_component::Size::Large))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(if current == Language::Portuguese {
+                                format!("{} / Language", self.tr("Language"))
+                            } else {
+                                format!("{} / Idioma", self.tr("Language"))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Choose the interface language / Escolha o idioma da interface."),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
     /// Keep the lower-left corner quiet and give technical preferences one predictable home.
     pub(crate) fn render_settings_access(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("settings-toggle")
             .small()
             .icon(Glyph::Settings)
-            .label("Settings")
+            .label(self.tr("Settings"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.show_settings = !this.show_settings;
                 cx.notify();
@@ -504,7 +563,7 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Player photos & club logos"),
+                            .child(self.tr("Player photos & club logos")),
                     ),
             )
             .child(
@@ -574,7 +633,7 @@ impl FmScoutr {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Local data"),
+                            .child(self.tr("Local data")),
                     ),
             )
             .child(
@@ -648,7 +707,7 @@ impl FmScoutr {
                             .small()
                             .ghost()
                             .icon(Glyph::ArrowLeft)
-                            .label("Back")
+                            .label(self.tr("Back"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.show_settings = false;
                                 cx.notify();
@@ -658,7 +717,7 @@ impl FmScoutr {
                         div()
                             .text_2xl()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child("Settings"),
+                            .child(self.tr("Settings")),
                     ),
             )
             .child(
@@ -668,6 +727,8 @@ impl FmScoutr {
                     .child(self.render_date_time_settings(cx))
                     .child(self.render_appearance_settings(cx))
                     .child(self.render_money_settings(cx))
+                    .child(self.render_language_settings(cx))
+                    .child(self.render_live_bridge_settings(cx))
                     .child(graphics)
                     .child(storage)
                     .child(
@@ -684,5 +745,345 @@ impl FmScoutr {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Live game bridge address, Fog of War mode and plugin/BepInEx installation doctor.
+    pub(crate) fn render_live_bridge_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (status_text, connected) = self.manage.connection_summary();
+        let fog_on = self.display_preferences.fog_of_war;
+        let auto_poll = self.display_preferences.auto_poll_live;
+        let probing = self.manage.probing_live;
+        let doctor_running = self.manage.doctor_running;
+        let setup_running = self.manage.setup_running;
+        let launch_copied = self.manage.launch_option_copied;
+        let setup_outcome = self.manage.setup_outcome.clone();
+
+        let mut card = v_flex()
+            .debug_selector(|| String::from("settings-live-bridge"))
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(Glyph::Shield).with_size(gpui_component::Size::Large))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(self.tr("Live game bridge")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if connected {
+                                cx.theme().success
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(status_text),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Connect directly to Football Manager through the FmAgent BepInEx plugin — no MCP client needed.",
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Bridge address (blank uses FM_BRIDGE_ADDR or 127.0.0.1:27127)"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .w(px(260.))
+                                    .child(gpui_component::input::Input::new(&self.bridge_addr_input)),
+                            )
+                            .child(
+                                Button::new("save-bridge-addr")
+                                    .small()
+                                    .outline()
+                                    .label(self.tr("Save & Test"))
+                                    .disabled(probing)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.save_bridge_addr_setting(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("reset-bridge-addr")
+                                    .small()
+                                    .ghost()
+                                    .label(self.tr("Use default"))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.bridge_addr_input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx);
+                                        });
+                                        this.save_bridge_addr_setting(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Fog of War for save actions in Manage"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                {
+                                    let btn = Button::new("settings-fog-off").small();
+                                    let btn = if !fog_on { btn.primary() } else { btn.outline() };
+                                    btn.label("Off · Full save data").on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.set_fog_of_war(false, cx);
+                                        },
+                                    ))
+                                },
+                            )
+                            .child(
+                                {
+                                    let btn = Button::new("settings-fog-on").small();
+                                    let btn = if fog_on { btn.primary() } else { btn.outline() };
+                                    btn.label("On · Hide CA/PA & rivals").on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.set_fog_of_war(true, cx);
+                                        },
+                                    ))
+                                },
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Auto-poll Live Bridge (5s)"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("settings-autopoll-toggle"))
+                                    .child({
+                                        let btn = Button::new("settings-autopoll-toggle").small();
+                                        let btn = if auto_poll {
+                                            btn.primary()
+                                        } else {
+                                            btn.outline()
+                                        };
+                                        btn.label(self.tr(if auto_poll {
+                                            "Auto-poll · On"
+                                        } else {
+                                            "Auto-poll · Off"
+                                        }))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.set_auto_poll_live(
+                                                !this.display_preferences.auto_poll_live,
+                                                cx,
+                                            );
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Refreshes live game connection state every 5 seconds on Manage and Home."),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child("Steam launch option (Linux / Proton)"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(cx.theme().group_box)
+                                    .text_xs()
+                                    .child(fm_mcp::setup::LAUNCH_OPTION),
+                            )
+                            .child(
+                                Button::new("settings-copy-launch-opt")
+                                    .small()
+                                    .ghost()
+                                    .label(if launch_copied {
+                                        "Copied"
+                                    } else {
+                                        "Copy launch option"
+                                    })
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            fm_mcp::setup::LAUNCH_OPTION.to_owned(),
+                                        ));
+                                        this.manage.launch_option_copied = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("settings-bridge-doctor"))
+                            .child(
+                                Button::new("settings-run-doctor")
+                                    .small()
+                                    .outline()
+                                    .icon(Glyph::Refresh)
+                                    .label(if doctor_running {
+                                        "Checking setup…"
+                                    } else {
+                                        "Check Bridge Setup (Doctor)"
+                                    })
+                                    .disabled(doctor_running || setup_running)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.start_bridge_doctor(cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("settings-setup-preview"))
+                            .child(
+                                Button::new("settings-setup-preview")
+                                    .small()
+                                    .outline()
+                                    .label("Preview Plugin Setup")
+                                    .disabled(setup_running || doctor_running)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.start_bridge_setup(true, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| String::from("settings-setup-install"))
+                            .child(
+                                Button::new("settings-setup-install")
+                                    .small()
+                                    .primary()
+                                    .label(if setup_running {
+                                        "Installing…"
+                                    } else {
+                                        "Install / Update Plugin"
+                                    })
+                                    .disabled(setup_running || doctor_running)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.start_bridge_setup(false, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Button::new("settings-open-manage")
+                            .small()
+                            .ghost()
+                            .label("Open Manage Workspace")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_manage_view(cx);
+                            })),
+                    ),
+            );
+
+        if let Some((dry_run, result)) = setup_outcome {
+            card = card.child(match result {
+                Ok(steps) => {
+                    let mut list = v_flex()
+                        .debug_selector(|| String::from("settings-setup-steps"))
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(cx.theme().group_box)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(if dry_run {
+                                    "Plugin Setup Preview (no files written)"
+                                } else {
+                                    "Plugin Setup Completed"
+                                }),
+                        );
+                    for step in steps {
+                        list = list.child(
+                            div()
+                                .text_xs()
+                                .text_color(if step.done {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(format!(
+                                    "{} {}",
+                                    if step.done { "✓" } else { "•" },
+                                    step.what
+                                )),
+                        );
+                    }
+                    list.into_any_element()
+                }
+                Err(error) => div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(format!("Setup failed: {error}"))
+                    .into_any_element(),
+            });
+        }
+
+        if !self.manage.doctor_checks.is_empty() {
+            card = card.child(self.render_doctor_checks_list(cx));
+        }
+
+        card.into_any_element()
     }
 }

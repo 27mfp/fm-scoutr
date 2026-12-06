@@ -1375,9 +1375,8 @@ pub fn describe() -> Vec<Value> {
     tools
 }
 
-/// Run one tool call and return the MCP result object, or `None` when no such tool exists (a
-/// protocol fault the caller answers as JSON-RPC `-32602`).
-pub fn call(name: &str, arguments: &Value) -> Option<Value> {
+/// Run one tool call and return the structured [`ToolResult`], or `None` when no such tool exists.
+pub fn execute(name: &str, arguments: &Value) -> Option<ToolResult> {
     let tool = find(name)?;
     let schema = input_schema(tool);
     let result = validate::check(name, &schema, arguments)
@@ -1388,7 +1387,13 @@ pub fn call(name: &str, arguments: &Value) -> Option<Value> {
                 crate::write_guard::GuardDecision::Run(prepared) => (tool.run)(&prepared),
             },
         );
-    Some(reply::render(result))
+    Some(result)
+}
+
+/// Run one tool call and return the MCP result object, or `None` when no such tool exists (a
+/// protocol fault the caller answers as JSON-RPC `-32602`).
+pub fn call(name: &str, arguments: &Value) -> Option<Value> {
+    execute(name, arguments).map(reply::render)
 }
 
 #[cfg(test)]

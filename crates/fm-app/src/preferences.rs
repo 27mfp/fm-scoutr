@@ -175,6 +175,26 @@ pub const DEFAULT_UI_SCALE: f64 = 1.0;
 pub const MIN_UI_SCALE: f64 = 0.75;
 pub const MAX_UI_SCALE: f64 = 2.0;
 
+/// Available optional column keys for the Players table.
+#[allow(dead_code)]
+pub const OPTIONAL_PLAYER_COLUMNS: &[&str] = &[
+    "nationality",
+    "wage",
+    "value",
+    "est_value",
+    "contract_end",
+    "best_role",
+];
+
+/// Default optional columns shown in the Players table alongside the fixed core columns.
+pub fn default_player_columns() -> Vec<String> {
+    vec![
+        String::from("nationality"),
+        String::from("value"),
+        String::from("wage"),
+    ]
+}
+
 #[allow(dead_code)]
 const UNAVAILABLE: &str = "unavailable";
 
@@ -199,6 +219,18 @@ pub struct Preferences {
     pub theme: ThemeChoice,
     /// UI zoom factor, clamped to [`MIN_UI_SCALE`]..=[`MAX_UI_SCALE`] when loaded.
     pub ui_scale: f64,
+    /// Optional host:port override for the live game bridge; blank uses `FM_BRIDGE_ADDR` or
+    /// `127.0.0.1:27127`.
+    pub bridge_addr: String,
+    /// When true, full-truth save actions in Manage follow FM's fog of war (no hidden CA/PA).
+    pub fog_of_war: bool,
+    /// Display language for UI chrome (English or Portuguese).
+    pub language: crate::i18n::Language,
+    /// When true, Manage and Home periodically poll `game_state` every 5 seconds.
+    pub auto_poll_live: bool,
+    /// Optional extra columns shown in the Players table.
+    #[serde(default = "default_player_columns")]
+    pub player_columns: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -215,6 +247,11 @@ impl Default for Preferences {
             wage_period: WagePeriod::default(),
             theme: ThemeChoice::default(),
             ui_scale: DEFAULT_UI_SCALE,
+            bridge_addr: String::new(),
+            fog_of_war: false,
+            language: crate::i18n::Language::default(),
+            auto_poll_live: false,
+            player_columns: default_player_columns(),
         }
     }
 }
@@ -253,6 +290,24 @@ impl Preferences {
             format!("{code}{units}")
         } else {
             format!("{units} {code}")
+        }
+    }
+
+    /// Format a signed raw save amount for display, preserving negative amounts (e.g. a club's
+    /// debt or net transfer spend) instead of rendering `"unavailable"`.
+    #[allow(dead_code)]
+    pub fn signed_money(&self, raw: i64) -> String {
+        if raw >= 0 {
+            return self.money(raw);
+        }
+        let Some(abs) = raw.checked_neg() else {
+            return UNAVAILABLE.to_owned();
+        };
+        let positive = self.money(abs);
+        if positive == UNAVAILABLE || positive == self.money(0) {
+            positive
+        } else {
+            format!("-{positive}")
         }
     }
 
@@ -434,6 +489,15 @@ mod tests {
             wage_period: WagePeriod::Monthly,
             theme: ThemeChoice::Dark,
             ui_scale: 1.25,
+            bridge_addr: String::from("127.0.0.1:27128"),
+            fog_of_war: true,
+            language: crate::i18n::Language::Portuguese,
+            auto_poll_live: true,
+            player_columns: vec![
+                String::from("nationality"),
+                String::from("est_value"),
+                String::from("best_role"),
+            ],
         };
         save_to(&path, &prefs).unwrap();
         assert_eq!(load_from(&path), prefs);
@@ -447,6 +511,11 @@ mod tests {
         assert_eq!(older.wage_period, WagePeriod::AsStored);
         assert_eq!(older.theme, ThemeChoice::System);
         assert_eq!(older.ui_scale, DEFAULT_UI_SCALE);
+        assert_eq!(older.bridge_addr, "");
+        assert!(!older.fog_of_war);
+        assert_eq!(older.language, crate::i18n::Language::English);
+        assert!(!older.auto_poll_live);
+        assert_eq!(older.player_columns, default_player_columns());
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_from(&path), Preferences::default());
         std::fs::remove_dir_all(folder).unwrap();
@@ -498,6 +567,20 @@ mod tests {
         assert_eq!(prefs.money(1_234_567), "1,234,567 EUR");
         prefs.currency_code = String::from("  £  ");
         assert_eq!(prefs.money(999), "£999");
+    }
+
+    #[test]
+    fn signed_money_preserves_negative_club_balances() {
+        let mut prefs = Preferences {
+            currency_code: String::from("€"),
+            ..Preferences::default()
+        };
+        assert_eq!(prefs.signed_money(250_000), "€250,000");
+        assert_eq!(prefs.signed_money(-250_000), "-€250,000");
+        assert_eq!(prefs.signed_money(0), "€0");
+        prefs.currency_code.clear();
+        assert_eq!(prefs.signed_money(-12_345), "-12,345 raw");
+        assert_eq!(prefs.signed_money(i64::MIN), "unavailable");
     }
 
     #[test]

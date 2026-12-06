@@ -26,6 +26,7 @@ pub(super) enum Worker {
     Players {
         save_id: i64,
         rows: Vec<PlayerRow>,
+        nations: HashMap<i64, String>,
         ms: f64,
     },
     PlayersFailed {
@@ -195,6 +196,67 @@ pub(super) enum Worker {
         target: EditTarget,
         phase: fm_core::patch::Phase,
     },
+    /// Live game bridge probe completed.
+    LiveProbed(fm_mcp::engine::LiveSnapshot),
+    /// A Manage action finished on its worker thread.
+    ManageActionDone(manage_view::ActionRun),
+    /// Bridge/plugin installation doctor checks completed.
+    DoctorDone(Vec<fm_mcp::setup::Check>),
+    /// In-app BepInEx/FmAgent setup finished.
+    SetupDone {
+        dry_run: bool,
+        result: Result<Vec<fm_mcp::setup::Step>, String>,
+    },
+    /// Persisted edit journals scanned from `<catalog_dir>/edits/`.
+    EditJournals(Vec<manage_view::JournalItem>),
+    /// A persisted edit journal undo completed from the Saves tab.
+    JournalUndone {
+        journal: PathBuf,
+        result: Result<EditOutcome, String>,
+    },
+    /// Home Dashboard data read from the selected save.
+    DashboardLoaded {
+        save: PathBuf,
+        result: Result<dashboard_view::DashboardData, String>,
+    },
+    /// Fixtures calendar read from the selected save.
+    FixturesLoaded {
+        save: PathBuf,
+        club_name: Option<String>,
+        upcoming: Vec<fixtures_view::FixtureRow>,
+        played: Vec<fixtures_view::FixtureRow>,
+        error: Option<String>,
+    },
+    /// Per-player match depth stats for a selected played fixture.
+    FixtureMatchDepth {
+        save: PathBuf,
+        date: String,
+        stats: Vec<fixtures_view::MatchPlayerStat>,
+    },
+    /// Multi-snapshot career progression for the open player.
+    PlayerProgressionLoaded {
+        career: String,
+        uid: i64,
+        result: Result<Vec<fm_store::PlayerProgressionPoint>, String>,
+    },
+    /// Active injuries and loaned-out player counts for the managed club.
+    SquadExtraCounts {
+        save: PathBuf,
+        injured: usize,
+        loaned_out: usize,
+    },
+    /// Asynchronous backup folder listing for one save.
+    BackupFolder {
+        save: PathBuf,
+        root: PathBuf,
+        listing: Result<Vec<backup::Backup>, String>,
+    },
+    /// Asynchronous count of catalog snapshots a prune would delete.
+    Prunable(Result<Vec<Snapshot>, String>),
+    /// Live shortlist imported from the game bridge.
+    ShortlistImported {
+        names: Result<Vec<String>, String>,
+    },
 }
 
 /// Which running apply a phase belongs to, so a phase from an edit the window has moved on from
@@ -215,6 +277,20 @@ impl FmScoutr {
                     let events: Vec<Worker> = this.events.try_iter().collect();
                     if !events.is_empty() {
                         this.apply(events, cx);
+                    }
+                    if this.display_preferences.auto_poll_live
+                        && matches!(this.view, View::Manage | View::Home)
+                        && !this.show_settings
+                    {
+                        this.live_poll_ticks = this.live_poll_ticks.wrapping_add(1);
+                        if this.live_poll_ticks >= 125 {
+                            this.live_poll_ticks = 0;
+                            if !this.manage.probing_live && this.manage.running_action.is_none() {
+                                this.probe_live_game(cx);
+                            }
+                        }
+                    } else {
+                        this.live_poll_ticks = 0;
                     }
                 });
                 if alive.is_err() {
@@ -240,12 +316,14 @@ impl FmScoutr {
                             cx.notify();
                         });
                     }
-                    if let Some(table) = self.catalog_table.clone() {
-                        let graphics = self.graphics.clone();
-                        table.update(cx, |state, cx| {
-                            state.delegate_mut().set_graphics(graphics);
-                            cx.notify();
-                        });
+                    for slot in [&self.clubs_catalog, &self.staff_catalog] {
+                        if let Some(table) = slot.table.clone() {
+                            let graphics = self.graphics.clone();
+                            table.update(cx, |state, cx| {
+                                state.delegate_mut().set_graphics(graphics);
+                                cx.notify();
+                            });
+                        }
                     }
                     cx.notify();
                 }
@@ -293,11 +371,12 @@ impl FmScoutr {
                     self.selected = selected
                         .and_then(|path| self.saves.iter().position(|entry| entry.path == path));
                     if self.selected.is_none() && !self.saves.is_empty() {
-                        self.select(0, cx);
+                        let index = saves_list::latest_save_index(&self.saves).unwrap_or(0);
+                        self.select(index, cx);
                         continue;
                     }
                     self.refresh_save_time();
-                    self.start_managed_club(cx);
+                    self.preload_save_tabs(cx);
                     self.maybe_auto_import(cx);
                     self.load_selected_snapshot();
                     self.load_catalog_rows();
@@ -315,7 +394,6 @@ impl FmScoutr {
                     self.remove_running = None;
                     self.remove_pending = None;
                     let selected_path = self.selected_entry().map(|entry| entry.path.clone());
-                    let old_index = self.saves.iter().position(|entry| entry.path == path);
                     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.remove_message = Some(Ok(format!(
                         "{file_name} moved to Trash. Imported snapshots and backups were kept."
@@ -324,11 +402,12 @@ impl FmScoutr {
                     if selected_path.as_ref() == Some(&path) || selected_path.is_none() {
                         self.selected = None;
                         if !self.saves.is_empty() {
-                            self.select(old_index.unwrap_or(0).min(self.saves.len() - 1), cx);
+                            let index = saves_list::latest_save_index(&self.saves).unwrap_or(0);
+                            self.select(index, cx);
                         } else {
                             self.clear_players();
                             self.clear_catalog();
-                            self.start_managed_club(cx);
+                            self.preload_save_tabs(cx);
                             self.saves_pane = SavesView::new();
                             self.tables = TablesView::new();
                         }
@@ -357,22 +436,20 @@ impl FmScoutr {
                         "fm-scoutr: save list ready {:.1} ms after launch ({count} saves; discovery took {ms:.1} ms)",
                         self.started.elapsed().as_secs_f64() * 1000.0
                     );
-                    if self.selected.is_none() {
+                    if self.selected.is_none() && !self.saves.is_empty() {
                         // Discovery may finish while the reader is already in Settings.
                         // An automatic first selection is not navigation and must not
                         // close the settings screen under the user's pointer.
                         let showing_settings = self.show_settings;
-                        self.select(0, cx);
+                        let index = saves_list::latest_save_index(&self.saves).unwrap_or(0);
+                        self.select(index, cx);
                         self.show_settings = showing_settings;
                     }
                 }
                 Worker::Snapshots(snapshots) => {
                     self.snapshots = snapshots;
                     // An import or a prune changes what a prune would take.
-                    if self.view == View::Saves {
-                        let listing = self.prunable();
-                        self.saves_pane.take_prunable(listing);
-                    }
+                    self.start_prunable_scan();
                     if self.selected.is_some() {
                         self.load_selected_snapshot();
                         // A prune can delete the snapshot a browsable view is showing, which
@@ -452,13 +529,19 @@ impl FmScoutr {
                         self.refilter(cx);
                     }
                 }
-                Worker::Players { save_id, rows, ms } => {
+                Worker::Players {
+                    save_id,
+                    rows,
+                    nations,
+                    ms,
+                } => {
                     if Some(save_id) == self.selected_snapshot_id() {
                         println!(
                             "fm-scoutr: {} player rows read from snapshot {save_id} in {ms:.0} ms",
                             rows.len()
                         );
                         self.players = Rc::new(rows.into_iter().map(PlayerView::new).collect());
+                        self.nations_map = Rc::new(nations);
                         self.person_uids = self
                             .players
                             .iter()
@@ -557,19 +640,24 @@ impl FmScoutr {
                     table,
                     ms,
                 } => {
-                    if Some(save_id) == self.selected_snapshot_id()
-                        && self.catalog_loaded == Some((save_id, view))
-                    {
+                    if Some(save_id) == self.selected_snapshot_id() {
                         println!(
                             "fm-scoutr: {} rows of {} read from snapshot {save_id} in {ms:.0} ms",
                             table.rows.len(),
                             view
                         );
-                        self.catalog_headers = table.headers;
-                        self.catalog_rows = Rc::new(table.rows);
-                        self.catalog_table = None;
-                        self.catalog_state = LoadState::Ready;
-                        self.refilter(cx);
+                        let len = table.rows.len();
+                        let slot = self.catalog_mut(view);
+                        slot.loaded_for = Some(save_id);
+                        slot.headers = table.headers;
+                        slot.rows = Rc::new(table.rows);
+                        slot.visible = Rc::new((0..len as u32).collect());
+                        slot.table = None;
+                        slot.table_subscription = None;
+                        slot.state = LoadState::Ready;
+                        if self.view == View::Catalog(view) {
+                            self.refilter_catalog(view, cx);
+                        }
                     }
                 }
                 Worker::CatalogRowsFailed {
@@ -578,10 +666,11 @@ impl FmScoutr {
                     error,
                 } => {
                     println!("fm-scoutr: reading {view} of snapshot {save_id} failed: {error}");
-                    if Some(save_id) == self.selected_snapshot_id()
-                        && self.catalog_loaded == Some((save_id, view))
-                    {
-                        self.catalog_state = LoadState::Failed(error);
+                    if Some(save_id) == self.selected_snapshot_id() {
+                        let slot = self.catalog_mut(view);
+                        if slot.loaded_for == Some(save_id) {
+                            slot.state = LoadState::Failed(error);
+                        }
                     }
                 }
                 Worker::ClubProfile {
@@ -590,7 +679,7 @@ impl FmScoutr {
                     result,
                 } => {
                     if let Some(profile) = self.club_profile.as_mut()
-                        && profile.finish(save_id, uid, result)
+                        && profile.finish_formatted(save_id, uid, result, &self.display_preferences)
                     {
                         cx.notify();
                     }
@@ -601,7 +690,7 @@ impl FmScoutr {
                     result,
                 } => {
                     if let Some(profile) = self.staff_profile.as_mut()
-                        && profile.finish(save_id, uid, result)
+                        && profile.finish_formatted(save_id, uid, result, &self.display_preferences)
                     {
                         cx.notify();
                     }
@@ -724,7 +813,13 @@ impl FmScoutr {
                         .is_some_and(|entry| entry.path == save)
                     {
                         self.refresh_save_time();
-                        self.start_managed_club(cx);
+                        self.save_preload_source = None;
+                        self.dashboard.reset();
+                        self.fixtures = fixtures_view::FixturesView::new();
+                        if self.squad.chosen_for(&save).is_none() {
+                            self.squad = squad_view::SquadView::new();
+                        }
+                        self.preload_save_tabs(cx);
                     }
                 }
                 Worker::RestoreFailed {
@@ -775,6 +870,7 @@ impl FmScoutr {
                         };
                     }
                     self.refresh_saves(cx);
+                    self.start_journals_scan();
                 }
                 Worker::PlayerEditUndone { uid, result } => {
                     if let Some(edit) = self.player_edit.as_mut().filter(|edit| edit.uid == uid) {
@@ -826,6 +922,7 @@ impl FmScoutr {
                         }
                         self.bulk_outcome = Some(result);
                         self.refresh_saves(cx);
+                        self.start_journals_scan();
                     }
                 }
                 Worker::BulkUndone { save, result } => {
@@ -834,6 +931,126 @@ impl FmScoutr {
                         self.bulk_outcome = Some(result);
                         self.refresh_saves(cx);
                     }
+                }
+                Worker::LiveProbed(snapshot) => {
+                    self.manage.probing_live = false;
+                    self.manage.live = Some(snapshot);
+                }
+                Worker::ManageActionDone(run) => {
+                    // Discard late replies after the user cancelled waiting for a stuck action.
+                    if self.manage_active_run_id != Some(run.id) {
+                        continue;
+                    }
+                    self.manage_active_run_id = None;
+                    let refresh_save = run.applied
+                        && matches!(
+                            run.action_name.as_str(),
+                            "game_save"
+                                | "game_save_as"
+                                | "game_advance"
+                                | "game_continue"
+                                | "game_match_play"
+                                | "game_holiday_go"
+                                | "save_patch"
+                                | "save_bulk"
+                                | "save_undo"
+                        );
+                    let refresh_live = run.applied
+                        && run.action_name.starts_with("game_")
+                        && run.action_name != "game_state";
+                    self.manage.record_run(run);
+                    if refresh_save {
+                        self.refresh_saves(cx);
+                    }
+                    if refresh_live {
+                        self.probe_live_game(cx);
+                    }
+                }
+                Worker::DoctorDone(checks) => {
+                    self.manage.doctor_running = false;
+                    self.manage.doctor_checks = checks;
+                }
+                Worker::SetupDone { dry_run, result } => {
+                    self.manage.setup_running = false;
+                    self.manage.setup_outcome = Some((dry_run, result));
+                    if !dry_run {
+                        self.start_bridge_doctor(cx);
+                    }
+                }
+                Worker::EditJournals(items) => {
+                    self.edit_journals = items;
+                }
+                Worker::JournalUndone { journal, result } => {
+                    self.journal_undo_running = None;
+                    self.journal_undo_outcome = Some((journal, result));
+                    self.refresh_saves(cx);
+                    self.start_journals_scan();
+                }
+                Worker::DashboardLoaded { save, result } => match result {
+                    Ok(data) => self.dashboard.finish(&save, data),
+                    Err(err) => self.dashboard.failed(&save, err),
+                },
+                Worker::FixturesLoaded {
+                    save,
+                    club_name,
+                    upcoming,
+                    played,
+                    error,
+                } => match error {
+                    Some(err) => self.fixtures.failed(&save, err),
+                    None => self.fixtures.finish(&save, club_name, upcoming, played),
+                },
+                Worker::FixtureMatchDepth { save, date, stats } => {
+                    if self.fixtures.save.as_deref() == Some(save.as_path())
+                        && self
+                            .fixtures
+                            .selected_row()
+                            .is_some_and(|row| row.date == date)
+                    {
+                        self.fixtures.set_match_stats(stats);
+                    }
+                }
+                Worker::PlayerProgressionLoaded {
+                    career,
+                    uid,
+                    result,
+                } => {
+                    if let Some(prog) = self.player_progression.as_mut()
+                        && prog.career == career
+                        && prog.uid == uid
+                    {
+                        prog.load = match result {
+                            Ok(points) => ProgressionLoad::Ready(points),
+                            Err(err) => ProgressionLoad::Failed(err),
+                        };
+                    }
+                }
+                Worker::SquadExtraCounts {
+                    save,
+                    injured,
+                    loaned_out,
+                } => {
+                    if self
+                        .selected_entry()
+                        .is_some_and(|entry| entry.path == save)
+                    {
+                        self.squad_injured_count = injured;
+                        self.squad_loaned_out_count = loaned_out;
+                    }
+                }
+                Worker::BackupFolder {
+                    save,
+                    root,
+                    listing,
+                } => {
+                    self.saves_pane.folder_for(&save, listing, &root);
+                }
+                Worker::Prunable(listing) => {
+                    self.saves_pane.take_prunable(listing);
+                }
+                Worker::ShortlistImported { names } => {
+                    self.shortlist_sync_running = false;
+                    self.finish_shortlist_import(names, cx);
                 }
             }
         }

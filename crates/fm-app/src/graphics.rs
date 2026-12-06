@@ -7,6 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use gpui::StyledImage;
 use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, div, img, prelude::*, px};
@@ -17,6 +20,8 @@ pub struct Graphics {
     /// The path and the pixel area of the largest crest seen for a club. A pack with a
     /// 512 px crest beats a 139 px one whatever order the folders are scanned in.
     clubs: HashMap<i64, (u64, PathBuf)>,
+    /// Dedicated small club icons (`club/{uid}/icon`) from packs, used for compact table rows.
+    club_icons: HashMap<i64, PathBuf>,
     roots: Vec<PathBuf>,
 }
 
@@ -29,11 +34,19 @@ impl Graphics {
         self.clubs.get(&uid).map(|(_, path)| path.as_path())
     }
 
+    #[allow(dead_code)]
+    pub fn club_icon(&self, uid: i64) -> Option<&Path> {
+        self.club_icons
+            .get(&uid)
+            .map(PathBuf::as_path)
+            .or_else(|| self.club(uid))
+    }
+
     pub fn summary(&self) -> String {
         if self.roots.is_empty() {
             return "No local graphics packs found".into();
         }
-        if self.faces.is_empty() && self.clubs.is_empty() {
+        if self.faces.is_empty() && self.clubs.is_empty() && self.club_icons.is_empty() {
             return "No faces or club logos mapped in these folders".into();
         }
         format!(
@@ -93,11 +106,11 @@ impl Graphics {
                 }
                 ("person", segments.get(at + 1).copied())
             } else if let Some(at) = segments.iter().position(|x| *x == "club") {
-                // Prefer full-size logos; icon and background mappings are intentionally ignored.
-                if segments.get(at + 2) != Some(&"logo") {
-                    continue;
+                match segments.get(at + 2).copied() {
+                    Some("logo") => ("club", segments.get(at + 1).copied()),
+                    Some("icon") => ("club_icon", segments.get(at + 1).copied()),
+                    _ => continue,
                 }
-                ("club", segments.get(at + 1).copied())
             } else {
                 continue;
             };
@@ -120,25 +133,180 @@ impl Graphics {
                         }
                     }
                 }
+                "club_icon" => {
+                    self.club_icons.entry(uid).or_insert(image);
+                }
                 _ => unreachable!(),
             }
         }
     }
 }
 
+/// Header-only dimensions of an image file, using magic-byte format detection.
+fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let reader = image::ImageReader::open(path).ok()?;
+    let reader = reader.with_guessed_format().ok()?;
+    reader.into_dimensions().ok()
+}
+
 /// The pixel area of an image, read from its header only. An unreadable or vector file
 /// counts as zero, so it never displaces a raster crest already indexed.
 fn pixel_area(path: &Path) -> u64 {
-    let Ok(reader) = image::ImageReader::open(path) else {
-        return 0;
-    };
-    let Ok(reader) = reader.with_guessed_format() else {
-        return 0;
-    };
-    let Ok((width, height)) = reader.into_dimensions() else {
+    let Some((width, height)) = image_dimensions(path) else {
         return 0;
     };
     u64::from(width) * u64::from(height)
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+type ThumbKey = (PathBuf, u64, u64, u32);
+
+static THUMB_CACHE: OnceLock<Mutex<HashMap<ThumbKey, PathBuf>>> = OnceLock::new();
+static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn thumb_cache() -> &'static Mutex<HashMap<ThumbKey, PathBuf>> {
+    THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn thumb_cache_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("fm-scoutr-test-thumbs-{}", std::process::id()))
+    }
+    #[cfg(not(test))]
+    {
+        if let Some(cache) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(cache).join("fm-scoutr/thumbs");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join(".cache/fm-scoutr/thumbs");
+        }
+        std::env::temp_dir().join("fm-scoutr/thumbs")
+    }
+}
+
+/// Deterministic 128-bit FNV-1a hash so on-disk thumbnails stay valid across app restarts.
+fn thumb_hash_hex(path: &Path, file_size: u64, mtime_secs: u64, target_px: u32) -> String {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    feed(path.as_os_str().as_encoded_bytes());
+    feed(&[0xff]);
+    feed(&file_size.to_le_bytes());
+    feed(&mtime_secs.to_le_bytes());
+    feed(&target_px.to_le_bytes());
+    format!("{hash:032x}")
+}
+
+/// Return a Lanczos3-downscaled PNG thumbnail for `path` when the source image is substantially
+/// larger than `target_px`. GPUI 0.2.2's Blade renderer samples textures without mipmaps
+/// (`mip_level_count: 1`), so downscaling a 512 px crest or 250 px portrait directly on the GPU
+/// produces severe aliasing; pre-filtering once on the CPU keeps table icons crisp.
+pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
+    if target_px == 0 || is_svg(path) {
+        return path.to_path_buf();
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return path.to_path_buf();
+    };
+    let file_size = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let key: ThumbKey = (path.to_path_buf(), file_size, mtime_secs, target_px);
+
+    if let Ok(cache) = thumb_cache().lock()
+        && let Some(cached) = cache.get(&key)
+    {
+        return cached.clone();
+    }
+
+    let hash = thumb_hash_hex(path, file_size, mtime_secs, target_px);
+    let dir = thumb_cache_dir();
+    let thumb_path = dir.join(format!("{hash}.png"));
+    if thumb_path.is_file() {
+        if let Ok(mut cache) = thumb_cache().lock() {
+            cache.insert(key, thumb_path.clone());
+        }
+        return thumb_path;
+    }
+
+    let Some((width, height)) = image_dimensions(path) else {
+        if let Ok(mut cache) = thumb_cache().lock() {
+            cache.insert(key, path.to_path_buf());
+        }
+        return path.to_path_buf();
+    };
+    let max_dim = width.max(height);
+    let min_source = if target_px == 160 {
+        240
+    } else {
+        target_px.saturating_add(16)
+    };
+    if max_dim <= min_source {
+        if let Ok(mut cache) = thumb_cache().lock() {
+            cache.insert(key, path.to_path_buf());
+        }
+        return path.to_path_buf();
+    }
+
+    let decoded = image::ImageReader::open(path)
+        .ok()
+        .and_then(|reader| reader.with_guessed_format().ok())
+        .and_then(|reader| reader.decode().ok());
+    let Some(decoded) = decoded else {
+        if let Ok(mut cache) = thumb_cache().lock() {
+            cache.insert(key, path.to_path_buf());
+        }
+        return path.to_path_buf();
+    };
+
+    let resized = decoded.resize(target_px, target_px, image::imageops::FilterType::Lanczos3);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return path.to_path_buf();
+    }
+    let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!("{hash}.{}.{seq}.tmp", std::process::id()));
+    if resized
+        .save_with_format(&tmp_path, image::ImageFormat::Png)
+        .is_err()
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return path.to_path_buf();
+    }
+    if std::fs::rename(&tmp_path, &thumb_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        if !thumb_path.is_file() {
+            return path.to_path_buf();
+        }
+    }
+    if let Ok(mut cache) = thumb_cache().lock() {
+        cache.insert(key, thumb_path.clone());
+    }
+    thumb_path
+}
+
+fn target_px_for_size(size: f32) -> Option<u32> {
+    if size <= 44.0 {
+        Some(72)
+    } else if size <= 96.0 {
+        Some(160)
+    } else {
+        None
+    }
 }
 
 fn parse_uid(raw: &str) -> Option<i64> {
@@ -282,11 +450,20 @@ pub fn picture(
     background: Hsla,
     foreground: Hsla,
 ) -> AnyElement {
-    artwork(path, name, size, background, foreground, ObjectFit::Cover)
+    artwork(
+        path,
+        name,
+        size,
+        background,
+        foreground,
+        ObjectFit::Cover,
+        true,
+    )
 }
 
 /// A club crest in the same fixed token, but never cropped: packs are rarely square, and a shield
-/// loses its top or bottom under `Cover`. It is letterboxed inside the token instead.
+/// loses its top or bottom under `Cover`. It is letterboxed inside the token instead, without
+/// corner clipping so shield outlines stay intact.
 pub fn crest(
     path: Option<&Path>,
     name: &str,
@@ -294,7 +471,15 @@ pub fn crest(
     background: Hsla,
     foreground: Hsla,
 ) -> AnyElement {
-    artwork(path, name, size, background, foreground, ObjectFit::Contain)
+    artwork(
+        path,
+        name,
+        size,
+        background,
+        foreground,
+        ObjectFit::Contain,
+        false,
+    )
 }
 
 fn artwork(
@@ -304,18 +489,26 @@ fn artwork(
     background: Hsla,
     foreground: Hsla,
     fit: ObjectFit,
+    rounded: bool,
 ) -> AnyElement {
     let label = initials(name);
     match path {
         Some(path) => {
             let loading = label.clone();
             let fallback = label.clone();
-            img(path.to_path_buf())
+            let source = match target_px_for_size(size) {
+                Some(target_px) => thumb_for(path, target_px),
+                None => path.to_path_buf(),
+            };
+            let mut element = img(source)
                 .w(px(size))
                 .h(px(size))
                 .flex_shrink_0()
-                .rounded_md()
-                .object_fit(fit)
+                .object_fit(fit);
+            if rounded {
+                element = element.rounded_md();
+            }
+            element
                 .with_loading(move || placeholder(&loading, size, background, foreground))
                 .with_fallback(move || placeholder(&fallback, size, background, foreground))
                 .into_any_element()
@@ -371,9 +564,11 @@ mod tests {
     #[test]
     fn maps_id_based_faces_and_club_logos_without_guessing_file_names() {
         let dir = std::env::temp_dir().join(format!("fm-scout-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(dir.join("my pack"));
         std::fs::write(dir.join("my pack/face_a.png"), b"fixture").unwrap();
         std::fs::write(dir.join("my pack/crest.webp"), b"fixture").unwrap();
+        std::fs::write(dir.join("my pack/small_icon.png"), b"fixture").unwrap();
         std::fs::write(
             dir.join("my pack/config.xml"),
             r#"<record><list id="maps">
@@ -381,16 +576,18 @@ mod tests {
                 <record from="crest" to="graphics/pictures/club/1487/logo"/>
                 <record from="missing" to="graphics/pictures/person/99/portrait"/>
                 <record from="../unsafe" to="graphics/pictures/club/5/logo"/>
-                <record from="crest" to="graphics/pictures/club/7/icon"/>
+                <record from="small_icon" to="graphics/pictures/club/7/icon"/>
                 </list></record>"#,
         )
         .unwrap();
         let index = Graphics::from_roots(&[dir.clone()]);
         assert!(index.face(71101331).unwrap().ends_with("face_a.png"));
         assert!(index.club(1487).unwrap().ends_with("crest.webp"));
+        assert!(index.club_icon(1487).unwrap().ends_with("crest.webp"));
         assert!(index.face(99).is_none());
         assert!(index.club(5).is_none());
         assert!(index.club(7).is_none());
+        assert!(index.club_icon(7).unwrap().ends_with("small_icon.png"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -421,6 +618,39 @@ mod tests {
             "the 32 px crest must beat the 8 px one, not the first folder read"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn thumb_for_downscales_large_images_and_skips_small_svg_or_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("fm-scout-thumbs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let large = dir.join("crest_large.png");
+        image::RgbaImage::from_pixel(256, 128, image::Rgba([20, 120, 220, 255]))
+            .save(&large)
+            .unwrap();
+        let thumb = thumb_for(&large, 72);
+        assert_ne!(thumb, large, "large PNG should be downscaled into cache");
+        assert_eq!(image_dimensions(&thumb), Some((72, 36)));
+        assert_eq!(thumb_for(&large, 72), thumb, "second call hits cache");
+
+        let small = dir.join("icon_small.png");
+        image::RgbaImage::from_pixel(48, 48, image::Rgba([200, 40, 40, 255]))
+            .save(&small)
+            .unwrap();
+        assert_eq!(thumb_for(&small, 72), small);
+
+        let svg = dir.join("vector.svg");
+        std::fs::write(&svg, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        assert_eq!(thumb_for(&svg, 72), svg);
+
+        let corrupt = dir.join("broken.png");
+        std::fs::write(&corrupt, b"not a valid png").unwrap();
+        assert_eq!(thumb_for(&corrupt, 72), corrupt);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(thumb_cache_dir());
     }
 
     #[test]

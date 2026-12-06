@@ -1796,6 +1796,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "fm-core",
+ "fm-mcp",
  "fm-store",
  "gpui",
  "gpui-component",

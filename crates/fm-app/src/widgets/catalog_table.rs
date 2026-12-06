@@ -24,6 +24,23 @@ use crate::labels;
 use crate::panes::Sort;
 use crate::table_width;
 
+/// A row's height in rems: 40 px at the default scale, matching `Table::large()`.
+const ROW_HEIGHT: gpui::Rems = gpui::Rems(2.5);
+
+/// Crisp portrait and club crest size inside a 40 px table row.
+const ROW_ARTWORK_SIZE: f32 = 30.;
+
+/// Compact club crest size beside a staff member's club name.
+const STAFF_CLUB_CREST_SIZE: f32 = 26.;
+
+/// Display heading for a catalog column: `"Nation id"` reads cleanly as `"Nation"`.
+fn column_heading(header: &str) -> String {
+    match header {
+        "Nation id" => String::from("Nation"),
+        _ => labels::label(header),
+    }
+}
+
 /// How wide one column is, and whether its values line up on the right. The match is on the
 /// store's own header rather than the one the table writes, so a header that gains its capital
 /// from [`labels::label`] keeps its width.
@@ -38,19 +55,23 @@ fn column_width(header: &str, observed: f32, available: f32) -> (f32, bool) {
             table_width::fit(
                 observed,
                 "Name",
-                34.,
-                180.,
-                (available - 150.).clamp(180., 620.),
+                ROW_ARTWORK_SIZE + 8.,
+                160.,
+                (available - 150.).clamp(160., 240.),
             ),
             false,
         ),
-        "Club" | "Job" | "Short name" => {
-            (table_width::fit(observed, header, 0., 130., 620.), false)
-        }
-        "Nation" | "Reputation" | "Age" | "CA" | "PA" => {
+        "Short name" | "Short Name" => (table_width::fit(observed, header, 0., 120., 160.), false),
+        "Club" => (
+            table_width::fit(observed, header, STAFF_CLUB_CREST_SIZE + 8., 140., 200.),
+            false,
+        ),
+        "Job" => (table_width::fit(observed, header, 0., 110., 170.), false),
+        "Nation" | "Nation id" => (table_width::fit(observed, "Nation", 0., 110., 140.), false),
+        "Reputation" | "Age" | "CA" | "PA" => {
             (table_width::fit(observed, header, 0., 72., 165.), true)
         }
-        _ => (table_width::fit(observed, header, 0., 120., 480.), false),
+        _ => (table_width::fit(observed, header, 0., 110., 200.), false),
     }
 }
 
@@ -60,6 +81,18 @@ fn coded_field(header: &str) -> Option<&'static str> {
     match header {
         "Job" => Some("job"),
         _ => None,
+    }
+}
+
+/// Format a raw cell string for display and sorting. Unresolved staff jobs (`"unknown"`) read as
+/// `"Other"` rather than exposing raw fallback jargon.
+fn display_cell(header: &str, raw: &str) -> String {
+    if header == "Job" && raw.trim().eq_ignore_ascii_case("unknown") {
+        return String::from("Other");
+    }
+    match coded_field(header) {
+        Some(field) => labels::value(field, raw),
+        None => raw.to_owned(),
     }
 }
 
@@ -81,9 +114,13 @@ pub struct CatalogTableDelegate {
     /// a width chosen by hand is not taken back on the next resize.
     fitted_to: f32,
     resized: bool,
-    /// What one row is called in the empty message: "club", "staff member".
+    /// What one row is called in the empty message: "club", "staff", "staff member".
     noun: &'static str,
     sort: Sort,
+    /// The clicked record's uid, followed across reorders instead of a stale visual row index.
+    selected_uid: Option<i64>,
+    /// Whether the table's own highlight was cleared by a reorder, so the delegate paints it.
+    draws_selection: bool,
 }
 
 impl CatalogTableDelegate {
@@ -106,10 +143,7 @@ impl CatalogTableDelegate {
                 let Some(Some(value)) = row.cells.get(ix) else {
                     continue;
                 };
-                let width = match coded_field(header) {
-                    Some(field) => table_width::text_width(&labels::value(field, value)),
-                    None => table_width::text_width(value),
-                };
+                let width = table_width::text_width(&display_cell(header, value));
                 observed[ix] = observed[ix].max(width);
             }
         }
@@ -133,7 +167,7 @@ impl CatalogTableDelegate {
                 // The name is pinned: in a window too narrow for every column, the table
                 // scrolls sideways and the name stays where a reader reads from.
                 let pinned = header == "Name";
-                let column = Column::new(SharedString::from(header), labels::label(header))
+                let column = Column::new(SharedString::from(header), column_heading(header))
                     .width(px(widths[ix]));
                 let column = if pinned { column.fixed_left() } else { column };
                 if sized[ix].1 {
@@ -158,7 +192,39 @@ impl CatalogTableDelegate {
             resized: false,
             noun,
             sort: Sort::default(),
+            selected_uid: None,
+            draws_selection: false,
         }
+    }
+
+    fn is_club(&self) -> bool {
+        self.noun == "club"
+    }
+
+    fn is_staff(&self) -> bool {
+        matches!(self.noun, "staff" | "staff member")
+    }
+
+    /// Current visible row indices in the active sorted order (used by CSV export).
+    #[allow(dead_code)]
+    pub fn visible_order(&self) -> &[u32] {
+        &self.visible
+    }
+
+    /// Remember the clicked record; the table's own highlight stays on its row until a reorder.
+    pub fn select_uid(&mut self, uid: i64) {
+        self.selected_uid = Some(uid);
+        self.draws_selection = false;
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        self.draws_selection
+            && self.selected_uid.is_some_and(|uid| {
+                self.visible
+                    .get(row)
+                    .and_then(|&index| self.rows.get(index as usize))
+                    .is_some_and(|record| record.uid == uid)
+            })
     }
 
     /// Fit the columns to a new table width, unless the reader has sized one by hand. Returns
@@ -191,8 +257,12 @@ impl CatalogTableDelegate {
     /// The rows a search keeps, in the order the current sort asks for. Every filter change
     /// comes through here, which is why the order outlives it.
     pub fn show(&mut self, visible: Rc<Vec<u32>>) {
+        let changed = self.filtered != visible;
         self.filtered = visible;
         self.visible = self.sorted();
+        if changed {
+            self.draws_selection = self.selected_uid.is_some();
+        }
     }
 
     /// The row a table line shows, by the line's place in the current order: what a click on
@@ -242,11 +312,12 @@ impl CatalogTableDelegate {
             .get(index as usize)?
             .cells
             .get(column)?
-            .as_deref()?;
-        Some(match coded_field(self.headers.get(column)?) {
-            Some(field) => labels::value(field, cell),
-            None => cell.to_owned(),
-        })
+            .as_deref()?
+            .trim();
+        if cell.is_empty() {
+            return None;
+        }
+        Some(display_cell(self.headers.get(column)?, cell))
     }
 
     fn cell(&self, row: usize, column: usize) -> (SharedString, bool) {
@@ -283,7 +354,21 @@ impl TableDelegate for CatalogTableDelegate {
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(("row", row))
+            .relative()
+            .h(ROW_HEIGHT)
+            .cursor_pointer()
             .when(row % 2 == 1, |line| line.bg(cx.theme().table_even))
+            .when(self.is_selected(row), |line| {
+                line.bg(cx.theme().table_active)
+            })
+    }
+
+    fn render_header(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div().id("header").h(ROW_HEIGHT)
     }
 
     /// The column's name and the arrow saying where it stands, as one click target: the header
@@ -310,6 +395,7 @@ impl TableDelegate for CatalogTableDelegate {
             .cursor_pointer()
             .on_click(cx.listener(move |state, _: &ClickEvent, _window, cx| {
                 state.delegate_mut().sort_by(col_ix);
+                reordered(state, cx);
                 // The header cell would otherwise take the click as a column selection.
                 cx.stop_propagation();
                 cx.notify();
@@ -325,47 +411,86 @@ impl TableDelegate for CatalogTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let (text, muted) = self.cell(row, column);
-        if column == 0 {
-            if let Some(record) = self
-                .visible
-                .get(row)
-                .and_then(|&index| self.rows.get(index as usize))
-            {
-                let label = record
-                    .cells
-                    .first()
-                    .and_then(|s| s.as_deref())
-                    .unwrap_or("?");
-                let is_club = self.noun == "club";
-                // Staff rows are keyed by a record id that portrait packs do not use, so only
-                // clubs draw artwork here; a person row shows initials instead of a stranger.
-                let token = if is_club {
-                    graphics::crest(
-                        self.graphics.club(record.uid),
-                        label,
-                        26.,
-                        cx.theme().muted,
-                        cx.theme().muted_foreground,
-                    )
-                } else {
-                    graphics::picture(
-                        None,
-                        label,
-                        26.,
-                        cx.theme().muted,
-                        cx.theme().muted_foreground,
-                    )
-                };
-                return div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(token)
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(text))
-                    .into_any_element();
-            }
+        let record = self
+            .visible
+            .get(row)
+            .and_then(|&index| self.rows.get(index as usize));
+        if column == 0
+            && let Some(record) = record
+        {
+            let label = record
+                .cells
+                .first()
+                .and_then(|s| s.as_deref())
+                .unwrap_or("?");
+            let token = if self.is_club() {
+                graphics::crest(
+                    self.graphics.club_icon(record.uid),
+                    label,
+                    ROW_ARTWORK_SIZE,
+                    cx.theme().muted,
+                    cx.theme().muted_foreground,
+                )
+            } else if self.is_staff() {
+                graphics::picture(
+                    record.unique_id.and_then(|id| self.graphics.face(id)),
+                    label,
+                    ROW_ARTWORK_SIZE,
+                    cx.theme().muted,
+                    cx.theme().muted_foreground,
+                )
+            } else {
+                graphics::picture(
+                    None,
+                    label,
+                    ROW_ARTWORK_SIZE,
+                    cx.theme().muted,
+                    cx.theme().muted_foreground,
+                )
+            };
+            return div()
+                .w_full()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(token)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
+                        .child(text),
+                )
+                .into_any_element();
+        }
+        if column == 1
+            && self.is_staff()
+            && !muted
+            && let Some(record) = record
+        {
+            let club_name = record
+                .cells
+                .get(column)
+                .and_then(|s| s.as_deref())
+                .unwrap_or_default();
+            let crest = graphics::crest(
+                record.club_uid.and_then(|id| self.graphics.club_icon(id)),
+                club_name,
+                STAFF_CLUB_CREST_SIZE,
+                cx.theme().muted,
+                cx.theme().muted_foreground,
+            );
+            return div()
+                .w_full()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(crest)
+                .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                .into_any_element();
         }
         div()
             .truncate()
@@ -421,6 +546,33 @@ pub fn state(
     .col_movable(false)
 }
 
+/// Show the rows a search keeps; when the list changes, jump back to row 0 and keep any
+/// selection attached to its record uid instead of a stale visual position.
+#[allow(dead_code)]
+pub fn show_rows(
+    state: &mut CatalogTableState,
+    visible: Rc<Vec<u32>>,
+    cx: &mut Context<CatalogTableState>,
+) {
+    let unchanged = state.delegate().filtered == visible;
+    state.delegate_mut().show(visible);
+    if !unchanged {
+        reordered(state, cx);
+    }
+    cx.notify();
+}
+
+/// After a sort or new search: drop the component's position-based selection so the delegate
+/// highlights the selected record's new row, and return the viewport to row 0.
+fn reordered(state: &mut CatalogTableState, cx: &mut Context<CatalogTableState>) {
+    if state.selected_row().is_some() {
+        state.clear_selection(cx);
+    }
+    let delegate = state.delegate_mut();
+    delegate.draws_selection = delegate.selected_uid.is_some();
+    state.scroll_to_row(0, cx);
+}
+
 /// One CSV record for a row set, quoted only where a field needs it.
 pub fn csv_line(headers: &[&str], row: &CatalogRow) -> String {
     let mut fields = Vec::with_capacity(headers.len() + 1);
@@ -467,6 +619,8 @@ mod tests {
     fn staff(uid: i64, cells: [Option<&str>; 6]) -> CatalogRow {
         CatalogRow {
             uid,
+            unique_id: None,
+            club_uid: None,
             cells: cells.map(|cell| cell.map(String::from)).to_vec(),
         }
     }
@@ -517,6 +671,8 @@ mod tests {
         let headers = ["Name", "Club"];
         let row = CatalogRow {
             uid: 7,
+            unique_id: None,
+            club_uid: None,
             cells: vec![Some(String::from("Silva, João")), None],
         };
         assert_eq!(csv_header(&headers), "uid,Name,Club");
@@ -559,6 +715,10 @@ mod tests {
         let table = staff_table();
         assert_eq!(table.cell(0, 2).0.to_string(), "Head Physio");
         assert_eq!(table.cell(1, 2).0.to_string(), "Assistant Manager");
+        assert_eq!(display_cell("Job", "unknown"), "Other");
+        assert_eq!(display_cell("Job", "Unknown"), "Other");
+        assert_eq!(display_cell("Job", "  UNKNOWN "), "Other");
+        assert_eq!(display_cell("Club", "Unknown"), "Unknown");
     }
 
     #[test]
@@ -582,9 +742,21 @@ mod tests {
             "staff member",
             620.,
         );
-        assert!(f32::from(table.columns[0].width) > 270.);
-        assert!(f32::from(table.columns[1].width) > 350.);
-        assert!(f32::from(table.columns[2].width) > 140.);
+        let name_width = f32::from(table.columns[0].width);
+        let club_width = f32::from(table.columns[1].width);
+        let job_width = f32::from(table.columns[2].width);
+        assert!(
+            (200.0..=240.0).contains(&name_width),
+            "name width {name_width} should be capped at 240"
+        );
+        assert!(
+            (160.0..=200.0).contains(&club_width),
+            "club width {club_width} should be capped at 200"
+        );
+        assert!(
+            (140.0..=170.0).contains(&job_width),
+            "job width {job_width} should fit Assistant Manager and cap at 170"
+        );
         assert!(
             table
                 .columns
@@ -621,5 +793,37 @@ mod tests {
         table.sort_by(3);
         table.show(Rc::new(vec![0, 1]));
         assert_eq!(names(&table), ["Ana Silva", "Bo Nunes"]);
+        assert_eq!(table.visible_order(), &[0, 1]);
+    }
+
+    #[test]
+    fn nation_id_header_displays_as_nation_and_stays_medium_width() {
+        const CLUB_HEADERS: &[&str] = &["Name", "Short name", "Nation id", "Reputation"];
+        let row = CatalogRow {
+            uid: 1487,
+            unique_id: None,
+            club_uid: Some(1487),
+            cells: vec![
+                Some(String::from("SL Benfica")),
+                Some(String::from("Benfica")),
+                Some(String::from("Portugal")),
+                Some(String::from("8500")),
+            ],
+        };
+        let table = CatalogTableDelegate::new(
+            CLUB_HEADERS,
+            Rc::new(vec![row]),
+            Rc::new(vec![0]),
+            Rc::new(Graphics::default()),
+            "club",
+            1200.,
+        );
+        assert_eq!(table.columns[2].name.as_ref(), "Nation");
+        assert_eq!(table.columns[2].key.as_ref(), "Nation id");
+        let nation_width = f32::from(table.columns[2].width);
+        assert!(
+            (110.0..=220.0).contains(&nation_width),
+            "nation width {nation_width} should stay medium"
+        );
     }
 }

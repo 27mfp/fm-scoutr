@@ -150,7 +150,7 @@ pub struct SquadView {
     summary: String,
     error: Option<String>,
     profile: Option<usize>,
-    /// The order a header click put the list in. Kept across reads: the columns do not change.
+    /// The order a header click put the list in. Reset when switching to a different save or club.
     sort: Sort,
     /// The list's scroll position, so opening a player does not scroll the list away.
     pub list_scroll: gpui::ScrollHandle,
@@ -348,6 +348,9 @@ impl SquadView {
         if held && (self.reading || self.club.is_some() || self.error.is_some()) {
             return false;
         }
+        if !held {
+            self.sort = Sort::default();
+        }
         self.save = Some(save.to_path_buf());
         self.reading = true;
         self.club = None;
@@ -369,6 +372,7 @@ impl SquadView {
             return;
         }
         self.reading = false;
+        self.error = None;
         self.club = club;
         self.rows = rows;
         self.summary = summary;
@@ -751,5 +755,34 @@ mod tests {
             pane.begin(save),
             "going back reads the manager's club again"
         );
+    }
+
+    #[test]
+    fn switching_saves_resets_squad_sort_order() {
+        let save_a = Path::new("/saves/a.fm");
+        let save_b = Path::new("/saves/b.fm");
+        let mut view = SquadView::new();
+        assert!(view.begin(save_a));
+        view.finish(
+            save_a,
+            Some(String::from("Club A")),
+            rows(&[
+                player(1, "Bruno", 0, Value::from(150)),
+                player(2, "Ana", 0, Value::from(120)),
+            ]),
+            String::new(),
+        );
+        view.sort_by(4);
+        assert_eq!(view.sort().column(), Some(4));
+
+        assert!(view.begin(save_b));
+        assert_eq!(view.sort(), Sort::default());
+        view.finish(
+            save_b,
+            Some(String::from("Club B")),
+            rows(&[player(3, "Caio", 0, Value::from(140))]),
+            String::new(),
+        );
+        assert_eq!(view.sort(), Sort::default());
     }
 }
