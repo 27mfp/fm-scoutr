@@ -257,7 +257,8 @@ pub fn list() -> Vec<Value> {
              Returns the open panels after the press and the tool to call next.",
             json!({
                 "index": {"type": "integer", "minimum": 0, "description": "The message's index from game_inbox_list; left out, the first unread message, else the first waiting for an answer."},
-                "action": {"type": "string", "description": "The action button's label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."},
+                "action": {"type": "string", "description": "The action button or dropdown label as the game shows it, matched ignoring case; a label the message does not offer is refused with the options."},
+                "choice": {"type": "string", "description": "When the chosen inbox action is a dropdown (e.g. pre-season start date), the dropdown option label (or 0-based index) to select; omitted, lists dropdown_choices."},
                 "dialog_accept": {"type": "boolean", "default": true, "description": "How to answer a confirmation dialog the press opens: true (the default) presses its primary button, false its secondary one."}
             }),
         ),
@@ -1515,10 +1516,11 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
-        tool_requiring(
+        tool(
             "game_tactics_set",
-            "Change the managed club's active tactic. Fields that are omitted keep their \
-             current value; to change another slot, make it active first.",
+            "Change the managed club's active tactic. Supply at least one of formation, mentality, \
+             pressing_intensity, passing_directness, or tempo; fields that are omitted keep their \
+             current value. To change another slot, make it active first.",
             json!({
                 "formation": {
                     "type": "string",
@@ -1546,7 +1548,6 @@ pub fn list() -> Vec<Value> {
                     "description": "How quickly the team moves the ball, relative to standard."
                 }
             }),
-            json!(["formation"]),
         ),
         tool(
             "game_open_panel",
@@ -2867,6 +2868,8 @@ pub fn output(name: &str) -> Value {
         }),
         "game_inbox_open_action" => json!({
             "pressed": {"type": ["string", "null"], "description": "The action pressed; null when only the actions were listed."},
+            "choice_selected": {"type": ["string", "null"], "description": "Dropdown option selected when the inbox action opened a GenericDropdown."},
+            "dropdown_choices": {"type": "array", "items": {"type": "string"}, "description": "Available dropdown options when an inbox GenericDropdown action is opened."},
             "message": {"type": "object"},
             "actions": {"type": "array", "items": {"type": "string"}},
             "open_panels": {"type": "array"},
