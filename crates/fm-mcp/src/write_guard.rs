@@ -155,7 +155,10 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         "game_training_schedule_set" => {
             !has_non_null(arguments, "session") && !bool_true(arguments, "take_control")
         }
-        "game_training_schedule_manage" => {
+        "game_training_schedule_manage"
+        | "game_training_coaches_manage"
+        | "game_player_training_manage"
+        | "game_medical_manage" => {
             matches!(str_arg(arguments, "action"), None | Some("read"))
         }
         "game_internationals_manage" => !has_non_null(arguments, "instruction"),
@@ -231,6 +234,9 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_internationals_manage"
         | "game_discipline_manage"
         | "game_training_schedule_manage"
+        | "game_training_coaches_manage"
+        | "game_player_training_manage"
+        | "game_medical_manage"
         | "game_new_career_advanced" => NativeFlag::ConfirmDryRun,
         "game_holiday_go" | "game_friendly_arrange" | "game_inbox_respond" => {
             NativeFlag::ConfirmApplyOnly
@@ -612,6 +618,36 @@ mod tests {
             GuardDecision::Run(json!({"nations": ["Portugal"], "confirm": false}))
         );
         assert!(is_live_match_exempt("game_new_career_advanced"));
+
+        for (name, read_args, write_args) in [
+            (
+                "game_training_coaches_manage",
+                json!({"action": "read"}),
+                json!({"action": "assistant_assign"}),
+            ),
+            (
+                "game_player_training_manage",
+                json!({"player": "Bah"}),
+                json!({"player": "Bah", "action": "rest"}),
+            ),
+            (
+                "game_medical_manage",
+                json!({"player": "Bah"}),
+                json!({"player": "Bah", "action": "injury_risk_update"}),
+            ),
+        ] {
+            let tool = find(name).unwrap();
+            assert!(matches!(
+                enforce_and_prepare(tool, &read_args).unwrap(),
+                GuardDecision::Run(_)
+            ));
+            let mut expected = write_args.clone();
+            expected["confirm"] = json!(false);
+            assert_eq!(
+                enforce_and_prepare(tool, &write_args).unwrap(),
+                GuardDecision::Run(expected)
+            );
+        }
     }
 
     #[test]

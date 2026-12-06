@@ -59,11 +59,11 @@ seven tabs:
 Any ported table name also works as a command: `fm clubs <save> --json` is `fm table <save> clubs
 --json`. `fm help` prints the full usage.
 
-**The MCP server** (`fm-mcp`) exposes 163 tools across four prefixes over stdio:
+**The MCP server** (`fm-mcp`) exposes 166 tools across four prefixes over stdio:
 
 | Prefix | Count | Backend | Needs |
 |---|---:|---|---|
-| `game_*` | 127 | the FmAgent plugin inside the running game, over a loopback TCP bridge | the game with the plugin installed |
+| `game_*` | 130 | the FmAgent plugin inside the running game, over a loopback TCP bridge | the game with the plugin installed |
 | `save_*` | 29 | the save reader: squads, tactics, finances, fixtures, rankings, match depth, transfer targets, catalog & patches | a save on disk |
 | `desktop_*` | 5 | screenshots and input on the game window, a fallback where no bridge op exists | a Hyprland session (`hyprctl`, `wtype`, `grim`) |
 | `server_*` | 2 | server status (`server_status`) and fog-of-war mode (`server_fog_of_war_set`) | nothing |
