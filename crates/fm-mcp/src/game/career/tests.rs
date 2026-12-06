@@ -2264,3 +2264,81 @@ fn advance_leaves_results_state_by_pressing_continue_button() {
     assert_eq!(out["flow_state"], json!("CanContinue"));
     assert_eq!(out["log"][0]["action"], json!("continue_results"));
 }
+
+#[test]
+fn advance_moves_on_when_opening_inbox_clears_messages_state() {
+    let inbox_opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_open = std::sync::Arc::clone(&inbox_opened);
+    let continued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_cont = std::sync::Arc::clone(&continued);
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => {
+                let opened = seen_open.load(std::sync::atomic::Ordering::SeqCst);
+                let cont = seen_cont.load(std::sync::atomic::Ordering::SeqCst);
+                json!({
+                    "phase": "in_game",
+                    "flow_state": if cont {
+                        "Fixtures"
+                    } else if opened {
+                        "CanContinue"
+                    } else {
+                        "Messages"
+                    },
+                    "is_processing": false,
+                    "open_panels": if opened { vec![PORTAL, INBOX] } else { vec![PORTAL] },
+                })
+            }
+            "inbox_list" => json!({
+                "messages": [{
+                    "index": 0,
+                    "id": "m1",
+                    "title": "Match report",
+                    "read": true,
+                    "can_respond": true,
+                    "responded": false,
+                    "important": false,
+                    "priority": false
+                }]
+            }),
+            "inbox_options" => json!({"options": []}),
+            "ui_press" => {
+                assert_eq!(request["path"], json!("0/2"));
+                seen_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"pressed": true})
+            }
+            "open_secondary_tab" => {
+                seen_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true})
+            }
+            "ui_find" => {
+                let mut elements = vec![
+                    el("0/2", "SIButton", CONTINUE_BUTTON, "", &[]),
+                    el("0/5", "Panel", INBOX, "", &[]),
+                ];
+                let mut mark_read = el("0/5/read", "SIButton", MARK_ALL_READ, "", &[]);
+                mark_read["enabled"] = json!(false);
+                elements.push(mark_read);
+                find_in(&elements, &request)
+            }
+            "continue_game" => {
+                seen_cont.store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({"dispatched": true, "flow_state": "Fixtures", "stopped_reason": "flow_state"})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let out = advance(&json!({"days_or_times": 2})).unwrap();
+    assert_eq!(out["stopped"], json!("match_day"));
+    assert_eq!(out["continues"], json!(1));
+    assert!(
+        out["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["action"] == json!("all_read_already"))
+    );
+}

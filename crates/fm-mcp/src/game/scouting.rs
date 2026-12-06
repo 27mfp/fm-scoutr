@@ -1977,7 +1977,7 @@ fn delete_focus(arguments: &Value) -> ToolResult {
     let (dialog_title, dialog_message, dialog_confirmed) =
         crate::game::club::wait_for_modal_and_handle(true)?;
     let target_name = row.name.clone();
-    let (gone, _) = read_until(
+    let (mut gone, _) = read_until(
         MENU_TRIES,
         || {
             if !panel_open(ASSIGNMENTS_CARD)? {
@@ -1990,6 +1990,26 @@ fn delete_focus(arguments: &Value) -> ToolResult {
         },
         |still_present| !*still_present,
     )?;
+    if !gone && dialog_confirmed {
+        // FM 27's RecruitmentScoutAssignmentsCard can keep a stale row until the next tick when
+        // deleting a focus created on the same day while 2+ focuses exist, even after the focus
+        // has already left the authoritative active focuses list on RecruitmentFocusTool.
+        if let Ok(focus_root) = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY) {
+            pause();
+            if let Ok(texts) = read_texts(&focus_root) {
+                let parsed = parse_focuses(&texts);
+                let still_active = parsed["focuses"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["name"].as_str())
+                    .any(|n| n.eq_ignore_ascii_case(&target_name));
+                if !still_active {
+                    gone = true;
+                }
+            }
+        }
+    }
     if !gone {
         return Err(not_confirmed(
             ASSIGNMENTS_CARD,
@@ -2075,12 +2095,18 @@ pub fn scouting_focus_manage(arguments: &Value) -> ToolResult {
             .unwrap_or_default();
 
         let root = open_scouting_panel(FOCUS_TOOL, &FOCUS_ENTRY)?;
+        // FM 27 swaps `create-focus-button` for `create-focus-small-res-button` ("Criar") on
+        // narrow / tiled windows.
         let create_wrap = wait_for(FOCUS_TOOL, "Create Focus button showing", || {
-            Ok(
-                find(json!({ "name": CREATE_FOCUS_BTN, "under": root, "limit": 5 }))?
+            for btn_name in [CREATE_FOCUS_BTN, "create-focus-small-res-button"] {
+                if let Some(el) = find(json!({ "name": btn_name, "under": root, "limit": 5 }))?
                     .into_iter()
-                    .find(|el| el.shown),
-            )
+                    .find(|el| el.shown)
+                {
+                    return Ok(Some(el));
+                }
+            }
+            Ok(None)
         })?;
         let create_btn =
             shown(json!({ "type": "SIButton", "under": create_wrap.path, "limit": 5 }))?
@@ -2702,6 +2728,365 @@ pub fn squad_planner_edit(arguments: &Value) -> ToolResult {
     }))
 }
 
+const AGENT_OFFERS_CARD: &str = "RecruitmentAgentOffersCard";
+const AGENT_OFFERS_ENTRY: [&str; 2] = ["Ofertas de agentes", "Agent Offers"];
+
+fn dismiss_tutorial_dialog() -> Result<(), ToolError> {
+    if !panel_open("TutorialDialog")? {
+        return Ok(());
+    }
+    if let Some(btn) = shown(json!({ "name": "EndTutorialButton", "limit": 5 }))?
+        .into_iter()
+        .find(|b| b.enabled)
+    {
+        press(&btn)?;
+        let _ = poll_for(MENU_TRIES, || {
+            Ok((!panel_open("TutorialDialog")?).then_some(()))
+        });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct AgentOfferRow {
+    index: usize,
+    player: String,
+    position: Option<String>,
+    club: Option<String>,
+    rating: Option<String>,
+    rating_label: Option<String>,
+    estimated_value: Option<String>,
+    estimated_wage: Option<String>,
+    status: Option<String>,
+    scouting_knowledge: Option<String>,
+    dismiss_button: Option<Element>,
+}
+
+impl AgentOfferRow {
+    fn to_json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "player": self.player,
+            "position": self.position,
+            "club": self.club,
+            "rating": self.rating,
+            "rating_label": self.rating_label,
+            "estimated_value": self.estimated_value,
+            "estimated_wage": self.estimated_wage,
+            "status": self.status,
+            "scouting_knowledge": self.scouting_knowledge,
+            "can_dismiss": self.dismiss_button.as_ref().is_some_and(|b| b.enabled),
+        })
+    }
+}
+
+fn open_agent_offers_card() -> Result<String, ToolError> {
+    if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, AGENT_OFFERS_CARD)? {
+        let root = open_scouting_panel(AGENT_OFFERS_CARD, &AGENT_OFFERS_ENTRY)?;
+        dismiss_tutorial_dialog()?;
+        return Ok(root);
+    }
+    dismiss_tutorial_dialog()?;
+    let card = wait_for(
+        AGENT_OFFERS_CARD,
+        "RecruitmentAgentOffersCard showing",
+        || {
+            Ok(find(json!({ "name": AGENT_OFFERS_CARD, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown))
+        },
+    )?;
+    Ok(card.path)
+}
+
+fn read_agent_offer_rows(card_root: &str) -> Result<Vec<AgentOfferRow>, ToolError> {
+    let items = shown(json!({ "name": "FullScreenItem", "under": card_root, "limit": 40 }))?;
+    let mut offers = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let txts = shown(json!({ "type": "SIText", "under": item.path, "limit": 30 }))?;
+        let player = txts
+            .iter()
+            .find(|t| {
+                t.under("player-name-button-template") && t.name.as_deref() == Some("primary-text")
+            })
+            .and_then(plain);
+        let Some(player) = player else { continue };
+        let club = txts
+            .iter()
+            .find(|t| t.under("CellButton") && t.name.as_deref() == Some("primary-text"))
+            .and_then(plain);
+        let position = txts
+            .iter()
+            .find(|t| {
+                t.name.is_none()
+                    && !t.under("status-frame")
+                    && !t.under("transfer-value-frame")
+                    && !t.under("estimated-wage-frame")
+                    && !t.under("knowledge-frame")
+                    && t.under("FullScreen")
+                    && plain(t).is_some_and(|p| p != player && Some(&p) != club.as_ref())
+            })
+            .and_then(plain);
+        let rating = txts
+            .iter()
+            .find(|t| {
+                t.name.as_deref() == Some("text")
+                    && t.under("FullScreen")
+                    && !t.under("estimated-wage-frame")
+                    && plain(t).is_some_and(|p| p.parse::<u32>().is_ok())
+            })
+            .and_then(plain);
+        let rating_label = txts
+            .iter()
+            .find(|t| {
+                t.name.is_none()
+                    && t.under("FullScreen")
+                    && !t.under("status-frame")
+                    && !t.under("transfer-value-frame")
+                    && !t.under("estimated-wage-frame")
+                    && !t.under("knowledge-frame")
+                    && plain(t).is_some_and(|p| {
+                        p != player
+                            && Some(&p) != position.as_ref()
+                            && Some(&p) != club.as_ref()
+                            && Some(&p) != rating.as_ref()
+                    })
+            })
+            .and_then(plain);
+        let estimated_value = txts
+            .iter()
+            .find(|t| {
+                t.under("transfer-value-frame")
+                    && t.name.as_deref() != Some("transfer-value-title-text")
+            })
+            .and_then(plain);
+        let estimated_wage = txts
+            .iter()
+            .find(|t| {
+                t.under("estimated-wage-frame")
+                    && t.name.as_deref() != Some("estimated-wage-title-text")
+            })
+            .and_then(plain);
+        let status = txts
+            .iter()
+            .find(|t| t.under("status-frame") && t.name.as_deref() != Some("status-title-text"))
+            .and_then(plain);
+        let scouting_knowledge = txts
+            .iter()
+            .find(|t| t.name.as_deref() == Some("scoutknowledge"))
+            .and_then(plain);
+        let dismiss_button = shown(json!({
+            "name": "button-secondary-leading-icon",
+            "under": item.path,
+            "limit": 4
+        }))?
+        .into_iter()
+        .next();
+        offers.push(AgentOfferRow {
+            index,
+            player,
+            position,
+            club,
+            rating,
+            rating_label,
+            estimated_value,
+            estimated_wage,
+            status,
+            scouting_knowledge,
+            dismiss_button,
+        });
+    }
+    Ok(offers)
+}
+
+/// The `game_agent_offers_read` tool: open `RecruitmentAgentOffersCard` and list all live
+/// agent/intermediary player offers (player, position, club, rating, estimated value, wage,
+/// status, scouting knowledge).
+pub fn agent_offers_read(_arguments: &Value) -> ToolResult {
+    let card_root = open_agent_offers_card()?;
+    pause();
+    let offers = read_agent_offer_rows(&card_root)?;
+    let discard_all_enabled =
+        shown(json!({ "type": "SIButton", "under": card_root, "limit": 40 }))?
+            .into_iter()
+            .find(|b| b.under("discard-all-button"))
+            .is_some_and(|b| b.enabled);
+    Ok(json!({
+        "count": offers.len(),
+        "discard_all_enabled": discard_all_enabled,
+        "offers": offers.iter().map(AgentOfferRow::to_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// The `game_agent_offers_manage` tool: dismiss one agent offer (by `player` name or 0-based
+/// `index`) or `dismiss_all` on `RecruitmentAgentOffersCard`, with dry-run preview when `apply`
+/// is false.
+pub fn agent_offers_manage(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dismiss");
+    if !matches!(action, "dismiss" | "dismiss_all") {
+        return Err(ToolError::invalid(
+            format!("unknown agent_offers_manage action {action:?}"),
+            "Pass action as \"dismiss\" or \"dismiss_all\".",
+        ));
+    }
+    let want_player = arguments
+        .get("player")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_index = arguments
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let confirm = arguments
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if action == "dismiss" && want_player.is_none() && want_index.is_none() {
+        return Err(ToolError::invalid(
+            "player or index is required for action=\"dismiss\"",
+            "Pass player name or 0-based index from game_agent_offers_read.",
+        ));
+    }
+
+    let card_root = open_agent_offers_card()?;
+    pause();
+    let offers = read_agent_offer_rows(&card_root)?;
+
+    if action == "dismiss_all" {
+        let discard_btn = shown(json!({ "type": "SIButton", "under": card_root, "limit": 40 }))?
+            .into_iter()
+            .find(|b| b.under("discard-all-button"));
+        let enabled = discard_btn.as_ref().is_some_and(|b| b.enabled);
+        if !confirm {
+            return Ok(json!({
+                "action": "dismiss_all",
+                "confirmed": false,
+                "dismissed": false,
+                "count_before": offers.len(),
+                "button_enabled": enabled,
+                "note": "Dry run: pass apply: true to discard all agent offers.",
+            }));
+        }
+        let Some(btn) = discard_btn.filter(|b| b.enabled) else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "the Discard All button is unavailable or disabled on RecruitmentAgentOffersCard",
+                "Dismiss individual offers with action=\"dismiss\" instead.",
+            ));
+        };
+        press(&btn)?;
+        let (dialog_title, dialog_message, dialog_confirmed) =
+            crate::game::club::wait_for_modal_and_handle(true)?;
+        let (_, remaining) = read_until(
+            MENU_TRIES,
+            || Ok(read_agent_offer_rows(&card_root)?.len()),
+            |n| *n < offers.len(),
+        )?;
+        return Ok(json!({
+            "action": "dismiss_all",
+            "confirmed": true,
+            "dismissed": remaining < offers.len(),
+            "count_before": offers.len(),
+            "count_after": remaining,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+        }));
+    }
+
+    let matched = if let Some(q) = want_player {
+        let ql = q.to_lowercase();
+        offers
+            .iter()
+            .find(|o| o.player.to_lowercase() == ql)
+            .or_else(|| {
+                offers
+                    .iter()
+                    .find(|o| o.player.to_lowercase().contains(&ql))
+            })
+    } else {
+        want_index.and_then(|idx| offers.get(idx))
+    };
+    let Some(offer) = matched.cloned() else {
+        let names: Vec<&str> = offers.iter().map(|o| o.player.as_str()).collect();
+        return Err(ToolError::new(
+            Code::NotFound,
+            Backend::GameBridge,
+            "no matching agent offer found on RecruitmentAgentOffersCard",
+            "Call game_agent_offers_read to see current agent offers.",
+        )
+        .with_details(json!({ "players": names })));
+    };
+
+    if !confirm {
+        return Ok(json!({
+            "action": "dismiss",
+            "confirmed": false,
+            "dismissed": false,
+            "offer": offer.to_json(),
+            "note": "Dry run: pass apply: true to dismiss this agent offer.",
+        }));
+    }
+
+    let Some(btn) = offer.dismiss_button.as_ref().filter(|b| b.enabled) else {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            format!(
+                "the dismiss button for {:?} is unavailable or disabled",
+                offer.player
+            ),
+            "Inspect game_agent_offers_read to verify can_dismiss is true.",
+        ));
+    };
+    press(btn)?;
+    let (dialog_title, dialog_message, dialog_confirmed) =
+        crate::game::club::wait_for_modal_and_handle(true)?;
+    let target_name = offer.player.clone();
+    let (gone, remaining) = read_until(
+        MENU_TRIES,
+        || {
+            let rows = read_agent_offer_rows(&card_root)?;
+            Ok((
+                rows.iter()
+                    .any(|r| r.player.eq_ignore_ascii_case(&target_name)),
+                rows.len(),
+            ))
+        },
+        |(present, _)| !*present,
+    )?;
+    // FM 27 rebinds the remaining FullScreenItem rows asynchronously after a row is removed;
+    // wait one tick before reporting count_after so we don't capture a mid-rebind transient count.
+    let count_after = if gone {
+        pause();
+        read_agent_offer_rows(&card_root)
+            .map(|rows| rows.len())
+            .unwrap_or(remaining.1)
+    } else {
+        remaining.1
+    };
+
+    Ok(json!({
+        "action": "dismiss",
+        "confirmed": true,
+        "dismissed": gone,
+        "player": target_name,
+        "count_before": offers.len(),
+        "count_after": count_after,
+        "dialog_title": dialog_title,
+        "dialog_message": dialog_message,
+        "dialog_confirmed": dialog_confirmed,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3079,6 +3464,147 @@ mod tests {
                 "0/card/right/focus/0/remove-btn".to_string(),
                 "0/modal/confirm".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn agent_offers_read_and_manage_dismiss_flow() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        #[derive(Default)]
+        struct State {
+            dismissed: bool,
+            pressed: Vec<String>,
+        }
+        let state = std::sync::Arc::new(std::sync::Mutex::new(State::default()));
+        let state_cb = std::sync::Arc::clone(&state);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let op = req["op"].as_str().unwrap_or("");
+            let mut st = state_cb.lock().unwrap();
+            let result = match op {
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": ["RecruitmentScreen", AGENT_OFFERS_CARD],
+                }),
+                "open_tab" | "open_secondary_tab" => json!({ "dispatched": true }),
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str().unwrap_or("");
+                    let mut matches = Vec::new();
+                    if name == Some(AGENT_OFFERS_CARD) {
+                        matches.push(json!({
+                            "path": "0/offers",
+                            "name": AGENT_OFFERS_CARD,
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if name == Some("FullScreenItem") && under == "0/offers" {
+                        matches.push(json!({
+                            "path": "0/offers/item0",
+                            "name": "FullScreenItem",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                        if !st.dismissed {
+                            matches.push(json!({
+                                "path": "0/offers/item1",
+                                "name": "FullScreenItem",
+                                "shown": true,
+                                "enabled": true,
+                            }));
+                        }
+                    } else if kind == Some("SIText") && under == "0/offers/item0" {
+                        matches.extend([
+                            json!({"path": "0/offers/item0/p", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Rodrigo Andrade</link>", "shown": true, "enabled": true, "ancestors": ["player-name-button-template", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/pos", "name": "text", "type": "SIText", "text": "MD, M (C)", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/c", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Marítimo</link>", "shown": true, "enabled": true, "ancestors": ["CellButton", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/r", "name": "text", "type": "SIText", "text": "18", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/rl", "name": null, "type": "SIText", "text": "Formidável", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item0/v", "name": "val", "type": "SIText", "text": "950m €", "shown": true, "enabled": true, "ancestors": ["transfer-value-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/w", "name": "wage", "type": "SIText", "text": "2,3m € p/s", "shown": true, "enabled": true, "ancestors": ["estimated-wage-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/s", "name": "st", "type": "SIText", "text": "Listado", "shown": true, "enabled": true, "ancestors": ["status-frame", "FullScreen"]}),
+                            json!({"path": "0/offers/item0/k", "name": "scoutknowledge", "type": "SIText", "text": "Conhecimento mínimo", "shown": true, "enabled": true, "ancestors": ["knowledge-frame", "FullScreen"]}),
+                        ]);
+                    } else if kind == Some("SIText") && under == "0/offers/item1" {
+                        matches.extend([
+                            json!({"path": "0/offers/item1/p", "name": "primary-text", "type": "SIText", "text": "<link=\"0\">Fábio Martins</link>", "shown": true, "enabled": true, "ancestors": ["player-name-button-template", "FullScreen"]}),
+                            json!({"path": "0/offers/item1/pos", "name": "text", "type": "SIText", "text": "M/MO (E)", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item1/r", "name": "text", "type": "SIText", "text": "11", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                            json!({"path": "0/offers/item1/rl", "name": null, "type": "SIText", "text": "Último recurso", "shown": true, "enabled": true, "ancestors": ["FullScreen"]}),
+                        ]);
+                    } else if name == Some("button-secondary-leading-icon")
+                        && (under == "0/offers/item0" || under == "0/offers/item1")
+                    {
+                        matches.push(json!({
+                            "path": format!("{under}/dismiss"),
+                            "name": "button-secondary-leading-icon",
+                            "type": "SIButton",
+                            "shown": true,
+                            "enabled": true,
+                        }));
+                    } else if kind == Some("SIButton") && under == "0/offers" {
+                        matches.push(json!({
+                            "path": "0/offers/discard-all",
+                            "name": "SIButton",
+                            "type": "SIButton",
+                            "shown": true,
+                            "enabled": false,
+                            "ancestors": ["discard-all-button"],
+                        }));
+                    }
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let path = req["path"].as_str().unwrap_or("").to_string();
+                    st.pressed.push(path.clone());
+                    if path == "0/offers/item1/dismiss" {
+                        st.dismissed = true;
+                    }
+                    json!({ "via": "SIButton.Invoke" })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id_of(line), "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Read all offers.
+        let read = agent_offers_read(&json!({})).unwrap();
+        assert_eq!(read["count"], json!(2));
+        assert_eq!(read["discard_all_enabled"], json!(false));
+        assert_eq!(read["offers"][0]["player"], json!("Rodrigo Andrade"));
+        assert_eq!(read["offers"][0]["club"], json!("Marítimo"));
+        assert_eq!(read["offers"][0]["rating"], json!("18"));
+        assert_eq!(read["offers"][0]["estimated_value"], json!("950m €"));
+        assert_eq!(read["offers"][1]["player"], json!("Fábio Martins"));
+        assert_eq!(read["offers"][1]["club"], json!(null));
+
+        // 2. Dry-run dismiss presses nothing.
+        let preview = agent_offers_manage(&json!({
+            "action": "dismiss",
+            "player": "Fábio Martins",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(preview["dismissed"], json!(false));
+        assert_eq!(preview["confirmed"], json!(false));
+        assert!(state.lock().unwrap().pressed.is_empty());
+
+        // 3. Confirmed dismiss presses item1's trash button and reads back remaining count.
+        let done = agent_offers_manage(&json!({
+            "action": "dismiss",
+            "player": "Fábio Martins",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(done["dismissed"], json!(true));
+        assert_eq!(done["confirmed"], json!(true));
+        assert_eq!(done["count_before"], json!(2));
+        assert_eq!(done["count_after"], json!(1));
+        assert_eq!(
+            state.lock().unwrap().pressed,
+            vec!["0/offers/item1/dismiss".to_string()]
         );
     }
 }
