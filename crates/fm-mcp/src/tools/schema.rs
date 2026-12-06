@@ -137,6 +137,10 @@ pub fn list() -> Vec<Value> {
                 "until": {
                     "type": "string", "enum": ["result", "team_selection", "team_talk"], "default": "result",
                     "description": "team_selection stops on the team selection screen, before the quick pick, so the lineup can be edited; team_talk stops on the team talk and lists its choices. Call again to go on."
+                },
+                "match_plan": {
+                    "oneOf": [{"type": "string"}, {"type": "integer", "minimum": 0}],
+                    "description": "Optional Instant Result match plan for MatchPlanPresetDropdown on InstantResultPanel: a 0-based index, exact/substring label (e.g. \"Jogar para ganhar\", \"Tentar uma vitória reforçada\", \"Jogar fechado e contra-atacar\"), or alias (none, play_for_draw, settle_for_draw, play_for_win, big_win, counter, leave_late, weather_the_storm, strangle). Omit to keep the current plan."
                 }
             }),
         ),
@@ -693,11 +697,11 @@ pub fn list() -> Vec<Value> {
                 "entry": {"type": "string", "description": "Optional Contrato menu entry label when opening a renewal; defaults to \"Iniciar negociações contratuais\"."},
                 "action": {"type": "string", "enum": ["read", "sign", "cancel"], "description": "read (default), sign to finalise the deal, or cancel to walk away (its confirmation is accepted)."},
                 "wage": {"type": "integer", "minimum": 0, "description": "The weekly wage in euros to offer, set before the action."},
-                "set_terms": {"type": "array", "description": "Rows to change, by the label term_rows shows: {term, amount} in euros for a row with an amount, or {term, option} with an index into the row's options (a read lists them).", "items": {"type": "object", "properties": {"term": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["term"]}},
+                "set_terms": {"type": "array", "description": "Rows to change, by label or 0-based index from term_rows (pass occurrence or index to disambiguate duplicate labels): {term?, index?, occurrence?, amount} in euros, or {term?, index?, occurrence?, option} with a 0-based choice index.", "items": {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}}},
                 "promises": {"type": "array", "description": "At the promises stage: promises to add, each {type} exactly as promise_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
                 "bonuses": {"type": "array", "description": "At the contract stage: bonuses to add, each {type} exactly as bonus_types lists it, with an optional amount or option for the new row. A type that needs a further choice in its menu is refused.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
                 "clauses": {"type": "array", "description": "Contract clauses to add, each {type} exactly as clause_types lists it, with an optional amount or option for the new row.", "items": {"type": "object", "properties": {"type": {"type": "string"}, "amount": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0}}, "required": ["type"]}},
-                "remove_terms": {"type": "array", "items": {"type": "string"}, "description": "Labels of rows to remove; only rows term_rows marks removable."}
+                "remove_terms": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer", "minimum": 0}, {"type": "object", "properties": {"term": {"type": "string"}, "index": {"type": "integer", "minimum": 0}, "occurrence": {"type": "integer", "minimum": 0}}}]}, "description": "Rows to remove (only rows term_rows marks removable): each entry may be a label string, a 0-based row index integer, or {term?, index?, occurrence?} to target a specific duplicate row."}
             }),
         ),
         tool(
