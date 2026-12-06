@@ -741,7 +741,10 @@ pub(crate) fn latest_result(texts: &[Element]) -> Option<Played> {
 
 /// The texts of the fixtures lists on screen, searched under each list: a search of the whole
 /// screen stops at the bridge's 200 matches, and live (2026-12-01) the portal's other tiles used
-/// them up before the list's latest rows (the Minnesota result was missed that way).
+/// them up before the list's latest rows (the Minnesota result was missed that way). Do not filter
+/// by `text.under(FIXTURES_LIST)`: the bridge caps `ancestors` at 12, and on `PortalScreen` the
+/// `ResultContainer` score sits 13+ levels below `FixtureSchedule`, while `"under": list.path`
+/// already scopes the query to that list.
 fn fixture_texts() -> Result<Vec<Element>, ToolError> {
     let mut texts = Vec::new();
     let lists = find(json!({ "name": FIXTURES_LIST }))?
@@ -751,11 +754,7 @@ fn fixture_texts() -> Result<Vec<Element>, ToolError> {
         if texts.iter().any(|text: &Element| list.contains(text)) {
             continue;
         }
-        texts.extend(
-            shown(json!({ "type": "SIText", "under": list.path }))?
-                .into_iter()
-                .filter(|text| text.under(FIXTURES_LIST)),
-        );
+        texts.extend(shown(json!({ "type": "SIText", "under": list.path }))?);
     }
     Ok(texts)
 }
@@ -3267,5 +3266,62 @@ mod tests {
         });
         let _env = BridgeEnv::set(server.addr());
         assert!(confirm_match_tactics("0/6/0").unwrap());
+    }
+
+    #[test]
+    fn fixture_texts_keeps_portal_result_container_beyond_12_ancestors() {
+        // Live FM 27 PortalScreen puts `ResultContainer` 13+ levels below `FixtureSchedule`, so
+        // the bridge's 12-ancestor cap omits `FixtureSchedule` from `ancestors`. `fixture_texts`
+        // already scopes its query with `"under": list.path` and must not filter by
+        // `text.under(FIXTURES_LIST)`.
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let result = match request["op"].as_str().unwrap() {
+                "ui_find" => match (request["name"].as_str(), request["under"].as_str()) {
+                    (Some(FIXTURES_LIST), None) => json!({"matches": [
+                        {"path": "0/1/fixtures", "name": FIXTURES_LIST, "shown": true, "enabled": true}
+                    ]}),
+                    (None, Some("0/1/fixtures")) => json!({"matches": [
+                        {
+                            "path": "0/1/fixtures/0/club",
+                            "name": "primary-text",
+                            "type": "SIText",
+                            "text": "Farense",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": [CLUB_LINK, "Row", "View"]
+                        },
+                        {
+                            "path": "0/1/fixtures/0/venue",
+                            "name": "text",
+                            "type": "SIText",
+                            "text": "C",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["VenueBadge", "Row"]
+                        },
+                        {
+                            "path": "0/1/fixtures/0/deep/score",
+                            "name": "primary-text",
+                            "type": "SIText",
+                            "text": "2 - 1",
+                            "shown": true,
+                            "enabled": true,
+                            "ancestors": ["ResultContainer", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]
+                        }
+                    ]}),
+                    _ => json!({"matches": []}),
+                },
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let texts = fixture_texts().unwrap();
+        assert_eq!(texts.len(), 3);
+        let played = latest_result(&texts).expect("deep ResultContainer score must be parsed");
+        assert_eq!(played.opponent.as_deref(), Some("Farense"));
+        assert_eq!(played.score, "2 - 1");
+        assert_eq!(played.goals, (2, 1));
     }
 }

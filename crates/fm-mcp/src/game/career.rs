@@ -1012,6 +1012,12 @@ fn handle_messages(flow: &Flow, answer: Answer, run: &mut Run) -> Result<Outcome
         }
     } else {
         run.log.push(json!({ "action": "all_read_already" }));
+        // Opening `PortalMessagesTool` itself marks the newly-focused message read and often
+        // clears `Messages` -> `CanContinue` before we inspect `MARK_ALL_READ` (live 2026-12-06
+        // right after `game_match_play`). Re-check flow state before blaming a non-blocking report.
+        if Flow::read()?.state.as_deref() != Some(state.as_str()) {
+            return Ok(Outcome::Moved);
+        }
     }
     // Still held back: a message that needs a screen is the blocker, else what is left to answer.
     order_blockers(&mut blockers, &pending);
