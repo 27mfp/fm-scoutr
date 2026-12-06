@@ -197,16 +197,6 @@ pub fn load_career(arguments: &Value) -> ToolResult {
     ))
 }
 
-/// The `game_save` tool: save the open career to its own file, without a click or a shortcut.
-///
-/// The reply is the dispatch, not the bytes: the game writes the save after the call returns, so
-/// `save_list` shows the file once it is written.
-pub fn save_game(_: &Value) -> ToolResult {
-    bridge::save_game().map_err(refused(
-        "Call game_state; saving needs a career open (phase in_game).",
-    ))
-}
-
 /// The `game_event_log` tool: start, drain or stop the game's passive event log.
 pub fn event_log(arguments: &Value) -> ToolResult {
     bridge::event_log(

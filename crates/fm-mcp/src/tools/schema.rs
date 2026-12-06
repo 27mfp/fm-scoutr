@@ -422,8 +422,9 @@ pub fn list() -> Vec<Value> {
             "Open PlayerSearchReport (RecruitmentScreen -> Player Database / Base de dados de \
              Jogadores), optionally clear active filters and apply a built-in Quick Filter \
              (free_agents/expired_contract, loan_listed, transfer_listed, expiring_contract, \
-             unhappy, goalkeepers, defenders, midfielders, forwards, all), and return the visible \
-             fog-of-war-safe player rows. Read-only.",
+             unhappy, goalkeepers, defenders, midfielders, forwards, all), scroll the virtualised \
+             player table, and optionally combine client-side filters (position, min_age, max_age, \
+             max_wage, min_recommendation, name) over fog-of-war-safe rows. Read-only.",
             json!({
                 "quick_filter": {
                     "type": "string",
@@ -433,11 +434,42 @@ pub fn list() -> Vec<Value> {
                     "type": "boolean",
                     "description": "Clear active filters first (defaults to true when quick_filter is provided, false otherwise)."
                 },
+                "position": {
+                    "type": "string",
+                    "description": "Optional position/role filter (e.g. \"GK\", \"DC\"/\"CB\", \"DL\"/\"DR\"/\"FB\", \"DM\", \"MC\"/\"CM\", \"AM\"/\"W\", \"ST\"/\"CF\", or a localized role/position substring like \"Central\" or \"Extremo\")."
+                },
+                "min_age": {
+                    "type": "integer",
+                    "minimum": 14,
+                    "maximum": 60,
+                    "description": "Optional minimum player age (inclusive)."
+                },
+                "max_age": {
+                    "type": "integer",
+                    "minimum": 14,
+                    "maximum": 60,
+                    "description": "Optional maximum player age (inclusive)."
+                },
+                "max_wage": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional maximum estimated weekly wage in currency units (matches players whose lower wage bound is <= max_wage)."
+                },
+                "min_recommendation": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "Optional minimum scout recommendation grade (1..=20)."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Optional case-insensitive player name substring."
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100,
-                    "description": "Maximum player rows to return (default 25)."
+                    "description": "Maximum matching player rows to return (default 25)."
                 }
             }),
         ),
@@ -1874,6 +1906,123 @@ pub fn list() -> Vec<Value> {
              grade, board and supporters mood, club culture, current season objectives (with \
              importance and progress) and recent board highlights/criticisms. Read-only.",
             json!({}),
+        ),
+        tool(
+            "game_club_vision_negotiate",
+            "Read and drive ClubVisionNegotiationCard (opened from the offseason board vision \
+             meeting via game_inbox_open_action with action \"Negociar\"/\"Negotiate\"): inspect \
+             board messages, club-vision and 5-year-plan objectives (with importance and whether \
+             each is removable), remove/suggest/undo/reset/confirm objectives, select per-competition \
+             season expectations with live budget preview (Stage 2), and advance or finish the \
+             meeting. Pass action \"read\" (default) to inspect; pass apply: true to execute.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["read", "remove", "suggest", "confirm", "select_expectation", "next", "finish", "undo", "reset"],
+                    "default": "read",
+                    "description": "Action to perform on ClubVisionNegotiationCard (default \"read\")."
+                },
+                "tab": {
+                    "type": "string",
+                    "enum": ["vision", "five_year_plan"],
+                    "description": "Optional Stage 1 tab to switch to before reading or acting."
+                },
+                "objective": {
+                    "type": ["integer", "string"],
+                    "description": "For action \"remove\": 0-based index or name substring of a removable objective."
+                },
+                "competition": {
+                    "type": "string",
+                    "description": "For action \"select_expectation\": competition name substring (defaults to first competition)."
+                },
+                "expectation": {
+                    "type": ["integer", "string"],
+                    "description": "For action \"select_expectation\": 0-based option index or label substring."
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Dry-run preview by default (false); set true to press the control."
+                }
+            }),
+        ),
+        tool(
+            "game_season_expectations_set",
+            "Read and set per-competition Season Expectations (\"Expectativas da Época\" / \
+             \"Mudar Expectativas da Época\") in an inbox message, inspecting live transfer and \
+             wage budget previews, pressing chosen competition expectation options, and optionally \
+             confirming the inbox decision. Dry-run by default (apply: false).",
+            json!({
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional inbox message index; defaults to the currently open message."
+                },
+                "selections": {
+                    "type": "array",
+                    "description": "Optional list of {competition, expectation} choices to select before confirming.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "competition": {
+                                "type": "string",
+                                "description": "Competition name substring (e.g. \"Liga Portugal\", \"UEFA Conference League\")."
+                            },
+                            "expectation": {
+                                "type": ["integer", "string"],
+                                "description": "0-based option index or label substring."
+                            }
+                        },
+                        "required": ["expectation"]
+                    }
+                },
+                "submit_decision": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "When apply is true, also press the inbox Confirm decision (default true; set false to preview updated budgets first)."
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Dry-run preview by default (false); set true to apply selections and confirm."
+                }
+            }),
+        ),
+        tool(
+            "game_squad_bonuses_set",
+            "Read and set collective squad win bonuses (low / normal / high) per competition \
+             (league, cups, continental) on the inbox \"Prémios colectivos a serem decididos\" / \
+             \"Squad Bonuses\" message (CollectiveWinBonusBlocks), and optionally confirm the \
+             inbox decision. Dry-run by default (apply: false).",
+            json!({
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional inbox message index; defaults to the currently open message."
+                },
+                "league": {
+                    "type": "string",
+                    "description": "Optional league bonus tier: low (fraco), normal, or high (alto)."
+                },
+                "cups": {
+                    "type": "string",
+                    "description": "Optional domestic cups bonus tier: low (fraco), normal, or high (alto)."
+                },
+                "continental": {
+                    "type": "string",
+                    "description": "Optional continental competition bonus tier: low (fraco), normal, or high (alto)."
+                },
+                "submit_decision": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "When apply is true, also press the inbox Confirm decision (default true)."
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Dry-run preview by default (false); set true to select tiers and confirm."
+                }
+            }),
         ),
         tool(
             "game_finances_read",
@@ -3513,6 +3662,29 @@ pub fn output(name: &str) -> Value {
             "culture": {"type": "array", "items": {"type": "string"}},
             "objectives": {"type": "array", "items": {"type": "object"}},
             "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_club_vision_negotiate" => json!({
+            "panel": {"type": "string"},
+            "action": {"type": "string"},
+            "applied": {"type": "boolean"},
+            "closed": {"type": "boolean"},
+            "board_messages": {"type": "array", "items": {"type": "string"}},
+            "objectives": {"type": "array", "items": {"type": "object"}},
+            "seasons": {"type": "array", "items": {"type": "string"}},
+            "expectations": {"type": "array", "items": {"type": "object"}},
+            "budgets": {"type": "object"},
+            "buttons": {"type": "object"}
+        }),
+        "game_season_expectations_set" => json!({
+            "message": {"type": "object"},
+            "applied": {"type": "boolean"},
+            "expectations": {"type": "array", "items": {"type": "object"}},
+            "budgets": {"type": "object"}
+        }),
+        "game_squad_bonuses_set" => json!({
+            "message": {"type": "object"},
+            "applied": {"type": "boolean"},
+            "sections": {"type": "array", "items": {"type": "object"}}
         }),
         "game_finances_read" => json!({
             "overall_balance": {},

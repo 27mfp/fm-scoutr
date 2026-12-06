@@ -28,6 +28,7 @@ use crate::save::saves;
 /// `[0]` Save Game, `[1]` Save Game As, `[2]` Load Game, ...
 const MENU: &str = "FMMenuDropdown";
 const MENU_ROW: &str = "FMMenuDropdownRowBody";
+const SAVE_ROW_INDEX: usize = 0;
 const SAVE_AS_ROW_INDEX: usize = 1;
 const LOAD_ROW_INDEX: usize = 2;
 
@@ -182,6 +183,71 @@ fn bar_primary_button(root: &str, bar: &str) -> Result<Option<Element>, ToolErro
         "limit": 10
     }))?;
     Ok(pick_primary_bar_button(&buttons, bar).cloned())
+}
+
+/// Snapshot the modification times of `.fm` saves on disk so `game_save` can verify which active
+/// save file the game wrote.
+fn save_mtimes() -> std::collections::BTreeMap<String, Option<std::time::SystemTime>> {
+    saves::scan_in(&saves::roots())
+        .into_iter()
+        .map(|save| {
+            let mtime = std::fs::metadata(&save.path)
+                .and_then(|m| m.modified())
+                .ok();
+            (save.path.display().to_string(), mtime)
+        })
+        .collect()
+}
+
+/// The `game_save` tool: trigger FM's native Save Game (`FMMenuDropdown` row 0) to write the open
+/// career to its active save file, wait for `ApplicationProgressPanel` to finish, and verify disk
+/// update when save folders are visible.
+pub fn save_game(_arguments: &Value) -> ToolResult {
+    require_career("game_save")?;
+    let before = save_mtimes();
+
+    press_menu_row(SAVE_ROW_INDEX, "Save Game")?;
+    pause();
+
+    // If the career has never been saved under a name, "Save Game" opens SaveGameBrowser instead
+    // of writing directly.
+    let panels_after_press = open_panels()?;
+    if panels_after_press.iter().any(|p| p == SAVE_BROWSER) {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the open career has no save name yet; FM opened SaveGameBrowser instead of overwriting a file",
+            "Call game_save_as with a new name to write the first save for this career.",
+        ));
+    }
+
+    wait_tries("save", "the save finishing", SAVE_READS, || {
+        let state = bridge::game_state()?;
+        let busy = state["is_processing"] == json!(true)
+            || state["open_panels"]
+                .as_array()
+                .is_some_and(|panels| panels.iter().any(|panel| panel == PROGRESS));
+        Ok((!busy).then_some(()))
+    })?;
+
+    let after = save_mtimes();
+    let updated: Vec<String> = after
+        .into_iter()
+        .filter_map(|(path, mtime)| {
+            let changed = match before.get(&path) {
+                None => true,
+                Some(prev) => prev != &mtime,
+            };
+            changed.then_some(path)
+        })
+        .collect();
+
+    Ok(json!({
+        "saved": true,
+        "method": "fm_menu",
+        "updated_paths": updated,
+        "next_step": "The active career save has been written. Call save_list or game_advance to continue.",
+    }))
 }
 
 /// The `game_save_as` tool: write the open career to a new save named `name`.

@@ -588,7 +588,17 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
     if panels.iter().any(|p| p == "ClubVisionNegotiationCard")
         || has(&["visão do clube", "visão e expectativas", "club vision"])
     {
-        return None;
+        return Some("game_club_vision_negotiate");
+    }
+    if has(&["expectativas da época", "season expectations"]) {
+        return Some("game_season_expectations_set");
+    }
+    if has(&[
+        "prémios colectivos",
+        "squad bonuses",
+        "collective win bonus",
+    ]) {
+        return Some("game_squad_bonuses_set");
     }
     if has(VIEW_OFFER) || has(&["propõe troca"]) {
         Some("game_trade_offer")
