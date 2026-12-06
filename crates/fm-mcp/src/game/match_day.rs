@@ -754,7 +754,16 @@ fn fixture_texts() -> Result<Vec<Element>, ToolError> {
         if texts.iter().any(|text: &Element| list.contains(text)) {
             continue;
         }
-        texts.extend(shown(json!({ "type": "SIText", "under": list.path }))?);
+        // Live (2026-12-06): right after instant-result finishes, the UI can rebind
+        // `FixtureSchedule` between `find` and `shown(..., under: list.path)`, raising
+        // "no longer resolves"; skip stale roots so `read_result`'s retry loop re-queries cleanly.
+        match shown(json!({ "type": "SIText", "under": list.path })) {
+            Ok(found) => texts.extend(found),
+            Err(err)
+                if err.code == Code::BackendError && err.message.contains("no longer resolves") => {
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(texts)
 }
@@ -3323,5 +3332,44 @@ mod tests {
         assert_eq!(played.opponent.as_deref(), Some("Farense"));
         assert_eq!(played.score, "2 - 1");
         assert_eq!(played.goals, (2, 1));
+    }
+
+    #[test]
+    fn fixture_texts_skips_stale_list_path_while_ui_rebinds() {
+        let server = ScriptedServer::start(move |line| {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let op = request["op"].as_str().unwrap();
+            if op == "ui_find" && request["under"].as_str() == Some("0/stale/fixtures") {
+                return json!({
+                    "id": id_of(line),
+                    "ok": false,
+                    "error": "ArgumentException: path 0/stale/fixtures no longer resolves at step 2; call ui_find again"
+                })
+                .to_string();
+            }
+            let result = match (op, request["name"].as_str(), request["under"].as_str()) {
+                ("ui_find", Some(FIXTURES_LIST), None) => json!({"matches": [
+                    {"path": "0/stale/fixtures", "name": FIXTURES_LIST, "shown": true, "enabled": true},
+                    {"path": "0/fresh/fixtures", "name": FIXTURES_LIST, "shown": true, "enabled": true}
+                ]}),
+                ("ui_find", None, Some("0/fresh/fixtures")) => json!({"matches": [
+                    {
+                        "path": "0/fresh/fixtures/0/score",
+                        "name": "primary-text",
+                        "type": "SIText",
+                        "text": "3 - 1",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": ["ResultContainer"]
+                    }
+                ]}),
+                _ => json!({"matches": []}),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let texts = fixture_texts().unwrap();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].text.as_deref(), Some("3 - 1"));
     }
 }

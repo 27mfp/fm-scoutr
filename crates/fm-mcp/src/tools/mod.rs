@@ -243,6 +243,14 @@ pub const TOOLS: &[Tool] = &[
         run: scouting::agent_offers_manage,
     },
     Tool {
+        name: "game_player_search",
+        title: "Search live player database",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::player_search,
+    },
+    Tool {
         name: "game_squad_planner_read",
         title: "Read live squad planner",
         backend: Backend::GameBridge,

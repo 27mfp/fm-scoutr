@@ -775,7 +775,10 @@ fn open_inbox_with_button(step: &str) -> Result<(), ToolError> {
         first_named(CONTINUE_BUTTON)
     })?;
     press(&button)?;
-    wait_for_panel(step, INBOX)
+    if wait_for_panel_tries(step, INBOX, OPEN_TRIES).is_ok() {
+        return Ok(());
+    }
+    open_inbox_through_portal(step)
 }
 
 /// Leave `PostMatchNewsPanel` through its enabled continue button. Its `BackButton` is disabled

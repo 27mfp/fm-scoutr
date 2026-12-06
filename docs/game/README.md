@@ -955,8 +955,8 @@ Use it only for what neither the save nor the bridge can do.
 ### Isolated desktop for live tests
 
 Run live tests in a dedicated nested Hyprland session. On this host, `~/.config/hypr/fm-agent.lua`
-places the nested compositor's `aquamarine` window on `fm-agent`. Its three settings keep the
-session usable in the background.
+places the nested compositor's `aquamarine` window on `fm-agent`. Its four settings keep the
+session usable in the background at full 1920×1080 resolution.
 
 Exercise lineup operations through MCP and verify the result with structured game data from the
 bridge. An action's dispatch only confirms it was sent. Use a second MCP read to confirm the
@@ -967,6 +967,15 @@ affected slots.
 - `render_unfocused = true`, because a compositor whose window is not visible stops producing
   frames. Without it `grim` against the nested socket blocks forever waiting for a frame.
 - `no_initial_focus = true` keeps focus on the user's current window when the compositor starts.
+- `fullscreen = true` keeps the nested `aquamarine` compositor at true 1920×1080 fullscreen with no
+  gaps or borders, preventing XWayland from exposing a smaller tiled viewport.
+
+**Display rule (1920×1080 fullscreen):** Always run the isolated session and Football Manager 27 at
+**1920×1080 fullscreen** (`monitor = , 1920x1080@60, 0x0, 1`, zero gaps/borders,
+`xwayland.force_zero_scaling = true`, Steam and BepInEx routed silently to workspace 2, and
+`Football Manager*` forced fullscreen on workspace 1). Never tile the game window beside Steam or
+the BepInEx console — half-tiling drops the Unity viewport to ~941×1030 and triggers narrow-window
+overflow menus.
 
 1. Use `hyprctl instances` to identify the nested Wayland socket and instance signature. Use the
    nested compositor's Xwayland display for Steam. Confirm that the parent `aquamarine` window is
