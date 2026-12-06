@@ -1,4181 +1,697 @@
-//! Renders interactive, Football Manager–specific domain boards inside the Manage workspace.
-//!
-//! Whenever a live read runs (Team Sheet, Inbox View, Tactics & Effectiveness, Team & Opposition
-//! Instructions, Set Pieces, Data Hub, Opposition Report, Scout Reports / Shortlist / Scouting /
-//! Transfers / Contract / Trade Offer, Captains & Squad Planner, League Standings & Board
-//! Requests, Job Market, Staff Responsibilities, Individual Training, Intensity & Mentoring), the
-//! matching domain tab displays live interactive boards with direct action buttons.
+//! Declarative renderer for interactive domain boards inside the Manage workspace.
 
 use super::super::*;
+use super::ui;
+use crate::manage_boards::{AnalyticsRadarCard, DomainBoards, PitchNode, StandingTable};
 use crate::manage_view::ManageTab;
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
-/// Safety cap for scrollable domain board lists so full squads, leagues, fixtures, and transfer
-/// tables remain visible without artificial 15/20-row truncation.
-const BOARD_LIST_CAP: usize = 200;
+/// Bitflags: 1 = run, 2 = primary, 4 = ghost.
+struct B(String, &'static str, Value, u8);
+struct Row(String, String, Option<String>, Vec<B>);
+type CurCard = (&'static str, String, Vec<B>, Vec<AnyElement>);
+struct Boards<'a, 'b>(
+    &'a FmScoutr,
+    &'a mut Context<'b, FmScoutr>,
+    Vec<AnyElement>,
+    CurCard,
+);
 
-#[derive(Clone, Copy)]
-enum PitchClickMode {
-    Tactics,
-    MatchDayPreMatch,
-    MatchDayLive,
+fn yn<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn kv(k: &str, v: impl Serialize) -> Value {
+    json!({ k: v })
+}
+fn mk(l: impl Into<String>, a: &'static str, v: Value, f: u8) -> B {
+    B(l.into(), a, v, f)
+}
+fn row(t: impl Into<String>, s: impl Into<String>) -> Row {
+    Row(t.into(), s.into(), None, Vec::new())
+}
+fn r_g(t: &str, s: impl Into<String>, l: &str, a: &'static str) -> Row {
+    row(t, s).act(l, a, "player", t, 4)
+}
+impl Row {
+    fn act(mut self, l: &str, a: &'static str, k: &str, v: impl Serialize, f: u8) -> Self {
+        self.3.push(mk(l, a, kv(k, v), f));
+        self
+    }
+    fn badge(mut self, b: impl Into<String>) -> Self {
+        self.2 = Some(b.into());
+        self
+    }
+}
+fn jn(parts: &[&Option<String>]) -> String {
+    let it = parts.iter().filter_map(|p| p.as_deref());
+    it.filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+fn od(s: &Option<String>) -> &str {
+    s.as_deref().unwrap_or("")
+}
+fn opt_t(prefix: &str, suffix: Option<&str>) -> String {
+    suffix.map_or_else(|| prefix.into(), |s| format!("{prefix} · {s}"))
+}
+fn cap<T>(s: &[T], n: usize) -> &[T] {
+    &s[..s.len().min(n)]
+}
+fn csv<T>(s: &[T], n: usize, f: impl Fn(&T) -> String) -> String {
+    cap(s, n).iter().map(f).collect::<Vec<_>>().join(", ")
+}
+
+impl<'a, 'b> Boards<'a, 'b> {
+    fn rbtns(&mut self, tag: &'static str, base: usize, bs: Vec<B>) -> Vec<AnyElement> {
+        bs.into_iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let (id, p, g) = ((tag, base + i), b.3 & 2 != 0, b.3 & 4 != 0);
+                if b.3 & 1 != 0 {
+                    self.0.manage_run_btn(id, b.0, b.1, b.2, p, self.1)
+                } else {
+                    self.0.manage_select_btn(id, b.0, b.1, b.2, p, g, self.1)
+                }
+            })
+            .collect()
+    }
+    fn flush(&mut self) {
+        if self.3.0.is_empty() {
+            return;
+        }
+        let (sel, title, hdrs, body) = std::mem::take(&mut self.3);
+        let btns = self.rbtns("bd-hdr", self.2.len() * 32, hdrs);
+        let right = (!btns.is_empty()).then(|| {
+            let r = h_flex().gap_1().flex_wrap().children(btns);
+            r.into_any_element()
+        });
+        let el = ui::card(self.1).debug_selector(move || sel.into());
+        let el = el.child(ui::section_header(title, right));
+        self.2.push(el.children(body).into_any_element());
+    }
+    fn card(&mut self, sel: &'static str, title: impl Into<String>, rfr: &'static str) {
+        self.flush();
+        let h = (!rfr.is_empty()).then(|| mk("Refresh", rfr, json!({}), 1));
+        self.3 = (sel, title.into(), h.into_iter().collect(), vec![]);
+    }
+    fn hdr(&mut self, b: B) {
+        self.3.2.push(b);
+    }
+    fn hdrs(&mut self, pairs: &[(&str, &'static str)]) {
+        let it = pairs.iter().map(|&(l, a)| mk(l, a, json!({}), 1));
+        self.3.2.extend(it);
+    }
+    fn push(&mut self, el: impl IntoElement) {
+        self.3.3.push(el.into_any_element());
+    }
+    fn metrics(&mut self, pairs: &[(&'static str, &Option<String>)]) {
+        let cx = &*self.1;
+        let items: Vec<_> = pairs
+            .iter()
+            .filter_map(|&(k, v)| v.as_ref().map(|x| ui::metric_chip(k, x.clone(), cx)))
+            .collect();
+        if !items.is_empty() {
+            self.push(h_flex().gap_2().flex_wrap().children(items));
+        }
+    }
+    fn actions(&mut self, label: &'static str, btns: Vec<B>) {
+        if !btns.is_empty() {
+            let base = (self.2.len() * 64 + self.3.3.len()) * 128;
+            let els = self.rbtns("bd-act", base, btns);
+            let lbl = (!label.is_empty()).then(|| ui::muted_xs(label, self.1));
+            let r = h_flex().gap_1().items_center().flex_wrap();
+            self.push(r.children(lbl).children(els));
+        }
+    }
+    fn acts(&mut self, l: &'static str, a: &'static str, k: &str, xs: &[String]) {
+        self.actions(l, xs.iter().map(|s| mk(s, a, kv(k, s), 0)).collect());
+    }
+    fn tabs(&mut self, l: &'static str, a: &'static str, k: &str, xs: &[String], c: Option<&str>) {
+        let f = |s: &String| mk(s, a, kv(k, s), 1 | yn(c == Some(s.as_str()), 2, 0));
+        self.actions(l, xs.iter().map(f).collect());
+    }
+    fn mrows<T>(&mut self, id: &'static str, h: f32, list: &[T], f: impl Fn(&T) -> Row) {
+        self.rows(id, h, cap(list, 40).iter().map(f));
+    }
+    fn rows(&mut self, id: &'static str, max_h: f32, rows: impl IntoIterator<Item = Row>) {
+        let rows: Vec<_> = rows.into_iter().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let base = (self.2.len() * 64 + self.3.3.len()) * 128;
+        let mut items = Vec::with_capacity(rows.len());
+        for (ri, r) in rows.into_iter().enumerate() {
+            let btns = self.rbtns("bd-row", base + ri * 4, r.3);
+            let badge = r.2.map(|t| ui::pill(t, self.1));
+            let right = h_flex().gap_1().flex_shrink_0();
+            let right = right.children(badge).children(btns);
+            let sub = (!r.1.is_empty()).then(|| ui::muted_xs(r.1, self.1).truncate());
+            let left = v_flex().flex_1().min_w(px(0.));
+            let left = left.child(ui::medium_xs(r.0).truncate()).children(sub);
+            let row = ui::row_box(self.1).justify_between();
+            items.push(row.children([left, right]));
+        }
+        self.push(ui::scroll_box(id, max_h, v_flex().gap_1().children(items)));
+    }
+    fn notes<S: AsRef<str>>(&mut self, items: impl IntoIterator<Item = S>) {
+        for t in items {
+            self.push(ui::muted_xs(t.as_ref().to_string(), self.1));
+        }
+    }
+    fn kv_list(&mut self, pairs: &[(String, String)], n: usize) {
+        if !pairs.is_empty() {
+            let cx = &*self.1;
+            let f = |(k, v): &(String, String)| ui::kv_row(k.clone(), v.clone(), cx);
+            self.push(v_flex().gap_0p5().children(cap(pairs, n).iter().map(f)));
+        }
+    }
+    fn radars(&mut self, radars: &[AnalyticsRadarCard]) {
+        if !radars.is_empty() {
+            let cx = &*self.1;
+            let (bg, bd) = (cx.theme().background, cx.theme().border);
+            let els = cap(radars, 6).iter().map(|r| {
+                let b = v_flex().min_w(px(160.)).flex_1().gap_1().p_2();
+                let b = b.rounded_sm().bg(bg).border_1().border_color(bd);
+                let vd = r.verdict.as_ref().map(|v| ui::muted_xs(v.clone(), cx));
+                let f = |(k, v): &(String, String)| ui::kv_row(k.clone(), v.clone(), cx);
+                let b = b.child(ui::bold_xs(r.title.clone())).children(vd);
+                b.children(cap(&r.stats, 6).iter().map(f))
+            });
+            self.push(h_flex().gap_2().flex_wrap().children(els));
+        }
+    }
+    fn standings(&mut self, tables: &[StandingTable]) {
+        let cx = &*self.1;
+        let mut list = v_flex().gap_0p5();
+        for tbl in tables {
+            list = list.children(tbl.group.as_ref().map(|g| ui::bold_xs(g.clone())));
+            for r in cap(&tbl.rows, 40) {
+                let pos = ui::muted_xs(r.position.clone(), cx).w(px(28.));
+                let tm = ui::medium_xs(r.team.clone()).flex_1().min_w(px(0.));
+                let gd = ui::muted_xs(format!("P{}  GD{}", r.played, r.gd), cx);
+                let pts = ui::bold_xs(format!("{} pts", r.points)).w(px(48.));
+                let cs = [pos, tm.truncate(), gd, pts.text_right()];
+                list = list.child(ui::row_box(cx).py_0p5().children(cs));
+            }
+        }
+        self.push(ui::scroll_box("board-standings-scroll", 260., list));
+    }
+    /// `mode`: 0 = Tactics, 1 = PreMatch, 2 = Live.
+    fn pitch(&mut self, lines: Vec<Vec<PitchNode>>, mode: u8) {
+        if lines.iter().all(|l| l.is_empty()) {
+            return;
+        }
+        let t = self.1.theme();
+        let c = [[0.32, 0.90, 0.30, 0.60], [0.34, 0.14, 0.28, 0.32]];
+        let [ts, tl, ls, ll] = c[t.is_dark() as usize];
+        let (bg, bd) = (t.background.opacity(0.92), t.border);
+        let (pr, mf) = (t.primary, t.muted_foreground);
+        let turf = gpui::hsla(142. / 360., ts, tl, 1.);
+        let lc = gpui::hsla(142. / 360., ls, ll, 0.7);
+        let mut pitch = v_flex().debug_selector(|| "board-pitch-view".into());
+        pitch = pitch.w_full().gap_2().p_3().rounded_md();
+        pitch = pitch.bg(turf).border_1().border_color(lc);
+        let ls = ["FWD", "MID", "DM", "DEF", "GK"];
+        for (li, (label, row)) in ls.into_iter().zip(lines.into_iter().rev()).enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let cx = &mut *self.1;
+            let nodes = row.into_iter().enumerate().map(|(ni, n)| {
+                let (act, args) = match mode {
+                    0 => ("game_role_set", kv("slot", n.slot_index.unwrap_or(0))),
+                    1 => ("game_lineup_set", json!({"slot": n.slot, "player": n.name})),
+                    _ => ("game_match_sub", kv("off", &n.name)),
+                };
+                let meta = jn(&[&n.role, &n.rating, &n.flag]);
+                let meta = (!meta.is_empty()).then(|| ui::muted_xs(meta, cx).truncate());
+                let slot = ui::bold_xs(n.slot).text_color(pr);
+                let shirt = n.shirt.map(|s| ui::muted_xs(format!("#{s}"), cx));
+                let hdr = h_flex().gap_1().justify_between();
+                let hdr = hdr.child(slot).children(shirt);
+                let el = v_flex().id(("pitch-node", li * 16 + ni));
+                let el = el.debug_selector(move || format!("pitch-node-{li}-{ni}"));
+                let el = el.min_w(px(86.)).max_w(px(132.)).px_2().py_1().rounded_md();
+                let el = el.bg(bg).border_1().border_color(bd).cursor_pointer();
+                let cb = on_w!(cx, move |this, w, cx| this.select_manage_action(
+                    act,
+                    Some(&args),
+                    false,
+                    w,
+                    cx
+                ));
+                let el = el.hover(move |s| s.border_color(pr)).on_click(cb);
+                el.children([hdr, ui::medium_xs(n.name).truncate()])
+                    .children(meta)
+            });
+            let r = h_flex().flex_1().gap_2().justify_around();
+            let r = r.items_center().flex_wrap().children(nodes);
+            let lbl = ui::bold_xs(label).w(px(30.)).text_color(mf);
+            pitch = pitch.child(h_flex().w_full().gap_2().items_center().children([lbl, r]));
+        }
+        self.push(pitch);
+    }
 }
 
 impl FmScoutr {
-    /// Render the interactive board(s) for the active Manage tab when data has been loaded.
     pub(crate) fn render_manage_domain_board(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let board = match self.manage.tab {
-            ManageTab::Career => self.render_career_board(cx),
-            ManageTab::Inbox => self.render_inbox_detail_board(cx),
-            ManageTab::Tactics => self.render_tactics_board(cx),
-            ManageTab::MatchDay => self.render_match_day_board(cx),
-            ManageTab::Squad => self.render_squad_live_board(cx),
-            ManageTab::Recruitment => self.render_recruitment_board(cx),
-            ManageTab::Club => self.render_club_board(cx),
-            ManageTab::Staff => self.render_staff_board(cx),
-            ManageTab::Training => self.render_training_board(cx),
-            ManageTab::SaveTools | ManageTab::Diagnostics | ManageTab::AllActions => None,
-        }?;
-
-        Some(
-            div()
-                .id("manage-domain-board-scroll")
-                .flex_shrink_0()
-                .max_h(px(460.))
-                .overflow_y_scroll()
-                .child(board)
-                .into_any_element(),
-        )
-    }
-
-    fn board_card(selector: &'static str, title: impl Into<String>, cx: &Context<Self>) -> Div {
-        Self::board_card_with_header(selector, title, None, cx)
-    }
-
-    fn board_card_with_header(
-        selector: &'static str,
-        title: impl Into<String>,
-        header_actions: Option<AnyElement>,
-        cx: &Context<Self>,
-    ) -> Div {
-        v_flex()
-            .debug_selector(move || String::from(selector))
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title.into()),
-                    )
-                    .children(header_actions),
-            )
-    }
-
-    fn inline_run_btn(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        action: &'static str,
-        args: serde_json::Value,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let busy = self.manage.running_action.is_some();
-        Button::new(id)
-            .small()
-            .compact()
-            .ghost()
-            .icon(Glyph::Refresh)
-            .label(label)
-            .disabled(busy)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_manage_action(action, Some(&args), false, window, cx);
-                this.run_manage_action(action, args.clone(), false, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// Reusable 2D visual football pitch card displaying starting lines top-to-bottom
-    /// (`AM/FWD -> MID/W -> DM/WB -> DEF -> GK`).
-    fn render_pitch_2d(
-        &self,
-        lines: Vec<Vec<manage_boards::PitchNode>>,
-        mode: PitchClickMode,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let pitch_bg = gpui::rgb(0x164227);
-        let pitch_border = gpui::rgb(0x2d6a45);
-        let pitch_line = gpui::rgba(0xffffff26);
-        let badge_bg = gpui::rgba(0x0b2516d8);
-        let badge_hover = gpui::rgb(0x215c38);
-        let badge_border = gpui::rgba(0x74c69d66);
-        let text_primary = gpui::rgb(0xf4faf5);
-        let text_role = gpui::rgb(0xb7e4c7);
-        let text_rating = gpui::rgb(0xffd166);
-        let text_flag = gpui::rgb(0xff9f1c);
-
-        let hint = match mode {
-            PitchClickMode::Tactics => "Click a player to edit tactical role",
-            PitchClickMode::MatchDayPreMatch => "Click a player to adjust lineup slot",
-            PitchClickMode::MatchDayLive => "Click a player to prepare live substitution",
-        };
-
-        let mut pitch = v_flex()
-            .debug_selector(|| String::from("board-pitch-view"))
-            .gap_1p5()
-            .p_3()
-            .rounded_md()
-            .bg(pitch_bg)
-            .border_1()
-            .border_color(pitch_border)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(pitch_line)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(text_primary)
-                            .child("2D Tactical Pitch"),
-                    )
-                    .child(div().text_xs().text_color(text_role).child(hint)),
-            );
-
-        let mut global_idx = 0usize;
-        let line_tags = ["GK", "DEF", "DM", "MID", "ATK"];
-        for (line_idx, nodes) in lines.into_iter().enumerate().rev() {
-            if nodes.is_empty() {
-                continue;
-            }
-            if line_idx == 1 {
-                pitch = pitch.child(div().w_full().h(px(1.)).bg(pitch_line));
-            }
-            let tag = line_tags.get(line_idx).copied().unwrap_or("");
-            let mut row = h_flex()
-                .w_full()
-                .gap_2()
-                .py_1()
-                .items_center()
-                .justify_around()
-                .flex_wrap()
-                .child(
-                    div()
-                        .w(px(28.))
-                        .text_xs()
-                        .text_color(gpui::rgba(0xd8f3dc88))
-                        .child(tag),
-                );
-            for node in nodes {
-                let id_idx = global_idx;
-                global_idx += 1;
-                let slot_index = node.slot_index;
-                let player_name = node.name.clone();
-                let header_label = match node.shirt {
-                    Some(shirt) => format!("{} #{shirt}", node.slot),
-                    None => node.slot.clone(),
-                };
-                let role_line = match (&node.role, &node.oop_role) {
-                    (Some(ip), Some(oop)) if ip != oop => Some(format!("{ip} / {oop}")),
-                    (Some(ip), _) => Some(ip.clone()),
-                    (None, Some(oop)) => Some(oop.clone()),
-                    (None, None) => None,
-                };
-                row = row.child(
-                    v_flex()
-                        .id(("pitch-node", id_idx))
-                        .min_w(px(108.))
-                        .max_w(px(154.))
-                        .px_2()
-                        .py_1()
-                        .gap_0p5()
-                        .rounded_md()
-                        .bg(badge_bg)
-                        .border_1()
-                        .border_color(badge_border)
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(badge_hover))
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, window, cx| match mode {
-                                PitchClickMode::Tactics => {
-                                    let args = match slot_index {
-                                        Some(slot) => json!({"slot": slot}),
-                                        None => json!({}),
-                                    };
-                                    this.select_manage_action(
-                                        "game_role_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                PitchClickMode::MatchDayPreMatch => {
-                                    let args = match slot_index {
-                                        Some(slot) => json!({"slot": slot, "player": player_name}),
-                                        None => json!({"player": player_name}),
-                                    };
-                                    this.select_manage_action(
-                                        "game_lineup_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                                PitchClickMode::MatchDayLive => {
-                                    let args = json!({"out": player_name});
-                                    this.select_manage_action(
-                                        "game_match_sub",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(text_role)
-                                        .child(header_label),
-                                )
-                                .when_some(node.rating.clone(), |hdr, rating| {
-                                    hdr.child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(text_rating)
-                                            .child(rating),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(text_primary)
-                                .child(node.name),
-                        )
-                        .when_some(role_line, |col, role| {
-                            col.child(div().truncate().text_xs().text_color(text_role).child(role))
-                        })
-                        .when_some(node.flag.clone(), |col, flag| {
-                            col.child(div().truncate().text_xs().text_color(text_flag).child(flag))
-                        }),
-                );
-            }
-            pitch = pitch.child(row);
-        }
-
-        pitch.into_any_element()
-    }
-
-    fn render_career_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let jobs = self.manage.boards.club_career.jobs.clone();
-        if jobs.is_empty() {
-            return None;
-        }
-        let mut rows = v_flex().gap_1();
-        for (idx, job) in jobs.iter().take(BOARD_LIST_CAP).enumerate() {
-            let club_apply = job.club.clone();
-            let club_interest = job.club.clone();
-            let meta = [
-                job.competition.clone(),
-                job.nation.clone(),
-                job.security.clone(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            rows = rows.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(cx.theme().background)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(job.club.clone()),
-                            )
-                            .when(!meta.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(meta),
-                                )
-                            }),
-                    )
-                    .child(
-                        Button::new(("job-apply", idx))
-                            .small()
-                            .outline()
-                            .label("Apply")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"club": club_apply, "action": "apply"});
-                                this.select_manage_action(
-                                    "game_job_apply",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(("job-interest", idx))
-                            .small()
-                            .ghost()
-                            .label("Interest")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args =
-                                    json!({"club": club_interest, "action": "declare_interest"});
-                                this.select_manage_action(
-                                    "game_job_apply",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
-        }
-        let refresh = self.inline_run_btn(
-            "board-jobs-refresh",
-            "Refresh",
-            "game_job_market_read",
-            json!({}),
-            cx,
-        );
-        Some(
-            Self::board_card_with_header(
-                "board-job-market",
-                format!("Job Market ({} clubs)", jobs.len()),
-                Some(refresh),
-                cx,
-            )
-            .child(
-                div()
-                    .id("board-jobs-scroll")
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(rows),
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn render_inbox_detail_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let detail = self.manage.boards.inbox_detail.clone()?;
-        let msg_idx = detail.index;
-        let busy = self.manage.running_action.is_some();
-        let refresh = self.inline_run_btn(
-            "board-inbox-refresh",
-            "Re-read",
-            "game_inbox_view",
-            json!({"index": msg_idx}),
-            cx,
-        );
-        let mut card = Self::board_card_with_header(
-            "board-inbox-detail",
-            format!("Message #{} · {}", detail.index, detail.title),
-            Some(refresh),
-            cx,
-        );
-        if let Some(sender) = &detail.sender {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("From: {sender}")),
-            );
-        }
-        if let Some(body) = &detail.body {
-            card = card.child(
-                div()
-                    .id("board-inbox-body")
-                    .max_h(px(140.))
-                    .overflow_y_scroll()
-                    .text_xs()
-                    .child(body.clone()),
-            );
-        }
-        if !detail.actions.is_empty() {
-            let mut row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Message actions:"),
-            );
-            for (idx, action_label) in detail.actions.iter().enumerate() {
-                let label = action_label.clone();
-                row = row.child(
-                    Button::new(("inbox-open-act", idx))
-                        .small()
-                        .outline()
-                        .label(label.clone())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let args = json!({"index": msg_idx, "action": label});
-                            this.select_manage_action(
-                                "game_inbox_open_action",
-                                Some(&args),
-                                false,
-                                window,
-                                cx,
-                            );
-                        })),
-                );
-            }
-            card = card.child(row);
-        }
-        if !detail.advice_items.is_empty() {
-            let mut advice_rows = v_flex().gap_1();
-            for item in detail.advice_items.iter().take(BOARD_LIST_CAP) {
-                let advice_text = item.advice.clone().unwrap_or_default();
-                let status = item
-                    .done
-                    .clone()
-                    .or_else(|| item.action.clone())
-                    .unwrap_or_default();
-                advice_rows = advice_rows.child(
-                    h_flex()
-                        .gap_2()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(format!("#{} {}", item.index, item.subject)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(advice_text),
-                        )
-                        .when(!status.is_empty(), |r| {
-                            r.child(div().text_xs().text_color(cx.theme().primary).child(status))
-                        }),
-                );
-            }
-            let advice_box = v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!(
-                                    "Staff Advice ({} item(s))",
-                                    detail.advice_items.len()
-                                )),
-                        )
-                        .child(
-                            Button::new("inbox-advice-preview")
-                                .small()
-                                .primary()
-                                .label("Preview All Advice")
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"index": msg_idx, "apply": false});
-                                    this.select_manage_action(
-                                        "game_advice_apply",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                    this.run_manage_action("game_advice_apply", args, false, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("board-inbox-advice-scroll")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(advice_rows),
-                );
-            card = card.child(advice_box);
-        }
-        Some(card.into_any_element())
-    }
-
-    fn render_tactics_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tactics = self.manage.boards.tactics.clone();
-        let team_ins = self.manage.boards.team_instructions.clone();
-        let opp_ins = self.manage.boards.opposition_instructions.clone();
-        let set_pieces = self.manage.boards.set_pieces.clone();
-        let data_hub = self.manage.boards.data_hub.clone();
-        let opp_report = self.manage.boards.opposition_report.clone();
-
-        let has_tactics = !tactics.tactic_slots.is_empty()
-            || !tactics.slots.is_empty()
-            || tactics.overall.is_some();
-        let has_team_ins =
-            !team_ins.in_possession.is_empty() || !team_ins.out_of_possession.is_empty();
-        let has_set_pieces = set_pieces.routine.is_some()
-            || set_pieces.priorities.is_some()
-            || set_pieces.takers.is_some()
-            || !set_pieces.penalty_takers.is_empty();
-
-        if !has_tactics
-            && !has_team_ins
-            && opp_ins.is_none()
-            && !has_set_pieces
-            && data_hub.is_none()
-            && opp_report.is_none()
-        {
-            return None;
-        }
-
-        let mut outer = v_flex().gap_2();
-
-        if has_tactics {
-            let header_actions = h_flex()
-                .gap_1()
-                .child(self.inline_run_btn(
-                    "board-tactics-refresh-eff",
-                    "Effectiveness",
-                    "game_tactic_effectiveness_read",
-                    json!({}),
-                    cx,
-                ))
-                .child(self.inline_run_btn(
-                    "board-tactics-refresh-roles",
-                    "Roles",
-                    "game_roles_read",
-                    json!({}),
-                    cx,
-                ))
-                .into_any_element();
-            let mut card = Self::board_card_with_header(
-                "board-tactics",
-                "Live Tactics & Role Fit",
-                Some(header_actions),
-                cx,
-            );
-
-            if !tactics.tactic_slots.is_empty() {
-                let mut slot_row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Tactic slots:"),
-                );
-                for ts in &tactics.tactic_slots {
-                    let slot_num = ts.slot;
-                    let label = match &ts.name {
-                        Some(name) => format!("Slot {slot_num}: {name}"),
-                        None => format!("Slot {slot_num}"),
-                    };
-                    let btn = if ts.active {
-                        Button::new(("tac-slot", slot_num as usize))
-                            .small()
-                            .primary()
+        let db = &self.manage.boards;
+        let live = self.manage.live.as_ref().and_then(|s| s.is_live_match) == Some(true);
+        let mut b = Boards(self, cx, vec![], Default::default());
+        match self.manage.tab {
+            ManageTab::Career if !db.club_career.jobs.is_empty() => {
+                let jobs = &db.club_career.jobs;
+                let t = format!("Job Market ({} clubs)", jobs.len());
+                b.card("board-job-market", t, "game_job_market_read");
+                b.mrows("board-jobs-scroll", 240., jobs, |j| {
+                    let r = row(&j.club, jn(&[&j.competition, &j.nation, &j.security]));
+                    if j.available {
+                        r.act("Apply", "game_job_apply", "club", &j.club, 2)
                     } else {
-                        Button::new(("tac-slot", slot_num as usize))
-                            .small()
-                            .outline()
-                    };
-                    slot_row = slot_row.child(btn.label(label).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            let args = json!({"slot": slot_num});
-                            this.select_manage_action(
-                                "game_tactic_choose",
-                                Some(&args),
-                                false,
-                                window,
-                                cx,
-                            );
-                        },
-                    )));
-                }
-                card = card.child(slot_row);
-            }
-
-            let metrics: Vec<(&str, String)> = [
-                ("Overall", tactics.overall.clone()),
-                ("Understanding", tactics.understanding.clone()),
-                ("Player Ability", tactics.player_ability.clone()),
-                ("Buy-in", tactics.buy_in.clone()),
-                ("Next Match", tactics.next_match.clone()),
-            ]
-            .into_iter()
-            .filter_map(|(label, val)| val.map(|v| (label, v)))
-            .collect();
-            if !metrics.is_empty() {
-                let mut chips = h_flex().gap_2().flex_wrap();
-                for (label, val) in metrics {
-                    chips = chips.child(
-                        h_flex()
-                            .gap_1()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .text_xs()
-                            .child(div().text_color(cx.theme().muted_foreground).child(label))
-                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(val)),
-                    );
-                }
-                card = card.child(chips);
-            }
-
-            if !tactics.warnings.is_empty() {
-                card = card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().warning)
-                        .child(format!("Warnings: {}", tactics.warnings.join(" · "))),
-                );
-            }
-
-            if !tactics.slots.is_empty() {
-                let lines = manage_boards::pitch_lines_from_tactics(&tactics);
-                card = card.child(self.render_pitch_2d(lines, PitchClickMode::Tactics, cx));
-
-                let mut list = v_flex().gap_1();
-                for (idx, slot) in tactics.slots.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let slot_num = slot.slot;
-                    let slot_pi = slot.slot;
-                    let pos = slot
-                        .position
-                        .clone()
-                        .unwrap_or_else(|| format!("#{slot_num}"));
-                    let player = slot.player.clone().unwrap_or_else(|| String::from("Empty"));
-                    let roles = format!(
-                        "IP: {} · OOP: {}",
-                        slot.ip_role.as_deref().unwrap_or("—"),
-                        slot.oop_role.as_deref().unwrap_or("—")
-                    );
-                    let stars = slot.stars.clone().unwrap_or_default();
-                    list = list.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .child(
-                                div()
-                                    .w(px(56.))
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(pos),
-                            )
-                            .child(div().w(px(140.)).truncate().text_xs().child(player))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(roles),
-                            )
-                            .when(!stars.is_empty(), |r| r.child(div().text_xs().child(stars)))
-                            .child(
-                                Button::new(("tac-role", idx))
-                                    .small()
-                                    .ghost()
-                                    .label("Set Role")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({"slot": slot_num});
-                                            this.select_manage_action(
-                                                "game_role_set",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                            .child(
-                                Button::new(("tac-pi", idx))
-                                    .small()
-                                    .ghost()
-                                    .label("Instr.")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({"slot": slot_pi});
-                                            this.select_manage_action(
-                                                "game_player_instructions_read",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                card = card.child(
-                    div()
-                        .id("board-tactics-slots")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(list),
-                );
-            }
-
-            outer = outer.child(card);
-        }
-
-        if has_team_ins {
-            let refresh = self.inline_run_btn(
-                "board-ti-refresh",
-                "Refresh",
-                "game_team_instructions_read",
-                json!({}),
-                cx,
-            );
-            let mut card = Self::board_card_with_header(
-                "board-team-instructions",
-                format!(
-                    "Team Instructions ({} IP · {} OOP)",
-                    team_ins.in_possession.len(),
-                    team_ins.out_of_possession.len()
-                ),
-                Some(refresh),
-                cx,
-            );
-            for (phase_idx, (phase_key, phase_label, tiles)) in [
-                ("in_possession", "In Possession", &team_ins.in_possession),
-                (
-                    "out_of_possession",
-                    "Out of Possession",
-                    &team_ins.out_of_possession,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if tiles.is_empty() {
-                    continue;
-                }
-                let mut row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{phase_label}:")),
-                );
-                for (t_idx, tile) in tiles.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let tile_index = tile.index;
-                    let val = tile.value.clone();
-                    let btn = if tile.editable {
-                        Button::new(("ti-tile", phase_idx * 1000 + t_idx))
-                            .small()
-                            .compact()
-                            .outline()
-                    } else {
-                        Button::new(("ti-tile", phase_idx * 1000 + t_idx))
-                            .small()
-                            .compact()
-                            .ghost()
-                    };
-                    row = row.child(
-                        btn.label(format!("#{} {}", tile.index, tile.value))
-                            .disabled(!tile.editable)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({
-                                    "phase": phase_key,
-                                    "index": tile_index,
-                                    "value": val,
-                                });
-                                this.select_manage_action(
-                                    "game_team_instructions_set",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                card = card.child(row);
-            }
-            outer = outer.child(card);
-        }
-
-        if let Some(opp) = opp_ins {
-            let refresh = self.inline_run_btn(
-                "board-oi-refresh",
-                "Refresh",
-                "game_opposition_instructions_read",
-                json!({}),
-                cx,
-            );
-            let mut card = Self::board_card_with_header(
-                "board-opposition-instructions",
-                format!("Opposition Instructions ({} players)", opp.players.len()),
-                Some(refresh),
-                cx,
-            );
-            if opp.advice.is_some() || opp.advisor.is_some() {
-                let header = [opp.advisor.clone(), opp.advice_counter.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                card = card.child(
-                    v_flex()
-                        .gap_0p5()
-                        .p_2()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .when(!header.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(header),
-                            )
-                        })
-                        .when_some(opp.advice.clone(), |col, advice| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(advice),
-                            )
-                        }),
-                );
-            }
-            if !opp.players.is_empty() {
-                let mut rows = v_flex().gap_1();
-                for (idx, row) in opp.players.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let meta = [row.position.clone(), row.rating.clone()]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    let mut line = h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(row.player.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(meta),
-                        );
-                    for (act_i, (label, instr)) in [
-                        ("Press", "trigger_press"),
-                        ("Mark", "tight_marking"),
-                        ("Tackle", "tackling"),
-                        ("Foot", "show_onto_foot"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let p = row.player.clone();
-                        line = line.child(
-                            Button::new(("oi-set", idx * 10 + act_i))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label(label)
-                                .disabled(!row.editable)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": p, "instruction": instr});
-                                    this.select_manage_action(
-                                        "game_opposition_instructions_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        );
+                        r
                     }
-                    rows = rows.child(line);
-                }
-                card = card.child(
-                    div()
-                        .id("board-oi-scroll")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(rows),
-                );
-            }
-            outer = outer.child(card);
-        }
-
-        if has_set_pieces {
-            outer = outer.child(self.render_set_pieces_card(set_pieces, cx));
-        }
-
-        if let Some(hub) = data_hub {
-            outer = outer.child(self.render_data_hub_card(hub, cx));
-        }
-
-        if let Some(report) = opp_report {
-            outer = outer.child(self.render_opposition_report_card(report, cx));
-        }
-
-        Some(outer.into_any_element())
-    }
-
-    fn render_set_pieces_card(
-        &self,
-        sp: manage_boards::SetPiecesBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let header_actions = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .child(self.inline_run_btn(
-                "sp-read-routine",
-                "Routine",
-                "game_set_piece_routine",
-                json!({}),
-                cx,
-            ))
-            .child(self.inline_run_btn(
-                "sp-read-priorities",
-                "Priorities",
-                "game_set_piece_priorities",
-                json!({}),
-                cx,
-            ))
-            .child(self.inline_run_btn(
-                "sp-read-takers",
-                "Takers",
-                "game_set_piece_takers_manage",
-                json!({}),
-                cx,
-            ))
-            .child(self.inline_run_btn(
-                "sp-read-penalties",
-                "Penalties",
-                "game_penalties_manage",
-                json!({}),
-                cx,
-            ))
-            .into_any_element();
-
-        let mut card = Self::board_card_with_header(
-            "board-set-pieces",
-            "Set Pieces",
-            Some(header_actions),
-            cx,
-        );
-
-        if let Some(routine) = sp.routine {
-            let meta = [
-                routine.set_piece_type.clone(),
-                routine.scenario.clone(),
-                routine.side.clone().map(|s| format!("Side: {s}")),
-                routine
-                    .current_routine
-                    .clone()
-                    .map(|r| format!("Routine #{r}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let mut sec = v_flex().gap_1().child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if meta.is_empty() {
-                                String::from("Routine Slots")
-                            } else {
-                                format!("Routine · {meta}")
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("sp-routine-duplicate")
-                                    .small()
-                                    .compact()
-                                    .outline()
-                                    .label("Duplicate")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        let args = json!({"action": "duplicate"});
-                                        this.select_manage_action(
-                                            "game_set_piece_routine",
-                                            Some(&args),
-                                            false,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("sp-routine-create")
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("+ New Routine")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        let args = json!({"action": "create"});
-                                        this.select_manage_action(
-                                            "game_set_piece_routine",
-                                            Some(&args),
-                                            false,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            );
-            if let Some(note) = &routine.note {
-                sec = sec.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(note.clone()),
-                );
-            }
-            if !routine.slots.is_empty() {
-                let mut rows = v_flex().gap_1();
-                for (idx, slot) in routine.slots.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let s_code = slot.slot.clone();
-                    let s_instr = slot.instruction.clone();
-                    let detail = [
-                        slot.area.clone(),
-                        slot.category.clone(),
-                        Some(slot.instruction.clone()),
-                        slot.secondary.clone().map(|s| format!("Fallback: {s}")),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    rows = rows.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .child(
-                                div()
-                                    .w(px(36.))
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(slot.slot.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(detail),
-                            )
-                            .child(
-                                Button::new(("sp-slot-edit", idx))
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("Edit")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args =
-                                                json!({"slot": s_code, "instruction": s_instr});
-                                            this.select_manage_action(
-                                                "game_set_piece_routine",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                sec = sec.child(
-                    div()
-                        .id("board-sp-routine-scroll")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(rows),
-                );
-            }
-            card = card.child(sec);
-        }
-
-        if let Some(prio) = sp.priorities {
-            let busy = self.manage.running_action.is_some();
-            let mut sec = v_flex().gap_1().child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!(
-                                "Priorities · {}",
-                                prio.category.as_deref().unwrap_or("Squad Ranking")
-                            )),
-                    )
-                    .child(
-                        Button::new("sp-prio-coach")
-                            .small()
-                            .compact()
-                            .outline()
-                            .label("Coach Assign")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                let args = json!({"action": "coach_assign"});
-                                this.select_manage_action(
-                                    "game_set_piece_priorities",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
-            if !prio.categories.is_empty() {
-                let mut cats = h_flex().gap_1().flex_wrap();
-                for (c_idx, cat) in prio.categories.iter().enumerate() {
-                    let active = prio.category.as_deref() == Some(cat.as_str());
-                    let cat_name = cat.clone();
-                    let btn = if active {
-                        Button::new(("sp-prio-cat", c_idx))
-                            .small()
-                            .compact()
-                            .primary()
-                    } else {
-                        Button::new(("sp-prio-cat", c_idx))
-                            .small()
-                            .compact()
-                            .outline()
-                    };
-                    cats = cats.child(btn.label(cat.clone()).disabled(busy).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            let args = json!({"category": cat_name});
-                            this.select_manage_action(
-                                "game_set_piece_priorities",
-                                Some(&args),
-                                false,
-                                window,
-                                cx,
-                            );
-                            this.run_manage_action("game_set_piece_priorities", args, false, cx);
-                        },
-                    )));
-                }
-                sec = sec.child(cats);
-            }
-            if !prio.ranking.is_empty() {
-                let mut rows = v_flex().gap_1();
-                for (idx, row) in prio.ranking.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let p_up = row.player.clone();
-                    let p_down = row.player.clone();
-                    let cat_up = prio.category.clone();
-                    let cat_down = prio.category.clone();
-                    let ratings_str = row
-                        .ratings
-                        .iter()
-                        .map(|(k, v)| format!("{k}: {v}"))
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    let info = [
-                        row.status.clone(),
-                        (!ratings_str.is_empty()).then_some(ratings_str),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    rows = rows.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(format!("#{}", row.rank)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(140.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(row.player.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(info),
-                            )
-                            .child(
-                                Button::new(("sp-prio-up", idx))
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("Up")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let mut map = serde_json::Map::new();
-                                            map.insert(String::from("player"), json!(p_up));
-                                            map.insert(String::from("action"), json!("move_up"));
-                                            if let Some(c) = &cat_up {
-                                                map.insert(String::from("category"), json!(c));
-                                            }
-                                            let args = serde_json::Value::Object(map);
-                                            this.select_manage_action(
-                                                "game_set_piece_priorities",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                            .child(
-                                Button::new(("sp-prio-down", idx))
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("Down")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let mut map = serde_json::Map::new();
-                                            map.insert(String::from("player"), json!(p_down));
-                                            map.insert(String::from("action"), json!("move_down"));
-                                            if let Some(c) = &cat_down {
-                                                map.insert(String::from("category"), json!(c));
-                                            }
-                                            let args = serde_json::Value::Object(map);
-                                            this.select_manage_action(
-                                                "game_set_piece_priorities",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                sec = sec.child(
-                    div()
-                        .id("board-sp-prio-scroll")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(rows),
-                );
-            }
-            card = card.child(sec);
-        }
-
-        if let Some(takers) = sp.takers {
-            let mut sec = v_flex().gap_1().child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "Set Piece Takers · {}",
-                        takers.set_piece_type.as_deref().unwrap_or("Active Type")
-                    )),
-            );
-            let mut cols = h_flex().gap_3().items_start().flex_wrap();
-            for (side_idx, (side_key, side_label, list)) in [
-                ("left", "Left Foot", &takers.left_foot),
-                ("right", "Right Foot", &takers.right_foot),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut col = v_flex().flex_1().min_w(px(200.)).gap_1().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(side_label),
-                );
-                for (t_idx, taker) in list.iter().take(BOARD_LIST_CAP).enumerate() {
-                    let p_up = taker.player.clone();
-                    let p_rm = taker.player.clone();
-                    col = col.child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(format!("{}. {}", taker.rank, taker.player)),
-                            )
-                            .child(
-                                Button::new(("sp-taker-up", side_idx * 1000 + t_idx))
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("Up")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({
-                                                "side": side_key,
-                                                "player": p_up,
-                                                "action": "move_up",
-                                            });
-                                            this.select_manage_action(
-                                                "game_set_piece_takers_manage",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                            .child(
-                                Button::new(("sp-taker-rm", side_idx * 1000 + t_idx))
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label("Remove")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({
-                                                "side": side_key,
-                                                "player": p_rm,
-                                                "action": "remove",
-                                            });
-                                            this.select_manage_action(
-                                                "game_set_piece_takers_manage",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                cols = cols.child(col);
-            }
-            sec = sec.child(cols);
-            card = card.child(sec);
-        }
-
-        if !sp.penalty_takers.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, taker) in sp.penalty_takers.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p_up = taker.player.clone();
-                let p_rm = taker.player.clone();
-                rows = rows.child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(format!("{}. {}", taker.rank, taker.player)),
-                        )
-                        .child(
-                            Button::new(("sp-pen-up", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Up")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": p_up, "action": "move_up"});
-                                    this.select_manage_action(
-                                        "game_penalties_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("sp-pen-rm", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Remove")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": p_rm, "action": "remove"});
-                                    this.select_manage_action(
-                                        "game_penalties_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(format!("Penalty Takers ({})", sp.penalty_takers.len())),
-                            )
-                            .child(
-                                Button::new("sp-pen-add")
-                                    .small()
-                                    .compact()
-                                    .outline()
-                                    .label("+ Add Taker")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        let args = json!({"action": "add"});
-                                        this.select_manage_action(
-                                            "game_penalties_manage",
-                                            Some(&args),
-                                            false,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .child(rows),
-            );
-        }
-
-        card.into_any_element()
-    }
-
-    fn render_radars_strip(
-        radars: &[manage_boards::AnalyticsRadarCard],
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let mut grid = h_flex().gap_2().flex_wrap().items_start();
-        for radar in radars {
-            let mut item = v_flex()
-                .min_w(px(180.))
-                .flex_1()
-                .gap_1()
-                .p_2()
-                .rounded_sm()
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(radar.title.clone()),
-                        )
-                        .when_some(radar.scope.clone(), |r, scope| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(scope),
-                            )
-                        }),
-                )
-                .when_some(radar.verdict.clone(), |col, verdict| {
-                    col.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().primary)
-                            .child(verdict),
-                    )
                 });
-            if !radar.stats.is_empty() {
-                let mut stats = h_flex().gap_1p5().flex_wrap();
-                for (k, v) in &radar.stats {
-                    stats = stats.child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().secondary)
-                            .text_xs()
-                            .child(format!("{k}: {v}")),
-                    );
+            }
+            ManageTab::Inbox => {
+                if let Some(d) = &db.inbox_detail {
+                    let t = opt_t(&d.title, d.sender.as_deref());
+                    b.card("board-inbox-detail", t, "");
+                    let v = kv("index", d.index);
+                    b.hdr(mk("Reload", "game_inbox_view", v, 1));
+                    if !d.advice_items.is_empty() {
+                        let v = json!({"all": true, "apply": false});
+                        b.hdr(mk("Preview All Advice", "game_advice_apply", v, 1));
+                    }
+                    b.notes(d.body.as_deref());
+                    b.acts("Actions:", "game_inbox_open_action", "action", &d.actions);
+                    b.mrows("board-inbox-advice-scroll", 260., &d.advice_items, |it| {
+                        let r = row(format!("{} · {}", it.subject, it.group), od(&it.advice));
+                        let l = it.action.as_deref().unwrap_or("Apply");
+                        match &it.done {
+                            Some(done) => r.badge(done),
+                            None => r.act(l, "game_advice_apply", "index", it.index, 4),
+                        }
+                    });
                 }
-                item = item.child(stats);
             }
-            grid = grid.child(item);
-        }
-        grid.into_any_element()
-    }
-
-    fn render_data_hub_card(
-        &self,
-        hub: manage_boards::DataHubBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let busy = self.manage.running_action.is_some();
-        let refresh = self.inline_run_btn(
-            "board-datahub-refresh",
-            "Refresh",
-            "game_data_hub_read",
-            json!({}),
-            cx,
-        );
-        let title = match &hub.tab {
-            Some(t) => format!("Data Hub · {t}"),
-            None => String::from("Data Hub"),
-        };
-        let mut card = Self::board_card_with_header("board-data-hub", title, Some(refresh), cx);
-
-        if !hub.tabs.is_empty() {
-            let mut row = h_flex().gap_1().flex_wrap();
-            for (idx, tab) in hub.tabs.iter().enumerate() {
-                let active = hub.tab.as_deref() == Some(tab.as_str());
-                let t_name = tab.clone();
-                let btn = if active {
-                    Button::new(("datahub-tab", idx))
-                        .small()
-                        .compact()
-                        .primary()
-                } else {
-                    Button::new(("datahub-tab", idx))
-                        .small()
-                        .compact()
-                        .outline()
-                };
-                row = row.child(btn.label(tab.clone()).disabled(busy).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
-                        let args = json!({"tab": t_name});
-                        this.select_manage_action(
-                            "game_data_hub_read",
-                            Some(&args),
-                            false,
-                            window,
-                            cx,
-                        );
-                        this.run_manage_action("game_data_hub_read", args, false, cx);
-                    },
-                )));
+            ManageTab::Tactics => build_tactics(&mut b, db),
+            ManageTab::MatchDay => build_match_day(&mut b, db, live),
+            ManageTab::Squad => build_squad(&mut b, db),
+            ManageTab::Recruitment => build_recruitment(&mut b, db),
+            ManageTab::Club => build_club(&mut b, db),
+            ManageTab::Staff if !db.staff_training.responsibilities.is_empty() => {
+                let resp = &db.staff_training.responsibilities;
+                let t = format!("Staff Responsibilities ({})", resp.len());
+                b.card("board-responsibilities", t, "game_responsibilities_read");
+                let a = "game_responsibility_set";
+                b.mrows("board-resp-scroll", 280., resp, |r| {
+                    let s = jn(&[&Some(r.area.clone()), &r.person, &r.job]);
+                    let l = r.action.as_deref().unwrap_or("Assign");
+                    row(&r.responsibility, s).act(l, a, "responsibility", &r.responsibility, 4)
+                });
             }
-            card = card.child(row);
-        }
-
-        if let Some(summary) = &hub.summary {
-            card = card.child(div().text_xs().child(summary.clone()));
-        }
-
-        if !hub.highlights.is_empty() {
-            let mut h_rows = v_flex().gap_1();
-            for hl in hub.highlights.iter().take(BOARD_LIST_CAP) {
-                h_rows = h_rows.child(
-                    v_flex()
-                        .gap_0p5()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(hl.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().primary)
-                                        .child(hl.verdict.clone()),
-                                ),
-                        )
-                        .when_some(hl.comment.clone(), |col, comment| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(comment),
-                            )
-                        }),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-datahub-highlights")
-                    .max_h(px(240.))
-                    .overflow_y_scroll()
-                    .child(h_rows),
-            );
-        }
-
-        if !hub.radars.is_empty() {
-            card = card.child(Self::render_radars_strip(&hub.radars, cx));
-        }
-
-        if !hub.texts.is_empty() {
-            let mut lines = v_flex().gap_0p5();
-            for line in hub.texts.iter().take(BOARD_LIST_CAP) {
-                lines = lines.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-datahub-texts")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .child(lines),
-            );
-        }
-
-        card.into_any_element()
-    }
-
-    fn render_opposition_report_card(
-        &self,
-        rep: manage_boards::OppositionReportBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let busy = self.manage.running_action.is_some();
-        let refresh = self.inline_run_btn(
-            "board-opprep-refresh",
-            "Refresh",
-            "game_opposition_report_read",
-            json!({}),
-            cx,
-        );
-        let title = match &rep.opponent {
-            Some(opp) => format!("Opposition Report · {opp}"),
-            None => String::from("Opposition Report"),
-        };
-        let mut card =
-            Self::board_card_with_header("board-opposition-report", title, Some(refresh), cx);
-
-        if !rep.tabs.is_empty() {
-            let mut row = h_flex().gap_1().flex_wrap();
-            for (idx, tab) in rep.tabs.iter().enumerate() {
-                let active = rep.tab.as_deref() == Some(tab.as_str());
-                let t_name = tab.clone();
-                let btn = if active {
-                    Button::new(("opprep-tab", idx)).small().compact().primary()
-                } else {
-                    Button::new(("opprep-tab", idx)).small().compact().outline()
-                };
-                row = row.child(btn.label(tab.clone()).disabled(busy).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
-                        let args = json!({"tab": t_name});
-                        this.select_manage_action(
-                            "game_opposition_report_read",
-                            Some(&args),
-                            false,
-                            window,
-                            cx,
-                        );
-                        this.run_manage_action("game_opposition_report_read", args, false, cx);
-                    },
-                )));
-            }
-            card = card.child(row);
-        }
-
-        let match_meta = [
-            rep.standing.clone(),
-            rep.competition.clone(),
-            rep.venue.clone(),
-            rep.date.clone(),
-            rep.time.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        if !match_meta.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match_meta),
-            );
-        }
-
-        if rep.manager_name.is_some() || !rep.manager_details.is_empty() {
-            let mut mgr = h_flex().gap_1p5().flex_wrap().items_center();
-            if let Some(name) = &rep.manager_name {
-                mgr = mgr.child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Manager: {name}")),
-                );
-            }
-            for (k, v) in &rep.manager_details {
-                mgr = mgr.child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .text_xs()
-                        .child(format!("{}: {v}", labels::label(k))),
-                );
-            }
-            card = card.child(mgr);
-        }
-
-        if let Some(summary) = &rep.summary {
-            card = card.child(div().text_xs().child(summary.clone()));
-        }
-
-        if !rep.notable_players.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, p) in rep.notable_players.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p_name = p.player.clone();
-                let stat_info = [
-                    p.position.clone(),
-                    match (&p.stat, &p.value) {
-                        (Some(s), Some(v)) => Some(format!("{s}: {v}")),
-                        (Some(s), None) => Some(s.clone()),
-                        (None, Some(v)) => Some(v.clone()),
-                        (None, None) => None,
-                    },
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(p.player.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(stat_info),
-                        )
-                        .child(
-                            Button::new(("opprep-instr", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Opp. Instr.")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({
-                                        "player": p_name,
-                                        "instruction": "tight_marking",
-                                    });
-                                    this.select_manage_action(
-                                        "game_opposition_instructions_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Key Players ({})", rep.notable_players.len())),
-                    )
-                    .child(
-                        div()
-                            .id("board-opprep-players")
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
-        }
-
-        if !rep.news.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().warning)
-                    .child(format!("Team news: {}", rep.news.join(" · "))),
-            );
-        }
-
-        if !rep.radars.is_empty() {
-            card = card.child(Self::render_radars_strip(&rep.radars, cx));
-        }
-
-        if !rep.texts.is_empty() {
-            let mut lines = v_flex().gap_0p5();
-            for line in rep.texts.iter().take(BOARD_LIST_CAP) {
-                lines = lines.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-opprep-texts")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .child(lines),
-            );
-        }
-
-        card.into_any_element()
-    }
-
-    fn render_match_day_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.manage.boards.team_sheet.clone();
-        let live = self.manage.boards.match_live.clone();
-        let opp_report = self.manage.boards.opposition_report.clone();
-        let tactics_slots = self.manage.boards.tactics.clone();
-
-        let has_live_card = live.score.is_some()
-            || !live.team_talk_statements.is_empty()
-            || !live.shouts.is_empty()
-            || !live.press_choices.is_empty();
-        if sheet.is_none() && !has_live_card && opp_report.is_none() {
-            return None;
-        }
-        let is_live_match = live.score.is_some()
-            || self.manage.live.as_ref().and_then(|s| s.is_live_match) == Some(true);
-
-        let mut outer = v_flex().gap_2();
-
-        if has_live_card {
-            let refresh = self.inline_run_btn(
-                "board-match-stats-refresh",
-                "Refresh Stats",
-                "game_match_stats_read",
-                json!({}),
-                cx,
-            );
-            let mut card = Self::board_card_with_header(
-                "board-match-live",
-                "Live Match Controls",
-                Some(refresh),
-                cx,
-            );
-            if let Some(score) = &live.score {
-                let headline = format!(
-                    "{} {} {}  ({})",
-                    live.home_team.as_deref().unwrap_or("Home"),
-                    score,
-                    live.away_team.as_deref().unwrap_or("Away"),
-                    live.clock.as_deref().unwrap_or("Live")
-                );
-                let xg = match (&live.xg_home, &live.xg_away) {
-                    (Some(h), Some(a)) => format!("xG {h} – {a}"),
-                    _ => String::new(),
-                };
-                card = card.child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(headline),
-                        )
-                        .when(!xg.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(xg),
-                            )
-                        })
-                        .when_some(live.mentality.clone(), |r, m| {
-                            r.child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(cx.theme().background)
-                                    .text_xs()
-                                    .child(format!("Mentality: {m}")),
-                            )
-                        }),
-                );
-            }
-            if let Some(advice) = &live.dugout_advice {
-                card = card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Dugout advice: {advice}")),
-                );
-            }
-            if !live.shouts.is_empty() {
-                let mut row = h_flex().gap_1().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Touchline shouts:"),
-                );
-                for (idx, shout) in live.shouts.iter().enumerate() {
-                    let s = shout.clone();
-                    row = row.child(
-                        Button::new(("live-shout", idx))
-                            .small()
-                            .outline()
-                            .label(s.clone())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"shout": s});
-                                this.select_manage_action(
-                                    "game_match_shout",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
+            ManageTab::Training => {
+                let st = &db.staff_training;
+                let tr = &st.individual_training;
+                if !tr.is_empty() {
+                    let t = format!("Individual Training ({})", tr.len());
+                    b.card("board-training", t, "game_individual_training_read");
+                    let a = "game_individual_training_set";
+                    b.mrows("board-tr-scroll", 240., tr, |r| {
+                        let (ip, oop, f, i) = (&r.ip_role, &r.oop_role, &r.focus, &r.intensity);
+                        r_g(&r.player, format!("{ip} / {oop} · {f} · {i}"), "Adjust", a)
+                    });
                 }
-                card = card.child(row);
-            }
-            if !live.team_talk_statements.is_empty() {
-                let mut talk_rows = v_flex().gap_1();
-                for st in live.team_talk_statements.iter().take(BOARD_LIST_CAP) {
-                    let st_idx = st.index;
-                    let label = if st.recommended {
-                        format!("★ #{st_idx}: {}", st.text)
-                    } else {
-                        format!("#{st_idx}: {}", st.text)
-                    };
-                    talk_rows = talk_rows.child(
-                        Button::new(("talk-opt", st_idx))
-                            .small()
-                            .ghost()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"statement": st_idx});
-                                this.select_manage_action(
-                                    "game_team_talk",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
+                let has_i = !st.intensity_bands.is_empty() || st.mentoring_groups_present;
+                if has_i || !st.mentoring_lines.is_empty() {
+                    let (s, t) = ("board-training-intensity", "Training Intensity & Mentoring");
+                    b.card(s, t, "game_training_intensity_read");
+                    let a = "game_training_intensity_set";
+                    b.mrows("board-tri-scroll", 180., &st.intensity_bands, |x| {
+                        row(&x.condition, &x.intensity).act("Set", a, "index", x.index, 4)
+                    });
+                    b.notes(st.mentoring_lines.iter().take(12));
                 }
-                card = card.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Team talk options:"),
-                        )
-                        .child(
-                            div()
-                                .id("board-match-talk-scroll")
-                                .max_h(px(220.))
-                                .overflow_y_scroll()
-                                .child(talk_rows),
-                        ),
-                );
             }
-            if !live.press_choices.is_empty() {
-                let mut press_rows = v_flex().gap_1();
-                for choice in live.press_choices.iter().take(BOARD_LIST_CAP) {
-                    let c_idx = choice.index;
-                    press_rows = press_rows.child(
-                        Button::new(("press-choice", c_idx))
-                            .small()
-                            .outline()
-                            .label(format!("#{c_idx}: {}", choice.text))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"choices": [c_idx]});
-                                this.select_manage_action(
-                                    "game_press_conference",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                card = card.child(
-                    v_flex()
-                        .gap_1()
-                        .when_some(live.press_question, |c, q| {
-                            c.child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(format!("Press: {q}")),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("board-match-press-scroll")
-                                .max_h(px(220.))
-                                .overflow_y_scroll()
-                                .child(press_rows),
-                        ),
-                );
-            }
-            outer = outer.child(card);
+            _ => {}
         }
-
-        let pitch_mode = if is_live_match {
-            PitchClickMode::MatchDayLive
-        } else {
-            PitchClickMode::MatchDayPreMatch
-        };
-        if let Some(sheet_ref) = &sheet
-            && !sheet_ref.pitch.is_empty()
-        {
-            let lines = manage_boards::pitch_lines(sheet_ref);
-            outer = outer.child(self.render_pitch_2d(lines, pitch_mode, cx));
-        } else if !tactics_slots.slots.is_empty() {
-            let lines = manage_boards::pitch_lines_from_tactics(&tactics_slots);
-            outer = outer.child(self.render_pitch_2d(lines, pitch_mode, cx));
-        }
-
-        if let Some(sheet) = sheet {
-            let header_actions = h_flex()
-                .gap_1()
-                .child(self.inline_run_btn(
-                    "board-sheet-refresh",
-                    "Refresh",
-                    "game_team_sheet",
-                    json!({}),
-                    cx,
-                ))
-                .child(
-                    Button::new("board-sheet-quickpick")
-                        .small()
-                        .compact()
-                        .outline()
-                        .label("Quick Pick")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.select_manage_action("game_quick_pick", None, false, window, cx);
-                        })),
-                )
-                .into_any_element();
-            let mut card = Self::board_card_with_header(
-                "board-team-sheet",
-                format!(
-                    "Team Sheet · {} XI · {} Bench · {} Unselected{}",
-                    sheet.pitch.len(),
-                    sheet.bench.len(),
-                    sheet.left_out.len(),
-                    if sheet.complete { "" } else { " (incomplete)" }
-                ),
-                Some(header_actions),
-                cx,
-            );
-            let mut list = v_flex().gap_1();
-            for (idx, row) in sheet.pitch.iter().take(BOARD_LIST_CAP).enumerate() {
-                let slot_idx = row.selection_index;
-                let slot_label = row.slot.clone().unwrap_or_else(|| format!("#{idx}"));
-                let roles = row.roles.join(" / ");
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(58.))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(slot_label),
-                        )
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .truncate()
-                                .text_xs()
-                                .child(row.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(roles),
-                        )
-                        .when_some(row.flag.clone(), |r, flag| {
-                            r.child(div().text_xs().text_color(cx.theme().warning).child(flag))
-                        })
-                        .when_some(slot_idx, |r, si| {
-                            r.child(
-                                Button::new(("sheet-clear", idx))
-                                    .small()
-                                    .ghost()
-                                    .label("Clear")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({"slot": si});
-                                            this.select_manage_action(
-                                                "game_lineup_clear",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                        }),
-                );
-            }
-            for (idx, row) in sheet
-                .bench
-                .iter()
-                .chain(sheet.left_out.iter())
-                .take(BOARD_LIST_CAP)
-                .enumerate()
-            {
-                let name = row.name.clone();
-                let name_sub = row.name.clone();
-                let tag = row.slot.clone().unwrap_or_else(|| String::from("Squad"));
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .child(
-                            div()
-                                .w(px(58.))
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tag),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(row.name.clone()),
-                        )
-                        .when(is_live_match, |r| {
-                            r.child(
-                                Button::new(("sheet-sub-in", idx))
-                                    .small()
-                                    .ghost()
-                                    .label("Sub On")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({"in": name_sub});
-                                            this.select_manage_action(
-                                                "game_match_sub",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                        })
-                        .child(
-                            Button::new(("sheet-pick", idx))
-                                .small()
-                                .ghost()
-                                .label("Pick…")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": name});
-                                    this.select_manage_action(
-                                        "game_lineup_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-sheet-scroll")
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(list),
-            );
-            outer = outer.child(card);
-        }
-
-        if let Some(report) = opp_report {
-            outer = outer.child(self.render_opposition_report_card(report, cx));
-        }
-
-        Some(outer.into_any_element())
+        b.flush();
+        (!b.2.is_empty()).then(|| v_flex().gap_2().children(b.2).into_any_element())
     }
+}
 
-    fn render_squad_live_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sq = self.manage.boards.squad.clone();
-        if sq.captain.is_none()
-            && sq.planner_positions.is_empty()
-            && sq.issues.is_empty()
-            && sq.injuries.is_empty()
-        {
-            return None;
-        }
-        let header_actions = h_flex()
-            .gap_1()
-            .child(self.inline_run_btn(
-                "board-sq-refresh-dyn",
-                "Dynamics",
-                "game_squad_dynamics_read",
-                json!({}),
-                cx,
-            ))
-            .child(self.inline_run_btn(
-                "board-sq-refresh-med",
-                "Medical",
-                "game_medical_read",
-                json!({}),
-                cx,
-            ))
-            .into_any_element();
-        let mut card = Self::board_card_with_header(
-            "board-squad-live",
-            "Live Squad Summary",
-            Some(header_actions),
-            cx,
-        );
-
-        if sq.captain.is_some() || sq.vice_captain.is_some() {
-            card = card.child(
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .text_xs()
-                    .child(format!("Captain: {}", sq.captain.as_deref().unwrap_or("—")))
-                    .child(format!(
-                        "Vice-Captain: {}",
-                        sq.vice_captain.as_deref().unwrap_or("—")
-                    )),
-            );
-        }
-
-        if let Some(summary) = &sq.unhappy_summary {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().warning)
-                    .child(summary.clone()),
-            );
-        }
-
-        if !sq.planner_positions.is_empty() {
-            let mut seasons = h_flex().gap_1().items_center().flex_wrap().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Planner season:"),
-            );
-            for (idx, season) in ["current", "next", "following"].into_iter().enumerate() {
-                let active = sq.planner_season.as_deref() == Some(season);
-                let btn = if active {
-                    Button::new(("planner-season", idx)).small().primary()
-                } else {
-                    Button::new(("planner-season", idx)).small().outline()
-                };
-                seasons = seasons.child(btn.label(labels::label(season)).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
-                        let args = json!({"season": season});
-                        this.select_manage_action(
-                            "game_squad_planner_read",
-                            Some(&args),
-                            false,
-                            window,
-                            cx,
-                        );
-                        this.run_manage_action("game_squad_planner_read", args, false, cx);
-                    },
-                )));
-            }
-            card = card.child(seasons);
-            if !sq.planner_ranked.is_empty() {
-                card = card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "{}: {}",
-                            sq.planner_selected_position.as_deref().unwrap_or("Depth"),
-                            sq.planner_ranked.join(" · ")
-                        )),
-                );
-            }
-        }
-
-        if !sq.issues.is_empty() {
-            let mut list = v_flex().gap_1();
-            for (idx, (player, reason)) in sq.issues.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p = player.clone();
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(format!("{player} · {reason}")),
-                        )
-                        .child(
-                            Button::new(("dyn-talk", idx))
-                                .small()
-                                .ghost()
-                                .label("Talk")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": p});
-                                    this.select_manage_action(
-                                        "game_player_talk",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-sq-issues-scroll")
-                    .max_h(px(260.))
-                    .overflow_y_scroll()
-                    .child(list),
-            );
-        }
-
-        if !sq.injuries.is_empty() {
-            let mut inj_rows = v_flex().gap_0p5();
-            for (p, inj, ret) in sq.injuries.iter().take(BOARD_LIST_CAP) {
-                inj_rows = inj_rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{p}: {inj} ({ret})")),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Injuries ({})", sq.injuries.len())),
-                    )
-                    .child(
-                        div()
-                            .id("board-sq-injuries-scroll")
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .child(inj_rows),
-                    ),
-            );
-        }
-
-        Some(card.into_any_element())
+fn build_tactics(b: &mut Boards, db: &DomainBoards) {
+    let t = &db.tactics;
+    if !t.tactic_slots.is_empty() || !t.slots.is_empty() || t.overall.is_some() {
+        b.card("board-tactics", "Live Tactics & Role Fit", "");
+        b.hdrs(&[
+            ("Effectiveness", "game_tactic_effectiveness_read"),
+            ("Roles", "game_roles_read"),
+        ]);
+        let slots = t.tactic_slots.iter().map(|ts| {
+            let l = opt_t(&format!("Slot {}", ts.slot), ts.name.as_deref());
+            let (l, f) = (l.replacen(" · ", ": ", 1), yn(ts.active, 2, 0));
+            mk(l, "game_tactic_choose", kv("slot", ts.slot), f)
+        });
+        b.actions("", slots.collect());
+        b.metrics(&[
+            ("Overall", &t.overall),
+            ("Understanding", &t.understanding),
+            ("Ability", &t.player_ability),
+            ("Buy-in", &t.buy_in),
+            ("Next Match", &t.next_match),
+        ]);
+        b.notes(t.warnings.iter().take(4).map(|w| format!("⚠ {w}")));
+        b.pitch(manage_boards::pitch_lines_from_tactics(t), 0);
     }
-
-    fn render_recruitment_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rec = self.manage.boards.recruitment.clone();
-        let transfers = self.manage.boards.transfers.clone();
-        let scouting = self.manage.boards.scouting.clone();
-
-        let has_transfers = transfers.activity.is_some()
-            || transfers.clauses.is_some()
-            || transfers.history.is_some();
-        let has_scouting = scouting.last_section.is_some()
-            || !scouting.focuses.is_empty()
-            || !scouting.scouts.is_empty()
-            || !scouting.range_packages.is_empty()
-            || !scouting.priorities.is_empty();
-
-        if rec.players.is_empty()
-            && rec.contract.is_none()
-            && rec.incoming_offer.is_none()
-            && !has_transfers
-            && !has_scouting
-        {
-            return None;
-        }
-        let mut outer = v_flex().gap_2();
-
-        if let Some(offer) = rec.incoming_offer {
-            let mut card = Self::board_card(
-                "board-incoming-offer",
-                format!(
-                    "Incoming {} Offer · {} ({})",
-                    labels::label(&offer.kind),
-                    offer.player.as_deref().unwrap_or("Player"),
-                    offer.club.as_deref().unwrap_or("Club")
-                ),
-                cx,
-            );
-            if !offer.advice.is_empty() {
-                card = card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(offer.advice.join(" ")),
-                );
-            }
-            let mut btns = h_flex().gap_1p5().flex_wrap();
-            for (idx, (label, action)) in [
-                ("Accept", "accept"),
-                ("Reject", "reject"),
-                ("Counteroffer", "counter"),
-                ("Ask Advice", "advice"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                btns = btns.child(
-                    Button::new(("trade-act", idx))
-                        .small()
-                        .outline()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let args = json!({"action": action});
-                            this.select_manage_action(
-                                "game_trade_offer",
-                                Some(&args),
-                                false,
-                                window,
-                                cx,
-                            );
-                        })),
-                );
-            }
-            card = card.child(btns);
-            outer = outer.child(card);
-        }
-
-        if let Some(contract) = rec.contract {
-            let mut card = Self::board_card(
-                "board-contract",
-                format!(
-                    "Contract Negotiation · {}",
-                    contract.person.as_deref().unwrap_or("Open Contract")
-                ),
-                cx,
-            );
-            if !contract.says.is_empty() {
-                card = card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(contract.says.join(" ")),
-                );
-            }
-            if !contract.term_rows.is_empty() {
-                let mut rows = h_flex().gap_2().flex_wrap();
-                for (term, val) in contract.term_rows.iter().take(BOARD_LIST_CAP) {
-                    rows = rows.child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .text_xs()
-                            .child(format!("{term}: {val}")),
-                    );
-                }
-                card = card.child(rows);
-            }
-            card = card.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("contract-sign")
-                            .small()
-                            .primary()
-                            .label("Sign / Propose")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                let args = json!({"action": "sign"});
-                                this.select_manage_action(
-                                    "game_contract_negotiate",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("contract-cancel")
-                            .small()
-                            .outline()
-                            .label("Cancel Negotiation")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                let args = json!({"action": "cancel"});
-                                this.select_manage_action(
-                                    "game_contract_negotiate",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
-            outer = outer.child(card);
-        }
-
-        if !rec.players.is_empty() {
-            let mut list = v_flex().gap_1();
-            for (idx, p) in rec.players.iter().take(BOARD_LIST_CAP).enumerate() {
-                let n_rep = p.name.clone();
-                let n_off = p.name.clone();
-                let n_sh = p.name.clone();
-                let info = [
-                    p.club.clone(),
-                    p.position.clone(),
-                    p.value.clone(),
-                    p.grade.clone(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(info),
-                        )
-                        .child(
-                            Button::new(("rec-rep", idx))
-                                .small()
-                                .ghost()
-                                .label("Report")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": n_rep});
-                                    this.select_manage_action(
-                                        "game_player_read",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("rec-off", idx))
-                                .small()
-                                .outline()
-                                .label("Offer")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": n_off});
-                                    this.select_manage_action(
-                                        "game_transfer_offer",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("rec-sh", idx))
-                                .small()
-                                .ghost()
-                                .label("Shortlist")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"player": n_sh});
-                                    this.select_manage_action(
-                                        "game_shortlist_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            let refresh_action = if rec.list_kind == "Live Shortlist" {
-                "game_shortlist_read"
-            } else {
-                "game_recruitment_read"
-            };
-            let refresh = self.inline_run_btn(
-                "board-rec-refresh",
-                "Refresh",
-                refresh_action,
-                json!({}),
-                cx,
-            );
-            outer = outer.child(
-                Self::board_card_with_header(
-                    "board-recruitment-list",
-                    format!("{} ({} players)", rec.list_kind, rec.players.len()),
-                    Some(refresh),
-                    cx,
-                )
-                .child(
-                    div()
-                        .id("board-rec-scroll")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(list),
-                ),
-            );
-        }
-
-        if let Some(act) = transfers.activity {
-            outer = outer.child(self.render_transfer_activity_card(act, cx));
-        }
-        if let Some(clauses) = transfers.clauses {
-            outer = outer.child(self.render_transfer_clauses_card(clauses, cx));
-        }
-        if let Some(hist) = transfers.history {
-            outer = outer.child(self.render_transfer_history_card(hist, cx));
-        }
-        if has_scouting {
-            outer = outer.child(self.render_scouting_card(scouting, cx));
-        }
-
-        Some(outer.into_any_element())
-    }
-
-    fn render_transfer_activity_card(
-        &self,
-        act: manage_boards::TransferActivityBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let header_actions = h_flex()
-            .gap_1()
-            .child(self.inline_run_btn(
-                "board-tr-act-refresh",
-                "Refresh",
-                "game_transfer_activity_read",
-                json!({}),
-                cx,
-            ))
-            .child(
-                Button::new("board-tr-act-respond")
-                    .small()
-                    .compact()
-                    .outline()
-                    .label("Respond")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.select_manage_action("game_trade_offer", None, false, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("board-tr-act-negotiate")
-                    .small()
-                    .compact()
-                    .ghost()
-                    .label("Negotiate")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.select_manage_action(
-                            "game_contract_negotiate",
-                            None,
-                            false,
-                            window,
-                            cx,
-                        );
-                    })),
-            )
-            .into_any_element();
-
-        let title = match &act.activity_tab {
-            Some(t) => format!("Transfer Activity · {t}"),
-            None => format!("Transfer Activity ({})", act.entries.len()),
-        };
-        let mut card = Self::board_card_with_header(
-            "board-transfer-activity",
-            title,
-            Some(header_actions),
-            cx,
-        );
-
-        let kpis: Vec<(&str, String)> = [
-            ("Transfer Budget", act.transfer_budget),
-            ("Wage Budget", act.wage_budget),
-            ("Spending", act.current_spending),
-            ("Transfer Impact", act.potential_transfer_impact),
-            ("Wage Impact", act.potential_wage_impact),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|val| (k, val)))
-        .collect();
-        if !kpis.is_empty() {
-            let mut chips = h_flex().gap_2().flex_wrap();
-            for (k, v) in kpis {
-                chips = chips.child(
-                    h_flex()
-                        .gap_1()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .text_xs()
-                        .child(div().text_color(cx.theme().muted_foreground).child(k))
-                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(v)),
-                );
-            }
-            card = card.child(chips);
-        }
-
-        if act.empty && act.offers.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No active transfer offers right now."),
-            );
-        }
-
-        if !act.entries.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, entry) in act.entries.iter().take(BOARD_LIST_CAP).enumerate() {
-                let selected = act.selected_player.as_deref() == Some(entry.as_str());
-                let name_wd = entry.clone();
-                let name_neg = entry.clone();
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(if selected {
-                            cx.theme().list_active
-                        } else {
-                            cx.theme().background
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(if selected {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::MEDIUM
-                                })
-                                .child(entry.clone()),
-                        )
-                        .child(
-                            Button::new(("tr-act-wd", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Withdraw")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": name_wd});
-                                    this.select_manage_action(
-                                        "game_transfer_offer_withdraw",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("tr-act-off", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Offer")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"name": name_neg});
-                                    this.select_manage_action(
-                                        "game_transfer_offer",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-tr-act-entries")
-                    .max_h(px(260.))
-                    .overflow_y_scroll()
-                    .child(rows),
-            );
-        }
-
-        if !act.offers.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for offer in act.offers.iter().take(BOARD_LIST_CAP) {
-                let meta = [
-                    offer.kind.clone(),
-                    offer.amount.clone(),
-                    offer.status.clone(),
-                    (!offer.terms.is_empty()).then(|| offer.terms.join(", ")),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(130.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(offer.club.clone().unwrap_or_else(|| String::from("Club"))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(meta),
-                        ),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!(
-                                "Offers for {}",
-                                act.selected_player.as_deref().unwrap_or("Selected Player")
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("board-tr-act-offers")
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
-        }
-
-        card.into_any_element()
-    }
-
-    fn render_transfer_clauses_card(
-        &self,
-        clauses: manage_boards::TransferClausesBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let refresh = self.inline_run_btn(
-            "board-tr-clauses-refresh",
-            "Refresh",
-            "game_transfer_clauses_read",
-            json!({}),
-            cx,
-        );
-        let mut card = Self::board_card_with_header(
-            "board-transfer-clauses",
-            format!("Transfer Clauses ({})", clauses.clauses.len()),
-            Some(refresh),
-            cx,
-        );
-
-        let kpis: Vec<(&str, String)> = [
-            ("Balance", clauses.balance),
-            ("Available Budget", clauses.available_budget),
-            ("Spent", clauses.spent_this_season),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|val| (k, val)))
-        .collect();
-        if !kpis.is_empty() {
-            let mut chips = h_flex().gap_2().flex_wrap();
-            for (k, v) in kpis {
-                chips = chips.child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .text_xs()
-                        .child(format!("{k}: {v}")),
-                );
-            }
-            card = card.child(chips);
-        }
-
-        if let Some(sel) = clauses.selected {
-            let mut detail = v_flex()
-                .gap_0p5()
-                .p_2()
-                .rounded_sm()
-                .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!(
-                            "Selected: {} ({})",
-                            sel.player.as_deref().unwrap_or("Player"),
-                            sel.club.as_deref().unwrap_or("Club")
-                        )),
-                );
-            for item in sel.items {
-                let text = [item.title, item.amount, item.description]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                detail = detail.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text),
-                );
-            }
-            card = card.child(detail);
-        }
-
-        if !clauses.clauses.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, row) in clauses.clauses.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p_name = row.player.clone();
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(row.player.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(row.clause.clone().unwrap_or_else(|| String::from("—"))),
-                        )
-                        .child(
-                            Button::new(("tr-clause-act", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Clause")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({
-                                        "name": p_name,
-                                        "clause": "buy_back",
-                                    });
-                                    this.select_manage_action(
-                                        "game_clause_activate",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                div()
-                    .id("board-tr-clauses-scroll")
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(rows),
-            );
-        }
-
-        card.into_any_element()
-    }
-
-    fn render_transfer_history_card(
-        &self,
-        hist: manage_boards::TransferHistoryBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let refresh = self.inline_run_btn(
-            "board-tr-hist-refresh",
-            "Refresh",
-            "game_transfer_history_read",
-            json!({}),
-            cx,
-        );
-        let title = format!(
-            "Transfer History{} ({} In · {} Out)",
-            hist.season
-                .as_deref()
-                .map(|s| format!(" · {s}"))
-                .unwrap_or_default(),
-            hist.incoming.len(),
-            hist.outgoing.len()
-        );
-        let mut card =
-            Self::board_card_with_header("board-transfer-history", title, Some(refresh), cx);
-
-        let mut cols = h_flex().gap_3().items_start().flex_wrap();
-        for (side_id, heading, list) in [
-            ("board-tr-hist-in", "Incoming", &hist.incoming),
-            ("board-tr-hist-out", "Outgoing", &hist.outgoing),
+    let ti = &db.team_instructions;
+    if !ti.in_possession.is_empty() || !ti.out_of_possession.is_empty() {
+        let rfr = "game_team_instructions_read";
+        b.card("board-team-instructions", "Team Instructions", rfr);
+        let a = "game_team_instructions_set";
+        let (ip, oop) = (&ti.in_possession, &ti.out_of_possession);
+        for (lbl, ph, tiles) in [
+            ("In Possession:", "in_possession", ip),
+            ("Out of Possession:", "out_of_possession", oop),
         ] {
-            let mut rows = v_flex().gap_1();
-            for row in list.iter().take(BOARD_LIST_CAP) {
-                let meta = [row.club.clone(), row.date.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(130.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(row.player.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(meta),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(row.fee.clone().unwrap_or_else(|| String::from("—"))),
-                        ),
-                );
+            let mut bs = Vec::with_capacity(tiles.len());
+            for x in tiles {
+                bs.push(mk(&x.value, a, json!({"phase": ph, "index": x.index}), 0));
             }
-            cols = cols.child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(240.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("{heading} ({})", list.len())),
-                    )
-                    .child(
-                        div()
-                            .id(side_id)
-                            .max_h(px(360.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
+            b.actions(lbl, bs);
         }
-        card = card.child(cols);
-        card.into_any_element()
     }
-
-    fn render_scouting_card(
-        &self,
-        sc: manage_boards::ScoutingBoard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let busy = self.manage.running_action.is_some();
-        let mut section_btns = h_flex().gap_1().flex_wrap();
-        for (idx, (sec_key, sec_label)) in [
-            ("focuses", "Focuses"),
-            ("assignments", "Assignments"),
-            ("range", "Range"),
-            ("priorities", "Priorities"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let active = sc.last_section.as_deref() == Some(sec_key);
-            let btn = if active {
-                Button::new(("sc-sec", idx)).small().compact().primary()
-            } else {
-                Button::new(("sc-sec", idx)).small().compact().outline()
-            };
-            section_btns = section_btns.child(btn.label(sec_label).disabled(busy).on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    let args = json!({"section": sec_key});
-                    this.select_manage_action("game_scouting_read", Some(&args), false, window, cx);
-                    this.run_manage_action("game_scouting_read", args, false, cx);
-                }),
-            ));
-        }
-        section_btns = section_btns.child(
-            Button::new("sc-create-focus")
-                .small()
-                .compact()
-                .outline()
-                .label("Create Focus")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    let args = json!({"action": "create"});
-                    this.select_manage_action(
-                        "game_scouting_focus_manage",
-                        Some(&args),
-                        false,
-                        window,
-                        cx,
-                    );
-                })),
-        );
-
-        let mut card = Self::board_card_with_header(
-            "board-scouting",
-            "Scouting Centre",
-            Some(section_btns.into_any_element()),
-            cx,
-        );
-
-        if !sc.focuses.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, f) in sc.focuses.iter().take(BOARD_LIST_CAP).enumerate() {
-                let f_idx = f.index;
-                let info = f
-                    .results
-                    .clone()
-                    .or_else(|| f.count.map(|c| format!("{c} results")))
-                    .unwrap_or_default();
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(f.name.clone()),
-                        )
-                        .when(!info.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(info),
-                            )
-                        })
-                        .child(
-                            Button::new(("sc-foc-assign", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Assign Scout")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"action": "assign_scout", "index": f_idx});
-                                    this.select_manage_action(
-                                        "game_scouting_focus_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("sc-foc-done", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Complete")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"action": "complete", "index": f_idx});
-                                    this.select_manage_action(
-                                        "game_scouting_focus_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
+    if let Some(opp) = &db.opposition_instructions {
+        let s = "board-opposition-instructions";
+        let r = "game_opposition_instructions_read";
+        b.card(s, "Opposition Instructions", r);
+        let aa = "game_opposition_instructions_advice";
+        b.hdr(mk("Ask Assistant", aa, json!({}), 0));
+        let adv = opp.advisor.as_deref().unwrap_or("Advisor");
+        b.notes(opp.advice.as_ref().map(|a| format!("{adv}: {a}")));
+        let set = "game_opposition_instructions_set";
+        b.mrows("board-opp-ins-scroll", 220., &opp.players, |p| {
+            let mut r = row(&p.player, jn(&[&p.position, &p.rating]));
+            if p.editable {
+                r = r.act("Set", set, "player", &p.player, 4);
             }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(sc.focuses_header.clone().unwrap_or_else(|| {
-                                format!("Recruitment Focuses ({})", sc.focuses.len())
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("board-sc-focuses-scroll")
-                            .max_h(px(260.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
-        }
-
-        if !sc.scouts.is_empty() || sc.assignments_summary.is_some() {
-            let mut rows = v_flex().gap_1();
-            for (idx, scout) in sc.scouts.iter().take(BOARD_LIST_CAP).enumerate() {
-                let s_name = scout.name.clone();
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(scout.name.clone()),
-                        )
-                        .when_some(scout.role.clone(), |r, role| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(role),
-                            )
-                        })
-                        .child(
-                            Button::new(("sc-asgn-scout", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Assign Scout")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"action": "assign_scout", "scout": s_name});
-                                    this.select_manage_action(
-                                        "game_scouting_focus_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(sc.assignments_summary.clone().unwrap_or_else(|| {
-                                format!("Scout Assignments ({})", sc.scouts.len())
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("board-sc-scouts-scroll")
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
-        }
-
-        if !sc.range_packages.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, pkg) in sc.range_packages.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p_idx = pkg.index;
-                let info = [pkg.cost.clone(), pkg.description.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(if pkg.selected {
-                            cx.theme().list_active
-                        } else {
-                            cx.theme().background
-                        })
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(if pkg.selected {
-                                    format!("✓ {}", pkg.name)
-                                } else {
-                                    pkg.name.clone()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(info),
-                        )
-                        .child(
-                            Button::new(("sc-range-set", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Set Range")
-                                .disabled(pkg.selected)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({"section": "range", "index": p_idx});
-                                    this.select_manage_action(
-                                        "game_scouting_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(match &sc.range_budget {
-                                Some(b) => format!("Scouting Range · Budget remaining: {b}"),
-                                None => String::from("Scouting Range"),
-                            }),
-                    )
-                    .child(rows),
-            );
-        }
-
-        if !sc.priorities.is_empty() || !sc.priorities_empty_lines.is_empty() {
-            let mut rows = v_flex().gap_1();
-            for (idx, p) in sc.priorities.iter().take(BOARD_LIST_CAP).enumerate() {
-                let p_top = p.player.clone();
-                let p_cancel = p.player.clone();
-                let label = match &p.rank {
-                    Some(r) => format!("{r} {}", p.player),
-                    None => p.player.clone(),
-                };
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .child(label),
-                        )
-                        .when_some(p.grade.clone(), |r, g| {
-                            r.child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().primary)
-                                    .child(g),
-                            )
-                        })
-                        .child(
-                            Button::new(("sc-prio-top", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Prioritise")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({
-                                        "section": "priorities",
-                                        "action": "prioritise",
-                                        "player": p_top,
-                                    });
-                                    this.select_manage_action(
-                                        "game_scouting_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(("sc-prio-cancel", idx))
-                                .small()
-                                .compact()
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({
-                                        "section": "priorities",
-                                        "action": "cancel",
-                                        "player": p_cancel,
-                                    });
-                                    this.select_manage_action(
-                                        "game_scouting_manage",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
-            }
-            for line in &sc.priorities_empty_lines {
-                rows = rows.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line.clone()),
-                );
-            }
-            card = card.child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!(
-                                "Scout Priorities{}",
-                                sc.priorities_scout
-                                    .as_deref()
-                                    .map(|s| format!(" · {s}"))
-                                    .unwrap_or_default()
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("board-sc-prio-scroll")
-                            .max_h(px(260.))
-                            .overflow_y_scroll()
-                            .child(rows),
-                    ),
-            );
-        }
-
-        card.into_any_element()
+            r
+        });
     }
-
-    fn render_club_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let club = self.manage.boards.club_career.clone();
-        let data_hub = self.manage.boards.data_hub.clone();
-        if club.standings.is_empty()
-            && club.board_grade.is_none()
-            && club.board_requests.is_empty()
-            && data_hub.is_none()
-        {
-            return None;
+    let sp = &db.set_pieces;
+    let has_sp = sp.routine.is_some() || sp.priorities.is_some() || sp.takers.is_some();
+    if has_sp || !sp.penalty_takers.is_empty() {
+        b.card("board-set-pieces", "Set Pieces & Penalties", "");
+        b.hdrs(&[
+            ("Routine", "game_set_piece_routine"),
+            ("Priorities", "game_set_piece_priorities"),
+            ("Takers", "game_set_piece_takers_manage"),
+            ("Penalties", "game_penalties_manage"),
+        ]);
+        if let Some(rt) = &sp.routine {
+            let cur = rt.current_routine.as_ref().map(|r| format!("Routine {r}"));
+            let m = jn(&[&rt.set_piece_type, &rt.scenario, &rt.side, &cur]);
+            b.notes(Some(m));
+            let a = "game_set_piece_routine";
+            b.mrows("board-sp-routine", 160., cap(&rt.slots, 20), |sl| {
+                let t = format!("{} · {}", sl.slot, sl.instruction);
+                let s = jn(&[&sl.area, &sl.category, &sl.secondary]);
+                row(t, s).act("Edit", a, "slot", &sl.slot, 4)
+            });
         }
-        let mut outer = v_flex().gap_2();
-
-        if club.board_grade.is_some()
-            || !club.board_requests.is_empty()
-            || !club.objectives.is_empty()
-        {
-            let refresh = self.inline_run_btn(
-                "board-club-vision-refresh",
-                "Refresh",
-                "game_club_vision_read",
-                json!({}),
-                cx,
-            );
-            let mut card = Self::board_card_with_header(
-                "board-club-vision",
-                "Club Vision & Board",
-                Some(refresh),
-                cx,
-            );
-            let chips: Vec<(&str, String)> = [
-                ("Board Grade", club.board_grade),
-                ("Board Mood", club.board_mood),
-                ("Supporters", club.supporters_mood),
-            ]
-            .into_iter()
-            .filter_map(|(k, v)| v.map(|val| (k, val)))
-            .collect();
-            if !chips.is_empty() {
-                let mut row = h_flex().gap_2().flex_wrap();
-                for (k, v) in chips {
-                    row = row.child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .text_xs()
-                            .child(format!("{k}: {v}")),
-                    );
-                }
-                card = card.child(row);
-            }
-            if !club.objectives.is_empty() {
-                let mut obj_rows = v_flex().gap_0p5();
-                for (text, status) in club.objectives.iter().take(BOARD_LIST_CAP) {
-                    obj_rows = obj_rows.child(
-                        h_flex()
-                            .gap_2()
-                            .justify_between()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .text_xs()
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(text.clone()))
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(status.clone()),
-                            ),
-                    );
-                }
-                card = card.child(
-                    div()
-                        .id("board-club-obj-scroll")
-                        .max_h(px(200.))
-                        .overflow_y_scroll()
-                        .child(obj_rows),
-                );
-            }
-            if !club.board_requests.is_empty() {
-                let mut reqs = h_flex().gap_1().flex_wrap().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Available board requests:"),
-                );
-                for (idx, (cat, req)) in club.board_requests.iter().take(BOARD_LIST_CAP).enumerate()
-                {
-                    let c = cat.clone();
-                    let r = req.clone();
-                    reqs = reqs.child(
-                        Button::new(("board-req-item", idx))
-                            .small()
-                            .outline()
-                            .label(r.clone())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let mut map = serde_json::Map::new();
-                                map.insert(String::from("request"), json!(r));
-                                if let Some(cat) = &c {
-                                    map.insert(String::from("category"), json!(cat));
-                                }
-                                let args = serde_json::Value::Object(map);
-                                this.select_manage_action(
-                                    "game_board_request_make",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                card = card.child(reqs);
-            }
-            outer = outer.child(card);
+        if let Some(pr) = &sp.priorities {
+            let (a, cur) = ("game_set_piece_priorities", pr.category.as_deref());
+            b.tabs("Category:", a, "category", &pr.categories, cur);
+            b.mrows("board-sp-prio", 160., cap(&pr.ranking, 15), |rk| {
+                let t = format!("#{} {}", rk.rank, rk.player);
+                row(t, jn(&[&rk.number, &rk.status])).act("Move", a, "player", &rk.player, 4)
+            });
         }
-
-        if !club.standings.is_empty() {
-            let mut tables_box = v_flex().gap_2();
-            for table in &club.standings {
-                if let Some(group) = &table.group {
-                    tables_box = tables_box.child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(group.clone()),
-                    );
-                }
-                let mut rows = v_flex().gap_0p5();
-                for row in table.rows.iter().take(BOARD_LIST_CAP) {
-                    rows = rows.child(
-                        h_flex()
-                            .gap_2()
-                            .px_2()
-                            .py_0p5()
-                            .text_xs()
-                            .child(div().w(px(28.)).child(row.position.clone()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .child(row.team.clone()),
-                            )
-                            .child(div().w(px(36.)).text_right().child(row.played.clone()))
-                            .child(div().w(px(42.)).text_right().child(row.gd.clone()))
-                            .child(
-                                div()
-                                    .w(px(38.))
-                                    .text_right()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(row.points.clone()),
-                            ),
-                    );
-                }
-                tables_box = tables_box.child(rows);
-            }
-            let refresh = self.inline_run_btn(
-                "board-standings-refresh",
-                "Refresh",
-                "game_standings_read",
-                json!({}),
-                cx,
-            );
-            outer = outer.child(
-                Self::board_card_with_header(
-                    "board-standings",
-                    format!(
-                        "Standings · {}",
-                        club.competition.as_deref().unwrap_or("Competition")
-                    ),
-                    Some(refresh),
-                    cx,
-                )
-                .child(
-                    div()
-                        .id("board-standings-scroll")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(tables_box),
-                ),
-            );
+        if let Some(tk) = &sp.takers {
+            let l = csv(&tk.left_foot, 5, |r| r.player.clone());
+            let r = csv(&tk.right_foot, 5, |r| r.player.clone());
+            b.notes(Some(format!("Left: {l}  ·  Right: {r}")));
         }
-
-        if let Some(hub) = data_hub {
-            outer = outer.child(self.render_data_hub_card(hub, cx));
+        if !sp.penalty_takers.is_empty() {
+            let xs = csv(&sp.penalty_takers, 6, |r| {
+                format!("{}. {}", r.rank, r.player)
+            });
+            b.notes(Some(format!("Penalties: {xs}")));
         }
-
-        Some(outer.into_any_element())
     }
+}
 
-    fn render_staff_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items = self.manage.boards.staff_training.responsibilities.clone();
-        if items.is_empty() {
-            return None;
+fn build_match_day(b: &mut Boards, db: &DomainBoards, is_live: bool) {
+    let lv = &db.match_live;
+    let has_lv = lv.clock.is_some() || lv.score.is_some() || !lv.team_talk_statements.is_empty();
+    if has_lv || !lv.shouts.is_empty() || !lv.press_choices.is_empty() {
+        let title = match (&lv.home_team, &lv.score, &lv.away_team) {
+            (Some(h), Some(sc), Some(a)) => format!("Live Match · {h} {sc} {a}"),
+            _ => "Live Match Control".into(),
+        };
+        b.card("board-match-live", title, "game_match_stats_read");
+        b.metrics(&[
+            ("Clock", &lv.clock),
+            ("Mentality", &lv.mentality),
+            ("xG Home", &lv.xg_home),
+            ("xG Away", &lv.xg_away),
+        ]);
+        b.notes(lv.dugout_advice.as_ref().map(|a| format!("Dugout: {a}")));
+        b.acts("Shouts:", "game_match_shout", "shout", &lv.shouts);
+        let talks = cap(&lv.team_talk_statements, 12);
+        b.mrows("board-team-talk-scroll", 180., talks, |st| {
+            let (s, l) = yn(st.recommended, ("Recommended", "Deliver"), ("", "Select"));
+            let f = yn(st.recommended, 2, 0);
+            row(&st.text, s).act(l, "game_team_talk", "index", st.index, f)
+        });
+        if !lv.press_choices.is_empty() {
+            if let Some(q) = &lv.press_question {
+                b.push(ui::text_xs(q.clone()));
+            }
+            let chs = cap(&lv.press_choices, 10);
+            b.mrows("board-press-scroll", 160., chs, |ch| {
+                row(&ch.text, "").act("Answer", "game_press_conference", "index", ch.index, 0)
+            });
         }
-        let mut rows = v_flex().gap_1();
-        for (idx, item) in items.iter().take(BOARD_LIST_CAP).enumerate() {
-            let r_toggle = item.responsibility.clone();
-            let r_assign = item.responsibility.clone();
-            let holder = item
-                .person
-                .clone()
-                .unwrap_or_else(|| String::from("Unassigned"));
-            rows = rows.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().background)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_xs()
-                            .child(format!(
-                                "[{}] {} · {holder}",
-                                labels::label(&item.area),
-                                item.responsibility
-                            )),
-                    )
-                    .child(
-                        Button::new(("resp-toggle", idx))
-                            .small()
-                            .outline()
-                            .label(
-                                item.action
-                                    .clone()
-                                    .unwrap_or_else(|| String::from("Toggle")),
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"responsibility": r_toggle});
-                                this.select_manage_action(
-                                    "game_staff_responsibilities_set",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(("resp-assign", idx))
-                            .small()
-                            .ghost()
-                            .label("Assign…")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                let args = json!({"responsibility": r_assign});
-                                this.select_manage_action(
-                                    "game_staff_responsibility_assign",
-                                    Some(&args),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
-        }
-        let refresh = self.inline_run_btn(
-            "board-resp-refresh",
-            "Refresh",
-            "game_staff_responsibilities_read",
-            json!({}),
-            cx,
-        );
-        Some(
-            Self::board_card_with_header(
-                "board-responsibilities",
-                format!("Staff Responsibilities ({})", items.len()),
-                Some(refresh),
-                cx,
-            )
-            .child(
-                div()
-                    .id("board-resp-scroll")
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(rows),
-            )
-            .into_any_element(),
-        )
     }
+    if let Some(sh) = &db.team_sheet {
+        let done = yn(sh.complete, " · Complete", "");
+        let (np, nb) = (sh.pitch.len(), sh.bench.len());
+        let t = format!("Team Sheet · {np} XI / {nb} Bench{done}");
+        b.card("board-team-sheet", t, "game_team_sheet");
+        b.hdr(mk("Quick Pick", "game_quick_pick", json!({}), 0));
+        b.pitch(manage_boards::pitch_lines(sh), yn(is_live, 2, 1));
+        let rows = sh.pitch.iter().chain(&sh.bench).take(40).map(|p| {
+            let s = jn(&[&p.slot, &p.positions, &p.flag, &p.rating]);
+            r_g(&p.name, s, "Assign", "game_lineup_set")
+        });
+        b.rows("board-sheet-scroll", 220., rows);
+    }
+    if let Some(rep) = &db.opposition_report {
+        let a = "game_opposition_report_read";
+        let t = opt_t("Opposition Report", rep.opponent.as_deref());
+        b.card("board-opposition-report", t, a);
+        b.tabs("", a, "tab", &rep.tabs, rep.tab.as_deref());
+        b.metrics(&[
+            ("Standing", &rep.standing),
+            ("Competition", &rep.competition),
+            ("Venue", &rep.venue),
+            ("Date", &rep.date),
+            ("Manager", &rep.manager_name),
+        ]);
+        b.notes(rep.summary.as_deref());
+        b.radars(&rep.radars);
+        let oi = "game_opposition_instructions_set";
+        let np = cap(&rep.notable_players, 12);
+        b.mrows("board-opp-notable", 180., np, |p| {
+            let s = jn(&[&p.position, &p.stat, &p.value]);
+            r_g(&p.player, s, "Opp Ins", oi)
+        });
+        b.notes(rep.news.iter().chain(&rep.texts).take(6));
+    }
+}
 
-    fn render_training_board(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let st = self.manage.boards.staff_training.clone();
-        let has_indiv = !st.individual_training.is_empty() || !st.mentoring_lines.is_empty();
-        let has_bands = !st.intensity_bands.is_empty();
-        if !has_indiv && !has_bands {
-            return None;
-        }
-        let mut outer = v_flex().gap_2();
+fn build_squad(b: &mut Boards, db: &DomainBoards) {
+    let sq = &db.squad;
+    let any = sq.captain.is_some() || sq.vice_captain.is_some() || !sq.planner_positions.is_empty();
+    if !any && sq.issues.is_empty() && sq.injuries.is_empty() {
+        return;
+    }
+    b.card("board-squad-live", "Squad Hub (Live)", "");
+    b.hdrs(&[
+        ("Captains", "game_captains_manage"),
+        ("Planner", "game_squad_planner_read"),
+        ("Dynamics", "game_squad_dynamics_read"),
+        ("Medical", "game_medical_read"),
+    ]);
+    b.metrics(&[
+        ("Captain", &sq.captain),
+        ("Vice-Captain", &sq.vice_captain),
+        ("Planner", &sq.planner_season),
+        ("Morale", &sq.unhappy_summary),
+    ]);
+    let cur = sq.planner_selected_position.as_deref();
+    let pos = cap(&sq.planner_positions, 12).iter().map(|(p, a)| {
+        let l = a
+            .as_ref()
+            .map_or_else(|| p.clone(), |x| format!("{p} ({x})"));
+        let f = 1 | yn(cur == Some(p.as_str()), 2, 0);
+        mk(l, "game_squad_planner_read", kv("position", p), f)
+    });
+    b.actions("Positions:", pos.collect());
+    b.mrows("board-squad-issues", 160., cap(&sq.issues, 12), |(p, r)| {
+        r_g(p, r, "Talk", "game_player_talk")
+    });
+    let inj = cap(&sq.injuries, 12);
+    b.mrows("board-squad-inj", 160., inj, |(p, i, r)| {
+        row(p, format!("{i} · {r}")).badge("Injured")
+    });
+    let r = &sq.planner_ranked;
+    b.notes((!r.is_empty()).then(|| format!("Depth: {}", r.join(", "))));
+}
 
-        if has_bands {
-            let refresh = self.inline_run_btn(
-                "board-intensity-refresh",
-                "Refresh",
-                "game_training_intensity_read",
-                json!({}),
-                cx,
-            );
-            let mut rows = v_flex().gap_1();
-            for (idx, band) in st.intensity_bands.iter().take(BOARD_LIST_CAP).enumerate() {
-                let b_idx = band.index;
-                let cond = band.condition.clone();
-                let inten = band.intensity.clone();
-                rows = rows.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .child(
-                            div()
-                                .w(px(28.))
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("#{}", band.index)),
-                        )
-                        .child(
-                            div()
-                                .w(px(140.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(band.condition.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(band.intensity.clone()),
-                        )
-                        .child(
-                            Button::new(("train-band-set", idx))
-                                .small()
-                                .compact()
-                                .outline()
-                                .label("Set Intensity")
-                                .disabled(!band.enabled)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    let args = json!({
-                                        "index": b_idx,
-                                        "condition": cond,
-                                        "intensity": inten,
-                                    });
-                                    this.select_manage_action(
-                                        "game_training_intensity_set",
-                                        Some(&args),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                );
+fn build_recruitment(b: &mut Boards, db: &DomainBoards) {
+    let rec = &db.recruitment;
+    if let Some(ct) = &rec.contract {
+        let who = ct.person.as_deref().unwrap_or("Player");
+        let a = "game_contract_negotiate";
+        b.card("board-contract", format!("Contract Negotiation · {who}"), a);
+        b.acts("Actions:", a, "action", &ct.actions);
+        b.notes(ct.says.iter().take(3));
+        b.kv_list(&ct.term_rows, 12);
+    }
+    if let Some(off) = &rec.incoming_offer {
+        let who = off.player.as_deref().unwrap_or("Offer");
+        b.card("board-incoming-offer", format!("{} · {who}", off.kind), "");
+        b.notes(off.club.as_ref().map(|cl| format!("From {cl}")));
+        b.acts("Actions:", "game_trade_offer", "action", &off.actions);
+        b.notes(off.advice.iter().take(3));
+    }
+    if !rec.players.is_empty() {
+        let sl = rec.list_kind == "Shortlist";
+        let a = yn(sl, "game_shortlist_read", "game_scout_reports_read");
+        let t = format!("{} ({} players)", rec.list_kind, rec.players.len());
+        b.card("board-recruitment-list", t, a);
+        b.mrows("board-rec-scroll", 260., &rec.players, |p| {
+            let age = p.age.map(|a| format!("Age {a}"));
+            let s1 = Some(jn(&[&p.club, &p.position, &age]));
+            let s = jn(&[&s1, &p.value, &p.grade, &p.recommendation]);
+            let r = r_g(&p.name, s, "Offer", "game_transfer_offer");
+            r.act("Scout", "game_scout_player", "player", &p.name, 4)
+        });
+    }
+    if let Some(act) = &db.transfers.activity {
+        let ta = "game_transfer_activity_read";
+        b.card("board-transfer-activity", "Transfer Activity", ta);
+        b.hdr(mk("Trade Offer", "game_trade_offer", json!({}), 4));
+        b.metrics(&[
+            ("Transfer Budget", &act.transfer_budget),
+            ("Wage Budget", &act.wage_budget),
+            ("Current Spending", &act.current_spending),
+        ]);
+        b.mrows("board-ta-entries", 160., &act.entries, |e| {
+            r_g(e, "", "Inspect", ta)
+        });
+        b.mrows("board-ta-offers", 160., cap(&act.offers, 20), |o| {
+            let t = (!o.terms.is_empty()).then(|| o.terms.join(", "));
+            let s = jn(&[&o.kind, &o.status, &o.amount, &t]);
+            row(o.club.as_deref().unwrap_or("Offer"), s)
+        });
+    }
+    if let Some(cl) = &db.transfers.clauses {
+        let t = format!("Transfer Clauses ({})", cl.clauses.len());
+        b.card("board-transfer-clauses", t, "game_transfer_clauses_read");
+        b.metrics(&[
+            ("Balance", &cl.balance),
+            ("Available", &cl.available_budget),
+            ("Spent", &cl.spent_this_season),
+        ]);
+        let a = "game_transfer_clause_action";
+        b.mrows("board-tc-scroll", 180., &cl.clauses, |r| {
+            r_g(&r.player, od(&r.clause), "Manage", a)
+        });
+    }
+    if let Some(hist) = &db.transfers.history {
+        let t = opt_t("Transfer History", hist.season.as_deref());
+        b.card("board-transfer-history", t, "game_transfer_history_read");
+        for (id, h, list) in [
+            ("board-th-in", "Incoming", &hist.incoming),
+            ("board-th-out", "Outgoing", &hist.outgoing),
+        ] {
+            if !list.is_empty() {
+                b.notes(Some(format!("{h} ({})", list.len())));
+                b.mrows(id, 150., cap(list, 20), |r| {
+                    let s = jn(&[&r.club, &r.date]);
+                    Row(r.player.clone(), s, r.fee.clone(), vec![])
+                });
             }
-            outer = outer.child(
-                Self::board_card_with_header(
-                    "board-training-intensity",
-                    format!("Training Intensity Bands ({})", st.intensity_bands.len()),
-                    Some(refresh),
-                    cx,
-                )
-                .child(
-                    div()
-                        .id("board-intensity-scroll")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(rows),
-                ),
-            );
         }
-
-        if has_indiv {
-            let refresh = self.inline_run_btn(
-                "board-training-refresh",
-                "Refresh",
-                "game_individual_training_read",
-                json!({}),
-                cx,
-            );
-            let mut card = Self::board_card_with_header(
-                "board-training",
-                "Individual Training & Mentoring",
-                Some(refresh),
-                cx,
-            );
-            if !st.individual_training.is_empty() {
-                let mut rows = v_flex().gap_1();
-                for (idx, row) in st
-                    .individual_training
-                    .iter()
-                    .take(BOARD_LIST_CAP)
-                    .enumerate()
-                {
-                    let pname = row.player.clone();
-                    rows = rows.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .child(
-                                div()
-                                    .w(px(140.))
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(row.player.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} / {} · {} · {}",
-                                        row.ip_role, row.oop_role, row.focus, row.intensity
-                                    )),
-                            )
-                            .child(
-                                Button::new(("train-edit", idx))
-                                    .small()
-                                    .ghost()
-                                    .label("Edit")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            let args = json!({"player": pname});
-                                            this.select_manage_action(
-                                                "game_individual_training_set",
-                                                Some(&args),
-                                                false,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                card = card.child(
-                    div()
-                        .id("board-training-scroll")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .child(rows),
-                );
-            }
-            if !st.mentoring_lines.is_empty() {
-                let mut m_lines = v_flex().gap_0p5();
-                for line in st.mentoring_lines.iter().take(BOARD_LIST_CAP) {
-                    m_lines = m_lines.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(line.clone()),
-                    );
-                }
-                card = card.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Mentoring"),
-                        )
-                        .child(
-                            div()
-                                .id("board-mentoring-scroll")
-                                .max_h(px(180.))
-                                .overflow_y_scroll()
-                                .child(m_lines),
-                        ),
-                );
-            }
-            outer = outer.child(card);
+    }
+    let sc = &db.scouting;
+    let any = sc.last_section.is_some() || !sc.focuses.is_empty() || !sc.scouts.is_empty();
+    if any || !sc.range_packages.is_empty() || !sc.priorities.is_empty() {
+        b.card("board-scouting", "Scouting Hub", "");
+        for sec in ["focuses", "assignments", "range", "priorities"] {
+            let f = 1 | yn(sc.last_section.as_deref() == Some(sec), 2, 0);
+            b.hdr(mk(sec, "game_scouting_read", kv("section", sec), f));
         }
+        let rb = sc.range_budget.as_deref();
+        b.notes(rb.map(|x| format!("Scouting budget: {x}")));
+        let fm = "game_scouting_focus_manage";
+        b.mrows("board-sc-focuses", 140., cap(&sc.focuses, 20), |f| {
+            row(&f.name, od(&f.results)).act("Manage", fm, "index", f.index, 4)
+        });
+        b.mrows("board-sc-scouts", 140., cap(&sc.scouts, 20), |s| {
+            row(&s.name, od(&s.role))
+        });
+        let rs = "game_scouting_range_set";
+        b.mrows("board-sc-range", 140., cap(&sc.range_packages, 12), |p| {
+            let (l, f) = yn(p.selected, ("Active", 2), ("Select", 0));
+            let s = jn(&[&p.cost, &p.description]);
+            row(&p.name, s).act(l, rs, "index", p.index, f)
+        });
+        let ps = "game_scouting_priority_set";
+        b.mrows("board-sc-prio", 140., cap(&sc.priorities, 20), |p| {
+            r_g(&p.player, jn(&[&p.rank, &p.grade]), "Priority", ps)
+        });
+    }
+}
 
-        Some(outer.into_any_element())
+fn build_club(b: &mut Boards, db: &DomainBoards) {
+    let cc = &db.club_career;
+    let any = cc.board_grade.is_some() || cc.board_mood.is_some() || !cc.objectives.is_empty();
+    if any || !cc.board_requests.is_empty() {
+        let rfr = "game_club_vision_read";
+        b.card("board-club-vision", "Club Vision & Board", rfr);
+        b.metrics(&[
+            ("Board Grade", &cc.board_grade),
+            ("Board Mood", &cc.board_mood),
+            ("Supporters", &cc.supporters_mood),
+        ]);
+        let reqs = cap(&cc.board_requests, 12).iter().map(|(cat, req)| {
+            let v = json!({"category": cat, "request": req});
+            mk(req, "game_board_request", v, 0)
+        });
+        b.actions("Board requests:", reqs.collect());
+        b.kv_list(&cc.objectives, 12);
+    }
+    if !cc.standings.is_empty() {
+        let c = cc.competition.as_deref();
+        let t = c.map_or_else(|| "League Standings".into(), |c| format!("Standings · {c}"));
+        b.card("board-standings", t, "game_standings_read");
+        b.standings(&cc.standings);
+    }
+    if let Some(hub) = &db.data_hub {
+        let a = "game_data_hub_read";
+        b.card("board-data-hub", opt_t("Data Hub", hub.tab.as_deref()), a);
+        b.tabs("", a, "tab", &hub.tabs, hub.tab.as_deref());
+        b.notes(hub.summary.as_deref());
+        b.radars(&hub.radars);
+        b.mrows("board-hub-hi", 160., cap(&hub.highlights, 12), |h| {
+            row(&h.title, od(&h.comment)).badge(&h.verdict)
+        });
+        b.notes(hub.texts.iter().take(6));
     }
 }

@@ -1,10 +1,9 @@
 //! Read-only club profile assembled from archived records in one snapshot.
 pub use super::staff_profile::{Detail, Field, Group};
+use super::staff_profile::{field_with, format_coded, resolve_nation, should_skip_key};
+use crate::preferences::Preferences;
 use serde_json::{Map, Value};
 
-use crate::preferences::Preferences;
-
-/// Headline facts extracted from a club's archived profile sections for the drawer overview card.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClubSummary {
@@ -20,8 +19,6 @@ pub struct ClubSummary {
     pub stadium_capacity: Option<String>,
     pub staff_count: usize,
 }
-
-/// One row of a club's staff roster table.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClubStaffItem {
@@ -35,9 +32,8 @@ pub struct ClubStaffItem {
     pub wage: Option<String>,
     pub contract_end: Option<String>,
 }
-
 #[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClubProfile {
     pub save_id: i64,
     pub uid: i64,
@@ -47,6 +43,13 @@ pub struct ClubProfile {
     pub detail: Detail,
     raw_json: Option<String>,
 }
+fn s_of<'a>(v: &'a Value, keys: &str) -> Option<&'a str> {
+    keys.split(' ')
+        .find_map(|k| v[k].as_str().filter(|s| !s.is_empty()))
+}
+fn i_of(v: &Value, keys: &str) -> Option<i64> {
+    keys.split(' ').find_map(|k| v[k].as_i64())
+}
 
 impl ClubProfile {
     pub fn opening(save_id: i64, uid: i64, name: String) -> Self {
@@ -54,53 +57,13 @@ impl ClubProfile {
             save_id,
             uid,
             name,
-            summary: None,
-            staff_roster: Vec::new(),
-            detail: Detail::Loading,
-            raw_json: None,
+            ..Self::default()
         }
     }
-
-    /// Take a read's outcome formatted with default preferences.
     #[cfg(test)]
-    pub fn finish(
-        &mut self,
-        save_id: i64,
-        uid: i64,
-        result: Result<Option<String>, String>,
-    ) -> bool {
-        self.finish_formatted(save_id, uid, result, &Preferences::default())
+    pub fn finish(&mut self, save_id: i64, uid: i64, res: Result<Option<String>, String>) -> bool {
+        self.finish_formatted(save_id, uid, res, &Preferences::default())
     }
-
-    /// Take a read's outcome formatted with the reader's display preferences.
-    pub fn finish_formatted(
-        &mut self,
-        save_id: i64,
-        uid: i64,
-        result: Result<Option<String>, String>,
-        prefs: &Preferences,
-    ) -> bool {
-        if (self.save_id, self.uid) != (save_id, uid) || self.detail != Detail::Loading {
-            return false;
-        }
-        match result {
-            Ok(Some(json)) => {
-                self.raw_json = Some(json);
-                self.apply_preferences(prefs);
-            }
-            Ok(None) => {
-                self.detail = Detail::Failed(String::from(
-                    "This club is no longer in the imported snapshot.",
-                ));
-            }
-            Err(error) => {
-                self.detail = Detail::Failed(error);
-            }
-        }
-        true
-    }
-
-    /// Re-format all sections, summary metrics, and staff roster with updated display preferences.
     #[allow(dead_code)]
     pub fn format_with(&mut self, prefs: &Preferences) {
         if self.raw_json.is_some() {
@@ -108,195 +71,140 @@ impl ClubProfile {
         }
     }
 
+    pub fn finish_formatted(
+        &mut self,
+        save_id: i64,
+        uid: i64,
+        res: Result<Option<String>, String>,
+        prefs: &Preferences,
+    ) -> bool {
+        if (self.save_id, self.uid) != (save_id, uid) || self.detail != Detail::Loading {
+            return false;
+        }
+        match res {
+            Ok(Some(json)) => {
+                self.raw_json = Some(json);
+                self.apply_preferences(prefs);
+            }
+            Ok(None) => {
+                self.detail =
+                    Detail::Failed("This club is no longer in the imported snapshot.".into())
+            }
+            Err(e) => self.detail = Detail::Failed(e),
+        }
+        true
+    }
     fn apply_preferences(&mut self, prefs: &Preferences) {
         let Some(json) = self.raw_json.as_deref() else {
             return;
         };
-        match serde_json::from_str::<Value>(json) {
-            Ok(Value::Object(sections)) => {
-                let staff_roster = extract_staff_roster(&sections, prefs);
-                let summary = extract_summary(&sections, &self.name, staff_roster.len(), prefs);
-                let groups = sections
-                    .iter()
-                    .filter(|(key, _)| !super::staff_profile::should_skip_key(key, &sections))
-                    .map(|(key, value)| {
-                        let mut fields = Vec::new();
-                        flatten(value, "", &mut fields, prefs);
-                        Group {
-                            title: crate::labels::label(key),
-                            fields,
-                        }
-                    })
-                    .collect();
-                self.summary = Some(summary);
-                self.staff_roster = staff_roster;
-                self.detail = Detail::Ready(groups);
-            }
-            _ => {
-                self.summary = None;
-                self.staff_roster.clear();
-                self.detail =
-                    Detail::Failed(String::from("The archived club profile is unreadable."));
-            }
-        }
+        let Ok(Value::Object(sections)) = serde_json::from_str::<Value>(json) else {
+            (self.summary, self.detail) = (
+                None,
+                Detail::Failed("The archived club profile is unreadable.".into()),
+            );
+            self.staff_roster.clear();
+            return;
+        };
+        let roster = extract_staff(&sections, prefs);
+        self.summary = Some(extract_summary(&sections, &self.name, roster.len(), prefs));
+        self.staff_roster = roster;
+        self.detail = Detail::Ready(
+            sections
+                .iter()
+                .filter(|(k, _)| !should_skip_key(k, &sections))
+                .map(|(k, v)| {
+                    let mut fields = Vec::new();
+                    flatten(v, "", &mut fields, prefs);
+                    Group {
+                        title: crate::labels::label(k),
+                        fields,
+                    }
+                })
+                .collect(),
+        );
     }
 }
 
 fn extract_summary(
-    sections: &Map<String, Value>,
-    fallback_name: &str,
+    sec: &Map<String, Value>,
+    fallback: &str,
     staff_count: usize,
     prefs: &Preferences,
 ) -> ClubSummary {
-    let club = sections.get("club").and_then(Value::as_object);
-    let name = club
-        .and_then(|c| c.get("name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_name)
-        .to_owned();
-    let short_name = club
-        .and_then(|c| c.get("short_name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let nation = club.and_then(|c| super::staff_profile::resolve_nation(c.get("nation_id")));
-    let reputation = club
-        .and_then(|c| c.get("reputation"))
-        .and_then(Value::as_i64);
-    let gender = club
-        .and_then(|c| c.get("gender"))
-        .and_then(Value::as_str)
-        .map(|g| super::staff_profile::format_coded("gender", g));
-
-    let latest_finance = sections
+    let club = sec.get("club").unwrap_or(&Value::Null);
+    let fin = sec
         .get("finances")
         .and_then(Value::as_array)
         .and_then(|rows| {
-            rows.iter().filter_map(Value::as_object).max_by(|a, b| {
-                let a_month = a.get("month").and_then(Value::as_str).unwrap_or("");
-                let b_month = b.get("month").and_then(Value::as_str).unwrap_or("");
-                a_month.cmp(b_month)
-            })
-        });
-    let latest_balance = latest_finance
-        .and_then(|f| f.get("balance"))
-        .and_then(Value::as_i64)
-        .map(|amount| prefs.signed_money(amount));
-    let transfer_budget = latest_finance
-        .and_then(|f| {
-            f.get("transfer_budget_remaining")
-                .or_else(|| f.get("transfer_budget_allocated"))
+            rows.iter()
+                .filter(|v| v.is_object())
+                .max_by_key(|v| v["month"].as_str().unwrap_or(""))
         })
-        .and_then(Value::as_i64)
-        .map(|amount| prefs.signed_money(amount));
-    let wage_budget = latest_finance
-        .and_then(|f| f.get("wage_budget_weekly"))
-        .and_then(Value::as_i64)
-        .map(|amount| prefs.wage(amount));
-
-    let primary_stadium = sections
+        .unwrap_or(&Value::Null);
+    let stad = sec
         .get("stadiums")
         .and_then(Value::as_array)
-        .and_then(|rows| rows.iter().find_map(Value::as_object));
-    let stadium_name = primary_stadium
-        .and_then(|s| s.get("name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let stadium_capacity = primary_stadium
-        .and_then(|s| {
-            s.get("total_capacity")
-                .or_else(|| s.get("capacity"))
-                .or_else(|| s.get("seated_capacity"))
-                .or_else(|| s.get("seating_capacity"))
-        })
-        .and_then(Value::as_i64)
-        .map(crate::preferences::group_thousands);
-
+        .and_then(|r| r.iter().find(|v| v.is_object()))
+        .unwrap_or(&Value::Null);
     ClubSummary {
-        name,
-        short_name,
-        nation,
-        reputation,
-        gender,
-        latest_balance,
-        transfer_budget,
-        wage_budget,
-        stadium_name,
-        stadium_capacity,
+        name: s_of(club, "name").unwrap_or(fallback).into(),
+        short_name: s_of(club, "short_name").map(str::to_owned),
+        nation: resolve_nation(club.get("nation_id")),
+        reputation: i_of(club, "reputation"),
+        gender: club["gender"].as_str().map(|g| format_coded("gender", g)),
+        latest_balance: i_of(fin, "balance").map(|n| prefs.signed_money(n)),
+        transfer_budget: i_of(fin, "transfer_budget_remaining transfer_budget_allocated")
+            .map(|n| prefs.signed_money(n)),
+        wage_budget: i_of(fin, "wage_budget_weekly").map(|n| prefs.wage(n)),
+        stadium_name: s_of(stad, "name").map(str::to_owned),
+        stadium_capacity: i_of(
+            stad,
+            "total_capacity capacity seated_capacity seating_capacity",
+        )
+        .map(crate::preferences::group_thousands),
         staff_count,
     }
 }
 
-fn extract_staff_roster(sections: &Map<String, Value>, prefs: &Preferences) -> Vec<ClubStaffItem> {
-    let Some(rows) = sections.get("staff").and_then(Value::as_array) else {
-        return Vec::new();
+fn extract_staff(sec: &Map<String, Value>, prefs: &Preferences) -> Vec<ClubStaffItem> {
+    let Some(rows) = sec.get("staff").and_then(Value::as_array) else {
+        return vec![];
     };
     rows.iter()
-        .filter_map(Value::as_object)
-        .map(|row| {
-            let name = row
-                .get("name")
-                .or_else(|| row.get("full_name"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Unnamed")
-                .to_owned();
-            let job = row
-                .get("job")
-                .and_then(Value::as_str)
-                .map(|raw| super::staff_profile::format_coded("job", raw))
-                .unwrap_or_else(|| String::from("Other"));
-            ClubStaffItem {
-                uid: row.get("uid").and_then(Value::as_i64),
-                unique_id: row.get("unique_id").and_then(Value::as_i64),
-                name,
-                job,
-                age: row.get("age").and_then(Value::as_i64),
-                ca: row
-                    .get("ability")
-                    .and_then(|a| a.get("current"))
-                    .and_then(Value::as_i64),
-                pa: row
-                    .get("ability")
-                    .and_then(|a| a.get("potential"))
-                    .and_then(Value::as_i64),
-                wage: row
-                    .get("wage")
-                    .and_then(Value::as_i64)
-                    .map(|amount| prefs.wage(amount)),
-                contract_end: row
-                    .get("contract_end")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(|date| prefs.game_date_text(date)),
-            }
+        .filter(|v| v.is_object())
+        .map(|r| ClubStaffItem {
+            uid: r["uid"].as_i64(),
+            unique_id: r["unique_id"].as_i64(),
+            name: s_of(r, "name full_name").unwrap_or("Unnamed").into(),
+            job: r["job"]
+                .as_str()
+                .map_or_else(|| "Other".into(), |j| format_coded("job", j)),
+            age: r["age"].as_i64(),
+            ca: r["ability"]["current"].as_i64(),
+            pa: r["ability"]["potential"].as_i64(),
+            wage: r["wage"].as_i64().map(|n| prefs.wage(n)),
+            contract_end: s_of(r, "contract_end").map(|d| prefs.game_date_text(d)),
         })
         .collect()
 }
 
 fn flatten(value: &Value, prefix: &str, fields: &mut Vec<Field>, prefs: &Preferences) {
     match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                if super::staff_profile::should_skip_key(key, object) {
+        Value::Object(obj) => {
+            for (k, v) in obj {
+                if should_skip_key(k, obj) {
                     continue;
                 }
-                if value.is_object()
-                    || value.is_array()
-                        && value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(Value::is_object))
-                {
+                if v.is_object() || v.as_array().is_some_and(|a| a.iter().any(Value::is_object)) {
                     flatten(
-                        value,
-                        &format!("{prefix}{} · ", crate::labels::label(key)),
+                        v,
+                        &format!("{prefix}{} · ", crate::labels::label(k)),
                         fields,
                         prefs,
                     );
                 } else {
-                    fields.push(super::staff_profile::field_with(key, prefix, value, prefs));
+                    fields.push(field_with(k, prefix, v, prefs));
                 }
             }
         }
@@ -305,15 +213,18 @@ fn flatten(value: &Value, prefix: &str, fields: &mut Vec<Field>, prefs: &Prefere
                 flatten(row, &format!("{prefix}{} · ", i + 1), fields, prefs);
             }
         }
-        Value::Null | Value::Array(_) => fields.push(Field {
-            label: String::from("Records"),
-            value: String::from(if value.is_null() {
+        Value::Null | Value::Array(_) => {
+            let v = if value.is_null() {
                 "Not imported in this snapshot"
             } else {
                 "None recorded"
-            }),
-            note: None,
-        }),
+            };
+            fields.push(Field {
+                label: "Records".into(),
+                value: v.into(),
+                note: None,
+            });
+        }
         _ => {}
     }
 }

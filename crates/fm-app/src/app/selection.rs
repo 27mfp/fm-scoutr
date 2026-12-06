@@ -1,10 +1,8 @@
-//! The save list and its selection: discovery, the folder watch, choosing a folder, the
-//! managed club of the selected save and moving a save to the Trash.
+//! Save list discovery, folder watching, selection, managed club highlight, and Trash removal.
 
 use super::*;
+use Worker as W;
 
-/// How often the save folders are stamped, which is cheap enough to do while a reader works and
-/// short enough that a save written in the game shows up while they are still looking at the window.
 pub(super) const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(super) struct SaveWatch {
@@ -13,301 +11,179 @@ pub(super) struct SaveWatch {
 }
 
 impl FmScoutr {
-    /// Look through the save folders again without restarting the window. The fresh list
-    /// arrives as one `SaveList` event, so the selected save keeps its selection when it is
-    /// still there, and the views reload only if it changed.
-    pub(crate) fn refresh_saves(&mut self, cx: &mut Context<Self>) {
-        if self.scanning {
-            self.rescan_pending = true;
-            return;
-        }
-        self.scanning = true;
-        let sender = self.sender.clone();
-        let started = self.started;
-        let previous = self.saves.clone();
-        thread::spawn(move || {
-            let roots = saves::roots();
-            saves::log_roots(&roots);
-            let mut entries = Vec::new();
-            saves::discover_cached(&roots, &previous, |entry| entries.push(entry));
-            let count = entries.len();
-            let _ = sender.send(Worker::SaveList {
-                entries,
-                chosen_folder: false,
-            });
-            let _ = sender.send(Worker::SavesDone {
-                count,
-                ms: started.elapsed().as_secs_f64() * 1000.0,
-            });
+    pub(super) fn pick_folder(
+        &self,
+        prompt: &'static str,
+        cx: &mut Cx<'_>,
+        on_done: impl FnOnce(&mut Self, Res<Option<PathBuf>>, &mut Cx<'_>) + 'static,
+    ) {
+        let opts = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        };
+        let sel = cx.prompt_for_paths(opts);
+        cx.spawn(async move |this, cx| {
+            let raw = sel.await.map_err(|e| e.to_string());
+            let res = raw.and_then(|r| r.map_err(|e| e.to_string()));
+            let p = res.map(|v| v.and_then(|ps| ps.into_iter().next()));
+            let _ = this.update(cx, |t, cx| (on_done(t, p, cx), cx.notify()));
+        })
+        .detach();
+    }
+    fn spawn_save_walk(&self, roots: fn() -> Vec<PathBuf>, prev: Option<Vec<SaveEntry>>) {
+        let t0 = self.started;
+        self.spawn_tx(move |tx| {
+            let r = roots();
+            saves::log_roots(&r);
+            let n = match prev {
+                Some(p) => {
+                    let mut es = Vec::new();
+                    let n = saves::discover_cached(&r, &p, |e| es.push(e)).len();
+                    let _ = tx.send(W::SaveList(es, false));
+                    n
+                }
+                None => saves::discover(&r, |e| drop(tx.send(W::Save(e)))).len(),
+            };
+            let _ = tx.send(W::SavesDone(n, ms(t0)));
         });
+    }
+    pub(crate) fn refresh_saves(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.scanning => self.rescan_pending = true);
+        self.scanning = true;
+        self.spawn_save_walk(saves::roots, Some(self.saves.clone()));
         cx.notify();
     }
-
     pub(super) fn start_save_scan(&mut self, roots: fn() -> Vec<PathBuf>) {
-        let sender = self.sender.clone();
-        let started = self.started;
-        thread::spawn(move || {
-            let roots = roots();
-            saves::log_roots(&roots);
-            let count = saves::discover(&roots, |entry| {
-                let _ = sender.send(Worker::Save(entry));
-            })
-            .len();
-            let _ = sender.send(Worker::SavesDone {
-                count,
-                ms: started.elapsed().as_secs_f64() * 1000.0,
-            });
-        });
+        self.spawn_save_walk(roots, None);
     }
-
-    /// Watch the save folders for a file that appeared, went, or was written again.
-    ///
-    /// The game writes a save whenever a reader saves, and a reader then has to restart the
-    /// window to see it or to be told the file is newer than the snapshot it is showing. This
-    /// thread compares a cheap stamp of the folder — path, size and write time, no container
-    /// read — and only when it differs does it pay for the identity read that fills the list.
-    /// The thread ends when the window's receiver is gone, which is what closing the window does.
-    pub(super) fn start_save_watch(
-        sender: Sender<Worker>,
-        roots: fn() -> Vec<PathBuf>,
-    ) -> SaveWatch {
-        let (folders, requests) = mpsc::channel::<PathBuf>();
+    pub(super) fn start_save_watch(tx: Sender<Worker>, roots: fn() -> Vec<PathBuf>) -> SaveWatch {
+        let (folders, reqs) = mpsc::channel::<PathBuf>();
         let watch = thread::spawn(move || {
-            let mut known = saves::stamps(&roots());
-            let mut session_folder = None;
+            let (mut known, mut extra) = (saves::stamps(&roots()), None);
             loop {
-                // Choosing a folder wakes the watcher and gets a reply even if nothing is found.
                 thread::park_timeout(WATCH_INTERVAL);
-                let chosen_folder = match requests.try_recv() {
-                    Ok(folder) => {
-                        session_folder = Some(folder);
-                        true
-                    }
-                    Err(mpsc::TryRecvError::Empty) => false,
-                    Err(mpsc::TryRecvError::Disconnected) => break,
-                };
-                let mut roots = roots();
-                roots.extend(session_folder.iter().cloned());
-                if chosen_folder {
-                    saves::log_roots(&roots);
+                let mut chosen = false;
+                match reqs.try_recv() {
+                    Ok(f) => (extra, chosen) = (Some(f), true),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(_) => break,
                 }
-                let found = saves::stamps(&roots);
-                if !chosen_folder && !saves::stamps_differ(&known, &found) {
+                let mut r = roots();
+                r.extend(extra.iter().cloned());
+                let _ = chosen.then(|| saves::log_roots(&r));
+                let found = saves::stamps(&r);
+                if !chosen && !saves::stamps_differ(&known, &found) {
                     continue;
                 }
                 known = found;
-                // A folder the reader picked is scanned here and reported once, because the
-                // pending marker and the chosen folder belong to that answer. An ordinary
-                // change only signals, and the window reuses the entries it already holds.
-                let sent = if chosen_folder {
-                    let mut entries = Vec::new();
-                    saves::discover(&roots, |entry| entries.push(entry));
-                    sender.send(Worker::SaveList {
-                        entries,
-                        chosen_folder,
-                    })
+                let ev = if chosen {
+                    let mut es = Vec::new();
+                    saves::discover(&r, |e| es.push(e));
+                    W::SaveList(es, true)
                 } else {
-                    sender.send(Worker::SaveFoldersChanged)
+                    W::SaveFoldersChanged
                 };
-                if sent.is_err() {
+                if tx.send(ev).is_err() {
                     break;
                 }
             }
         });
-        SaveWatch {
-            folders,
-            thread: watch.thread().clone(),
-        }
+        let thread = watch.thread().clone();
+        SaveWatch { folders, thread }
     }
-
-    pub(super) fn choose_save_folder(&mut self, cx: &mut Context<Self>) {
-        if self.save_folder_pending {
-            return;
-        }
-        self.save_folder_pending = true;
-        self.save_folder_error = None;
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = prompt
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
-                .map(|paths| paths.and_then(|paths| paths.into_iter().next()));
-            let _ = this.update(cx, |this, cx| {
-                this.save_folder_pending = false;
-                match result {
-                    Ok(Some(folder)) => this.scan_save_folder(folder),
-                    Ok(None) => {}
-                    Err(error) => {
-                        this.save_folder_error =
-                            Some(format!("Could not open the folder picker: {error}"));
-                    }
+    pub(super) fn choose_save_folder(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.save_folder_pending);
+        (self.save_folder_pending, self.save_folder_error) = (true, None);
+        self.pick_folder("Choose folder", cx, |t, res, _| {
+            t.save_folder_pending = false;
+            match res {
+                Ok(f) => {
+                    let _ = f.map(|f| t.scan_save_folder(f));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(e) => {
+                    t.save_folder_error = Some(format!("Could not open the folder picker: {e}"))
+                }
+            }
+        });
         cx.notify();
     }
-
     pub(super) fn scan_save_folder(&mut self, folder: PathBuf) {
         if self.save_watch.folders.send(folder).is_ok() {
             self.save_folder_pending = true;
             self.save_watch.thread.unpark();
         } else {
-            self.save_folder_error = Some(String::from("Could not scan the selected folder."));
+            self.save_folder_error = Some("Could not scan the selected folder.".into());
         }
     }
-
     pub(super) fn selected_entry(&self) -> Option<&SaveEntry> {
-        self.selected.and_then(|index| self.saves.get(index))
+        self.saves.get(self.selected?)
     }
-
     pub(super) fn selected_snapshot(&self) -> Option<&Snapshot> {
         let id = self.selected_snapshot_id()?;
-        self.snapshots.iter().find(|snapshot| snapshot.id == id)
+        self.snapshots.iter().find(|s| s.id == id)
     }
-
     pub(super) fn selected_snapshot_id(&self) -> Option<i64> {
-        let entry = self.selected_entry()?;
-        let canonical = entry
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| entry.path.clone());
-        self.snapshots
-            .iter()
-            .find(|snapshot| {
-                let source = Path::new(&snapshot.source);
-                source == entry.path.as_path() || source == canonical.as_path()
-            })
-            .map(|snapshot| snapshot.id)
+        let e = self.selected_entry()?;
+        let can = e.path.canonicalize().unwrap_or_else(|_| e.path.clone());
+        let hit = |s: &&Snapshot| Path::new(&s.source) == e.path || Path::new(&s.source) == can;
+        self.snapshots.iter().find(hit).map(|s| s.id)
     }
-
-    /// Re-read the selected save's file time, so a save the game wrote while this window was open
-    /// shows as newer than the snapshot imported from it. Called when the list is read, when the
-    /// reader picks a save, and when an import commits.
     pub(super) fn refresh_save_time(&mut self) {
-        let Some(index) = self.selected else {
-            return;
-        };
-        let Some(entry) = self.saves.get_mut(index) else {
-            return;
-        };
-        entry.modified = saves::file_time(&entry.path);
+        let e = self.selected.and_then(|i| self.saves.get_mut(i));
+        let _ = e.map(|e| e.modified = saves::file_time(&e.path));
     }
-
-    pub(super) fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.saves.get(index).is_none() {
-            return;
-        }
-        self.show_settings = false;
-        self.remove_pending = None;
-        self.selected = Some(index);
-        self.auto_import_attempt = None;
-        self.bulk_pending = None;
-        self.bulk_outcome = None;
-        self.bulk_confirm_borrowed = false;
-        self.bulk_first_team_only = true;
-        self.bulk_save = None;
+    pub(super) fn select(&mut self, index: usize, cx: &mut Cx<'_>) {
+        let e = some!(self.saves.get(index));
+        let (desc, rms) = (saves::describe(e), e.read_ms);
+        (self.show_settings, self.remove_pending) = (false, None);
+        (self.selected, self.auto_import_attempt) = (Some(index), None);
+        (self.bulk_pending, self.bulk_outcome, self.bulk_save) = (None, None, None);
+        (self.bulk_confirm_borrowed, self.bulk_first_team_only) = (false, true);
         self.refresh_save_time();
         self.preload_save_tabs(cx);
-        if let Some(entry) = self.saves.get(index) {
-            // The identity read's cost, which the identity area no longer shows.
-            println!(
-                "fm-scoutr: showing {} · identity read in {:.1} ms",
-                saves::describe(entry),
-                entry.read_ms
-            );
-        }
+        println!("fm-scoutr: showing {desc} · identity read in {rms:.1} ms");
         self.clear_players();
         self.clear_catalog();
-        self.load_selected_snapshot();
-        self.load_catalog_rows();
-        self.start_saves(cx);
-        self.start_tables(cx);
-        self.start_compare(cx);
-        self.start_squad(cx);
-        self.start_dashboard(cx);
-        self.start_fixtures(cx);
+        self.reload_snapshot_views(cx);
+        self.start_aux_tabs(cx);
         self.refilter(cx);
         self.maybe_auto_import(cx);
         cx.notify();
     }
-
-    /// The managed club's gender (`0` = men's, `1` = women's), read from its players' rows in the
-    /// loaded snapshot so Players can hide players at clubs of the other gender. A managed club
-    /// with no loaded players has no gender, and the toggle is not shown.
     pub(super) fn managed_club_gender(&self) -> Option<i64> {
-        let club_uid = i64::from(self.managed_club.as_ref()?.0);
-        self.players
-            .iter()
-            .find(|player| player.row.club_uid == Some(club_uid))
-            .and_then(|player| player.row.club_gender)
-            .filter(|code| matches!(code, 0 | 1))
+        let cid = Some(i64::from(self.managed_club.as_ref()?.0));
+        let r = &self.players.iter().find(|p| p.row.club_uid == cid)?.row;
+        r.club_gender.filter(|c| matches!(c, 0 | 1))
     }
-
-    /// Change only the delegate's highlight, not the table state: column widths, sort order,
-    /// viewport and filtering must stay exactly as the reader left them.
-    pub(super) fn update_my_club_highlight(&mut self, cx: &mut Context<Self>) {
-        let uid = self
-            .managed_club
-            .as_ref()
-            .filter(|_| self.highlight_my_club)
-            .map(|(uid, _)| *uid);
-        if let Some(table) = self.table.clone() {
-            table.update(cx, |state, cx| {
-                state.delegate_mut().set_highlight_club(uid);
-                cx.notify();
+    pub(super) fn update_my_club_highlight(&mut self, cx: &mut Cx<'_>) {
+        let club = self.managed_club.as_ref().map(|(u, _)| *u);
+        let uid = self.highlight_my_club.then_some(club).flatten();
+        if let Some(t) = self.table.clone() {
+            t.update(cx, |s, cx| {
+                (s.delegate_mut().set_highlight_club(uid), cx.notify())
             });
         }
-        if self.my_club_filter {
-            self.refilter_players(cx);
-        }
+        let _ = self.my_club_filter.then(|| self.refilter_players(cx));
         cx.notify();
     }
-
-    /// Confirmation captures the exact discovered file; never derive a deletion target from a
-    /// row index after the watcher may have reordered it. The UI thread never does filesystem IO.
-    pub(super) fn ask_remove_save(&mut self, cx: &mut Context<Self>) {
-        if self.remove_running.is_some() || self.import_running() {
-            return;
-        }
-        self.remove_pending = self.selected_entry().cloned();
-        self.remove_message = None;
+    pub(super) fn ask_remove_save(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.remove_running.is_some() || self.import_running());
+        (self.remove_pending, self.remove_message) = (self.selected_entry().cloned(), None);
         cx.notify();
     }
-
-    pub(super) fn start_remove_save(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.remove_pending.take() else {
-            return;
-        };
-        if self.remove_running.is_some()
-            || self.import_running()
-            || self.saves_pane.backup_action().running()
-            || self.saves_pane.restore_action().running()
-            || self
-                .selected_entry()
-                .is_none_or(|selected| selected.path != entry.path)
-        {
-            cx.notify();
-            return;
-        }
-        let path = entry.path.clone();
-        self.remove_running = Some(path.clone());
-        self.remove_message = None;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let event = match saves::move_to_trash(&entry) {
-                Ok(()) => Worker::SaveRemoved { path },
-                Err(error) => Worker::SaveRemoveFailed { path, error },
-            };
-            let _ = sender.send(event);
+    pub(super) fn start_remove_save(&mut self, cx: &mut Cx<'_>) {
+        let e = some!(self.remove_pending.take());
+        let sp = &self.saves_pane;
+        let act = sp.backup_action().running() || sp.restore_action().running();
+        let same = self.selected_entry().is_some_and(|s| s.path == e.path);
+        ret!(self.remove_running.is_some() || self.import_running() || act || !same => cx.notify());
+        let path = e.path.clone();
+        (self.remove_running, self.remove_message) = (Some(path.clone()), None);
+        self.spawn_cx(cx, move || match saves::move_to_trash(&e) {
+            Ok(()) => W::SaveRemoved { path },
+            Err(error) => W::SaveRemoveFailed { path, error },
         });
-        cx.notify();
     }
 }

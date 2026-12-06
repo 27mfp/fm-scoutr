@@ -1,14 +1,9 @@
 //! Window-free state and parsers for the Fixtures & Calendar tab (`FixturesView`).
-//!
-//! Reads the exact JSON lines emitted by `fm_core`'s `fixtures` and `player-match-stats` tables
-//! without touching `gpui` or a window.
 
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
-/// One fixture row displayed in the Fixtures & Calendar list or Dashboard preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureRow {
     pub fixture_uid: Option<i64>,
@@ -22,8 +17,6 @@ pub struct FixtureRow {
     pub goals_for: Option<i64>,
     pub goals_against: Option<i64>,
 }
-
-/// One player's line from `player-match-stats` for a selected played fixture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchPlayerStat {
     pub player: String,
@@ -36,8 +29,6 @@ pub struct MatchPlayerStat {
     pub entered: Option<i64>,
     pub left: Option<i64>,
 }
-
-/// Visibility filter for the Fixtures & Calendar list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FixtureFilter {
     #[default]
@@ -45,414 +36,6 @@ pub enum FixtureFilter {
     Upcoming,
     Played,
 }
-
-impl FixtureFilter {
-    pub const ALL: [Self; 3] = [Self::All, Self::Upcoming, Self::Played];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Upcoming => "Upcoming",
-            Self::Played => "Played",
-        }
-    }
-}
-
-fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn matches_club(
-    row: &Value,
-    uid_key: &str,
-    name_key: &str,
-    short_key: &str,
-    club_uid: u32,
-    club_name: &str,
-) -> bool {
-    if let Some(uid) = row.get(uid_key).and_then(Value::as_u64) {
-        return uid == u64::from(club_uid);
-    }
-    if club_name.trim().is_empty() {
-        return false;
-    }
-    non_empty_str(row, name_key).is_some_and(|n| n.eq_ignore_ascii_case(club_name))
-        || non_empty_str(row, short_key).is_some_and(|n| n.eq_ignore_ascii_case(club_name))
-}
-
-/// Parse a `competition_id -> name` map from `fm_core`'s `competitions` JSON rows.
-///
-/// Exact keys from `crates/fm-core/src/tables/competitions.rs`: `id` (save-local competition id
-/// matching `fixtures.competition_id`), `database_id`, `name`. Also accepts `competition_id` /
-/// `uid` as fallback id keys and `short_name` as a fallback name when `name` is absent.
-pub fn parse_competition_names(comp_jsons: &[String]) -> HashMap<u64, String> {
-    let mut names = HashMap::new();
-    for raw in comp_jsons {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        let Some(name) =
-            non_empty_str(&value, "name").or_else(|| non_empty_str(&value, "short_name"))
-        else {
-            continue;
-        };
-        let id = value
-            .get("id")
-            .or_else(|| value.get("competition_id"))
-            .or_else(|| value.get("uid"))
-            .or_else(|| value.get("database_id"))
-            .and_then(Value::as_u64);
-        if let Some(id) = id {
-            names.insert(id, name.to_owned());
-        }
-    }
-    names
-}
-
-fn competition_label(row: &Value, competition_names: &HashMap<u64, String>) -> String {
-    let comp_id = row.get("competition_id").and_then(Value::as_u64);
-    let comp_name = non_empty_str(row, "competition_name")
-        .map(str::to_owned)
-        .or_else(|| comp_id.and_then(|id| competition_names.get(&id).cloned()));
-    let round = non_empty_str(row, "round")
-        .filter(|r| !r.eq_ignore_ascii_case("unknown"))
-        .map(crate::labels::label)
-        .filter(|r| !r.is_empty());
-
-    match (comp_name, round) {
-        (Some(name), Some(r)) => format!("{name} · {r}"),
-        (Some(name), None) => name,
-        (None, Some(r)) => r,
-        (None, None) => {
-            if let Some(id) = comp_id {
-                format!("Comp #{id}")
-            } else if let Some(stage_id) = row.get("stage_id").and_then(Value::as_u64) {
-                format!("Stage #{stage_id}")
-            } else {
-                String::from("—")
-            }
-        }
-    }
-}
-
-/// Parse one club's fixtures into `(upcoming, played)` from `fm_core`'s `fixtures` JSON rows.
-///
-/// Upcoming matches are sorted ascending by date; played matches are sorted newest first.
-/// When the club has first-team fixtures (`team_slot == 0` or unset), youth/reserve fixtures
-/// (`team_slot > 0`) are excluded automatically.
-pub fn parse_club_fixtures(
-    fixture_jsons: &[String],
-    club_uid: u32,
-    club_name: &str,
-    save_date: Option<&str>,
-) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
-    parse_club_fixtures_with_competitions(
-        fixture_jsons,
-        club_uid,
-        club_name,
-        save_date,
-        &HashMap::new(),
-    )
-}
-
-/// Same as [`parse_club_fixtures`], enriching `competition` labels from a `competition_id -> name`
-/// map when available.
-pub fn parse_club_fixtures_with_competitions(
-    fixture_jsons: &[String],
-    club_uid: u32,
-    club_name: &str,
-    save_date: Option<&str>,
-    competition_names: &HashMap<u64, String>,
-) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
-    struct TaggedFixture {
-        first_team: bool,
-        row: FixtureRow,
-    }
-
-    let mut tagged = Vec::new();
-    for raw in fixture_jsons {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        let is_home = matches_club(
-            &value,
-            "home_club_uid",
-            "home_club_name",
-            "home_club_short_name",
-            club_uid,
-            club_name,
-        );
-        let is_away = !is_home
-            && matches_club(
-                &value,
-                "away_club_uid",
-                "away_club_name",
-                "away_club_short_name",
-                club_uid,
-                club_name,
-            );
-        if !is_home && !is_away {
-            continue;
-        }
-
-        let team_slot = if is_home {
-            value.get("home_team_slot").and_then(Value::as_u64)
-        } else {
-            value.get("away_team_slot").and_then(Value::as_u64)
-        };
-        let first_team = team_slot.is_none_or(|slot| slot == 0);
-
-        let date = non_empty_str(&value, "date").unwrap_or_default().to_owned();
-        let home_goals = value.get("home_goals").and_then(Value::as_i64);
-        let away_goals = value.get("away_goals").and_then(Value::as_i64);
-        let played = value
-            .get("played")
-            .and_then(Value::as_bool)
-            .unwrap_or(home_goals.is_some() && away_goals.is_some());
-
-        // Drop unplayed fixtures dated strictly before the save's in-game clock.
-        if !played
-            && let Some(today) = save_date
-            && !date.is_empty()
-            && date.as_str() < today
-        {
-            continue;
-        }
-
-        let opponent = if is_home {
-            non_empty_str(&value, "away_club_short_name")
-                .or_else(|| non_empty_str(&value, "away_club_name"))
-                .unwrap_or("Unknown")
-                .to_owned()
-        } else {
-            non_empty_str(&value, "home_club_short_name")
-                .or_else(|| non_empty_str(&value, "home_club_name"))
-                .unwrap_or("Unknown")
-                .to_owned()
-        };
-
-        let is_neutral = value
-            .get("is_neutral_venue")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let venue = if is_neutral {
-            String::from("Neutral")
-        } else if is_home {
-            String::from("Home")
-        } else {
-            String::from("Away")
-        };
-
-        let (goals_for, goals_against, score, result_tag) = if played {
-            match (home_goals, away_goals) {
-                (Some(hg), Some(ag)) => {
-                    let (gf, ga) = if is_home { (hg, ag) } else { (ag, hg) };
-                    let tag = if gf > ga {
-                        "W"
-                    } else if gf < ga {
-                        "L"
-                    } else {
-                        "D"
-                    };
-                    (Some(gf), Some(ga), Some(format!("{gf}-{ga}")), Some(tag))
-                }
-                _ => (None, None, None, None),
-            }
-        } else {
-            (None, None, None, None)
-        };
-
-        let fixture_uid = value
-            .get("fixture_uid")
-            .or_else(|| value.get("uid"))
-            .and_then(Value::as_i64);
-
-        tagged.push(TaggedFixture {
-            first_team,
-            row: FixtureRow {
-                fixture_uid,
-                date,
-                competition: competition_label(&value, competition_names),
-                opponent,
-                venue,
-                played,
-                score,
-                result_tag,
-                goals_for,
-                goals_against,
-            },
-        });
-    }
-
-    let has_first_team = tagged.iter().any(|t| t.first_team);
-    let mut upcoming = Vec::new();
-    let mut played = Vec::new();
-    for item in tagged {
-        if has_first_team && !item.first_team {
-            continue;
-        }
-        if item.row.played {
-            played.push(item.row);
-        } else {
-            upcoming.push(item.row);
-        }
-    }
-
-    // Upcoming: ascending by date (empty dates last).
-    upcoming.sort_by(|a, b| {
-        a.date
-            .is_empty()
-            .cmp(&b.date.is_empty())
-            .then_with(|| a.date.cmp(&b.date))
-            .then_with(|| a.opponent.cmp(&b.opponent))
-            .then_with(|| a.competition.cmp(&b.competition))
-    });
-
-    // Played: newest first (empty dates last).
-    played.sort_by(|a, b| {
-        a.date
-            .is_empty()
-            .cmp(&b.date.is_empty())
-            .then_with(|| b.date.cmp(&a.date))
-            .then_with(|| a.opponent.cmp(&b.opponent))
-            .then_with(|| a.competition.cmp(&b.competition))
-    });
-
-    (upcoming, played)
-}
-
-/// Extract per-player performance lines for one match from `fm_core`'s `player-match-stats` JSON.
-///
-/// Mirrors the starter and substitution-minute inference in `fm_mcp::save::analysis::match_depth_json`:
-/// a match with any player above 95 minutes is treated as 120 minutes (extra time), otherwise 90.
-pub fn parse_match_player_stats(
-    match_stat_jsons: &[String],
-    date: &str,
-    opponent_name: Option<&str>,
-    squad_uids: Option<&HashSet<u64>>,
-) -> Vec<MatchPlayerStat> {
-    let mut matching_rows: Vec<Value> = Vec::new();
-    let opp_filter = opponent_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-
-    for raw in match_stat_jsons {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        if non_empty_str(&value, "date") != Some(date) {
-            continue;
-        }
-        if let Some(uids) = squad_uids {
-            let Some(puid) = value.get("player_uid").and_then(Value::as_u64) else {
-                continue;
-            };
-            if !uids.contains(&puid) {
-                continue;
-            }
-        }
-        if let Some(ref want_opp) = opp_filter {
-            let opp_long = non_empty_str(&value, "opponent_club_name")
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let opp_short = non_empty_str(&value, "opponent_club_short_name")
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !opp_long.is_empty() || !opp_short.is_empty() {
-                let matched = opp_long.contains(want_opp)
-                    || opp_short.contains(want_opp)
-                    || want_opp.contains(&opp_long) && !opp_long.is_empty()
-                    || want_opp.contains(&opp_short) && !opp_short.is_empty();
-                if !matched {
-                    continue;
-                }
-            }
-        }
-        matching_rows.push(value);
-    }
-
-    if matching_rows.is_empty() {
-        return Vec::new();
-    }
-
-    let max_minutes = matching_rows
-        .iter()
-        .filter_map(|r| r.get("minutes").and_then(Value::as_i64))
-        .max()
-        .unwrap_or(90);
-    let full_length = if max_minutes > 95 { 120 } else { 90 };
-
-    let mut stats: Vec<MatchPlayerStat> = matching_rows
-        .iter()
-        .map(|row| {
-            let player = non_empty_str(row, "player_name")
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    row.get("player_uid")
-                        .and_then(Value::as_u64)
-                        .map_or_else(|| String::from("Unknown"), |uid| format!("Player #{uid}"))
-                });
-            let position = non_empty_str(row, "position")
-                .map(|p| p.to_ascii_uppercase())
-                .unwrap_or_else(|| String::from("-"));
-            let minutes = row.get("minutes").and_then(Value::as_i64);
-            let left = row.get("left_at_minute").and_then(Value::as_i64);
-            let mins_val = minutes.unwrap_or(0);
-
-            let (started, entered) = match left {
-                Some(off_min) => {
-                    if mins_val + 2 >= off_min {
-                        (true, Some(0))
-                    } else {
-                        (false, Some((off_min - mins_val).max(0)))
-                    }
-                }
-                None => {
-                    if mins_val + 2 >= full_length {
-                        (true, Some(0))
-                    } else if mins_val > 0 {
-                        (false, Some((full_length - mins_val).max(0)))
-                    } else {
-                        (false, None)
-                    }
-                }
-            };
-
-            MatchPlayerStat {
-                player,
-                position,
-                started,
-                minutes,
-                goals: row.get("goals").and_then(Value::as_i64).unwrap_or(0),
-                assists: row.get("assists").and_then(Value::as_i64).unwrap_or(0),
-                rating: row.get("rating").and_then(Value::as_f64),
-                entered,
-                left,
-            }
-        })
-        .collect();
-
-    // Starters first, then highest minutes, then highest rating, then name ascending.
-    stats.sort_by(|a, b| {
-        b.started
-            .cmp(&a.started)
-            .then_with(|| b.minutes.cmp(&a.minutes))
-            .then_with(|| {
-                b.rating
-                    .partial_cmp(&a.rating)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then_with(|| a.player.cmp(&b.player))
-    });
-    stats
-}
-
-/// Window-free state for the Fixtures & Calendar tab across renders.
 #[derive(Debug, Default)]
 pub struct FixturesView {
     pub save: Option<PathBuf>,
@@ -466,35 +49,374 @@ pub struct FixturesView {
     pub match_stats: Vec<MatchPlayerStat>,
 }
 
+impl FixtureFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Upcoming, Self::Played];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Upcoming => "Upcoming",
+            Self::Played => "Played",
+        }
+    }
+}
+
+fn ts<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v[k].as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn parse_club_fixtures(
+    jsons: &[String],
+    uid: u32,
+    name: &str,
+    save_date: Option<&str>,
+) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
+    parse_club_fixtures_with_competitions(jsons, uid, name, save_date, &HashMap::new())
+}
+fn matches_club(row: &Value, keys: (&str, &str, &str), uid: u32, name: &str) -> bool {
+    row[keys.0].as_u64().map_or_else(
+        || {
+            !name.trim().is_empty()
+                && (ts(row, keys.1).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    || ts(row, keys.2).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        },
+        |u| u == u64::from(uid),
+    )
+}
+
+pub fn parse_competition_names(comp_jsons: &[String]) -> HashMap<u64, String> {
+    comp_jsons
+        .iter()
+        .filter_map(|raw| {
+            let v: Value = serde_json::from_str(raw).ok()?;
+            let name = ts(&v, "name").or_else(|| ts(&v, "short_name"))?;
+            let id = ["id", "competition_id", "uid", "database_id"]
+                .iter()
+                .find_map(|k| v[*k].as_u64())?;
+            Some((id, name.to_owned()))
+        })
+        .collect()
+}
+
+fn competition_label(row: &Value, comps: &HashMap<u64, String>) -> String {
+    let cid = row["competition_id"].as_u64();
+    let cname = ts(row, "competition_name")
+        .map(str::to_owned)
+        .or_else(|| cid.and_then(|id| comps.get(&id).cloned()));
+    let round = ts(row, "round")
+        .filter(|r| !r.eq_ignore_ascii_case("unknown"))
+        .map(crate::labels::label)
+        .filter(|r| !r.is_empty());
+    match (cname, round) {
+        (Some(n), Some(r)) => format!("{n} · {r}"),
+        (Some(n), None) | (None, Some(n)) => n,
+        (None, None) => cid
+            .map(|id| format!("Comp #{id}"))
+            .or_else(|| row["stage_id"].as_u64().map(|s| format!("Stage #{s}")))
+            .unwrap_or_else(|| "—".into()),
+    }
+}
+
+fn raw_may_match(raw: &str, uid_needle: &str, club_name: &str, name_bytes: &[u8]) -> bool {
+    if raw.contains(uid_needle) {
+        return true;
+    }
+    if (raw.contains("\"home_club_uid\"") && raw.contains("\"away_club_uid\""))
+        || name_bytes.is_empty()
+    {
+        return false;
+    }
+    if !name_bytes.is_ascii() {
+        return true;
+    }
+    let (rb, lo, hi) = (
+        raw.as_bytes(),
+        name_bytes[0],
+        name_bytes[0].to_ascii_uppercase(),
+    );
+    rb.windows(name_bytes.len())
+        .any(|w| (w[0] == lo || w[0] == hi) && w.eq_ignore_ascii_case(name_bytes))
+        && !club_name.trim().is_empty()
+}
+
+fn sort_fixtures(rows: &mut [FixtureRow], desc: bool) {
+    rows.sort_by(|a, b| {
+        let dt = if desc {
+            b.date.cmp(&a.date)
+        } else {
+            a.date.cmp(&b.date)
+        };
+        a.date
+            .is_empty()
+            .cmp(&b.date.is_empty())
+            .then(dt)
+            .then(a.opponent.cmp(&b.opponent))
+            .then(a.competition.cmp(&b.competition))
+    });
+}
+
+pub fn parse_club_fixtures_with_competitions(
+    jsons: &[String],
+    club_uid: u32,
+    club_name: &str,
+    save_date: Option<&str>,
+    comps: &HashMap<u64, String>,
+) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
+    let (uid_needle, name_lower) = (club_uid.to_string(), club_name.trim().to_ascii_lowercase());
+    let mut tagged: Vec<(bool, FixtureRow)> = Vec::new();
+    for raw in jsons {
+        if !raw_may_match(raw, &uid_needle, club_name, name_lower.as_bytes()) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let home = matches_club(
+            &v,
+            ("home_club_uid", "home_club_name", "home_club_short_name"),
+            club_uid,
+            club_name,
+        );
+        if !home
+            && !matches_club(
+                &v,
+                ("away_club_uid", "away_club_name", "away_club_short_name"),
+                club_uid,
+                club_name,
+            )
+        {
+            continue;
+        }
+        let ft = v[if home {
+            "home_team_slot"
+        } else {
+            "away_team_slot"
+        }]
+        .as_u64()
+        .is_none_or(|s| s == 0);
+        let date = ts(&v, "date").unwrap_or_default().to_owned();
+        let (hg, ag) = (v["home_goals"].as_i64(), v["away_goals"].as_i64());
+        let played = v["played"]
+            .as_bool()
+            .unwrap_or(hg.is_some() && ag.is_some());
+        if !played
+            && let Some(today) = save_date
+            && !date.is_empty()
+            && date.as_str() < today
+        {
+            continue;
+        }
+        let (os, ol) = if home {
+            ("away_club_short_name", "away_club_name")
+        } else {
+            ("home_club_short_name", "home_club_name")
+        };
+        let opponent = ts(&v, os)
+            .or_else(|| ts(&v, ol))
+            .unwrap_or("Unknown")
+            .to_owned();
+        let venue = if v["is_neutral_venue"].as_bool() == Some(true) {
+            "Neutral"
+        } else if home {
+            "Home"
+        } else {
+            "Away"
+        }
+        .into();
+        let (goals_for, goals_against, score, result_tag) = match (played, hg, ag) {
+            (true, Some(h), Some(a)) => {
+                let (gf, ga) = if home { (h, a) } else { (a, h) };
+                let tag = match gf.cmp(&ga) {
+                    std::cmp::Ordering::Greater => "W",
+                    std::cmp::Ordering::Less => "L",
+                    _ => "D",
+                };
+                (Some(gf), Some(ga), Some(format!("{gf}-{ga}")), Some(tag))
+            }
+            _ => (None, None, None, None),
+        };
+        tagged.push((
+            ft,
+            FixtureRow {
+                fixture_uid: v["fixture_uid"].as_i64().or_else(|| v["uid"].as_i64()),
+                date,
+                competition: competition_label(&v, comps),
+                opponent,
+                venue,
+                played,
+                score,
+                result_tag,
+                goals_for,
+                goals_against,
+            },
+        ));
+    }
+    let has_ft = tagged.iter().any(|(ft, _)| *ft);
+    let (mut played, mut upcoming): (Vec<_>, Vec<_>) = tagged
+        .into_iter()
+        .filter(|(ft, _)| !has_ft || *ft)
+        .map(|(_, r)| r)
+        .partition(|r| r.played);
+    sort_fixtures(&mut upcoming, false);
+    sort_fixtures(&mut played, true);
+    (upcoming, played)
+}
+
+pub fn parse_match_player_stats(
+    jsons: &[String],
+    date: &str,
+    opponent_name: Option<&str>,
+    squad_uids: Option<&HashSet<u64>>,
+) -> Vec<MatchPlayerStat> {
+    let want_opp = opponent_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let rows: Vec<Value> = jsons
+        .iter()
+        .filter_map(|raw| {
+            let v = serde_json::from_str::<Value>(raw).ok()?;
+            if ts(&v, "date") != Some(date) {
+                return None;
+            }
+            if let Some(uids) = squad_uids
+                && !v["player_uid"].as_u64().is_some_and(|u| uids.contains(&u))
+            {
+                return None;
+            }
+            if let Some(ref want) = want_opp {
+                let (ol, os) = (
+                    ts(&v, "opponent_club_name")
+                        .unwrap_or("")
+                        .to_ascii_lowercase(),
+                    ts(&v, "opponent_club_short_name")
+                        .unwrap_or("")
+                        .to_ascii_lowercase(),
+                );
+                let hit =
+                    |s: &str| !s.is_empty() && (s.contains(want.as_str()) || want.contains(s));
+                if (!ol.is_empty() || !os.is_empty()) && !hit(&ol) && !hit(&os) {
+                    return None;
+                }
+            }
+            Some(v)
+        })
+        .collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let full = if rows
+        .iter()
+        .filter_map(|r| r["minutes"].as_i64())
+        .max()
+        .unwrap_or(90)
+        > 95
+    {
+        120
+    } else {
+        90
+    };
+    let mut stats: Vec<MatchPlayerStat> = rows
+        .iter()
+        .map(|r| {
+            let (minutes, left) = (r["minutes"].as_i64(), r["left_at_minute"].as_i64());
+            let mv = minutes.unwrap_or(0);
+            let (started, entered) = match left {
+                Some(off) if mv + 2 >= off => (true, Some(0)),
+                Some(off) => (false, Some((off - mv).max(0))),
+                None if mv + 2 >= full => (true, Some(0)),
+                None if mv > 0 => (false, Some((full - mv).max(0))),
+                None => (false, None),
+            };
+            let player = ts(r, "player_name").map(str::to_owned).unwrap_or_else(|| {
+                r["player_uid"]
+                    .as_u64()
+                    .map_or_else(|| "Unknown".into(), |u| format!("Player #{u}"))
+            });
+            MatchPlayerStat {
+                player,
+                position: ts(r, "position")
+                    .map(str::to_ascii_uppercase)
+                    .unwrap_or_else(|| "-".into()),
+                started,
+                minutes,
+                entered,
+                left,
+                goals: r["goals"].as_i64().unwrap_or(0),
+                assists: r["assists"].as_i64().unwrap_or(0),
+                rating: r["rating"].as_f64(),
+            }
+        })
+        .collect();
+    stats.sort_by(|a, b| {
+        b.started
+            .cmp(&a.started)
+            .then(b.minutes.cmp(&a.minutes))
+            .then(
+                b.rating
+                    .partial_cmp(&a.rating)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.player.cmp(&b.player))
+    });
+    stats
+}
+
 impl FixturesView {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// True when the pane has not yet started or completed a read for `save`.
-    pub fn begin(&mut self, save: &Path) -> bool {
-        let held = self.save.as_deref() == Some(save);
-        if held
-            && (self.reading
-                || self.club_name.is_some()
-                || !self.upcoming.is_empty()
-                || !self.played.is_empty()
-                || self.error.is_some())
-        {
-            return false;
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+    pub fn set_match_stats(&mut self, stats: Vec<MatchPlayerStat>) {
+        self.match_stats = stats;
+    }
+    pub fn selected_row(&self) -> Option<&FixtureRow> {
+        self.visible_fixtures().get(self.selected_fixture?).copied()
+    }
+    pub fn clear(&mut self) {
+        *self = Self {
+            filter: self.filter,
+            ..Self::default()
+        };
+    }
+    pub fn failed(&mut self, save: &Path, error: String) {
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error) = (false, Some(error));
         }
-        self.save = Some(save.to_path_buf());
-        self.reading = true;
-        self.error = None;
-        self.club_name = None;
-        self.upcoming.clear();
-        self.played.clear();
-        self.selected_fixture = None;
+    }
+    pub fn set_filter(&mut self, filter: FixtureFilter) {
+        if self.filter != filter {
+            (self.filter, self.selected_fixture) = (filter, None);
+            self.match_stats.clear();
+        }
+    }
+    pub fn select(&mut self, index: Option<usize>) {
+        let len = self.visible_fixtures().len();
+        self.selected_fixture = index.filter(|&i| i < len);
         self.match_stats.clear();
-        true
+    }
+    pub fn visible_fixtures(&self) -> Vec<&FixtureRow> {
+        match self.filter {
+            FixtureFilter::All => self.upcoming.iter().chain(&self.played).collect(),
+            FixtureFilter::Upcoming => self.upcoming.iter().collect(),
+            FixtureFilter::Played => self.played.iter().collect(),
+        }
     }
 
-    /// Record completed fixture load for `save` (ignores stale reads for another save).
+    pub fn begin(&mut self, save: &Path) -> bool {
+        let loaded = self.reading
+            || self.club_name.is_some()
+            || !self.upcoming.is_empty()
+            || !self.played.is_empty()
+            || self.error.is_some();
+        if self.save.as_deref() == Some(save) && loaded {
+            return false;
+        }
+        self.clear();
+        (self.save, self.reading) = (Some(save.to_path_buf()), true);
+        true
+    }
     pub fn finish(
         &mut self,
         save: &Path,
@@ -502,77 +424,11 @@ impl FixturesView {
         upcoming: Vec<FixtureRow>,
         played: Vec<FixtureRow>,
     ) {
-        if self.save.as_deref() != Some(save) {
-            return;
-        }
-        self.reading = false;
-        self.error = None;
-        self.club_name = club_name;
-        self.upcoming = upcoming;
-        self.played = played;
-        self.selected_fixture = None;
-        self.match_stats.clear();
-    }
-
-    /// Record a read failure for `save` (ignores stale failures for another save).
-    pub fn failed(&mut self, save: &Path, error: String) {
-        if self.save.as_deref() != Some(save) {
-            return;
-        }
-        self.reading = false;
-        self.error = Some(error);
-    }
-
-    pub fn is_reading(&self) -> bool {
-        self.reading
-    }
-
-    /// Switch the active list filter, clearing the current match selection and stats.
-    pub fn set_filter(&mut self, filter: FixtureFilter) {
-        if self.filter != filter {
-            self.filter = filter;
-            self.selected_fixture = None;
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error, self.club_name) = (false, None, club_name);
+            (self.upcoming, self.played, self.selected_fixture) = (upcoming, played, None);
             self.match_stats.clear();
         }
-    }
-
-    /// Fixtures currently visible under [`Self::filter`].
-    pub fn visible_fixtures(&self) -> Vec<&FixtureRow> {
-        match self.filter {
-            FixtureFilter::All => self.upcoming.iter().chain(self.played.iter()).collect(),
-            FixtureFilter::Upcoming => self.upcoming.iter().collect(),
-            FixtureFilter::Played => self.played.iter().collect(),
-        }
-    }
-
-    /// Select a fixture by index within [`Self::visible_fixtures`].
-    pub fn select(&mut self, index: Option<usize>) {
-        let len = self.visible_fixtures().len();
-        self.selected_fixture = index.filter(|&i| i < len);
-        self.match_stats.clear();
-    }
-
-    /// The currently selected fixture row, if any.
-    pub fn selected_row(&self) -> Option<&FixtureRow> {
-        let idx = self.selected_fixture?;
-        self.visible_fixtures().get(idx).copied()
-    }
-
-    /// Store parsed player match stats for the currently selected fixture.
-    pub fn set_match_stats(&mut self, stats: Vec<MatchPlayerStat>) {
-        self.match_stats = stats;
-    }
-
-    /// Reset all loaded state so the next [`Self::begin`] re-reads from disk.
-    pub fn clear(&mut self) {
-        self.save = None;
-        self.reading = false;
-        self.error = None;
-        self.club_name = None;
-        self.upcoming.clear();
-        self.played.clear();
-        self.selected_fixture = None;
-        self.match_stats.clear();
     }
 }
 

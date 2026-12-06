@@ -1,577 +1,195 @@
 //! Renders the Saves view, and the empty state shown when no save is found.
 
 use super::super::*;
+use super::ui::{Btn::*, *};
+use Glyph as G;
+use saves_view as sv;
+
+fn pick<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn shdr(g: G, t: &'static str, sub: Div, r: Vec<Button>, cx: &App) -> Div {
+    let ic = small_icon(g, cx.theme().primary);
+    let left = h_flex().gap_1p5().items_center().child(ic);
+    let left = left.child(title_sm(t));
+    let sub = sub.flex_1().min_w(px(0.));
+    h_flex()
+        .gap_3()
+        .items_center()
+        .children([left, sub])
+        .children(r)
+}
+fn pad_row(msg: &'static str, xs: bool, cx: &App) -> AnyElement {
+    let m = if xs {
+        muted_xs(msg, cx)
+    } else {
+        muted_sm(msg, cx)
+    };
+    div().px_2().py_1().child(m).into_any_element()
+}
+fn rrow() -> Div {
+    h_flex().gap_2().items_center().px_2().py_1().rounded_md()
+}
+fn ds(s: &'static str, d: Div) -> Div {
+    d.debug_selector(move || s.into())
+}
 
 impl FmScoutr {
     pub(crate) fn render_empty_saves(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("No saves found"),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Scoutr looks for .fm files in Football Manager’s usual save folders, \
-                         including Steam/Proton and Documents. Choose a folder to search for this session.",
-                    ),
-            )
-            .child(
-                div().debug_selector(|| String::from("choose-save-folder")).child(
-                    Button::new("choose-save-folder")
-                        .outline()
-                        .label("Choose save folder")
-                        .disabled(self.save_folder_pending)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                            this.choose_save_folder(cx);
-                        })),
-                ),
-            )
-            .when_some(self.save_folder_error.clone(), |pane, error| {
-                pane.child(div().text_sm().text_color(cx.theme().danger).child(error))
-            })
-            .into_any_element()
+        let f = on!(cx, |t, cx| t.choose_save_folder(cx));
+        let b = Button::new("choose-save-folder").outline();
+        let b = b.label("Choose save folder").on_click(f);
+        let b = tagged("choose-save-folder", b.disabled(self.save_folder_pending));
+        let msg = "Scoutr looks for .fm files in Football Manager’s usual save folders, including Steam/Proton and Documents. Choose a folder to search for this session.";
+        let hint = muted_sm(msg, cx).max_w(px(420.)).text_center();
+        let err = self
+            .save_folder_error
+            .as_ref()
+            .map(|e| danger_xs(e.clone(), cx).text_sm());
+        let root = v_flex().size_full().items_center().justify_center().gap_3();
+        let root = root.children([title_lg("No saves found"), hint, b]);
+        root.children(err).into_any_element()
     }
 
-    /// The Saves pane: this save's backup folder, the copy a click takes, the copies it already
-    /// holds, and the catalog's prune. Every action here runs on a worker thread, so the pane
-    /// starts one, disables its own buttons while it runs, and reports what came back.
     pub(crate) fn render_saves(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let copies = self.saves_pane.copies_label();
-        let folder = self.saves_pane.folder_label();
-        let shows_paths = self.saves_pane.shows_paths();
-        let folder_error = self.saves_pane.folder_error().map(String::from);
-        let backups = self.saves_pane.backups().to_vec();
-        let backup_action = self.saves_pane.backup_action().clone();
-        let restore_action = self.saves_pane.restore_action().clone();
-        let prune_action = self.saves_pane.prune_action().clone();
-        let confirm = self.saves_pane.confirm().cloned();
-        let prunable = self.saves_pane.prunable().to_vec();
-        let prunable_error = self.saves_pane.prunable_error().map(String::from);
-        // The catalog file's size, a metadata read: what a prune shrinks.
-        let catalog_bytes = std::fs::metadata(&self.catalog_path)
-            .ok()
-            .map(|meta| meta.len());
-        let catalog_heading =
-            saves_view::catalog_heading(self.snapshots.len(), catalog_bytes, prunable.len());
-        let restoring = restore_action.running();
-
+        let sp = &self.saves_pane;
+        let (shows, backups, prunable) = (sp.shows_paths(), sp.backups(), sp.prunable());
+        let (b_act, r_act, p_act) = (sp.backup_action(), sp.restore_action(), sp.prune_action());
+        let cat_bytes = std::fs::metadata(&self.catalog_path).ok().map(|m| m.len());
+        let cat_hdr = sv::catalog_heading(self.snapshots.len(), cat_bytes, prunable.len());
+        let (restoring, warn) = (r_act.running(), cx.theme().warning);
         let mut rows = v_flex().gap_1();
-        for (index, backup) in backups.iter().enumerate() {
-            let path = backup.path.clone();
-            rows = rows.child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .child(
-                        div()
-                            .text_sm()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(saves_view::backup_row(backup, &self.display_preferences)),
-                    )
-                    .child(
-                        Button::new(("restore", index))
-                            .small()
-                            .outline()
-                            .label("Restore")
-                            .disabled(restoring)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.restore_backup(path.clone(), cx);
-                            })),
-                    ),
-            );
-            // The question hangs under the row it is about, so the two dates and the copy they
-            // name are read together.
-            let Some(asked) = confirm.as_ref().filter(|asked| asked.backup == backup.path) else {
-                continue;
-            };
-            let path = backup.path.clone();
-            rows = rows.child(
-                v_flex()
-                    .gap_1()
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().warning)
-                            .child(asked.question(&self.display_preferences)),
-                    )
-                    .child(
-                        Button::new(("restore-anyway", index))
-                            .small()
-                            .danger()
-                            .label("Restore anyway")
-                            .disabled(restoring)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.start_restore(path.clone(), true, cx);
-                            })),
-                    ),
-            );
+        for (i, b) in backups.iter().enumerate() {
+            let p = b.path.clone();
+            let fr = on!(cx, move |t, cx| t.restore_backup(p.clone(), cx));
+            let rb = btn(("restore", i), "Restore", Outline, fr).disabled(restoring);
+            let txt = div().text_sm().flex_1().min_w(px(0.)).truncate();
+            let row_s = sv::backup_row(b, &self.display_preferences);
+            rows = rows.child(rrow().gap_3().child(txt.child(row_s)).child(rb));
+            if let Some(asked) = sp.confirm().filter(|a| a.backup == b.path) {
+                let p = b.path.clone();
+                let fa = on!(cx, move |t, cx| t.start_restore(p.clone(), true, cx));
+                let ab = btn(("restore-anyway", i), "Restore anyway", Danger, fa);
+                let q = text_xs(asked.question(&self.display_preferences)).text_color(warn);
+                let c = v_flex().gap_1().px_2().pb_2().child(q);
+                rows = rows.child(c.child(ab.disabled(restoring)));
+            }
         }
-        let list: AnyElement = if backups.is_empty() {
-            div()
-                .px_2()
-                .py_1()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No copies of this save yet; Back up writes the first one.")
-                .into_any_element()
+        let list = if backups.is_empty() {
+            pad_row(
+                "No copies of this save yet; Back up writes the first one.",
+                false,
+                cx,
+            )
         } else {
-            div()
-                .id("backup-rows")
-                .max_h(px(260.))
-                .overflow_y_scroll()
-                .child(rows)
-                .into_any_element()
+            scroll_box("backup-rows", 260., rows).into_any_element()
         };
+        let dl = pick(shows, "Hide technical details", "Show technical details");
+        let fp = on!(cx, |t, cx| {
+            t.saves_pane.toggle_paths();
+            cx.notify();
+        });
+        let pb = ibtn("backup-paths", G::Info, dl, Ghost, fp);
+        let fb = on!(cx, |t, cx| t.start_backup(cx));
+        let bb = btn("backup", "Back up", Outline, fb).disabled(b_act.running());
+        let bsub = tagged("backup-copies", muted_xs(sp.copies_label(), cx));
+        let bh = shdr(G::Archive, "Backups", bsub, vec![pb, bb], cx);
+        let beff = muted_xs(sv::backup_effect(backup::DEFAULT_KEEP), cx);
+        let fel = shows.then(|| tagged("backup-folder", muted_xs(sp.folder_label(), cx)));
+        let ferr = sp.folder_error().map(|e| danger_xs(e.to_owned(), cx));
+        let rh =
+            (!backups.is_empty()).then(|| tagged("restore-hint", muted_xs(sv::RESTORE_EFFECT, cx)));
+        let bm = "Backing up: copying the save into its backup folder…";
+        let rm = "Restoring: replacing the save with the copy…";
+        let a1 = action_line(b_act, bm, "Backup stopped", cx);
+        let a2 = action_line(r_act, rm, "Restore stopped", cx);
+        let b_sec = card(cx).rounded_lg().children([bh, beff]).children(fel);
+        let b_sec = b_sec.children(ferr).child(a1).child(list);
+        let b_sec = b_sec.children(rh).child(a2);
 
-        let backups_section = v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().group_box)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Archive)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Backups"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("backup-copies"))
-                            .text_xs()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(copies),
-                    )
-                    .child(
-                        Button::new("backup-paths")
-                            .small()
-                            .ghost()
-                            .icon(Glyph::Info)
-                            .label(if shows_paths {
-                                "Hide technical details"
-                            } else {
-                                "Show technical details"
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.saves_pane.toggle_paths();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("backup")
-                            .outline()
-                            .small()
-                            .label("Back up")
-                            .disabled(backup_action.running())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.start_backup(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(saves_view::backup_effect(backup::DEFAULT_KEEP)),
-            )
-            .when(shows_paths, |section| {
-                section.child(
-                    div()
-                        .debug_selector(|| String::from("backup-folder"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(folder),
-                )
-            })
-            .when_some(folder_error, |section, error| {
-                section.child(div().text_xs().text_color(cx.theme().danger).child(error))
-            })
-            .child(action_line(
-                &backup_action,
-                "Backing up: copying the save into its backup folder…",
-                "Backup stopped",
-                cx,
-            ))
-            .child(list)
-            // There is nothing to restore before the first copy, so the hint waits for one.
-            .when(!backups.is_empty(), |section| {
-                section.child(
-                    div()
-                        .debug_selector(|| String::from("restore-hint"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(saves_view::RESTORE_EFFECT),
-                )
-            })
-            .child(action_line(
-                &restore_action,
-                "Restoring: replacing the save with the copy…",
-                "Restore stopped",
-                cx,
-            ));
+        let ls = sv::snapshot_lines_formatted(prunable, &self.display_preferences);
+        let d_els = ls.into_iter().map(|l| muted_xs(l, cx).truncate());
+        let doomed = v_flex().gap_0p5().children(d_els);
+        let fpr = on!(cx, |t, cx| t.start_prune(cx));
+        let fdr = on!(cx, |t, cx| t.start_prune_dry_run(cx));
+        let no_p = p_act.running() || prunable.is_empty();
+        let prb = btn("prune", "Prune", Outline, fpr).disabled(no_p);
+        let drb = btn("prune-dry-run", "Dry run", Ghost, fdr).disabled(p_act.running());
+        let psub = tagged("prune-heading", muted_xs(cat_hdr, cx));
+        let ph = shdr(G::Database, "Prune catalog", psub, vec![prb, drb], cx);
+        let peff = muted_xs(sv::prune_effect(sv::PRUNE_KEEP, prunable.len()), cx);
+        let perr = sp
+            .prunable_error()
+            .map(|e| danger_xs(format!("The catalog could not be counted: {e}"), cx));
+        let pm = "Pruning: deleting the snapshots and vacuuming the catalog…";
+        let a3 = action_line(p_act, pm, "Prune stopped", cx);
+        let pbox = (!prunable.is_empty()).then(|| scroll_box("prunable", 180., doomed));
+        let p_sec = card(cx).rounded_lg().children([ph, peff]);
+        let p_sec = p_sec.children(perr).child(a3).children(pbox);
 
-        let mut doomed = v_flex().gap_0p5();
-        for line in saves_view::snapshot_lines_formatted(&prunable, &self.display_preferences) {
-            doomed = doomed.child(
-                div()
-                    .text_xs()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(line),
-            );
-        }
-        let prune_section = v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().group_box)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Database)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Prune catalog"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("prune-heading"))
-                            .text_xs()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(catalog_heading),
-                    )
-                    .child(
-                        Button::new("prune")
-                            .small()
-                            .outline()
-                            .label("Prune")
-                            .disabled(prune_action.running() || prunable.is_empty())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.start_prune(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("prune-dry-run")
-                            .small()
-                            .ghost()
-                            .label("Dry run")
-                            .disabled(prune_action.running())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.start_prune_dry_run(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(saves_view::prune_effect(
-                        saves_view::PRUNE_KEEP,
-                        prunable.len(),
-                    )),
-            )
-            .when_some(prunable_error, |section, error| {
-                section.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(format!("The catalog could not be counted: {error}")),
-                )
-            })
-            .child(action_line(
-                &prune_action,
-                "Pruning: deleting the snapshots and vacuuming the catalog…",
-                "Prune stopped",
-                cx,
-            ))
-            .when(!prunable.is_empty(), |section| {
-                section.child(
-                    div()
-                        .id("prunable")
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .child(doomed),
-                )
-            });
-
-        let journals_section = self.render_edit_journals(cx);
-
-        v_flex()
-            .id("saves-pane")
-            .debug_selector(|| String::from("saves-pane"))
-            .flex_1()
-            .min_h(px(0.))
-            .gap_3()
-            .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Archive)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Saves"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("copies of the selected save, catalog retention and edit undo history"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| String::from("saves-load-live"))
-                            .child(
-                                Button::new("saves-load-live")
-                                    .small()
-                                    .outline()
-                                    .icon(Glyph::Sparkles)
-                                    .label("Load in Live Game")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.open_load_selected_save_in_game(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(backups_section)
-            .child(prune_section)
-            .child(journals_section)
-            .into_any_element()
+        let fl = on_w!(cx, |t, w, cx| t.open_load_selected_save_in_game(w, cx));
+        let lbl = "Load in Live Game";
+        let lb = ibtn("saves-load-live", G::Sparkles, lbl, Outline, fl);
+        let sub = "copies of the selected save, catalog retention and edit undo history";
+        let ic = small_icon(G::Archive, cx.theme().primary);
+        let title = h_flex().gap_2().items_center().child(ic);
+        let title = title.children([title_lg("Saves"), muted_xs(sub, cx)]);
+        let top = h_flex().gap_3().items_center().justify_between();
+        let top = top
+            .flex_wrap()
+            .children([title, tagged("saves-load-live", lb)]);
+        let root = v_flex().id("saves-pane").flex_1().min_h(px(0.)).gap_3();
+        let root = root.overflow_y_scroll().children([top, b_sec, p_sec]);
+        let root = root.debug_selector(|| String::from("saves-pane"));
+        root.child(self.render_edit_journals(cx)).into_any_element()
     }
 
-    /// Persisted JSONL edit journals under `<catalog_dir>/edits/`, so any past save patch can be
-    /// undone even across app restarts.
-    fn render_edit_journals(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let journals = self.edit_journals.clone();
-        let undoing = self.journal_undo_running.clone();
-        let outcome = self.journal_undo_outcome.as_ref().map(|(path, res)| {
-            (
-                path.clone(),
-                match res {
-                    Ok(report) => Ok(format!(
-                        "Restored {} field(s) into {} in {:.0} ms",
-                        report.edits,
-                        report.output.display(),
-                        report.ms
-                    )),
-                    Err(err) => Err(err.clone()),
-                },
-            )
-        });
-
-        let mut rows = v_flex().gap_1();
-        for (idx, item) in journals.iter().enumerate() {
-            let j_path = item.path.clone();
-            let out_path = item.output_path.clone();
-            let is_running = undoing.as_ref() == Some(&item.path);
-            let fields = if item.sample_fields.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", item.sample_fields.join(", "))
-            };
-            rows = rows.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(format!(
-                                        "{} ({} edit(s){fields})",
-                                        item.output_name, item.edit_count
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(format!(
-                                        "From {} · {} · {}",
-                                        item.source_name,
-                                        item.timestamp,
-                                        if item.output_exists {
-                                            "copy on disk"
-                                        } else {
-                                            "edited copy missing"
-                                        }
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("journal-undo-{idx}"))
-                            .child(
-                                Button::new(("journal-undo", idx))
-                                    .small()
-                                    .outline()
-                                    .label(if is_running { "Undoing…" } else { "Undo" })
-                                    .disabled(undoing.is_some() || !item.output_exists)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.start_journal_undo(
-                                            j_path.clone(),
-                                            out_path.clone(),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            );
-        }
-
-        let body: AnyElement = if journals.is_empty() {
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("No edit journals yet. Player edits and squad presets record journals here for undo.")
-                .into_any_element()
+    fn render_edit_journals(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (js, undoing) = (&self.edit_journals, &self.journal_undo_running);
+        let ok = cx.theme().success;
+        let outcome = self
+            .journal_undo_outcome
+            .as_ref()
+            .map(|(_, res)| match res {
+                Ok(r) => {
+                    let (n, p, ms) = (r.edits, r.output.display(), r.ms);
+                    text_xs(format!("Restored {n} field(s) into {p} in {ms:.0} ms")).text_color(ok)
+                }
+                Err(e) => danger_xs(e.clone(), cx),
+            });
+        let body = if js.is_empty() {
+            let m = "No edit journals yet. Player edits and squad presets record journals here for undo.";
+            pad_row(m, true, cx)
         } else {
-            div()
-                .id("edit-journals-scroll")
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .child(rows)
-                .into_any_element()
+            let mut rows = v_flex().gap_1();
+            for (i, it) in js.iter().enumerate() {
+                let (jp, op) = (it.path.clone(), it.output_path.clone());
+                let jn = format!(" · {}", it.sample_fields.join(", "));
+                let fs = pick(it.sample_fields.is_empty(), String::new(), jn);
+                let disk = pick(it.output_exists, "copy on disk", "edited copy missing");
+                let lbl = pick(undoing.as_ref() == Some(&it.path), "Undoing…", "Undo");
+                let fu = on!(cx, move |t, cx| {
+                    t.start_journal_undo(jp.clone(), op.clone(), cx);
+                });
+                let off = undoing.is_some() || !it.output_exists;
+                let b = btn(("journal-undo", i), lbl, Outline, fu).disabled(off);
+                let ts = format!("{} ({} edit(s){fs})", it.output_name, it.edit_count);
+                let ss = format!("From {} · {} · {disk}", it.source_name, it.timestamp);
+                let (t_el, s_el) = (medium_xs(ts).truncate(), muted_xs(ss, cx).truncate());
+                let col = v_flex().flex_1().min_w(px(0.)).gap_0p5();
+                let tag = div().debug_selector(move || format!("journal-undo-{i}"));
+                rows = rows.child(rrow().children([col.children([t_el, s_el]), tag.child(b)]));
+            }
+            scroll_box("edit-journals-scroll", 220., rows).into_any_element()
         };
-
-        v_flex()
-            .debug_selector(|| String::from("saves-edit-journals"))
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().group_box)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Icon::new(Glyph::Clock)
-                                    .with_size(gpui_component::Size::Small)
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Edit history & undo"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{} journal(s)", journals.len())),
-                            ),
-                    )
-                    .child(
-                        Button::new("refresh-journals")
-                            .small()
-                            .ghost()
-                            .icon(Glyph::Refresh)
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.start_journals_scan();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(outcome, |section, (_, res)| {
-                section.child(
-                    div()
-                        .text_xs()
-                        .text_color(if res.is_ok() {
-                            cx.theme().success
-                        } else {
-                            cx.theme().danger
-                        })
-                        .child(match res {
-                            Ok(msg) | Err(msg) => msg,
-                        }),
-                )
-            })
-            .child(body)
-            .into_any_element()
+        let fr = on!(cx, |t, cx| {
+            t.start_journals_scan();
+            cx.notify();
+        });
+        let rb = ibtn("refresh-journals", G::Refresh, "Refresh", Ghost, fr);
+        let jsub = muted_xs(format!("{} journal(s)", js.len()), cx);
+        let h = shdr(G::Clock, "Edit history & undo", jsub, vec![rb], cx);
+        let c = ds("saves-edit-journals", card(cx).rounded_lg());
+        c.child(h).children(outcome).child(body).into_any_element()
     }
 }

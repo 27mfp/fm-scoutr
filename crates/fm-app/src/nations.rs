@@ -1,10 +1,4 @@
-//! What the window shows for a nation.
-//!
-//! **No save holds a nation name**, so each save stores a `nations` table mapping save-local
-//! `nation_id` positions to stable Football Manager `database_id`s. Scoutr ships a built-in
-//! `database_id` table for FIFA/FM nations, and a user-supplied two-column `database_id,name` CSV
-//! at `$FM_SCOUTR_NATIONS` or in the app's data directory (`nations.csv`) always takes precedence.
-//! Unmapped nations fall back to their numeric id with a tooltip explaining why.
+//! Nation display names: built-in FM `database_id` map with optional `nations.csv` override.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -13,270 +7,76 @@ use std::sync::OnceLock;
 
 use fm_core::paths;
 
-/// Why a nation shows as a number, for a tooltip beside it.
 pub(crate) const UNNAMED: &str = "The save stores no nation names. This is the nation's position \
      in the save's own nations table, the same number every table in this save uses for it. \
      Names appear when a nation name map is available.";
 
-/// A nation as a view shows it: its text and the note that explains it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NationLabel {
     pub text: String,
     pub note: &'static str,
 }
 
-/// Built-in lookup table of Football Manager nation `database_id`s.
-///
-/// Entries in a user's `nations.csv` always override this table.
-pub fn builtin_name(database_id: i64) -> Option<&'static str> {
-    match database_id {
-        // Africa (CAF)
-        5 => Some("Algeria"),
-        6 => Some("Angola"),
-        7 => Some("Benin"),
-        8 => Some("Botswana"),
-        9 => Some("Burkina Faso"),
-        10 => Some("Burundi"),
-        11 => Some("Cameroon"),
-        12 => Some("Cape Verde"),
-        13 => Some("Central African Republic"),
-        14 => Some("Chad"),
-        15 => Some("Djibouti"),
-        16 => Some("Egypt"),
-        17 => Some("Equatorial Guinea"),
-        18 => Some("Ethiopia"),
-        19 => Some("Gabon"),
-        20 => Some("Gambia"),
-        21 => Some("Ghana"),
-        22 => Some("Guinea"),
-        23 => Some("Guinea-Bissau"),
-        24 => Some("Ivory Coast"),
-        25 => Some("Kenya"),
-        26 => Some("Lesotho"),
-        27 => Some("Liberia"),
-        28 => Some("Libya"),
-        29 => Some("Madagascar"),
-        30 => Some("Malawi"),
-        31 => Some("Mali"),
-        32 => Some("Mauritania"),
-        33 => Some("Mauritius"),
-        34 => Some("Morocco"),
-        35 => Some("Mozambique"),
-        36 => Some("Namibia"),
-        37 => Some("Niger"),
-        38 => Some("Nigeria"),
-        39 => Some("Rwanda"),
-        40 => Some("São Tomé & Príncipe"),
-        41 => Some("Senegal"),
-        42 => Some("Seychelles"),
-        43 => Some("Sierra Leone"),
-        44 => Some("Somalia"),
-        45 => Some("South Africa"),
-        46 => Some("Sudan"),
-        47 => Some("Eswatini"),
-        48 => Some("Tanzania"),
-        49 => Some("Congo"),
-        50 => Some("Togo"),
-        51 => Some("Tunisia"),
-        52 => Some("Uganda"),
-        53 => Some("DR Congo"),
-        54 => Some("Zambia"),
-        55 => Some("Zimbabwe"),
+const BUILTIN_DATA: &str = "\
+5=Algeria|6=Angola|7=Benin|8=Botswana|9=Burkina Faso|10=Burundi|11=Cameroon|12=Cape Verde|\
+13=Central African Republic|14=Chad|15=Djibouti|16=Egypt|17=Equatorial Guinea|18=Ethiopia|\
+19=Gabon|20=Gambia|21=Ghana|22=Guinea|23=Guinea-Bissau|24=Ivory Coast|25=Kenya|26=Lesotho|\
+27=Liberia|28=Libya|29=Madagascar|30=Malawi|31=Mali|32=Mauritania|33=Mauritius|34=Morocco|\
+35=Mozambique|36=Namibia|37=Niger|38=Nigeria|39=Rwanda|40=São Tomé & Príncipe|41=Senegal|\
+42=Seychelles|43=Sierra Leone|44=Somalia|45=South Africa|46=Sudan|47=Eswatini|48=Tanzania|\
+49=Congo|50=Togo|51=Tunisia|52=Uganda|53=DR Congo|54=Zambia|55=Zimbabwe|\
+106=Afghanistan|107=Bahrain|108=Bangladesh|109=Brunei|110=China|111=Hong Kong|112=India|\
+113=Indonesia|114=Iran|115=Iraq|116=Japan|117=Jordan|118=Cambodia|119=Kazakhstan|120=Kuwait|\
+121=Kyrgyzstan|122=Laos|123=Lebanon|124=Macau|125=Malaysia|126=Maldives|127=Myanmar|128=Nepal|\
+129=North Korea|130=Oman|131=Pakistan|132=Qatar|133=Saudi Arabia|134=Singapore|135=South Korea|\
+136=Sri Lanka|137=Syria|138=Chinese Taipei|139=Tajikistan|140=Thailand|141=Philippines|\
+142=Turkmenistan|143=United Arab Emirates|144=Uzbekistan|145=Vietnam|146=Yemen|\
+359=Antigua & Barbuda|360=Aruba|361=Barbados|362=Belize|363=Bermuda|364=Canada|\
+365=Cayman Islands|366=Costa Rica|367=Cuba|368=Dominica|370=El Salvador|371=Grenada|\
+373=Guatemala|374=Guyana|375=Haiti|376=Honduras|377=Jamaica|379=Mexico|380=Curaçao|\
+381=Nicaragua|382=Panama|383=Puerto Rico|384=Saint Lucia|385=Saint Kitts & Nevis|\
+386=Saint Vincent & the Grenadines|387=Suriname|388=Bahamas|389=Trinidad & Tobago|\
+390=United States|\
+752=Albania|753=Andorra|754=Armenia|755=Austria|756=Azerbaijan|757=Belgium|758=Belarus|\
+759=Bosnia & Herzegovina|760=Bulgaria|761=Croatia|762=Cyprus|763=Czechia|764=Denmark|\
+765=England|766=Estonia|767=Faroe Islands|768=Finland|769=France|770=Georgia|771=Germany|\
+772=Greece|773=Hungary|774=Iceland|775=Israel|776=Italy|777=Latvia|778=Liechtenstein|\
+779=Lithuania|780=Luxembourg|781=North Macedonia|782=Malta|783=Moldova|784=Netherlands|\
+785=Northern Ireland|786=Norway|787=Poland|788=Portugal|789=Republic of Ireland|790=Romania|\
+791=Russia|792=San Marino|793=Scotland|794=Slovakia|795=Slovenia|796=Spain|797=Sweden|\
+798=Switzerland|799=Turkey|800=Ukraine|801=Wales|802=Serbia|\
+1435=Australia|1436=Cook Islands|1437=Fiji|1438=New Zealand|1439=Papua New Guinea|\
+1440=Solomon Islands|1441=Tahiti|1442=Tonga|1443=Vanuatu|1444=Samoa|\
+1649=Argentina|1650=Bolivia|1651=Brazil|1652=Chile|1653=Colombia|1654=Ecuador|1655=Paraguay|\
+1656=Peru|1657=Uruguay|1658=Venezuela|1662=Palestine|\
+129504=American Samoa|129505=Mongolia|129508=Guam|129511=Eritrea|129514=Anguilla|\
+129517=British Virgin Islands|129520=Montserrat|129523=U.S. Virgin Islands|\
+129526=Turks & Caicos Islands|129532=New Caledonia|131012=Bhutan|142527=Dominican Republic|\
+209002=Kiribati|214394=Gibraltar|214395=Bonaire|215446=Crimea|217945=Kosovo|\
+917496=French Guiana|917498=Guadeloupe|917502=Martinique|917506=Sint Maarten|\
+917508=Saint Martin|917510=Réunion|918740=Mayotte|918745=Wallis & Futuna|\
+918748=Saint Pierre & Miquelon|919586=Comoros|5626837=Timor-Leste|13100103=Zanzibar|\
+13113220=South Sudan|15064643=Micronesia|23008660=Northern Mariana Islands|23088616=Tuvalu|\
+62002127=Montenegro|82082526=Saint Barthélemy";
 
-        // Asia (AFC)
-        106 => Some("Afghanistan"),
-        107 => Some("Bahrain"),
-        108 => Some("Bangladesh"),
-        109 => Some("Brunei"),
-        110 => Some("China"),
-        111 => Some("Hong Kong"),
-        112 => Some("India"),
-        113 => Some("Indonesia"),
-        114 => Some("Iran"),
-        115 => Some("Iraq"),
-        116 => Some("Japan"),
-        117 => Some("Jordan"),
-        118 => Some("Cambodia"),
-        119 => Some("Kazakhstan"),
-        120 => Some("Kuwait"),
-        121 => Some("Kyrgyzstan"),
-        122 => Some("Laos"),
-        123 => Some("Lebanon"),
-        124 => Some("Macau"),
-        125 => Some("Malaysia"),
-        126 => Some("Maldives"),
-        127 => Some("Myanmar"),
-        128 => Some("Nepal"),
-        129 => Some("North Korea"),
-        130 => Some("Oman"),
-        131 => Some("Pakistan"),
-        132 => Some("Qatar"),
-        133 => Some("Saudi Arabia"),
-        134 => Some("Singapore"),
-        135 => Some("South Korea"),
-        136 => Some("Sri Lanka"),
-        137 => Some("Syria"),
-        138 => Some("Chinese Taipei"),
-        139 => Some("Tajikistan"),
-        140 => Some("Thailand"),
-        141 => Some("Philippines"),
-        142 => Some("Turkmenistan"),
-        143 => Some("United Arab Emirates"),
-        144 => Some("Uzbekistan"),
-        145 => Some("Vietnam"),
-        146 => Some("Yemen"),
-
-        // North & Central America / Caribbean (CONCACAF)
-        359 => Some("Antigua & Barbuda"),
-        360 => Some("Aruba"),
-        361 => Some("Barbados"),
-        362 => Some("Belize"),
-        363 => Some("Bermuda"),
-        364 => Some("Canada"),
-        365 => Some("Cayman Islands"),
-        366 => Some("Costa Rica"),
-        367 => Some("Cuba"),
-        368 => Some("Dominica"),
-        370 => Some("El Salvador"),
-        371 => Some("Grenada"),
-        373 => Some("Guatemala"),
-        374 => Some("Guyana"),
-        375 => Some("Haiti"),
-        376 => Some("Honduras"),
-        377 => Some("Jamaica"),
-        379 => Some("Mexico"),
-        380 => Some("Curaçao"),
-        381 => Some("Nicaragua"),
-        382 => Some("Panama"),
-        383 => Some("Puerto Rico"),
-        384 => Some("Saint Lucia"),
-        385 => Some("Saint Kitts & Nevis"),
-        386 => Some("Saint Vincent & the Grenadines"),
-        387 => Some("Suriname"),
-        388 => Some("Bahamas"),
-        389 => Some("Trinidad & Tobago"),
-        390 => Some("United States"),
-
-        // Europe (UEFA)
-        752 => Some("Albania"),
-        753 => Some("Andorra"),
-        754 => Some("Armenia"),
-        755 => Some("Austria"),
-        756 => Some("Azerbaijan"),
-        757 => Some("Belgium"),
-        758 => Some("Belarus"),
-        759 => Some("Bosnia & Herzegovina"),
-        760 => Some("Bulgaria"),
-        761 => Some("Croatia"),
-        762 => Some("Cyprus"),
-        763 => Some("Czechia"),
-        764 => Some("Denmark"),
-        765 => Some("England"),
-        766 => Some("Estonia"),
-        767 => Some("Faroe Islands"),
-        768 => Some("Finland"),
-        769 => Some("France"),
-        770 => Some("Georgia"),
-        771 => Some("Germany"),
-        772 => Some("Greece"),
-        773 => Some("Hungary"),
-        774 => Some("Iceland"),
-        775 => Some("Israel"),
-        776 => Some("Italy"),
-        777 => Some("Latvia"),
-        778 => Some("Liechtenstein"),
-        779 => Some("Lithuania"),
-        780 => Some("Luxembourg"),
-        781 => Some("North Macedonia"),
-        782 => Some("Malta"),
-        783 => Some("Moldova"),
-        784 => Some("Netherlands"),
-        785 => Some("Northern Ireland"),
-        786 => Some("Norway"),
-        787 => Some("Poland"),
-        788 => Some("Portugal"),
-        789 => Some("Republic of Ireland"),
-        790 => Some("Romania"),
-        791 => Some("Russia"),
-        792 => Some("San Marino"),
-        793 => Some("Scotland"),
-        794 => Some("Slovakia"),
-        795 => Some("Slovenia"),
-        796 => Some("Spain"),
-        797 => Some("Sweden"),
-        798 => Some("Switzerland"),
-        799 => Some("Turkey"),
-        800 => Some("Ukraine"),
-        801 => Some("Wales"),
-        802 => Some("Serbia"),
-
-        // Oceania (OFC / Australia)
-        1435 => Some("Australia"),
-        1436 => Some("Cook Islands"),
-        1437 => Some("Fiji"),
-        1438 => Some("New Zealand"),
-        1439 => Some("Papua New Guinea"),
-        1440 => Some("Solomon Islands"),
-        1441 => Some("Tahiti"),
-        1442 => Some("Tonga"),
-        1443 => Some("Vanuatu"),
-        1444 => Some("Samoa"),
-
-        // South America (CONMEBOL) & Palestine
-        1649 => Some("Argentina"),
-        1650 => Some("Bolivia"),
-        1651 => Some("Brazil"),
-        1652 => Some("Chile"),
-        1653 => Some("Colombia"),
-        1654 => Some("Ecuador"),
-        1655 => Some("Paraguay"),
-        1656 => Some("Peru"),
-        1657 => Some("Uruguay"),
-        1658 => Some("Venezuela"),
-        1662 => Some("Palestine"),
-
-        // Additional FIFA / regional nations
-        129_504 => Some("American Samoa"),
-        129_505 => Some("Mongolia"),
-        129_508 => Some("Guam"),
-        129_511 => Some("Eritrea"),
-        129_514 => Some("Anguilla"),
-        129_517 => Some("British Virgin Islands"),
-        129_520 => Some("Montserrat"),
-        129_523 => Some("U.S. Virgin Islands"),
-        129_526 => Some("Turks & Caicos Islands"),
-        129_532 => Some("New Caledonia"),
-        131_012 => Some("Bhutan"),
-        142_527 => Some("Dominican Republic"),
-        209_002 => Some("Kiribati"),
-        214_394 => Some("Gibraltar"),
-        214_395 => Some("Bonaire"),
-        215_446 => Some("Crimea"),
-        217_945 => Some("Kosovo"),
-        917_496 => Some("French Guiana"),
-        917_498 => Some("Guadeloupe"),
-        917_502 => Some("Martinique"),
-        917_506 => Some("Sint Maarten"),
-        917_508 => Some("Saint Martin"),
-        917_510 => Some("Réunion"),
-        918_740 => Some("Mayotte"),
-        918_745 => Some("Wallis & Futuna"),
-        918_748 => Some("Saint Pierre & Miquelon"),
-        919_586 => Some("Comoros"),
-        5_626_837 => Some("Timor-Leste"),
-        13_100_103 => Some("Zanzibar"),
-        13_113_220 => Some("South Sudan"),
-        15_064_643 => Some("Micronesia"),
-        23_008_660 => Some("Northern Mariana Islands"),
-        23_088_616 => Some("Tuvalu"),
-        62_002_127 => Some("Montenegro"),
-        82_082_526 => Some("Saint Barthélemy"),
-
-        _ => None,
-    }
-}
-
+static BUILTIN_MAP: OnceLock<HashMap<i64, &'static str>> = OnceLock::new();
 static NATION_MAP: OnceLock<HashMap<i64, String>> = OnceLock::new();
+
+/// Built-in lookup table of Football Manager nation `database_id`s.
+pub fn builtin_name(database_id: i64) -> Option<&'static str> {
+    BUILTIN_MAP
+        .get_or_init(|| {
+            BUILTIN_DATA
+                .split('|')
+                .filter_map(|e| {
+                    let (id, name) = e.split_once('=')?;
+                    Some((id.parse().ok()?, name))
+                })
+                .collect()
+        })
+        .get(&database_id)
+        .copied()
+}
 
 fn nation_map() -> &'static HashMap<i64, String> {
     NATION_MAP.get_or_init(|| {
@@ -302,75 +102,56 @@ fn choose_path(
     }
     let data = xdg_data_home
         .map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/share")))?;
+        .or_else(|| home.map(|h| PathBuf::from(h).join(".local/share")))?;
     let path = paths::data_path(&data, "nations.csv");
     path.is_file().then_some(path)
 }
 
-/// Parse a simple two-column `database_id,name` CSV (skipping blank lines, `#` comments and header rows).
 pub(crate) fn parse_csv(text: &str) -> HashMap<i64, String> {
-    let mut map = HashMap::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((id_str, name_str)) = trimmed.split_once(',') else {
-            continue;
-        };
-        let Ok(id) = id_str.trim().parse::<i64>() else {
-            continue;
-        };
-        let name = name_str.trim().trim_matches('"').trim();
-        if !name.is_empty() {
-            map.insert(id, name.to_string());
-        }
-    }
-    map
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let (id_str, name_str) = trimmed.split_once(',')?;
+            let id = id_str.trim().parse::<i64>().ok()?;
+            let name = name_str.trim().trim_matches('"').trim();
+            (!name.is_empty()).then(|| (id, name.to_string()))
+        })
+        .collect()
 }
 
-/// Look up a save-local nation id in a snapshot's resolved nation map.
 pub fn resolve_name(map: &HashMap<i64, String>, nation_id: i64) -> Option<String> {
     map.get(&nation_id).cloned()
 }
 
-/// Resolve a nation id using a supplied map, falling back to the raw id.
 pub(crate) fn label_with_map(nation_id: Option<i64>, map: &HashMap<i64, String>) -> NationLabel {
     match nation_id {
         None => NationLabel {
             text: String::from("—"),
             note: UNNAMED,
         },
-        Some(id) => {
-            if let Some(name) = resolve_name(map, id) {
-                NationLabel {
-                    text: name,
-                    note: "",
-                }
-            } else {
-                NationLabel {
-                    text: id.to_string(),
-                    note: UNNAMED,
-                }
-            }
-        }
+        Some(id) => match resolve_name(map, id) {
+            Some(text) => NationLabel { text, note: "" },
+            None => NationLabel {
+                text: id.to_string(),
+                note: UNNAMED,
+            },
+        },
     }
 }
 
-/// The label for a nation field: its mapped name when `nations.csv` names it, else the id, or a
-/// dash where the save records none.
 pub(crate) fn label(nation_id: Option<i64>) -> NationLabel {
     label_with_map(nation_id, &HashMap::new())
 }
 
-/// The note for a column header that holds a nation, if it does.
 pub(crate) fn column_note(header: &str) -> Option<&'static str> {
     matches!(header, "Nation" | "Nation id").then_some(
-        "Nation names use the selected snapshot's nation table. Unmapped nations keep their save-local id.")
+        "Nation names use the selected snapshot's nation table. Unmapped nations keep their save-local id.",
+    )
 }
 
-/// Resolve save-local nation ids through this snapshot's database ids before naming them.
-/// Missing nation tables keep ids; no other snapshot's positions are reused.
 pub(crate) fn for_snapshot(
     catalog: &fm_store::Catalog,
     save_id: i64,
@@ -401,7 +182,6 @@ fn join_names(rows: &[String], overrides: &HashMap<i64, String>) -> HashMap<i64,
         .collect()
 }
 
-/// Resolve nation fields for display without changing the catalog's archived JSON.
 pub(crate) fn profile_json(json: String, names: &HashMap<i64, String>) -> String {
     if names.is_empty() {
         return json;
@@ -437,8 +217,8 @@ pub(crate) fn profile_json(json: String, names: &HashMap<i64, String>) -> String
                 }
             }
             serde_json::Value::Array(items) => {
-                for value in items {
-                    walk(value, names);
+                for v in items {
+                    walk(v, names);
                 }
             }
             _ => {}

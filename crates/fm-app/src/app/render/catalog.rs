@@ -1,308 +1,131 @@
 //! Renders the Catalog view: the imported snapshots and the table they hold.
 
 use super::super::*;
+use super::ui::{self, Btn};
+
+fn pad_muted(msg: impl Into<SharedString>, cx: &App) -> AnyElement {
+    div().p_3().child(ui::muted_sm(msg, cx)).into_any_element()
+}
 
 impl FmScoutr {
-    /// One browsable view: its heading and count, the name search, and the virtualized table.
     pub(crate) fn render_catalog_view(
         &mut self,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let noun = self.view.noun();
-        let catalog_view = match self.view {
-            View::Catalog(view) => view,
+        let cv = match self.view {
+            View::Catalog(v) => v,
             _ => CatalogView::Clubs,
         };
-        // Each catalog tab has its own search box, so a query typed in Clubs stays in Clubs.
-        let search_input = self.inputs.catalog_search(catalog_view).clone();
-        enum SlotLoad {
-            Empty,
-            Loading,
-            Ready,
-            Failed(String),
-        }
-        let (total, visible, slot_load) = {
-            let slot = self.catalog(catalog_view);
-            let load = match &slot.state {
-                LoadState::Empty => SlotLoad::Empty,
-                LoadState::Loading => SlotLoad::Loading,
-                LoadState::Ready => SlotLoad::Ready,
-                LoadState::Failed(error) => SlotLoad::Failed(error.clone()),
-            };
-            (slot.rows.len(), slot.visible.len(), load)
-        };
-        let summary = if matches!(slot_load, SlotLoad::Ready) {
-            catalog_table::count_label(visible, total, noun)
-        } else {
-            String::new()
-        };
-        let status: AnyElement = if let Some(error) = &self.search_error {
-            div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element()
-        } else if self.name_query_pending() {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Searching names…")
-                .into_any_element()
-        } else if let Some(export) = &self.export {
-            div()
-                .text_xs()
-                .text_color(match export {
-                    Ok(_) => cx.theme().muted_foreground,
-                    Err(_) => cx.theme().danger,
-                })
-                .child(export.clone().unwrap_or_else(|error| error))
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        let body: AnyElement = match slot_load {
-            SlotLoad::Empty => {
-                let message = if self.selected_snapshot_id().is_some() {
-                    "Reading the imported rows…"
-                } else {
-                    "Import this save to browse its clubs and staff."
-                };
-                div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message)
-                    .into_any_element()
-            }
-            SlotLoad::Loading => div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Loading records…")
-                .into_any_element(),
-            SlotLoad::Failed(error) => div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(format!("Could not read the rows: {error}"))
-                .into_any_element(),
-            SlotLoad::Ready => self.render_catalog_table(window, cx),
-        };
-        let (scroll_hint, visible_empty, export_disabled) = {
-            let slot = self.catalog(catalog_view);
-            let scroll_hint = slot.table.as_ref().is_some_and(|table| {
-                table
-                    .read(cx)
-                    .delegate()
-                    .overflows(table_available_width(window, self.sidebar_collapsed))
-            });
-            let visible_empty = slot.visible.is_empty();
-            let export_disabled = !matches!(slot.state, LoadState::Ready) || visible_empty;
-            (scroll_hint, visible_empty, export_disabled)
-        };
-        let summary = if scroll_hint {
-            format!("{summary} · Scroll sideways for more columns")
-        } else {
-            summary
-        };
-        let click_hint = match self.view {
-            View::Catalog(fm_store::View::Clubs) => "Click a club for its profile",
-            View::Catalog(fm_store::View::Staff) => "Click a row for the profile",
+        let input = self.inputs.catalog_search(cv).clone();
+        let avail = table_available_width(w, self.sidebar_collapsed);
+        let s = self.catalog(cv);
+        let (total, vis, state) = (s.rows.len(), s.visible.len(), s.state.clone());
+        let hint = matches!(&s.table, Some(t) if t.read(cx).delegate().overflows(avail));
+        let ready = matches!(state, LoadState::Ready);
+        let mut sum = catalog_table::count_label(vis, total, self.view.noun());
+        hint.then(|| sum += " · Scroll sideways for more columns");
+        sum += match self.view {
+            View::Catalog(CatalogView::Clubs) if vis > 0 => " · Click a club for its profile",
+            View::Catalog(CatalogView::Staff) if vis > 0 => " · Click a row for the profile",
             _ => "",
         };
-        let summary = if summary.is_empty() || click_hint.is_empty() || visible_empty {
-            summary
-        } else {
-            format!("{summary} · {click_hint}")
+        let status = match (&self.search_error, self.name_query_pending(), &self.export) {
+            (Some(e), _, _) => ui::danger_xs(e.clone(), cx),
+            (_, true, _) => ui::muted_xs("Searching names…", cx),
+            (_, _, Some(Ok(m))) => ui::muted_xs(m.clone(), cx),
+            (_, _, Some(Err(e))) => ui::danger_xs(e.clone(), cx),
+            _ => div(),
         };
-        let staff_popup = (self.view == View::Catalog(fm_store::View::Staff)
-            && self
-                .staff_profile
-                .as_ref()
-                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
-        .then(|| self.render_staff_profile(window, cx));
-        let club_popup = (self.view == View::Catalog(fm_store::View::Clubs)
-            && self
-                .club_profile
-                .as_ref()
-                .is_some_and(|profile| self.selected_snapshot_id() == Some(profile.save_id)))
-        .then(|| self.render_club_profile(window, cx));
-        v_flex()
-            .relative()
-            .flex_1()
-            .min_h(px(0.))
-            // Profile drawers cover this pane; rows the table lays out below it would otherwise
-            // paint beneath or alongside the overlay.
-            .overflow_hidden()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .flex_wrap()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(self.view.label()),
-                            )
-                            .when(!summary.is_empty(), |heading| {
-                                heading.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(summary),
-                                )
-                            }),
-                    )
-                    .child(
-                        Button::new("catalog-export")
-                            .outline()
-                            .small()
-                            .label("Export CSV")
-                            .disabled(export_disabled)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.export_csv(cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_end()
-                    .flex_wrap()
-                    .child(labeled_input("Search by name", &search_input, 260., cx))
-                    .child(
-                        Button::new("clear-catalog-search")
-                            .small()
-                            .ghost()
-                            .label("Clear search")
-                            .disabled(search_input.read(cx).value().is_empty())
-                            .on_click({
-                                let search_input = search_input.clone();
-                                cx.listener(move |_, _: &ClickEvent, window, cx| {
-                                    search_input
-                                        .update(cx, |state, cx| state.set_value("", window, cx));
-                                })
-                            }),
-                    ),
-            )
-            .child(status)
-            .child(body)
-            .children(staff_popup)
-            .children(club_popup)
-            .into_any_element()
+        let snap = self.selected_snapshot_id();
+        let body = match state {
+            LoadState::Empty if snap.is_some() => pad_muted("Reading the imported rows…", cx),
+            LoadState::Empty => pad_muted("Import this save to browse its clubs and staff.", cx),
+            LoadState::Loading => pad_muted("Loading records…", cx),
+            LoadState::Failed(e) => {
+                let d = ui::danger_xs(format!("Could not read the rows: {e}"), cx);
+                d.text_sm().p_3().into_any_element()
+            }
+            LoadState::Ready => self.render_catalog_table(w, cx),
+        };
+        let s_ok = matches!(&self.staff_profile, Some(p) if snap == Some(p.save_id));
+        let c_ok = matches!(&self.club_profile, Some(p) if snap == Some(p.save_id));
+        let popup = match self.view {
+            View::Catalog(CatalogView::Staff) if s_ok => Some(self.render_staff_profile(w, cx)),
+            View::Catalog(CatalogView::Clubs) if c_ok => Some(self.render_club_profile(w, cx)),
+            _ => None,
+        };
+        let title = v_flex().gap_1().child(ui::title_lg(self.view.label()));
+        let title = title.when(ready && !sum.is_empty(), |h| h.child(ui::muted_xs(sum, cx)));
+        let on_e = on!(cx, |t, cx| t.export_csv(cx));
+        let exp = ui::btn("catalog-export", "Export CSV", Btn::Outline, on_e);
+        let exp = exp.disabled(!ready || vis == 0);
+        let hdr = h_flex().gap_3().items_center().flex_wrap();
+        let hdr = hdr.justify_between().child(title).child(exp);
+        let c = input.clone();
+        let f = on_w!(cx, move |_, w, cx| c
+            .update(cx, |s, cx| s.set_value("", w, cx)));
+        let clr = ui::btn("clear-catalog-search", "Clear search", Btn::Ghost, f);
+        let search = h_flex().gap_2().items_end().flex_wrap();
+        let search = search.child(labeled_input("Search by name", &input, 260., cx));
+        let search = search.child(clr.disabled(input.read(cx).value().is_empty()));
+        let root = v_flex().relative().flex_1().min_h(px(0.));
+        let root = root.overflow_hidden().gap_2().child(hdr).child(search);
+        let root = root.child(status).child(body).children(popup);
+        root.into_any_element()
     }
 
     pub(crate) fn render_catalog_table(
         &mut self,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let catalog_view = match self.view {
-            View::Catalog(view) => view,
+        let cv = match self.view {
+            View::Catalog(v) => v,
             _ => CatalogView::Clubs,
         };
-        let (rows_empty, visible_empty, table_missing) = {
-            let slot = self.catalog(catalog_view);
-            (
-                slot.rows.is_empty(),
-                slot.visible.is_empty(),
-                slot.table.is_none(),
-            )
-        };
-        let mut body: AnyElement = div()
-            .p_3()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(if rows_empty {
-                "This snapshot contains no records."
-            } else if self.search_error.is_some() {
-                "Check the search or filter error above."
-            } else {
-                "No records match this name. Try a different name or clear the search."
-            })
-            .into_any_element();
-        if !visible_empty {
-            if table_missing {
-                let (headers, rows, visible) = {
-                    let slot = self.catalog(catalog_view);
-                    (slot.headers, slot.rows.clone(), slot.visible.clone())
-                };
-                let graphics = self.graphics.clone();
-                let noun = self.view.row_noun();
-                let sidebar_collapsed = self.sidebar_collapsed;
-                let table = cx.new(|cx| {
-                    catalog_table::state(
-                        headers,
-                        rows,
-                        visible,
-                        graphics,
-                        noun,
-                        sidebar_collapsed,
-                        window,
-                        cx,
-                    )
-                });
-                let subscription = cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
-                    if let TableEvent::ColumnWidthsChanged(_) = event {
-                        table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
-                        return;
-                    }
-                    let TableEvent::SelectRow(line) = event else {
-                        return;
-                    };
-                    let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
-                        return;
-                    };
-                    table.update(cx, |state, _| {
-                        state.delegate_mut().select_uid(row.uid);
-                    });
-                    this.catalog_row_clicked(row, cx);
-                });
-                let slot = self.catalog_mut(catalog_view);
-                slot.table_subscription = Some(subscription);
-                slot.table = Some(table);
-            }
-            let table = self
-                .catalog(catalog_view)
-                .table
-                .clone()
-                .expect("the catalog table state was just created");
-            // The last text column takes the room the others leave, at any window width, so the
-            // table ends at its right edge rather than in an empty strip that reads as a column.
-            let available = table_available_width(window, self.sidebar_collapsed);
-            table.update(cx, |state, cx| {
-                if state.delegate_mut().fit_to(available) {
-                    state.refresh(cx);
-                }
-            });
-            let height = self.data_table_height(window, false);
-            // The table's scrollbars paint on a layer of their own, above overlays drawn over
-            // the table; while a Club or Staff profile drawer covers it, they are not drawn.
-            let covered = self.club_profile.is_some() || self.staff_profile.is_some();
-            body = v_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .child(
-                    div().h(height).w_full().child(
-                        // The delegate stripes its own rows: the component's stripe also draws
-                        // blank filler rows under a short result, which read as data.
-                        Table::new(&table)
-                            .large()
-                            .stripe(false)
-                            .bordered(false)
-                            .scrollbar_visible(!covered, !covered),
-                    ),
-                )
-                .into_any_element();
+        let s = self.catalog(cv);
+        let (re, ve, table) = (s.rows.is_empty(), s.visible.is_empty(), s.table.clone());
+        if ve {
+            let msg = match (re, self.search_error.is_some()) {
+                (true, _) => "This snapshot contains no records.",
+                (_, true) => "Check the search or filter error above.",
+                _ => "No records match this name. Try a different name or clear the search.",
+            };
+            let empty = pad_muted(msg, cx);
+            return div().flex_1().min_h(px(0.)).child(empty).into_any_element();
         }
-        div().flex_1().min_h(px(0.)).child(body).into_any_element()
+        let table = table.unwrap_or_else(|| {
+            use TableEvent as E;
+            let s = self.catalog(cv);
+            let (h, r, v) = (s.headers, s.rows.clone(), s.visible.clone());
+            let (g, n) = (self.graphics.clone(), self.view.row_noun());
+            let t = cx.new(|cx| catalog_table::state(h, r, v, g, n, self.sidebar_collapsed, w, cx));
+            let sub = cx.subscribe(&t, |this, tbl, ev: &E, cx| match ev {
+                E::ColumnWidthsChanged(_) => {
+                    tbl.update(cx, |s, _| s.delegate_mut().resized_by_hand())
+                }
+                E::SelectRow(l) => {
+                    if let Some(row) = tbl.read(cx).delegate().row_at(*l).cloned() {
+                        tbl.update(cx, |s, _| s.delegate_mut().select_uid(row.uid));
+                        this.catalog_row_clicked(row, cx);
+                    }
+                }
+                _ => {}
+            });
+            let slot = self.catalog_mut(cv);
+            (slot.table_subscription, slot.table) = (Some(sub), Some(t.clone()));
+            t
+        });
+        let avail = table_available_width(w, self.sidebar_collapsed);
+        table.update(cx, |s, cx| {
+            s.delegate_mut().fit_to(avail).then(|| s.refresh(cx))
+        });
+        let cov = self.club_profile.is_some() || self.staff_profile.is_some();
+        let tbl = Table::new(&table).large().stripe(false).bordered(false);
+        let h = self.data_table_height(w, false);
+        let box_el = div().h(h).w_full().child(tbl.scrollbar_visible(!cov, !cov));
+        let wrap = v_flex().flex_1().min_h(px(0.)).w_full().child(box_el);
+        wrap.into_any_element()
     }
 }

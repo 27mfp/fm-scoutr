@@ -1,156 +1,74 @@
 //! Window-free state, form validation and result formatting for the Manage workspace.
-//!
-//! Every live-game and save-management action in `fm_mcp::engine` is driven through this model:
-//! - Curated domain tabs (Career, Inbox, Tactics, Match Day, Squad, Recruitment, Club & Board,
-//!   Staff, Training, Save Tools, Diagnostics) plus a searchable All Actions workbench.
-//! - Schema-driven typed forms with two-step Preview (Dry Run) -> Apply safety, carrying
-//!   `planned_count` into `expect` automatically for batch writes.
-//! - Structured result rendering (KPI chips, tables, nested key/value groups) and interactive
-//!   inbox message / option / advice extraction.
-//! - Persistent edit-journal discovery for the Saves tab's Undo History.
-
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use fm_mcp::engine::{self, ActionDomain, ActionSpec, LiveSnapshot, ParamKind};
 use fm_mcp::reply::{Backend, ToolError};
 use fm_mcp::setup::Check;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-/// Maximum number of action runs retained in the session log.
 pub const MAX_HISTORY: usize = 50;
 
-/// Sub-tabs inside the Manage workspace.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ManageTab {
-    #[default]
-    Career,
-    Inbox,
-    Tactics,
-    MatchDay,
-    Squad,
-    Recruitment,
-    Club,
-    Staff,
-    Training,
-    SaveTools,
-    Diagnostics,
-    AllActions,
+macro_rules! manage_tabs {
+    ($f:ident => ($fl:literal, $fs:literal, $fd:expr), $( $v:ident => ($l:literal, $s:literal, $d:expr) ),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        pub enum ManageTab { #[default] $f, $( $v ),* }
+        impl ManageTab {
+            pub const ALL: [Self; 12] = [Self::$f, $( Self::$v ),*];
+            pub fn label(self) -> &'static str { match self { Self::$f => $fl, $( Self::$v => $l ),* } }
+            pub fn slug(self) -> &'static str { match self { Self::$f => $fs, $( Self::$v => $s ),* } }
+            pub fn domain(self) -> Option<ActionDomain> { match self { Self::$f => $fd, $( Self::$v => $d ),* } }
+            pub fn from_domain(domain: ActionDomain) -> Self { Self::ALL.into_iter().find(|t| t.domain() == Some(domain)).unwrap_or(Self::$f) }
+        }
+    };
 }
 
-impl ManageTab {
-    pub const ALL: [Self; 12] = [
-        Self::Career,
-        Self::Inbox,
-        Self::Tactics,
-        Self::MatchDay,
-        Self::Squad,
-        Self::Recruitment,
-        Self::Club,
-        Self::Staff,
-        Self::Training,
-        Self::SaveTools,
-        Self::Diagnostics,
-        Self::AllActions,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Career => "Career",
-            Self::Inbox => "Inbox",
-            Self::Tactics => "Tactics",
-            Self::MatchDay => "Match Day",
-            Self::Squad => "Squad",
-            Self::Recruitment => "Recruitment",
-            Self::Club => "Club & Board",
-            Self::Staff => "Staff",
-            Self::Training => "Training",
-            Self::SaveTools => "Save Tools",
-            Self::Diagnostics => "Diagnostics",
-            Self::AllActions => "All Actions",
-        }
-    }
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::Career => "career",
-            Self::Inbox => "inbox",
-            Self::Tactics => "tactics",
-            Self::MatchDay => "match-day",
-            Self::Squad => "squad",
-            Self::Recruitment => "recruitment",
-            Self::Club => "club",
-            Self::Staff => "staff",
-            Self::Training => "training",
-            Self::SaveTools => "save-tools",
-            Self::Diagnostics => "diagnostics",
-            Self::AllActions => "all-actions",
-        }
-    }
-
-    pub fn domain(self) -> Option<ActionDomain> {
-        match self {
-            Self::Career => Some(ActionDomain::Career),
-            Self::Inbox => Some(ActionDomain::Inbox),
-            Self::Tactics => Some(ActionDomain::Tactics),
-            Self::MatchDay => Some(ActionDomain::MatchDay),
-            Self::Squad => Some(ActionDomain::Squad),
-            Self::Recruitment => Some(ActionDomain::Recruitment),
-            Self::Club => Some(ActionDomain::Club),
-            Self::Staff => Some(ActionDomain::Staff),
-            Self::Training => Some(ActionDomain::Training),
-            Self::SaveTools => Some(ActionDomain::SaveTools),
-            Self::Diagnostics => Some(ActionDomain::Diagnostics),
-            Self::AllActions => None,
-        }
-    }
-
-    pub fn from_domain(domain: ActionDomain) -> Self {
-        match domain {
-            ActionDomain::Career => Self::Career,
-            ActionDomain::Inbox => Self::Inbox,
-            ActionDomain::Tactics => Self::Tactics,
-            ActionDomain::MatchDay => Self::MatchDay,
-            ActionDomain::Squad => Self::Squad,
-            ActionDomain::Recruitment => Self::Recruitment,
-            ActionDomain::Club => Self::Club,
-            ActionDomain::Staff => Self::Staff,
-            ActionDomain::Training => Self::Training,
-            ActionDomain::SaveTools => Self::SaveTools,
-            ActionDomain::Diagnostics => Self::Diagnostics,
-        }
-    }
+manage_tabs! {
+    Career => ("Career", "career", Some(ActionDomain::Career)),
+    Inbox => ("Inbox", "inbox", Some(ActionDomain::Inbox)),
+    Tactics => ("Tactics", "tactics", Some(ActionDomain::Tactics)),
+    MatchDay => ("Match Day", "match-day", Some(ActionDomain::MatchDay)),
+    Squad => ("Squad", "squad", Some(ActionDomain::Squad)),
+    Recruitment => ("Recruitment", "recruitment", Some(ActionDomain::Recruitment)),
+    Club => ("Club & Board", "club", Some(ActionDomain::Club)),
+    Staff => ("Staff", "staff", Some(ActionDomain::Staff)),
+    Training => ("Training", "training", Some(ActionDomain::Training)),
+    SaveTools => ("Save Tools", "save-tools", Some(ActionDomain::SaveTools)),
+    Diagnostics => ("Diagnostics", "diagnostics", Some(ActionDomain::Diagnostics)),
+    AllActions => ("All Actions", "all-actions", None),
 }
 
-/// Curated one-click read or workflow shortcut shown at the top of a domain tab.
-#[derive(Clone, Debug)]
-pub struct QuickShortcut {
-    pub label: &'static str,
-    pub action: &'static str,
-    /// If true, clicking runs immediately (read-only or dry-run preview); if false, opens the form.
-    pub run_immediately: bool,
-    pub default_args: Value,
+macro_rules! def_structs {
+    ($( $(#[$m:meta])* pub struct $n:ident { $( pub $f:ident : $t:ty ),* $(,)? } )+) => {
+        $( $(#[$m])* pub struct $n { $( pub $f: $t ),* } )+
+    };
+}
+
+def_structs! {
+    #[derive(Clone, Debug)] pub struct QuickShortcut { pub label: &'static str, pub action: &'static str, pub run_immediately: bool, pub default_args: Value }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct ActionFailure { pub code: String, pub message: String, pub next_step: String, pub retryable: bool }
+    #[derive(Clone, Debug)] pub struct ActionRun { pub id: u64, pub action_name: String, pub action_title: String, pub arguments: Value, pub applied: bool, pub ms: f64, pub outcome: Result<Value, ActionFailure>, pub planned_count: Option<u64> }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxMessageRow { pub index: i64, pub title: String, pub sender: Option<String>, pub date: Option<String>, pub unread: bool, pub has_options: bool, pub is_blocker: bool }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxOptionRow { pub index: i64, pub label: String, pub action_id: Option<i64>, pub requires_confirmation: bool }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct ResultTable { pub title: String, pub columns: Vec<String>, pub rows: Vec<Vec<String>>, pub total_rows: usize }
+    #[derive(Clone, Debug, Default)] pub struct FormattedResult { pub scalars: Vec<(String, String)>, pub tables: Vec<ResultTable>, pub lists: Vec<(String, Vec<String>)>, pub nested: Vec<(String, Vec<(String, String)>)>, pub raw_json: String }
+    #[derive(Clone, Debug)] pub struct ActionForm { pub spec: ActionSpec, pub text_values: HashMap<String, String>, pub bool_values: HashMap<String, Option<bool>>, pub validation_error: Option<String> }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct JournalItem { pub path: PathBuf, pub file_name: String, pub timestamp: String, pub source_name: String, pub output_path: PathBuf, pub output_name: String, pub output_exists: bool, pub edit_count: usize, pub sample_fields: Vec<String> }
+    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
 }
 
 impl QuickShortcut {
     pub fn read(label: &'static str, action: &'static str) -> Self {
+        Self::read_with(label, action, json!({}))
+    }
+    pub fn read_with(label: &'static str, action: &'static str, default_args: Value) -> Self {
         Self {
             label,
             action,
             run_immediately: true,
-            default_args: json!({}),
+            default_args,
         }
     }
-
-    pub fn read_with(label: &'static str, action: &'static str, args: Value) -> Self {
-        Self {
-            label,
-            action,
-            run_immediately: true,
-            default_args: args,
-        }
-    }
-
     pub fn open(label: &'static str, action: &'static str) -> Self {
         Self {
             label,
@@ -161,181 +79,47 @@ impl QuickShortcut {
     }
 }
 
-/// Curated quick shortcuts for each management tab.
-pub fn shortcuts_for(tab: ManageTab) -> Vec<QuickShortcut> {
-    match tab {
-        ManageTab::Career => vec![
-            QuickShortcut::read("Check Game State", "game_state"),
-            QuickShortcut::read("Next Match", "save_next_match"),
-            QuickShortcut::read("Job Market", "game_job_market_read"),
-            QuickShortcut::read("My Contract", "game_career_manage"),
-            QuickShortcut::open("Advance Time", "game_advance"),
-            QuickShortcut::open("Go on Holiday", "game_holiday_go"),
-            QuickShortcut::open("Arrange Friendly", "game_friendly_arrange"),
-            QuickShortcut::open("Save As…", "game_save_as"),
-            QuickShortcut::open("Load Save…", "game_load_save"),
-            QuickShortcut::open("New Career", "game_new_career"),
-        ],
-        ManageTab::Inbox => vec![
-            QuickShortcut::read("Refresh Inbox", "game_inbox_list"),
-            QuickShortcut::read_with(
-                "Inbox + Details",
-                "game_inbox_list",
-                json!({"detail": true, "sender": true}),
-            ),
-            QuickShortcut::open("View Message & Advice", "game_inbox_view"),
-            QuickShortcut::open("Reply to Message", "game_inbox_respond"),
-            QuickShortcut::open("Apply Staff Advice", "game_advice_apply"),
-            QuickShortcut::open("Team Meeting", "game_meeting"),
-            QuickShortcut::open("Press Conference", "game_press_conference"),
-        ],
-        ManageTab::Tactics => vec![
-            QuickShortcut::read("Tactic Effectiveness", "game_tactic_effectiveness_read"),
-            QuickShortcut::read("Tactical Roles", "game_roles_read"),
-            QuickShortcut::read("Team Instructions", "game_team_instructions_read"),
-            QuickShortcut::read(
-                "Opposition Instructions",
-                "game_opposition_instructions_read",
-            ),
-            QuickShortcut::read("Data Hub", "game_data_hub_read"),
-            QuickShortcut::read("Opposition Report", "game_opposition_report_read"),
-            QuickShortcut::read("Stored Tactics (Save)", "save_tactics_read"),
-            QuickShortcut::open("Set Formation/Mentality", "game_tactics_set"),
-            QuickShortcut::open("Set Role", "game_role_set"),
-            QuickShortcut::open("Set Pieces Routine", "game_set_piece_routine"),
-            QuickShortcut::open("Set Piece Priorities", "game_set_piece_priorities"),
-            QuickShortcut::open("Penalty Takers", "game_penalties_manage"),
-        ],
-        ManageTab::MatchDay => vec![
-            QuickShortcut::read("Team Sheet", "game_team_sheet"),
-            QuickShortcut::read("Read Lineup", "game_lineup_read"),
-            QuickShortcut::read("Live Match Stats", "game_match_stats_read"),
-            QuickShortcut::read("Match Report", "game_match_report_read"),
-            QuickShortcut::read("Match Depth (Save)", "save_match_depth_read"),
-            QuickShortcut::open("Quick Pick XI", "game_quick_pick"),
-            QuickShortcut::open("Set Lineup Slot", "game_lineup_set"),
-            QuickShortcut::open("Play Match", "game_match_play"),
-            QuickShortcut::open("Team Talk", "game_team_talk"),
-            QuickShortcut::open("Live Substitution", "game_match_sub"),
-            QuickShortcut::open("Live Tactics", "game_match_tactics"),
-            QuickShortcut::open("Touchline Shout", "game_match_shout"),
-        ],
-        ManageTab::Squad => vec![
-            QuickShortcut::read("Squad Dynamics", "game_squad_dynamics_read"),
-            QuickShortcut::read("Medical Centre", "game_medical_read"),
-            QuickShortcut::read("Promises", "game_promises_read"),
-            QuickShortcut::read("Captains", "game_captains_manage"),
-            QuickShortcut::read("Squad Planner", "game_squad_planner_read"),
-            QuickShortcut::read("Internationals", "game_internationals_read"),
-            QuickShortcut::read("Discipline", "game_discipline_read"),
-            QuickShortcut::read("Youth Intake", "game_youth_candidates_read"),
-            QuickShortcut::open("Register Squad", "game_squad_register"),
-            QuickShortcut::open("Squad Numbers", "game_squad_numbers_set"),
-            QuickShortcut::open("Talk to Player", "game_player_talk"),
-            QuickShortcut::open("Move Squad / Affiliate", "game_squad_move_player"),
-            QuickShortcut::open("Player Actions Menu", "game_player_action"),
-        ],
-        ManageTab::Recruitment => vec![
-            QuickShortcut::read("Scout Reports", "game_recruitment_read"),
-            QuickShortcut::read("Scouting & Focuses", "game_scouting_read"),
-            QuickShortcut::read("Live Shortlist", "game_shortlist_read"),
-            QuickShortcut::read("Transfer Activity", "game_transfer_activity_read"),
-            QuickShortcut::read("Transfer Clauses", "game_transfer_clauses_read"),
-            QuickShortcut::read("Transfer History", "game_transfer_history_read"),
-            QuickShortcut::read("League Stat Rankings", "save_competition_rankings"),
-            QuickShortcut::open("Player Live Report", "game_player_read"),
-            QuickShortcut::open("Make Transfer / Loan Offer", "game_transfer_offer"),
-            QuickShortcut::open("Negotiate Contract", "game_contract_negotiate"),
-            QuickShortcut::open("Answer Incoming Offer", "game_trade_offer"),
-            QuickShortcut::open("Offer via TransferRoom", "game_player_offer_to_clubs"),
-            QuickShortcut::open("Transfer Status", "game_transfer_status"),
-        ],
-        ManageTab::Club => vec![
-            QuickShortcut::read("Club Vision", "game_club_vision_read"),
-            QuickShortcut::read("Board Requests", "game_board_requests"),
-            QuickShortcut::read("Facilities & Affiliates", "game_club_facilities_read"),
-            QuickShortcut::read("League Standings", "game_standings_read"),
-            QuickShortcut::read("Supporters", "game_supporters_read"),
-            QuickShortcut::read("Monthly Finances (Save)", "save_finances_read"),
-            QuickShortcut::open("Adjust Budget", "game_budget_adjust"),
-            QuickShortcut::open("Make Board Request", "game_board_request_make"),
-            QuickShortcut::open("Read Club Values", "game_club_values"),
-        ],
-        ManageTab::Staff => vec![
-            QuickShortcut::read("Club Staff (Save)", "save_staff_list"),
-            QuickShortcut::read("Responsibilities", "game_staff_responsibilities_read"),
-            QuickShortcut::open("Toggle Responsibility", "game_staff_responsibilities_set"),
-            QuickShortcut::open("Assign Responsibility", "game_staff_responsibility_assign"),
-            QuickShortcut::open("Place Job Advert", "game_staff_advert_place"),
-            QuickShortcut::open("Hire Staff", "game_staff_hire"),
-            QuickShortcut::open("Dismiss Staff", "game_staff_dismiss"),
-            QuickShortcut::open("Search Staff (Save)", "save_staff_search"),
-        ],
-        ManageTab::Training => vec![
-            QuickShortcut::read("Training Overview (Save)", "save_training_read"),
-            QuickShortcut::read("Training Intensity", "game_training_intensity_read"),
-            QuickShortcut::read("Individual Training", "game_individual_training_read"),
-            QuickShortcut::read("Mentoring Groups", "game_mentoring_manage"),
-            QuickShortcut::open("Set Training Intensity", "game_training_intensity_set"),
-            QuickShortcut::open("Edit Weekly Schedule", "game_training_schedule_set"),
-            QuickShortcut::open("Set Individual Training", "game_individual_training_set"),
-            QuickShortcut::open("Set Mentoring Members", "game_mentoring_group_set"),
-        ],
-        ManageTab::SaveTools => vec![
-            QuickShortcut::read("List Saves", "save_list"),
-            QuickShortcut::read("List Native Tables", "save_tables_list"),
-            QuickShortcut::read("Writable Fields & Presets", "save_presets_list"),
-            QuickShortcut::read("Catalog Snapshots", "save_catalog_list"),
-            QuickShortcut::open("Search Transfer Targets", "save_transfers_search"),
-            QuickShortcut::open("Analyze Squad (Save)", "save_squad_analyze"),
-            QuickShortcut::open("Youth & Loans (Save)", "save_youth_and_loans_list"),
-        ],
-        ManageTab::Diagnostics => vec![
-            QuickShortcut::read("Server Status", "server_status"),
-            QuickShortcut::read("Game UI Tree", "game_ui_tree"),
-            QuickShortcut::open("Find UI Controls", "game_ui_find"),
-            QuickShortcut::open("Event Log", "game_event_log"),
-            QuickShortcut::open("Inspect Reference Fields", "game_debug_reference_fields"),
-            QuickShortcut::open("Inspect Inbox Fields", "game_debug_inbox_fields"),
-        ],
-        ManageTab::AllActions => Vec::new(),
-    }
+macro_rules! shortcut_table {
+    ($( $tab:ident => [ $( $kind:ident($l:literal, $a:literal $(, $args:tt)?) ),* $(,)? ] ),* $(,)?) => {
+        pub fn shortcuts_for(tab: ManageTab) -> Vec<QuickShortcut> {
+            match tab {
+                $( ManageTab::$tab => vec![ $( shortcut_table!(@item $kind, $l, $a $(, $args)?) ),* ], )*
+                ManageTab::AllActions => Vec::new(),
+            }
+        }
+    };
+    (@item r, $l:literal, $a:literal) => { QuickShortcut::read($l, $a) };
+    (@item rw, $l:literal, $a:literal, $args:tt) => { QuickShortcut::read_with($l, $a, json!($args)) };
+    (@item o, $l:literal, $a:literal) => { QuickShortcut::open($l, $a) };
 }
 
-/// Structured failure captured from an engine call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionFailure {
-    pub code: String,
-    pub message: String,
-    pub next_step: String,
-    pub retryable: bool,
+shortcut_table! {
+    Career => [r("Check Game State", "game_state"), r("Next Match", "save_next_match"), r("Job Market", "game_job_market_read"), r("My Contract", "game_career_manage"), o("Advance Time", "game_advance"), o("Go on Holiday", "game_holiday_go"), o("Arrange Friendly", "game_friendly_arrange"), o("Save As…", "game_save_as"), o("Load Save…", "game_load_save"), o("New Career", "game_new_career")],
+    Inbox => [r("Refresh Inbox", "game_inbox_list"), rw("Inbox + Details", "game_inbox_list", {"detail": true, "sender": true}), o("View Message & Advice", "game_inbox_view"), o("Reply to Message", "game_inbox_respond"), o("Apply Staff Advice", "game_advice_apply"), o("Team Meeting", "game_meeting"), o("Press Conference", "game_press_conference")],
+    Tactics => [r("Tactic Effectiveness", "game_tactic_effectiveness_read"), r("Tactical Roles", "game_roles_read"), r("Team Instructions", "game_team_instructions_read"), r("Opposition Instructions", "game_opposition_instructions_read"), r("Data Hub", "game_data_hub_read"), r("Opposition Report", "game_opposition_report_read"), r("Stored Tactics (Save)", "save_tactics_read"), o("Set Formation/Mentality", "game_tactics_set"), o("Set Role", "game_role_set"), o("Set Pieces Routine", "game_set_piece_routine"), o("Set Piece Priorities", "game_set_piece_priorities"), o("Penalty Takers", "game_penalties_manage")],
+    MatchDay => [r("Team Sheet", "game_team_sheet"), r("Read Lineup", "game_lineup_read"), r("Live Match Stats", "game_match_stats_read"), r("Match Report", "game_match_report_read"), r("Match Depth (Save)", "save_match_depth_read"), o("Quick Pick XI", "game_quick_pick"), o("Set Lineup Slot", "game_lineup_set"), o("Play Match", "game_match_play"), o("Team Talk", "game_team_talk"), o("Live Substitution", "game_match_sub"), o("Live Tactics", "game_match_tactics"), o("Touchline Shout", "game_match_shout")],
+    Squad => [r("Squad Dynamics", "game_squad_dynamics_read"), r("Medical Centre", "game_medical_read"), r("Promises", "game_promises_read"), r("Captains", "game_captains_manage"), r("Squad Planner", "game_squad_planner_read"), r("Internationals", "game_internationals_read"), r("Discipline", "game_discipline_read"), r("Youth Intake", "game_youth_candidates_read"), o("Register Squad", "game_squad_register"), o("Squad Numbers", "game_squad_numbers_set"), o("Talk to Player", "game_player_talk"), o("Move Squad / Affiliate", "game_squad_move_player"), o("Player Actions Menu", "game_player_action")],
+    Recruitment => [r("Scout Reports", "game_recruitment_read"), r("Scouting & Focuses", "game_scouting_read"), r("Live Shortlist", "game_shortlist_read"), r("Transfer Activity", "game_transfer_activity_read"), r("Transfer Clauses", "game_transfer_clauses_read"), r("Transfer History", "game_transfer_history_read"), r("League Stat Rankings", "save_competition_rankings"), o("Player Live Report", "game_player_read"), o("Make Transfer / Loan Offer", "game_transfer_offer"), o("Negotiate Contract", "game_contract_negotiate"), o("Answer Incoming Offer", "game_trade_offer"), o("Offer via TransferRoom", "game_player_offer_to_clubs"), o("Transfer Status", "game_transfer_status")],
+    Club => [r("Club Vision", "game_club_vision_read"), r("Board Requests", "game_board_requests"), r("Facilities & Affiliates", "game_club_facilities_read"), r("League Standings", "game_standings_read"), r("Supporters", "game_supporters_read"), r("Monthly Finances (Save)", "save_finances_read"), o("Adjust Budget", "game_budget_adjust"), o("Make Board Request", "game_board_request_make"), o("Read Club Values", "game_club_values")],
+    Staff => [r("Club Staff (Save)", "save_staff_list"), r("Responsibilities", "game_staff_responsibilities_read"), o("Toggle Responsibility", "game_staff_responsibilities_set"), o("Assign Responsibility", "game_staff_responsibility_assign"), o("Place Job Advert", "game_staff_advert_place"), o("Hire Staff", "game_staff_hire"), o("Dismiss Staff", "game_staff_dismiss"), o("Search Staff (Save)", "save_staff_search")],
+    Training => [r("Training Overview (Save)", "save_training_read"), r("Training Intensity", "game_training_intensity_read"), r("Individual Training", "game_individual_training_read"), r("Mentoring Groups", "game_mentoring_manage"), o("Set Training Intensity", "game_training_intensity_set"), o("Edit Weekly Schedule", "game_training_schedule_set"), o("Set Individual Training", "game_individual_training_set"), o("Set Mentoring Members", "game_mentoring_group_set")],
+    SaveTools => [r("List Saves", "save_list"), r("List Native Tables", "save_tables_list"), r("Writable Fields & Presets", "save_presets_list"), r("Catalog Snapshots", "save_catalog_list"), o("Search Transfer Targets", "save_transfers_search"), o("Analyze Squad (Save)", "save_squad_analyze"), o("Youth & Loans (Save)", "save_youth_and_loans_list")],
+    Diagnostics => [r("Server Status", "server_status"), r("Game UI Tree", "game_ui_tree"), o("Find UI Controls", "game_ui_find"), o("Event Log", "game_event_log"), o("Inspect Reference Fields", "game_debug_reference_fields"), o("Inspect Inbox Fields", "game_debug_inbox_fields")],
 }
 
 impl From<ToolError> for ActionFailure {
-    fn from(error: ToolError) -> Self {
+    fn from(e: ToolError) -> Self {
+        let code = serde_json::to_value(e.code)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("{:?}", e.code));
         Self {
-            code: serde_json::to_value(error.code)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_else(|| format!("{:?}", error.code)),
-            message: error.message,
-            next_step: error.next_step,
-            retryable: error.retryable,
+            code,
+            message: e.message,
+            next_step: e.next_step,
+            retryable: e.retryable,
         }
     }
-}
-
-/// One executed action and its result.
-#[derive(Clone, Debug)]
-pub struct ActionRun {
-    pub id: u64,
-    pub action_name: String,
-    pub action_title: String,
-    pub arguments: Value,
-    pub applied: bool,
-    pub ms: f64,
-    pub outcome: Result<Value, ActionFailure>,
-    pub planned_count: Option<u64>,
 }
 
 impl ActionRun {
@@ -352,7 +136,7 @@ impl ActionRun {
         let planned_count = outcome
             .as_ref()
             .ok()
-            .and_then(|val| val.get("planned_count").and_then(Value::as_u64));
+            .and_then(|v| v["planned_count"].as_u64());
         Self {
             id,
             action_name,
@@ -364,210 +148,90 @@ impl ActionRun {
             planned_count,
         }
     }
-
     pub fn is_dry_run(&self) -> bool {
-        self.outcome.as_ref().is_ok_and(|val| {
-            val.get("dry_run").and_then(Value::as_bool) == Some(true)
-                || val.get("applied").and_then(Value::as_bool) == Some(false)
-        })
+        self.outcome
+            .as_ref()
+            .is_ok_and(|v| v["dry_run"] == true || v["applied"] == false)
     }
-
-    /// Short single-line summary for history rows and status banners.
     pub fn summary_line(&self) -> String {
-        match &self.outcome {
-            Ok(val) => {
-                if self.is_dry_run() {
-                    if let Some(count) = self.planned_count {
-                        return format!(
-                            "Preview (dry run) · {count} planned item(s) · {:.0} ms",
-                            self.ms
-                        );
-                    }
-                    return format!("Preview (dry run) · nothing changed · {:.0} ms", self.ms);
-                }
-                if let Some(msg) = val
-                    .get("summary")
-                    .or_else(|| val.get("status"))
-                    .or_else(|| val.get("flow_state"))
-                    .or_else(|| val.get("phase"))
-                    .and_then(Value::as_str)
-                {
-                    return format!("{msg} · {:.0} ms", self.ms);
-                }
-                if let Some(count) = val.get("count").and_then(Value::as_u64) {
-                    return format!("{count} item(s) · {:.0} ms", self.ms);
-                }
-                format!(
-                    "{} · {:.0} ms",
-                    if self.applied { "Applied" } else { "Done" },
-                    self.ms
-                )
+        let val = match &self.outcome {
+            Ok(v) => v,
+            Err(e) => return format!("{}: {}", e.code, e.message),
+        };
+        let lead = if self.is_dry_run() {
+            match self.planned_count {
+                Some(n) => format!("Preview (dry run) · {n} planned item(s)"),
+                None => "Preview (dry run) · nothing changed".into(),
             }
-            Err(err) => format!("{}: {}", err.code, err.message),
-        }
+        } else if let Some(m) = first_str(val, "summary status flow_state phase") {
+            m.into()
+        } else if let Some(n) = val["count"].as_u64() {
+            format!("{n} item(s)")
+        } else {
+            if self.applied { "Applied" } else { "Done" }.into()
+        };
+        format!("{lead} · {:.0} ms", self.ms)
     }
 }
 
-/// Interactive inbox row parsed from `game_inbox_list`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InboxMessageRow {
-    pub index: i64,
-    pub title: String,
-    pub sender: Option<String>,
-    pub date: Option<String>,
-    pub unread: bool,
-    pub has_options: bool,
-    pub is_blocker: bool,
+fn first_str<'a>(v: &'a Value, keys: &str) -> Option<&'a str> {
+    keys.split(' ').find_map(|k| v[k].as_str())
+}
+fn first_bool(v: &Value, keys: &str) -> Option<bool> {
+    keys.split(' ').find_map(|k| v[k].as_bool())
 }
 
-/// Interactive inbox response option parsed from `game_inbox_options`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InboxOptionRow {
-    pub index: i64,
-    pub label: String,
-    pub action_id: Option<i64>,
-    pub requires_confirmation: bool,
-}
-
-/// Extract inbox rows from a `game_inbox_list` payload.
 pub fn parse_inbox_list(value: &Value) -> Vec<InboxMessageRow> {
-    let items = value
-        .get("messages")
-        .and_then(Value::as_array)
-        .or_else(|| value.as_array());
-    let Some(items) = items else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .enumerate()
-        .map(|(fallback_idx, item)| {
-            let index = item
-                .get("index")
-                .and_then(Value::as_i64)
-                .unwrap_or(fallback_idx as i64);
-            let title = item
-                .get("title")
-                .or_else(|| item.get("subject"))
-                .or_else(|| item.get("headline"))
-                .and_then(Value::as_str)
-                .unwrap_or("(Untitled message)")
-                .to_owned();
-            let sender = item
-                .get("sender")
-                .and_then(|s| {
-                    s.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| s.get("name").and_then(Value::as_str).map(str::to_owned))
-                })
-                .or_else(|| {
-                    item.get("sender_name")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-            let date = item
-                .get("date")
-                .or_else(|| item.get("time"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let unread = item
-                .get("read")
-                .and_then(Value::as_bool)
-                .map(|r| !r)
-                .or_else(|| item.get("unread").and_then(Value::as_bool))
-                .unwrap_or(false);
-            let has_options = item
-                .get("has_options")
-                .or_else(|| item.get("must_respond"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || item
-                    .get("options_count")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|c| c > 0);
-            let is_blocker = item
-                .get("must_respond")
-                .or_else(|| item.get("is_blocker"))
-                .or_else(|| item.get("blocking"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            InboxMessageRow {
-                index,
-                title,
-                sender,
-                date,
-                unread,
-                has_options,
-                is_blocker,
-            }
-        })
-        .collect()
+    let items = value["messages"].as_array().or_else(|| value.as_array());
+    items.map_or_else(Vec::new, |xs| {
+        xs.iter()
+            .enumerate()
+            .map(|(fb, it)| InboxMessageRow {
+                index: it["index"].as_i64().unwrap_or(fb as i64),
+                title: first_str(it, "title subject headline")
+                    .unwrap_or("(Untitled message)")
+                    .into(),
+                sender: it["sender"]
+                    .as_str()
+                    .or_else(|| it["sender"]["name"].as_str())
+                    .or_else(|| it["sender_name"].as_str())
+                    .map(str::to_owned),
+                date: first_str(it, "date time").map(str::to_owned),
+                unread: it["read"]
+                    .as_bool()
+                    .map(|r| !r)
+                    .or_else(|| it["unread"].as_bool())
+                    .unwrap_or(false),
+                has_options: first_bool(it, "has_options must_respond").unwrap_or(false)
+                    || it["options_count"].as_u64().is_some_and(|c| c > 0),
+                is_blocker: first_bool(it, "must_respond is_blocker blocking").unwrap_or(false),
+            })
+            .collect()
+    })
 }
 
-/// Extract response options from a `game_inbox_options` payload.
 pub fn parse_inbox_options(value: &Value) -> Vec<InboxOptionRow> {
-    let items = value
-        .get("options")
-        .and_then(Value::as_array)
-        .or_else(|| value.as_array());
-    let Some(items) = items else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .enumerate()
-        .map(|(fallback_idx, item)| {
-            let index = item
-                .get("index")
-                .or_else(|| item.get("option_index"))
-                .and_then(Value::as_i64)
-                .unwrap_or(fallback_idx as i64);
-            let label = item
-                .get("text")
-                .or_else(|| item.get("label"))
-                .or_else(|| item.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("Option")
-                .to_owned();
-            let action_id = item.get("action_id").and_then(Value::as_i64);
-            let requires_confirmation = item
-                .get("requires_confirmation")
-                .or_else(|| item.get("confirmation"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            InboxOptionRow {
-                index,
-                label,
-                action_id,
-                requires_confirmation,
-            }
-        })
-        .collect()
-}
-
-/// A structured table extracted from an array of JSON objects inside an action result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResultTable {
-    pub title: String,
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    pub total_rows: usize,
-}
-
-/// Generic human-readable presentation of any engine JSON reply.
-#[derive(Clone, Debug, Default)]
-pub struct FormattedResult {
-    pub scalars: Vec<(String, String)>,
-    pub tables: Vec<ResultTable>,
-    pub lists: Vec<(String, Vec<String>)>,
-    pub nested: Vec<(String, Vec<(String, String)>)>,
-    pub raw_json: String,
+    let items = value["options"].as_array().or_else(|| value.as_array());
+    items.map_or_else(Vec::new, |xs| {
+        xs.iter()
+            .enumerate()
+            .map(|(fb, it)| InboxOptionRow {
+                index: it["index"]
+                    .as_i64()
+                    .or_else(|| it["option_index"].as_i64())
+                    .unwrap_or(fb as i64),
+                label: first_str(it, "text label name").unwrap_or("Option").into(),
+                action_id: it["action_id"].as_i64(),
+                requires_confirmation: first_bool(it, "requires_confirmation confirmation")
+                    .unwrap_or(false),
+            })
+            .collect()
+    })
 }
 
 const MAX_RESULT_TABLE_ROWS: usize = 60;
 const MAX_RESULT_TABLE_COLS: usize = 8;
 
-/// Format any JSON value into structured chips, tables and key/value blocks.
 pub fn format_result(value: &Value) -> FormattedResult {
     let raw_json = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     let mut out = FormattedResult {
@@ -575,96 +239,74 @@ pub fn format_result(value: &Value) -> FormattedResult {
         ..Default::default()
     };
     let Some(obj) = value.as_object() else {
-        out.scalars
-            .push((String::from("Value"), scalar_text(value)));
+        out.scalars.push(("Value".into(), scalar_text(value)));
         return out;
     };
-    for (key, val) in obj {
-        match val {
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-                out.scalars.push((key.clone(), scalar_text(val)));
-            }
-            Value::Array(items) => {
-                if items.is_empty() {
-                    out.scalars.push((key.clone(), String::from("0 items")));
-                } else if items.iter().all(Value::is_object) {
-                    out.tables.push(build_table(key, items));
-                } else {
-                    let lines: Vec<String> = items
-                        .iter()
-                        .take(MAX_RESULT_TABLE_ROWS)
-                        .map(scalar_text)
-                        .collect();
-                    out.lists.push((key.clone(), lines));
+    for (k, v) in obj {
+        match v {
+            Value::Array(xs) if xs.is_empty() => out.scalars.push((k.clone(), "0 items".into())),
+            Value::Array(xs) if xs.iter().all(Value::is_object) => {
+                let mut columns = Vec::new();
+                for ck in xs
+                    .iter()
+                    .take(10)
+                    .filter_map(Value::as_object)
+                    .flat_map(|m| m.keys())
+                {
+                    if !columns.contains(ck) && columns.len() < MAX_RESULT_TABLE_COLS {
+                        columns.push(ck.clone());
+                    }
                 }
+                let rows = xs
+                    .iter()
+                    .take(MAX_RESULT_TABLE_ROWS)
+                    .map(|it| {
+                        columns
+                            .iter()
+                            .map(|c| it.get(c).map_or_else(|| "—".into(), scalar_text))
+                            .collect()
+                    })
+                    .collect();
+                out.tables.push(ResultTable {
+                    title: k.clone(),
+                    columns,
+                    rows,
+                    total_rows: xs.len(),
+                });
             }
-            Value::Object(map) => {
-                let mut rows = Vec::new();
-                for (sub_k, sub_v) in map {
-                    rows.push((sub_k.clone(), scalar_text(sub_v)));
-                }
-                out.nested.push((key.clone(), rows));
+            Value::Array(xs) => {
+                let list = xs
+                    .iter()
+                    .take(MAX_RESULT_TABLE_ROWS)
+                    .map(scalar_text)
+                    .collect();
+                out.lists.push((k.clone(), list));
             }
+            Value::Object(m) => {
+                let pairs = m
+                    .iter()
+                    .map(|(sk, sv)| (sk.clone(), scalar_text(sv)))
+                    .collect();
+                out.nested.push((k.clone(), pairs));
+            }
+            _ => out.scalars.push((k.clone(), scalar_text(v))),
         }
     }
     out
 }
 
-fn build_table(title: &str, items: &[Value]) -> ResultTable {
-    let mut columns: Vec<String> = Vec::new();
-    for item in items.iter().take(10) {
-        if let Some(map) = item.as_object() {
-            for key in map.keys() {
-                if !columns.contains(key) && columns.len() < MAX_RESULT_TABLE_COLS {
-                    columns.push(key.clone());
-                }
-            }
-        }
-    }
-    let rows = items
-        .iter()
-        .take(MAX_RESULT_TABLE_ROWS)
-        .map(|item| {
-            columns
-                .iter()
-                .map(|col| item.get(col).map(scalar_text).unwrap_or_else(|| "—".into()))
-                .collect()
-        })
-        .collect();
-    ResultTable {
-        title: title.to_owned(),
-        columns,
-        rows,
-        total_rows: items.len(),
-    }
-}
-
 fn scalar_text(val: &Value) -> String {
     match val {
-        Value::Null => String::from("—"),
-        Value::Bool(b) => if *b { "Yes" } else { "No" }.to_owned(),
+        Value::Null => "—".into(),
+        Value::Bool(b) => if *b { "Yes" } else { "No" }.into(),
         Value::Number(n) => n.to_string(),
-        Value::String(s) => {
-            if s.len() > 260 {
-                format!("{}…", s.chars().take(260).collect::<String>())
-            } else {
-                s.clone()
-            }
+        Value::String(s) if s.len() > 260 => {
+            format!("{}…", s.chars().take(260).collect::<String>())
         }
-        Value::Array(items) => format!("[{} items]", items.len()),
-        Value::Object(map) => format!("{{{} fields}}", map.len()),
+        Value::String(s) => s.clone(),
+        Value::Array(xs) => format!("[{} items]", xs.len()),
+        Value::Object(m) => format!("{{{} fields}}", m.len()),
     }
-}
-
-/// Editable parameter form for one selected [`ActionSpec`].
-#[derive(Clone, Debug)]
-pub struct ActionForm {
-    pub spec: ActionSpec,
-    /// Text values for String, Integer, Number, Enum and Json params.
-    pub text_values: HashMap<String, String>,
-    /// Tri-state values for Boolean params (`None` = omit / use default).
-    pub bool_values: HashMap<String, Option<bool>>,
-    pub validation_error: Option<String>,
 }
 
 impl ActionForm {
@@ -676,281 +318,155 @@ impl ActionForm {
             validation_error: None,
         }
     }
-
-    /// Pre-populate form fields from a JSON object (e.g. from a player drawer or quick shortcut).
     pub fn prefill(&mut self, args: &Value) {
-        let Some(map) = args.as_object() else {
-            return;
-        };
-        for param in &self.spec.params {
-            let Some(val) = map.get(&param.name) else {
-                continue;
-            };
-            match &param.kind {
+        let Some(map) = args.as_object() else { return };
+        for p in &self.spec.params {
+            let Some(v) = map.get(&p.name) else { continue };
+            let text = match &p.kind {
                 ParamKind::Boolean => {
-                    self.bool_values.insert(param.name.clone(), val.as_bool());
+                    self.bool_values.insert(p.name.clone(), v.as_bool());
+                    None
                 }
-                ParamKind::String | ParamKind::Enum(_) => {
-                    if let Some(s) = val.as_str() {
-                        self.text_values.insert(param.name.clone(), s.to_owned());
-                    }
-                }
-                ParamKind::Integer { .. } | ParamKind::Number => {
-                    if let Some(n) = val.as_i64() {
-                        self.text_values.insert(param.name.clone(), n.to_string());
-                    } else if let Some(n) = val.as_f64() {
-                        self.text_values.insert(param.name.clone(), n.to_string());
-                    }
-                }
-                ParamKind::Json => {
-                    self.text_values.insert(param.name.clone(), val.to_string());
-                }
+                ParamKind::String | ParamKind::Enum(_) => v.as_str().map(str::to_owned),
+                ParamKind::Integer { .. } | ParamKind::Number => v
+                    .as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_f64().map(|n| n.to_string())),
+                ParamKind::Json => Some(v.to_string()),
+            };
+            if let Some(s) = text {
+                self.text_values.insert(p.name.clone(), s);
             }
         }
         self.validation_error = None;
     }
-
     pub fn set_text(&mut self, name: &str, value: String) {
         if value.is_empty() {
             self.text_values.remove(name);
         } else {
-            self.text_values.insert(name.to_owned(), value);
+            self.text_values.insert(name.into(), value);
         }
         self.validation_error = None;
     }
-
     pub fn set_bool(&mut self, name: &str, value: Option<bool>) {
-        self.bool_values.insert(name.to_owned(), value);
+        self.bool_values.insert(name.into(), value);
         self.validation_error = None;
     }
-
     pub fn clear(&mut self) {
         self.text_values.clear();
         self.bool_values.clear();
         self.validation_error = None;
     }
-
-    /// Build the JSON arguments object for `fm_mcp::engine::execute`.
-    ///
-    /// When `apply` is true on a mutating action, `"apply": true` is stamped and, if the tool
-    /// supports `expect` and the user did not set one manually, `planned_count` from the last dry
-    /// run is attached automatically for count-agreement safety.
     pub fn build_arguments(
         &self,
         apply: bool,
         planned_count: Option<u64>,
     ) -> Result<Value, String> {
         let mut map = Map::new();
-        for param in &self.spec.params {
-            match &param.kind {
-                ParamKind::Boolean => {
-                    if let Some(Some(b)) = self.bool_values.get(&param.name) {
-                        map.insert(param.name.clone(), Value::Bool(*b));
-                    } else if param.required {
-                        return Err(format!("{} is required.", param.name));
-                    }
+        for p in &self.spec.params {
+            let name = &p.name;
+            let val = if matches!(p.kind, ParamKind::Boolean) {
+                match self.bool_values.get(name).copied().flatten() {
+                    Some(b) => Value::Bool(b),
+                    None if p.required => return Err(format!("{name} is required.")),
+                    None => continue,
                 }
-                ParamKind::String | ParamKind::Enum(_) => {
-                    let raw = self
-                        .text_values
-                        .get(&param.name)
-                        .map(String::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if raw.is_empty() {
-                        if param.required {
-                            return Err(format!("{} is required.", param.name));
+            } else {
+                let raw = self.text_values.get(name).map_or("", String::as_str).trim();
+                if raw.is_empty() {
+                    if p.required {
+                        return Err(format!("{name} is required."));
+                    }
+                    continue;
+                }
+                match &p.kind {
+                    ParamKind::String => Value::String(raw.into()),
+                    ParamKind::Enum(a) if a.iter().any(|o| o == raw) => Value::String(raw.into()),
+                    ParamKind::Enum(a) => {
+                        return Err(format!("{name} must be one of: {}.", a.join(", ")));
+                    }
+                    ParamKind::Integer { minimum, maximum } => {
+                        let n: i64 = raw
+                            .parse()
+                            .map_err(|_| format!("{name} must be a whole number."))?;
+                        if let Some(m) = (*minimum).filter(|&m| n < m) {
+                            return Err(format!("{name} must be at least {m}."));
                         }
-                        continue;
-                    }
-                    if let ParamKind::Enum(allowed) = &param.kind
-                        && !allowed.iter().any(|opt| opt == raw)
-                    {
-                        return Err(format!(
-                            "{} must be one of: {}.",
-                            param.name,
-                            allowed.join(", ")
-                        ));
-                    }
-                    map.insert(param.name.clone(), Value::String(raw.to_owned()));
-                }
-                ParamKind::Integer { minimum, maximum } => {
-                    let raw = self
-                        .text_values
-                        .get(&param.name)
-                        .map(String::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if raw.is_empty() {
-                        if param.required {
-                            return Err(format!("{} is required.", param.name));
+                        if let Some(m) = (*maximum).filter(|&m| n > m) {
+                            return Err(format!("{name} must be at most {m}."));
                         }
-                        continue;
+                        json!(n)
                     }
-                    let parsed: i64 = raw
-                        .parse()
-                        .map_err(|_| format!("{} must be a whole number.", param.name))?;
-                    if let Some(min) = minimum
-                        && parsed < *min
-                    {
-                        return Err(format!("{} must be at least {min}.", param.name));
+                    ParamKind::Number => {
+                        let n: f64 = raw
+                            .parse()
+                            .map_err(|_| format!("{name} must be a number."))?;
+                        n.is_finite()
+                            .then(|| json!(n))
+                            .ok_or_else(|| format!("{name} must be a finite number."))?
                     }
-                    if let Some(max) = maximum
-                        && parsed > *max
-                    {
-                        return Err(format!("{} must be at most {max}.", param.name));
-                    }
-                    map.insert(param.name.clone(), json!(parsed));
+                    ParamKind::Json => serde_json::from_str(raw)
+                        .map_err(|e| format!("{name} must be valid JSON ({e})."))?,
+                    ParamKind::Boolean => unreachable!(),
                 }
-                ParamKind::Number => {
-                    let raw = self
-                        .text_values
-                        .get(&param.name)
-                        .map(String::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if raw.is_empty() {
-                        if param.required {
-                            return Err(format!("{} is required.", param.name));
-                        }
-                        continue;
-                    }
-                    let parsed: f64 = raw
-                        .parse()
-                        .map_err(|_| format!("{} must be a number.", param.name))?;
-                    if !parsed.is_finite() {
-                        return Err(format!("{} must be a finite number.", param.name));
-                    }
-                    map.insert(param.name.clone(), json!(parsed));
-                }
-                ParamKind::Json => {
-                    let raw = self
-                        .text_values
-                        .get(&param.name)
-                        .map(String::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if raw.is_empty() {
-                        if param.required {
-                            return Err(format!("{} is required.", param.name));
-                        }
-                        continue;
-                    }
-                    let parsed: Value = serde_json::from_str(raw)
-                        .map_err(|error| format!("{} must be valid JSON ({error}).", param.name))?;
-                    map.insert(param.name.clone(), parsed);
-                }
-            }
+            };
+            map.insert(name.clone(), val);
         }
         if !self.spec.read_only {
-            map.insert(String::from("apply"), Value::Bool(apply));
+            map.insert("apply".into(), Value::Bool(apply));
             if apply
                 && self.spec.has_expect_guard
                 && !map.contains_key("expect")
-                && let Some(count) = planned_count
+                && let Some(c) = planned_count
             {
-                map.insert(String::from("expect"), json!(count));
+                map.insert("expect".into(), json!(c));
             }
         }
         Ok(Value::Object(map))
     }
 }
 
-/// Summary of one persisted JSONL edit journal from `<catalog_dir>/edits/`, for Undo History.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JournalItem {
-    pub path: PathBuf,
-    pub file_name: String,
-    pub timestamp: String,
-    pub source_name: String,
-    pub output_path: PathBuf,
-    pub output_name: String,
-    pub output_exists: bool,
-    pub edit_count: usize,
-    pub sample_fields: Vec<String>,
-}
-
-/// Scan `<catalog_dir>/edits/*.jsonl` and read every valid patch journal, newest first.
 pub fn list_journals(catalog_path: &Path) -> Vec<JournalItem> {
     let folder = catalog_path
         .parent()
-        .map(|parent| parent.join("edits"))
-        .unwrap_or_else(|| PathBuf::from("edits"));
+        .map_or_else(|| PathBuf::from("edits"), |p| p.join("edits"));
     let Ok(entries) = std::fs::read_dir(&folder) else {
-        return Vec::new();
+        return vec![];
     };
-    let mut items = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Ok(journal) = fm_core::patch::Journal::read(&path) else {
-            continue;
-        };
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let output_path = PathBuf::from(&journal.header.output);
-        let output_name = output_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| journal.header.output.clone());
-        let source_name = Path::new(&journal.header.source)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| journal.header.source.clone());
-        let mut sample_fields: Vec<String> = Vec::new();
-        for edit in &journal.edits {
-            if !sample_fields.contains(&edit.field) && sample_fields.len() < 4 {
-                sample_fields.push(edit.field.clone());
+    let fname = |p: &Path, fb: &str| {
+        p.file_name()
+            .map_or_else(|| fb.into(), |n| n.to_string_lossy().into_owned())
+    };
+    let mut items: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                return None;
             }
-        }
-        items.push(JournalItem {
-            path,
-            file_name,
-            timestamp: journal.header.timestamp,
-            source_name,
-            output_exists: output_path.is_file(),
-            output_path,
-            output_name,
-            edit_count: journal.edits.len(),
-            sample_fields,
-        });
-    }
+            let j = fm_core::patch::Journal::read(&path).ok()?;
+            let out = PathBuf::from(&j.header.output);
+            let mut fields = Vec::new();
+            for ed in &j.edits {
+                if !fields.contains(&ed.field) && fields.len() < 4 {
+                    fields.push(ed.field.clone());
+                }
+            }
+            Some(JournalItem {
+                file_name: fname(&path, ""),
+                path,
+                timestamp: j.header.timestamp,
+                source_name: fname(Path::new(&j.header.source), &j.header.source),
+                output_exists: out.is_file(),
+                output_name: fname(&out, &j.header.output),
+                output_path: out,
+                edit_count: j.edits.len(),
+                sample_fields: fields,
+            })
+        })
+        .collect();
     items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     items
-}
-
-/// Full window-free state of the Manage workspace.
-pub struct ManageView {
-    pub tab: ManageTab,
-    pub catalog: Vec<ActionSpec>,
-    pub live: Option<LiveSnapshot>,
-    pub probing_live: bool,
-    pub form: Option<ActionForm>,
-    pub running_action: Option<String>,
-    pub next_run_id: u64,
-    pub last_run: Option<ActionRun>,
-    pub history: Vec<ActionRun>,
-    /// Cached interactive inbox state when `game_inbox_list` / `game_inbox_options` run.
-    pub inbox_messages: Vec<InboxMessageRow>,
-    pub selected_inbox: Option<i64>,
-    pub inbox_options: Vec<InboxOptionRow>,
-    /// Rich interactive domain boards populated automatically from live reads.
-    pub boards: crate::manage_boards::DomainBoards,
-    /// Bridge doctor checks for Settings / disconnected banner.
-    pub doctor_checks: Vec<Check>,
-    pub doctor_running: bool,
-    /// In-app BepInEx & FmAgent plugin setup steps (dry-run or live install).
-    pub setup_running: bool,
-    pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>,
-    pub launch_option_copied: bool,
-    /// Copy confirmation notice in the Result Viewer.
-    pub copied_notice: bool,
-    /// Search query in All Actions tab (kept in sync with the GPUI InputState).
-    pub search_query: String,
 }
 
 impl Default for ManageView {
@@ -962,7 +478,7 @@ impl Default for ManageView {
 impl ManageView {
     pub fn new() -> Self {
         let catalog = engine::catalog();
-        let default_form = catalog
+        let form = catalog
             .iter()
             .find(|a| a.name == "game_advance")
             .cloned()
@@ -972,16 +488,16 @@ impl ManageView {
             catalog,
             live: None,
             probing_live: false,
-            form: default_form,
+            form,
             running_action: None,
             next_run_id: 1,
             last_run: None,
-            history: Vec::new(),
-            inbox_messages: Vec::new(),
+            history: vec![],
+            inbox_messages: vec![],
             selected_inbox: None,
-            inbox_options: Vec::new(),
-            boards: crate::manage_boards::DomainBoards::default(),
-            doctor_checks: Vec::new(),
+            inbox_options: vec![],
+            boards: Default::default(),
+            doctor_checks: vec![],
             doctor_running: false,
             setup_running: false,
             setup_outcome: None,
@@ -990,127 +506,95 @@ impl ManageView {
             search_query: String::new(),
         }
     }
-
     pub fn actions_for_tab(&self, tab: ManageTab) -> Vec<&ActionSpec> {
-        let query = self.search_query.trim().to_ascii_lowercase();
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let has = |t: &str| t.to_ascii_lowercase().contains(&q);
         self.catalog
             .iter()
-            .filter(|spec| match tab.domain() {
-                Some(domain) => spec.domain == domain,
+            .filter(|s| match tab.domain() {
+                Some(d) => s.domain == d,
                 None => {
-                    if query.is_empty() {
-                        true
-                    } else {
-                        spec.name.to_ascii_lowercase().contains(&query)
-                            || spec.title.to_ascii_lowercase().contains(&query)
-                            || spec.description.to_ascii_lowercase().contains(&query)
-                            || spec.domain.label().to_ascii_lowercase().contains(&query)
-                    }
+                    q.is_empty()
+                        || has(&s.name)
+                        || has(&s.title)
+                        || has(&s.description)
+                        || has(s.domain.label())
                 }
             })
             .collect()
     }
-
-    pub fn select_action(&mut self, name: &str, prefill: Option<&Value>) -> bool {
+    fn open_action(&mut self, name: &str, prefill: Option<&Value>, force_domain: bool) -> bool {
         let Some(spec) = self.catalog.iter().find(|a| a.name == name).cloned() else {
             return false;
         };
-        if self.tab != ManageTab::AllActions {
+        if force_domain || self.tab != ManageTab::AllActions {
             self.tab = ManageTab::from_domain(spec.domain);
         }
         let mut form = ActionForm::new(spec);
         if let Some(args) = prefill {
             form.prefill(args);
         }
-        self.form = Some(form);
-        self.copied_notice = false;
+        (self.form, self.copied_notice) = (Some(form), false);
         true
     }
-
-    /// Jump to an action in its primary domain tab, prefilled with `args`.
+    pub fn select_action(&mut self, name: &str, prefill: Option<&Value>) -> bool {
+        self.open_action(name, prefill, false)
+    }
     pub fn open_action_in_domain(&mut self, name: &str, prefill: Option<&Value>) -> bool {
-        let Some(spec) = self.catalog.iter().find(|a| a.name == name).cloned() else {
-            return false;
-        };
-        self.tab = ManageTab::from_domain(spec.domain);
-        let mut form = ActionForm::new(spec);
-        if let Some(args) = prefill {
-            form.prefill(args);
-        }
-        self.form = Some(form);
-        self.copied_notice = false;
-        true
+        self.open_action(name, prefill, true)
     }
-
     pub fn take_run_id(&mut self) -> u64 {
         let id = self.next_run_id;
         self.next_run_id += 1;
         id
     }
-
-    /// Record a completed action and update specialized interactive caches (Inbox, Live State).
     pub fn record_run(&mut self, run: ActionRun) {
-        self.running_action = None;
-        self.copied_notice = false;
+        (self.running_action, self.copied_notice) = (None, false);
         if let Ok(val) = &run.outcome {
             self.boards.ingest(&run.action_name, val);
             match run.action_name.as_str() {
                 "game_state" => {
-                    let addr = fm_mcp::game::bridge::addr();
-                    self.live = Some(LiveSnapshot::from_game_state(addr, val));
+                    self.live = Some(LiveSnapshot::from_game_state(
+                        fm_mcp::game::bridge::addr(),
+                        val,
+                    ))
                 }
-                "game_inbox_list" => {
-                    self.inbox_messages = parse_inbox_list(val);
-                }
-                "game_inbox_options" => {
-                    self.inbox_options = parse_inbox_options(val);
-                }
+                "game_inbox_list" => self.inbox_messages = parse_inbox_list(val),
+                "game_inbox_options" => self.inbox_options = parse_inbox_options(val),
                 _ => {}
             }
         }
         self.last_run = Some(run.clone());
         self.history.insert(0, run);
-        if self.history.len() > MAX_HISTORY {
-            self.history.truncate(MAX_HISTORY);
-        }
+        self.history.truncate(MAX_HISTORY);
     }
-
-    /// Planned count from the most recent dry run of the currently open form's action, if any.
     pub fn current_planned_count(&self) -> Option<u64> {
-        let form = self.form.as_ref()?;
-        let last = self.last_run.as_ref()?;
-        if last.action_name == form.spec.name && last.is_dry_run() {
-            last.planned_count
-        } else {
-            None
-        }
+        let (form, last) = (self.form.as_ref()?, self.last_run.as_ref()?);
+        (last.action_name == form.spec.name && last.is_dry_run())
+            .then_some(last.planned_count)
+            .flatten()
     }
-
-    /// Human-readable live status badge label and whether the bridge is connected.
     pub fn connection_summary(&self) -> (String, bool) {
         if self.probing_live && self.live.is_none() {
-            return (String::from("Checking live game bridge…"), false);
+            return ("Checking live game bridge…".into(), false);
         }
         match &self.live {
-            None => (String::from("Live bridge not checked yet"), false),
-            Some(snap) if !snap.connected => (format!("Disconnected ({})", snap.addr), false),
-            Some(snap) => {
-                let mut parts = vec![String::from("Connected")];
-                if let Some(phase) = &snap.phase {
-                    parts.push(phase.replace('_', " "));
-                }
-                if let Some(flow) = &snap.flow_state {
-                    parts.push(flow.clone());
-                }
-                if snap.is_live_match == Some(true) {
-                    parts.push(String::from("Live match"));
-                }
+            None => ("Live bridge not checked yet".into(), false),
+            Some(s) if !s.connected => (format!("Disconnected ({})", s.addr), false),
+            Some(s) => {
+                let parts: Vec<String> = [
+                    Some("Connected".into()),
+                    s.phase.as_ref().map(|p| p.replace('_', " ")),
+                    s.flow_state.clone(),
+                    (s.is_live_match == Some(true)).then(|| "Live match".into()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 (parts.join(" · "), true)
             }
         }
     }
-
-    /// Backend badge text for an action spec.
     pub fn backend_label(backend: Backend) -> &'static str {
         match backend {
             Backend::GameBridge => "Live Game",

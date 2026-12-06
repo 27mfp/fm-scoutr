@@ -1,20 +1,13 @@
-//! The staff profile drawer's state and wording: which staff member is open, whether their row
-//! has arrived, and that row's fields grouped the way a reader looks for them.
-//!
-//! The drawer only reads. Every field comes from the staff member's archived row in the selected
-//! snapshot, the same row `fm-store` keeps for the Staff table, so nothing here touches the save.
-
-use serde_json::{Map, Value};
+//! Read-only staff profile drawer state and field grouping from an archived snapshot row.
 
 use crate::preferences::Preferences;
+use serde_json::{Map, Value};
 
-/// The staff member a click opened and how far their row has got.
 #[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct StaffProfile {
     pub save_id: i64,
     pub uid: i64,
-    /// The name from the table row, shown while the archived row is read.
     pub name: String,
     pub unique_id: Option<i64>,
     pub job: Option<String>,
@@ -28,140 +21,60 @@ pub struct StaffProfile {
     pub detail: Detail,
     raw_json: Option<String>,
 }
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Detail {
+    #[default]
     Loading,
     Ready(Vec<Group>),
     Failed(String),
 }
-
-/// One heading of the drawer and the fields under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub title: String,
     pub fields: Vec<Field>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub label: String,
     pub value: String,
-    /// A note for a value that needs one, such as a nation shown as its id.
     pub note: Option<&'static str>,
 }
-
-const IDENTITY: &[&str] = &[
-    "uid",
-    "unique_id",
-    "is_human_manager",
-    "name",
-    "first_name",
-    "last_name",
-    "common_name",
-    "full_name",
-    "legal_name",
-    "birth_date",
-    "age",
-    "nation_id",
-];
-const CONTRACT: &[&str] = &["has_contract", "wage", "contract_start", "contract_end"];
-
-const SIGNED_MONEY_FIELDS: &[&str] = &[
-    "balance",
-    "transfer_budget_allocated",
-    "transfer_budget_remaining",
-    "income_excluding_transfers",
-    "net_transfers",
-    "wage_bill",
-    "net",
-    "expenditure_excluding_transfers",
-    "total_income",
-    "total_expenditure",
-];
-const UNSIGNED_MONEY_FIELDS: &[&str] = &["total_value", "annual_value"];
-const WAGE_FIELDS: &[&str] = &["wage", "wage_budget_weekly", "wage_payroll_weekly"];
-const DATE_FIELDS: &[&str] = &[
-    "start",
-    "end",
-    "month",
-    "built_date",
-    "rebuilt_date",
-    "birth_date",
-    "contract_start",
-    "contract_end",
-];
-const CAPACITY_FIELDS: &[&str] = &[
-    "capacity",
-    "total_capacity",
-    "seated_capacity",
-    "seating_capacity",
-    "expansion_capacity",
-];
+fn has_key(keys: &str, key: &str) -> bool {
+    keys.split(' ').any(|k| k == key)
+}
+#[allow(dead_code)]
+pub fn groups(json: &str) -> Vec<Group> {
+    groups_with(json, &Preferences::default())
+}
+pub(super) fn should_skip_key(key: &str, parent: &Map<String, Value>) -> bool {
+    has_key(
+        "unknown team_id team_slot listed_club_uid in_club_lists list_indexes potential_range_code",
+        key,
+    ) || key.strip_suffix("_code").is_some_and(|b| {
+        has_key("gender corporate_facilities kind job", b) && parent.contains_key(b)
+    })
+}
+pub(super) fn resolve_nation(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Number(n) => n.as_i64().map(|id| crate::nations::label(Some(id)).text),
+        _ => None,
+    }
+}
 
 impl StaffProfile {
-    /// A drawer opened on a row, waiting for its archived fields.
     pub fn opening(save_id: i64, uid: i64, name: String) -> Self {
         Self {
             save_id,
             uid,
             name,
-            unique_id: None,
-            job: None,
-            club_name: None,
-            nation: None,
-            wage: None,
-            contract_end: None,
-            ca: None,
-            pa: None,
-            age: None,
-            detail: Detail::Loading,
-            raw_json: None,
+            ..Self::default()
         }
     }
-
-    /// Take a read's outcome formatted with default preferences.
     #[cfg(test)]
-    pub fn finish(
-        &mut self,
-        save_id: i64,
-        uid: i64,
-        result: Result<Option<String>, String>,
-    ) -> bool {
-        self.finish_formatted(save_id, uid, result, &Preferences::default())
+    pub fn finish(&mut self, save_id: i64, uid: i64, res: Result<Option<String>, String>) -> bool {
+        self.finish_formatted(save_id, uid, res, &Preferences::default())
     }
-
-    /// Take a read's outcome if it is the one this drawer asked for; a read for another staff
-    /// member or snapshot, or one that arrives after this drawer already has its answer, is
-    /// dropped. Returns whether it was taken.
-    pub fn finish_formatted(
-        &mut self,
-        save_id: i64,
-        uid: i64,
-        result: Result<Option<String>, String>,
-        prefs: &Preferences,
-    ) -> bool {
-        if (self.save_id, self.uid) != (save_id, uid) || self.detail != Detail::Loading {
-            return false;
-        }
-        match result {
-            Ok(Some(json)) => {
-                self.raw_json = Some(json);
-                self.apply_preferences(prefs);
-            }
-            Ok(None) => {
-                self.detail = Detail::Failed(String::from(
-                    "This staff member is no longer in the imported snapshot.",
-                ));
-            }
-            Err(error) => {
-                self.detail = Detail::Failed(error);
-            }
-        }
-        true
-    }
-
-    /// Re-format this profile's money, wages, dates, and summary fields with updated preferences.
     #[allow(dead_code)]
     pub fn format_with(&mut self, prefs: &Preferences) {
         if self.raw_json.is_some() {
@@ -169,291 +82,217 @@ impl StaffProfile {
         }
     }
 
+    pub fn finish_formatted(
+        &mut self,
+        save_id: i64,
+        uid: i64,
+        res: Result<Option<String>, String>,
+        prefs: &Preferences,
+    ) -> bool {
+        if (self.save_id, self.uid) != (save_id, uid) || self.detail != Detail::Loading {
+            return false;
+        }
+        match res {
+            Ok(Some(json)) => {
+                self.raw_json = Some(json);
+                self.apply_preferences(prefs);
+            }
+            Ok(None) => {
+                self.detail = Detail::Failed(
+                    "This staff member is no longer in the imported snapshot.".into(),
+                )
+            }
+            Err(e) => self.detail = Detail::Failed(e),
+        }
+        true
+    }
     fn apply_preferences(&mut self, prefs: &Preferences) {
         let Some(json) = self.raw_json.as_deref() else {
             return;
         };
-        if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(json) {
+        if let Ok(v) = serde_json::from_str::<Value>(json)
+            && v.is_object()
+        {
+            let s = |k| v[k].as_str().filter(|s| !s.is_empty());
             if self.name.is_empty()
-                && let Some(name) = object.get("name").and_then(Value::as_str)
-                && !name.is_empty()
+                && let Some(n) = s("name")
             {
-                self.name = name.to_owned();
+                self.name = n.into();
             }
-            self.unique_id = object.get("unique_id").and_then(Value::as_i64);
-            self.job = object
-                .get("job")
-                .and_then(Value::as_str)
-                .map(|raw| format_coded("job", raw));
-            self.club_name = object
-                .get("club_name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            self.nation = resolve_nation(object.get("nation_id"));
-            self.wage = object
-                .get("wage")
-                .and_then(Value::as_i64)
-                .map(|amount| prefs.wage(amount));
-            self.contract_end = object
-                .get("contract_end")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(|date| prefs.game_date_text(date));
-            self.ca = object
-                .get("ability")
-                .and_then(|ability| ability.get("current"))
-                .and_then(Value::as_i64);
-            self.pa = object
-                .get("ability")
-                .and_then(|ability| ability.get("potential"))
-                .and_then(Value::as_i64);
-            self.age = object.get("age").and_then(Value::as_i64);
+            self.unique_id = v["unique_id"].as_i64();
+            self.job = v["job"].as_str().map(|r| format_coded("job", r));
+            self.club_name = s("club_name").map(str::to_owned);
+            self.nation = resolve_nation(v.get("nation_id"));
+            self.wage = v["wage"].as_i64().map(|a| prefs.wage(a));
+            self.contract_end = s("contract_end").map(|d| prefs.game_date_text(d));
+            (self.ca, self.pa, self.age) = (
+                v["ability"]["current"].as_i64(),
+                v["ability"]["potential"].as_i64(),
+                v["age"].as_i64(),
+            );
         }
         self.detail = Detail::Ready(groups_with(json, prefs));
     }
 }
 
-/// A staff row's fields under headings formatted with default preferences.
-#[allow(dead_code)]
-pub fn groups(json: &str) -> Vec<Group> {
-    groups_with(json, &Preferences::default())
-}
-
-/// A staff row's fields under headings: who they are, where they work, their contract, then
-/// each object the reader wrote (ability, personality, attributes, preferences) as its own
-/// group, in the row's order, with internal decoder dumps omitted and values formatted via `prefs`.
 pub fn groups_with(json: &str, prefs: &Preferences) -> Vec<Group> {
-    let object = match serde_json::from_str::<Value>(json) {
-        Ok(Value::Object(object)) => object,
-        Ok(_) | Err(_) => {
-            return vec![Group {
-                title: String::from("Unreadable row"),
-                fields: vec![Field {
-                    label: String::from("Archived row"),
-                    value: String::from("The archived row is not a JSON object."),
-                    note: None,
-                }],
-            }];
-        }
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json) else {
+        return vec![Group {
+            title: "Unreadable row".into(),
+            fields: vec![Field {
+                label: "Archived row".into(),
+                value: "The archived row is not a JSON object.".into(),
+                note: None,
+            }],
+        }];
     };
-    let mut identity = Vec::new();
-    let mut work = Vec::new();
-    let mut contract = Vec::new();
-    let mut nested = Vec::new();
-    for (key, value) in &object {
-        if should_skip_key(key, &object) {
+    const ID: &str = "uid unique_id is_human_manager name first_name last_name common_name full_name legal_name birth_date age nation_id";
+    let (mut id, mut work, mut contract, mut nested) = (vec![], vec![], vec![], vec![]);
+    for (k, v) in &obj {
+        if should_skip_key(k, &obj) {
             continue;
         }
-        match value {
+        match v {
             Value::Object(inner) => nested.push(Group {
-                title: crate::labels::label(key),
+                title: crate::labels::label(k),
                 fields: flatten(inner, "", prefs),
             }),
-            _ if IDENTITY.contains(&key.as_str()) => {
-                identity.push(field_with(key, "", value, prefs))
+            _ if has_key(ID, k) => id.push(field_with(k, "", v, prefs)),
+            _ if has_key("has_contract wage contract_start contract_end", k) => {
+                contract.push(field_with(k, "", v, prefs))
             }
-            _ if CONTRACT.contains(&key.as_str()) => {
-                contract.push(field_with(key, "", value, prefs))
-            }
-            _ => work.push(field_with(key, "", value, prefs)),
+            _ => work.push(field_with(k, "", v, prefs)),
         }
     }
     [
-        ("Person", identity),
+        ("Person", id),
         ("Club and job", work),
         ("Contract", contract),
     ]
     .into_iter()
-    .map(|(title, fields)| Group {
-        title: String::from(title),
+    .map(|(t, fields)| Group {
+        title: t.into(),
         fields,
     })
     .chain(nested)
-    .filter(|group| !group.fields.is_empty())
+    .filter(|g| !g.fields.is_empty())
     .collect()
 }
 
-/// Internal decoder keys and redundant numeric codes that should never clutter a profile drawer.
-pub(super) fn should_skip_key(key: &str, parent: &Map<String, Value>) -> bool {
-    match key {
-        "unknown"
-        | "team_id"
-        | "team_slot"
-        | "listed_club_uid"
-        | "in_club_lists"
-        | "list_indexes"
-        | "potential_range_code" => true,
-        "gender_code" => parent.contains_key("gender"),
-        "corporate_facilities_code" => parent.contains_key("corporate_facilities"),
-        "kind_code" => parent.contains_key("kind"),
-        "job_code" => parent.contains_key("job"),
-        _ => false,
-    }
-}
-
-/// An object's fields as one list, a deeper object's fields named after it.
-fn flatten(object: &Map<String, Value>, prefix: &str, prefs: &Preferences) -> Vec<Field> {
+fn flatten(obj: &Map<String, Value>, prefix: &str, prefs: &Preferences) -> Vec<Field> {
     let mut fields = Vec::new();
-    for (key, value) in object {
-        if should_skip_key(key, object) {
+    for (k, v) in obj {
+        if should_skip_key(k, obj) {
             continue;
         }
-        match value {
-            Value::Object(inner) => {
-                let prefix = format!("{prefix}{} · ", crate::labels::label(key));
-                fields.extend(flatten(inner, &prefix, prefs));
-            }
-            _ => fields.push(field_with(key, prefix, value, prefs)),
+        match v {
+            Value::Object(inner) => fields.extend(flatten(
+                inner,
+                &format!("{prefix}{} · ", crate::labels::label(k)),
+                prefs,
+            )),
+            _ => fields.push(field_with(k, prefix, v, prefs)),
         }
     }
     fields
 }
 
 pub(super) fn field_with(key: &str, prefix: &str, value: &Value, prefs: &Preferences) -> Field {
-    let label = field_label(key, prefix, value);
+    const PITCH: &str = "pitch_length_dm pitch_width_dm pitch_min_length_dm pitch_min_width_dm pitch_max_length_dm pitch_max_width_dm";
+    const SIGNED: &str = "balance transfer_budget_allocated transfer_budget_remaining income_excluding_transfers net_transfers wage_bill net expenditure_excluding_transfers total_income total_expenditure";
+    const DATES: &str =
+        "start end month built_date rebuilt_date birth_date contract_start contract_end";
+    const CAPS: &str =
+        "capacity total_capacity seated_capacity seating_capacity expansion_capacity";
+    let base = match key {
+        k if has_key(PITCH, k) => format!("Pitch {}", k[6..k.len() - 3].replace('_', " ")),
+        "nation_id" if value.is_string() => "Nation".into(),
+        "fa_nation_id" if value.is_string() => "FA Nation".into(),
+        k => crate::labels::label(
+            k.strip_suffix("_dm")
+                .filter(|_| value.is_number())
+                .unwrap_or(k),
+        ),
+    };
+    let label = format!("{prefix}{base}");
     if matches!(key, "nation_id" | "fa_nation_id") && !value.is_string() {
-        let nation = crate::nations::label(value.as_i64());
+        let n = crate::nations::label(value.as_i64());
         return Field {
             label,
-            value: nation.text,
-            note: (!nation.note.is_empty()).then_some(nation.note),
+            value: n.text,
+            note: (!n.note.is_empty()).then_some(n.note),
         };
     }
-    if value.is_null() {
-        return field_text(label, String::from("—"));
-    }
-    if SIGNED_MONEY_FIELDS.contains(&key)
-        && let Some(amount) = value.as_i64()
-    {
-        return field_text(label, prefs.signed_money(amount));
-    }
-    if UNSIGNED_MONEY_FIELDS.contains(&key)
-        && let Some(amount) = value.as_i64()
-    {
-        return field_text(label, prefs.money(amount));
-    }
-    if WAGE_FIELDS.contains(&key)
-        && let Some(amount) = value.as_i64()
-    {
-        return field_text(label, prefs.wage(amount));
-    }
-    if DATE_FIELDS.contains(&key)
-        && let Some(date) = value.as_str()
-    {
-        let trimmed = date.trim();
-        return field_text(
-            label,
-            if trimmed.is_empty() {
-                String::from("—")
-            } else {
-                prefs.game_date_text(trimmed)
-            },
-        );
-    }
-    if key.ends_with("_dm")
+    let val = if value.is_null() {
+        "—".into()
+    } else if let Some(n) = value.as_i64() {
+        if has_key(SIGNED, key) {
+            prefs.signed_money(n)
+        } else if has_key("total_value annual_value", key) {
+            prefs.money(n)
+        } else if has_key("wage wage_budget_weekly wage_payroll_weekly", key) {
+            prefs.wage(n)
+        } else if key.ends_with("_dm") {
+            format!("{:.1} m", n as f64 / 10.0)
+        } else if has_key(CAPS, key) {
+            crate::preferences::group_thousands(n)
+        } else {
+            n.to_string()
+        }
+    } else if key.ends_with("_dm")
         && let Some(dm) = value.as_f64()
     {
-        return field_text(label, format!("{:.1} m", dm / 10.0));
-    }
-    if CAPACITY_FIELDS.contains(&key)
-        && let Some(cap) = value.as_i64()
-    {
-        return field_text(label, crate::preferences::group_thousands(cap));
-    }
-    let formatted = match value {
-        Value::Bool(true) => String::from("Yes"),
-        Value::Bool(false) => String::from("No"),
-        Value::String(text) => format_coded(key, text),
-        Value::Array(items) => {
-            let joined: Vec<String> = items
-                .iter()
-                .filter(|item| !item.is_null())
-                .map(|item| match item {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-                .filter(|text| !text.trim().is_empty())
-                .collect();
-            if joined.is_empty() {
-                String::from("—")
+        format!("{:.1} m", dm / 10.0)
+    } else if let Some(s) = value.as_str() {
+        if has_key(DATES, key) {
+            let t = s.trim();
+            if t.is_empty() {
+                "—".into()
             } else {
-                joined.join(", ")
+                prefs.game_date_text(t)
             }
+        } else {
+            format_coded(key, s)
         }
-        other => other.to_string(),
+    } else if let Some(b) = value.as_bool() {
+        if b { "Yes" } else { "No" }.into()
+    } else if let Some(items) = value.as_array() {
+        let j: Vec<String> = items
+            .iter()
+            .filter(|i| !i.is_null())
+            .map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if j.is_empty() {
+            "—".into()
+        } else {
+            j.join(", ")
+        }
+    } else {
+        value.to_string()
     };
-    field_text(label, formatted)
-}
-
-fn field_label(key: &str, prefix: &str, value: &Value) -> String {
-    let base = match key {
-        "pitch_length_dm" => String::from("Pitch length"),
-        "pitch_width_dm" => String::from("Pitch width"),
-        "pitch_min_length_dm" => String::from("Pitch min length"),
-        "pitch_min_width_dm" => String::from("Pitch min width"),
-        "pitch_max_length_dm" => String::from("Pitch max length"),
-        "pitch_max_width_dm" => String::from("Pitch max width"),
-        "nation_id" if value.is_string() => String::from("Nation"),
-        "fa_nation_id" if value.is_string() => String::from("FA Nation"),
-        other => match other.strip_suffix("_dm") {
-            Some(stripped) if value.is_number() => crate::labels::label(stripped),
-            _ => crate::labels::label(other),
-        },
-    };
-    format!("{prefix}{base}")
+    Field {
+        label,
+        value: val,
+        note: None,
+    }
 }
 
 pub(super) fn format_coded(key: &str, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::from("—");
+    let t = raw.trim();
+    if t.is_empty() {
+        return "—".into();
     }
     match key {
-        "gender" => {
-            if trimmed.eq_ignore_ascii_case("men") {
-                String::from("Men's")
-            } else if trimmed.eq_ignore_ascii_case("women") {
-                String::from("Women's")
-            } else if trimmed.eq_ignore_ascii_case("unknown") {
-                String::from("Unspecified")
-            } else {
-                crate::labels::label(trimmed)
-            }
+        "gender" if t.eq_ignore_ascii_case("men") => "Men's".into(),
+        "gender" if t.eq_ignore_ascii_case("women") => "Women's".into(),
+        "gender" | "corporate_facilities" if t.eq_ignore_ascii_case("unknown") => {
+            "Unspecified".into()
         }
-        "corporate_facilities" => {
-            if trimmed.eq_ignore_ascii_case("unknown") {
-                String::from("Unspecified")
-            } else {
-                crate::labels::label(trimmed)
-            }
-        }
-        "job" | "kind" => {
-            if trimmed.eq_ignore_ascii_case("unknown") {
-                String::from("Other")
-            } else {
-                crate::labels::value(key, trimmed)
-            }
-        }
+        "gender" | "corporate_facilities" => crate::labels::label(t),
+        "job" | "kind" if t.eq_ignore_ascii_case("unknown") => "Other".into(),
+        "job" | "kind" => crate::labels::value(key, t),
         _ => crate::labels::value(key, raw),
-    }
-}
-
-pub(super) fn resolve_nation(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
-        Value::Number(number) => number
-            .as_i64()
-            .map(|id| crate::nations::label(Some(id)).text),
-        _ => None,
-    }
-}
-
-fn field_text(label: String, value: String) -> Field {
-    Field {
-        label,
-        value,
-        note: None,
     }
 }
 

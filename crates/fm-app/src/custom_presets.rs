@@ -1,16 +1,11 @@
 //! User-defined player-edit presets: named groups of fixed-width field operations saved in the
 //! user's config directory.
-//!
-//! Each preset stores canonical `fm_core::patch::Field` keys paired with a [`CustomOp`] (`Set`,
-//! `AtLeast`, or `Add`), and converts cleanly to [`fm_core::patch::Preset`] for preview or apply.
-//! The file is replaced atomically so a crash mid-write leaves the previous presets intact.
 
 use std::path::{Path, PathBuf};
 
 use fm_core::patch::{Field, Preset, PresetField, PresetOp};
 use serde::{Deserialize, Serialize};
 
-/// Metadata for one fixed-width player field that can be targeted by a custom preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomFieldSpec {
     pub key: &'static str,
@@ -18,342 +13,72 @@ pub struct CustomFieldSpec {
     pub group: &'static str,
 }
 
-/// Every fixed-width player field supported by [`fm_core::patch::Field::named`]: ability, match
-/// readiness, club/physical metadata, reputation, both feet, and all 52 player attributes (47
-/// visible + 5 hidden, matching the 54-byte attribute run together with `left_foot` and
-/// `right_foot`).
-pub fn all_writable_fields() -> Vec<CustomFieldSpec> {
-    vec![
-        // Ability
-        CustomFieldSpec {
-            key: "ability.current",
-            label: "Current ability",
-            group: "Ability",
-        },
-        CustomFieldSpec {
-            key: "ability.potential",
-            label: "Potential ability",
-            group: "Ability",
-        },
-        // Match readiness
-        CustomFieldSpec {
-            key: "condition",
-            label: "Condition",
-            group: "Match readiness",
-        },
-        CustomFieldSpec {
-            key: "match_sharpness",
-            label: "Match sharpness",
-            group: "Match readiness",
-        },
-        // Club & contract
-        CustomFieldSpec {
-            key: "transfer_value",
-            label: "Transfer value",
-            group: "Club & contract",
-        },
-        CustomFieldSpec {
-            key: "height",
-            label: "Height",
-            group: "Club & contract",
-        },
-        // Reputation
-        CustomFieldSpec {
-            key: "reputation.home",
-            label: "Home reputation",
-            group: "Reputation",
-        },
-        CustomFieldSpec {
-            key: "reputation.current",
-            label: "Current reputation",
-            group: "Reputation",
-        },
-        CustomFieldSpec {
-            key: "reputation.world",
-            label: "World reputation",
-            group: "Reputation",
-        },
-        // Feet
-        CustomFieldSpec {
-            key: "left_foot",
-            label: "Left foot",
-            group: "Feet",
-        },
-        CustomFieldSpec {
-            key: "right_foot",
-            label: "Right foot",
-            group: "Feet",
-        },
-        // Technical (10)
-        CustomFieldSpec {
-            key: "attribute.crossing",
-            label: "Crossing",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.dribbling",
-            label: "Dribbling",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.finishing",
-            label: "Finishing",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.first_touch",
-            label: "First Touch",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.heading",
-            label: "Heading",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.long_shots",
-            label: "Long Shots",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.marking",
-            label: "Marking",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.passing",
-            label: "Passing",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.tackling",
-            label: "Tackling",
-            group: "Technical",
-        },
-        CustomFieldSpec {
-            key: "attribute.technique",
-            label: "Technique",
-            group: "Technical",
-        },
-        // Mental (14)
-        CustomFieldSpec {
-            key: "attribute.aggression",
-            label: "Aggression",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.anticipation",
-            label: "Anticipation",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.bravery",
-            label: "Bravery",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.composure",
-            label: "Composure",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.concentration",
-            label: "Concentration",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.decisions",
-            label: "Decisions",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.determination",
-            label: "Determination",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.flair",
-            label: "Flair",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.leadership",
-            label: "Leadership",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.off_the_ball",
-            label: "Off the Ball",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.positioning",
-            label: "Positioning",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.teamwork",
-            label: "Teamwork",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.vision",
-            label: "Vision",
-            group: "Mental",
-        },
-        CustomFieldSpec {
-            key: "attribute.work_rate",
-            label: "Work Rate",
-            group: "Mental",
-        },
-        // Physical (8)
-        CustomFieldSpec {
-            key: "attribute.acceleration",
-            label: "Acceleration",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.agility",
-            label: "Agility",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.balance",
-            label: "Balance",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.jumping_reach",
-            label: "Jumping Reach",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.natural_fitness",
-            label: "Natural Fitness",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.pace",
-            label: "Pace",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.stamina",
-            label: "Stamina",
-            group: "Physical",
-        },
-        CustomFieldSpec {
-            key: "attribute.strength",
-            label: "Strength",
-            group: "Physical",
-        },
-        // Goalkeeping (11)
-        CustomFieldSpec {
-            key: "attribute.aerial_reach",
-            label: "Aerial Reach",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.command_of_area",
-            label: "Command of Area",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.communication",
-            label: "Communication",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.eccentricity",
-            label: "Eccentricity",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.handling",
-            label: "Handling",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.kicking",
-            label: "Kicking",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.one_on_ones",
-            label: "One on Ones",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.punching",
-            label: "Punching",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.reflexes",
-            label: "Reflexes",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.rushing_out",
-            label: "Rushing Out",
-            group: "Goalkeeping",
-        },
-        CustomFieldSpec {
-            key: "attribute.throwing",
-            label: "Throwing",
-            group: "Goalkeeping",
-        },
-        // Set Pieces (4)
-        CustomFieldSpec {
-            key: "attribute.corners",
-            label: "Corners",
-            group: "Set Pieces",
-        },
-        CustomFieldSpec {
-            key: "attribute.free_kick_taking",
-            label: "Free Kick Taking",
-            group: "Set Pieces",
-        },
-        CustomFieldSpec {
-            key: "attribute.long_throws",
-            label: "Long Throws",
-            group: "Set Pieces",
-        },
-        CustomFieldSpec {
-            key: "attribute.penalty_taking",
-            label: "Penalty Taking",
-            group: "Set Pieces",
-        },
-        // Hidden (5)
-        CustomFieldSpec {
-            key: "attribute.consistency",
-            label: "Consistency",
-            group: "Hidden",
-        },
-        CustomFieldSpec {
-            key: "attribute.dirtiness",
-            label: "Dirtiness",
-            group: "Hidden",
-        },
-        CustomFieldSpec {
-            key: "attribute.important_matches",
-            label: "Important Matches",
-            group: "Hidden",
-        },
-        CustomFieldSpec {
-            key: "attribute.injury_proneness",
-            label: "Injury Proneness",
-            group: "Hidden",
-        },
-        CustomFieldSpec {
-            key: "attribute.versatility",
-            label: "Versatility",
-            group: "Hidden",
-        },
-    ]
+macro_rules! field_specs {
+    (
+        core: [ $( ($ck:literal, $cl:literal, $cg:literal) ),+ $(,)? ],
+        attrs: [ $( $group:literal => [ $( ($ak:literal, $al:literal) ),+ $(,)? ] ),+ $(,)? ]
+    ) => {
+        &[
+            $( CustomFieldSpec { key: $ck, label: $cl, group: $cg }, )+
+            $( $( CustomFieldSpec { key: concat!("attribute.", $ak), label: $al, group: $group }, )+ )+
+        ]
+    };
 }
 
-/// Serializable preset operation corresponding to [`fm_core::patch::PresetOp`].
+const WRITABLE_FIELDS: &[CustomFieldSpec] = field_specs! {
+    core: [
+        ("ability.current", "Current ability", "Ability"),
+        ("ability.potential", "Potential ability", "Ability"),
+        ("condition", "Condition", "Match readiness"),
+        ("match_sharpness", "Match sharpness", "Match readiness"),
+        ("transfer_value", "Transfer value", "Club & contract"),
+        ("height", "Height", "Club & contract"),
+        ("reputation.home", "Home reputation", "Reputation"),
+        ("reputation.current", "Current reputation", "Reputation"),
+        ("reputation.world", "World reputation", "Reputation"),
+        ("left_foot", "Left foot", "Feet"),
+        ("right_foot", "Right foot", "Feet"),
+    ],
+    attrs: [
+        "Technical" => [
+            ("crossing", "Crossing"), ("dribbling", "Dribbling"), ("finishing", "Finishing"),
+            ("first_touch", "First Touch"), ("heading", "Heading"), ("long_shots", "Long Shots"),
+            ("marking", "Marking"), ("passing", "Passing"), ("tackling", "Tackling"), ("technique", "Technique"),
+        ],
+        "Mental" => [
+            ("aggression", "Aggression"), ("anticipation", "Anticipation"), ("bravery", "Bravery"),
+            ("composure", "Composure"), ("concentration", "Concentration"), ("decisions", "Decisions"),
+            ("determination", "Determination"), ("flair", "Flair"), ("leadership", "Leadership"),
+            ("off_the_ball", "Off the Ball"), ("positioning", "Positioning"), ("teamwork", "Teamwork"),
+            ("vision", "Vision"), ("work_rate", "Work Rate"),
+        ],
+        "Physical" => [
+            ("acceleration", "Acceleration"), ("agility", "Agility"), ("balance", "Balance"),
+            ("jumping_reach", "Jumping Reach"), ("natural_fitness", "Natural Fitness"),
+            ("pace", "Pace"), ("stamina", "Stamina"), ("strength", "Strength"),
+        ],
+        "Goalkeeping" => [
+            ("aerial_reach", "Aerial Reach"), ("command_of_area", "Command of Area"),
+            ("communication", "Communication"), ("eccentricity", "Eccentricity"), ("handling", "Handling"),
+            ("kicking", "Kicking"), ("one_on_ones", "One on Ones"), ("punching", "Punching"),
+            ("reflexes", "Reflexes"), ("rushing_out", "Rushing Out"), ("throwing", "Throwing"),
+        ],
+        "Set Pieces" => [
+            ("corners", "Corners"), ("free_kick_taking", "Free Kick Taking"),
+            ("long_throws", "Long Throws"), ("penalty_taking", "Penalty Taking"),
+        ],
+        "Hidden" => [
+            ("consistency", "Consistency"), ("dirtiness", "Dirtiness"),
+            ("important_matches", "Important Matches"), ("injury_proneness", "Injury Proneness"),
+            ("versatility", "Versatility"),
+        ],
+    ]
+};
+
+pub fn all_writable_fields() -> Vec<CustomFieldSpec> {
+    WRITABLE_FIELDS.to_vec()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "value", rename_all = "snake_case")]
 pub enum CustomOp {
@@ -365,9 +90,9 @@ pub enum CustomOp {
 impl CustomOp {
     pub fn to_preset_op(self) -> PresetOp {
         match self {
-            Self::Set(value) => PresetOp::Set(value),
-            Self::AtLeast(value) => PresetOp::AtLeast(value),
-            Self::Add(delta) => PresetOp::Add(delta),
+            Self::Set(v) => PresetOp::Set(v),
+            Self::AtLeast(v) => PresetOp::AtLeast(v),
+            Self::Add(d) => PresetOp::Add(d),
         }
     }
 }
@@ -381,21 +106,19 @@ impl From<CustomOp> for PresetOp {
 impl From<PresetOp> for CustomOp {
     fn from(op: PresetOp) -> Self {
         match op {
-            PresetOp::Set(value) => Self::Set(value),
-            PresetOp::AtLeast(value) => Self::AtLeast(value),
-            PresetOp::Add(delta) => Self::Add(delta),
+            PresetOp::Set(v) => Self::Set(v),
+            PresetOp::AtLeast(v) => Self::AtLeast(v),
+            PresetOp::Add(d) => Self::Add(d),
         }
     }
 }
 
-/// One field entry inside a [`SavedPreset`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPresetField {
     pub field: String,
     pub op: CustomOp,
 }
 
-/// A named user-defined preset persisted as JSON.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPreset {
     pub name: String,
@@ -404,7 +127,6 @@ pub struct SavedPreset {
 }
 
 impl SavedPreset {
-    /// Convert this saved preset into an executable [`fm_core::patch::Preset`].
     pub fn to_core_preset(&self) -> Result<Preset, String> {
         let name = self.name.trim();
         if name.is_empty() {
@@ -429,7 +151,6 @@ impl SavedPreset {
     }
 }
 
-/// All custom presets saved by the reader.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomPresets {
     #[serde(default)]
@@ -437,42 +158,32 @@ pub struct CustomPresets {
 }
 
 impl CustomPresets {
-    /// Insert a preset or replace an existing preset with the same name in place, keeping list
-    /// order stable.
     pub fn upsert(&mut self, mut preset: SavedPreset) {
         preset.name = preset.name.trim().to_owned();
         if preset.name.is_empty() {
             return;
         }
-        match self
-            .presets
-            .iter_mut()
-            .find(|existing| existing.name == preset.name)
-        {
+        match self.presets.iter_mut().find(|p| p.name == preset.name) {
             Some(existing) => *existing = preset,
             None => self.presets.push(preset),
         }
     }
 
-    /// Remove the preset with this exact name. Returns whether a preset was removed.
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.presets.len();
-        self.presets.retain(|preset| preset.name != name);
+        self.presets.retain(|p| p.name != name);
         self.presets.len() != before
     }
 
-    /// Look up a saved preset by exact name.
     pub fn find(&self, name: &str) -> Option<&SavedPreset> {
-        self.presets.iter().find(|preset| preset.name == name)
+        self.presets.iter().find(|p| p.name == name)
     }
 
-    /// Load presets from `path`, falling back to an empty list if missing or unreadable.
     #[cfg(test)]
     pub fn load_from(path: &Path) -> Self {
         load_from(path)
     }
 
-    /// Atomically persist these presets to `path`.
     #[cfg(test)]
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         save_to(path, self)
@@ -483,16 +194,15 @@ impl CustomPresets {
 pub fn config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"));
     fm_core::paths::config_path(&base, "custom-presets.json")
 }
 
-/// A missing or unreadable file is an empty preset list.
 pub fn load_from(path: &Path) -> CustomPresets {
     std::fs::read(path)
         .ok()
-        .and_then(|contents| serde_json::from_slice(&contents).ok())
+        .and_then(|c| serde_json::from_slice(&c).ok())
         .unwrap_or_default()
 }
 
@@ -500,9 +210,8 @@ pub fn save_to(path: &Path, presets: &CustomPresets) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let serialized = serde_json::to_vec_pretty(presets)?;
     let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serialized)?;
+    std::fs::write(&temporary, serde_json::to_vec_pretty(presets)?)?;
     std::fs::rename(temporary, path)
 }
 
@@ -541,7 +250,6 @@ mod tests {
             }
         }
 
-        // Every fixed field and both abilities must be represented.
         assert!(keys.contains("ability.current"));
         assert!(keys.contains("ability.potential"));
         for fixed in fm_core::patch::FIXED_FIELDS {
@@ -552,8 +260,6 @@ mod tests {
             );
         }
 
-        // Every attribute in the registered FM27 layout must match 1-to-1 (52 non-foot attributes
-        // + left_foot + right_foot = 54 attribute slots in the player record).
         let layout_attrs = fm_core::layouts::fm27::PLAYER_RECORDS.attribute_field_order;
         assert_eq!(attributes.len(), layout_attrs.len());
         for &attr in layout_attrs {
@@ -665,7 +371,6 @@ mod tests {
                 op: CustomOp::Add(1),
             }],
         });
-        // Replacing an existing name updates in place and keeps order.
         store.upsert(SavedPreset {
             name: String::from("Full fit"),
             fields: vec![
@@ -679,7 +384,6 @@ mod tests {
                 },
             ],
         });
-        // Blank names are ignored.
         store.upsert(SavedPreset {
             name: String::from("   "),
             fields: Vec::new(),

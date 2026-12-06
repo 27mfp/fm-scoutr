@@ -10,44 +10,88 @@ use std::collections::HashSet;
 use fm_store::PlayerRow;
 use unicode_normalization::UnicodeNormalization;
 
-/// A player row plus the folded keys its filters compare against.
+/// A player row plus the folded keys its filters, sorter and command palette compare against.
 ///
-/// Folding once per row keeps a keystroke from re-normalising 77,000 club names.
+/// Folding once per row on a worker thread keeps keystrokes and sorts from re-normalising 77,000
+/// player and club names. Positions are small ASCII codes, so they are matched directly without
+/// allocating duplicate strings.
 pub struct PlayerView {
     pub row: PlayerRow,
-    club_key: String,
-    position_keys: Vec<String>,
-    position_ratings: Vec<(String, u8)>,
+    pub(crate) name_key: String,
+    pub(crate) club_key: String,
 }
 
 impl PlayerView {
     pub fn new(row: PlayerRow) -> Self {
-        let club_key = fold(row.club.as_deref().unwrap_or(""));
-        let position_keys = row
-            .positions
-            .iter()
-            .map(|position| fold(position))
-            .collect();
-        let position_ratings = row
-            .position_ratings
-            .iter()
-            .map(|(code, rating)| (fold(code), *rating))
-            .collect();
+        let name_key = fold(&row.name);
+        let club_key = row.club.as_deref().map(fold).unwrap_or_default();
         Self {
             row,
+            name_key,
             club_key,
-            position_keys,
-            position_ratings,
         }
     }
 }
 
+/// Single-byte accent-folding map for Latin-1 Supplement (`U+00C0..=U+00FF`).
+/// `0` means "multi-char or special (fall back to NFKD)". Every non-zero entry is proven identical
+/// to `char::nfkd() -> filter(!is_combining_mark) -> flat_map(to_lowercase)` by exhaustive test.
+const LATIN1_FOLD: [u8; 64] = [
+    // C0..CF: À Á Â Ã Ä Å Æ Ç È É Ê Ë Ì Í Î Ï
+    b'a', b'a', b'a', b'a', b'a', b'a', 0, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
+    // D0..DF: Ð Ñ Ò Ó Ô Õ Ö × Ø Ù Ú Û Ü Ý Þ ß
+    0, b'n', b'o', b'o', b'o', b'o', b'o', 0, 0, b'u', b'u', b'u', b'u', b'y', 0, 0,
+    // E0..EF: à á â ã ä å æ ç è é ê ë ì í î ï
+    b'a', b'a', b'a', b'a', b'a', b'a', 0, b'c', b'e', b'e', b'e', b'e', b'i', b'i', b'i', b'i',
+    // F0..FF: ð ñ ò ó ô õ ö ÷ ø ù ú û ü ý þ ÿ
+    0, b'n', b'o', b'o', b'o', b'o', b'o', 0, 0, b'u', b'u', b'u', b'u', b'y', 0, b'y',
+];
+
 /// Lowercase and strip accents, the comparison the name search also folds.
+///
+/// Pure ASCII takes `to_ascii_lowercase()`; Latin-1 accented European names (`á, é, í, ó, ú, ã, õ,
+/// ç, ñ, ü, ö, ä, ...`) use an O(1) lookup table provably identical to NFKD + combining-mark
+/// stripping + lowercase. Any other Unicode code point falls back to full NFKD.
 pub fn fold(text: &str) -> String {
-    text.nfkd()
-        .filter(|character| !unicode_normalization::char::is_combining_mark(*character))
-        .flat_map(char::to_lowercase)
-        .collect()
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if cp < 0x80 {
+            out.push((cp as u8).to_ascii_lowercase() as char);
+        } else if (0xC0..=0xFF).contains(&cp) {
+            let mapped = LATIN1_FOLD[(cp - 0xC0) as usize];
+            if mapped != 0 {
+                out.push(mapped as char);
+            } else {
+                for c in ch.nfkd() {
+                    if !unicode_normalization::char::is_combining_mark(c) {
+                        out.extend(c.to_lowercase());
+                    }
+                }
+            }
+        } else {
+            for c in ch.nfkd() {
+                if !unicode_normalization::char::is_combining_mark(c) {
+                    out.extend(c.to_lowercase());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Fast prefix match against an already-folded prefix without allocating for ASCII codes.
+#[inline]
+fn starts_with_folded(code: &str, folded_prefix: &str) -> bool {
+    if code.is_ascii() && folded_prefix.is_ascii() {
+        let cb = code.as_bytes();
+        let pb = folded_prefix.as_bytes();
+        return cb.len() >= pb.len() && cb[..pb.len()].eq_ignore_ascii_case(pb);
+    }
+    fold(code).starts_with(folded_prefix)
 }
 
 /// The filter fields as the inputs hold them.
@@ -138,51 +182,56 @@ impl PlayerFilter {
     ) -> Vec<u32> {
         let club = fold(&self.club);
         let position = fold(&self.position);
-        let mut visible = Vec::new();
+        let has_club = !club.is_empty();
+        let has_pos = !position.is_empty();
+        let has_pa = self.pa_min.is_some() || self.pa_max.is_some();
+        let has_age = self.age_min.is_some() || self.age_max.is_some();
+        let has_filters = matched.is_some()
+            || has_club
+            || self.my_club
+            || self.club_gender.is_some()
+            || has_pos
+            || self.ca_min.is_some()
+            || self.ca_max.is_some()
+            || has_pa
+            || has_age
+            || self.wage_max.is_some()
+            || self.value_max.is_some()
+            || self.contract_before.is_some();
+        if !has_filters {
+            return (0..players.len() as u32).collect();
+        }
+        if self.my_club && my_club_uid.is_none() {
+            return Vec::new();
+        }
+        if matched.is_some_and(HashSet::is_empty) {
+            return Vec::new();
+        }
+        let mut visible = Vec::with_capacity(if has_club || self.my_club || matched.is_some() {
+            256
+        } else {
+            players.len() / 2
+        });
+        // Check cheapest scalar predicates first to reject non-matching rows before hashing or
+        // substring scanning.
         for (index, player) in players.iter().enumerate() {
-            if let Some(matched) = matched
-                && !matched.contains(&player.row.uid)
-            {
+            let row = &player.row;
+            if self.my_club && row.club_uid != my_club_uid {
                 continue;
             }
-            if !club.is_empty() && !player.club_key.contains(&club) {
-                continue;
-            }
-            if self.my_club && player.row.club_uid != my_club_uid {
-                continue;
-            }
-            if let (Some(wanted), Some(actual)) = (self.club_gender, player.row.club_gender)
+            if let (Some(wanted), Some(actual)) = (self.club_gender, row.club_gender)
                 && actual != wanted
             {
                 continue;
             }
-            if !position.is_empty()
-                && !player
-                    .position_keys
-                    .iter()
-                    .any(|key| key.starts_with(&position))
-            {
-                continue;
-            }
-            // Familiarity narrows a position filter; on its own it asks nothing.
-            if !position.is_empty()
-                && let Some(minimum) = self.familiarity_min
-                && !player
-                    .position_ratings
-                    .iter()
-                    .any(|(code, rating)| code.starts_with(&position) && *rating >= minimum)
-            {
-                continue;
-            }
-            let ability = player.row.current_ability;
+            let ability = row.current_ability;
             if self.ca_min.is_some_and(|minimum| ability < minimum)
                 || self.ca_max.is_some_and(|maximum| ability > maximum)
             {
                 continue;
             }
-            // A player whose potential is stored as an unknown range has no PA to compare.
-            if self.pa_min.is_some() || self.pa_max.is_some() {
-                let Some(potential) = player.row.potential_ability else {
+            if has_pa {
+                let Some(potential) = row.potential_ability else {
                     continue;
                 };
                 if self.pa_min.is_some_and(|minimum| potential < minimum)
@@ -191,8 +240,8 @@ impl PlayerFilter {
                     continue;
                 }
             }
-            if self.age_min.is_some() || self.age_max.is_some() {
-                let Some(age) = player.row.age else {
+            if has_age {
+                let Some(age) = row.age else {
                     continue;
                 };
                 if self.age_min.is_some_and(|minimum| age < minimum)
@@ -201,10 +250,8 @@ impl PlayerFilter {
                     continue;
                 }
             }
-            // A row with no wage, value or contract date cannot satisfy a bound on it, the way
-            // an unknown potential cannot satisfy a PA bound.
             if let Some(maximum) = self.wage_max {
-                let Some(wage) = player.row.wage else {
+                let Some(wage) = row.wage else {
                     continue;
                 };
                 if wage > maximum {
@@ -212,7 +259,7 @@ impl PlayerFilter {
                 }
             }
             if let Some(maximum) = self.value_max {
-                let Some(value) = player.row.transfer_value else {
+                let Some(value) = row.transfer_value else {
                     continue;
                 };
                 if value > maximum {
@@ -220,12 +267,38 @@ impl PlayerFilter {
                 }
             }
             if let Some(before) = &self.contract_before {
-                let Some(end) = player.row.contract_end.as_deref() else {
+                let Some(end) = row.contract_end.as_deref() else {
                     continue;
                 };
                 if end > before.as_str() {
                     continue;
                 }
+            }
+            if has_pos
+                && !row
+                    .positions
+                    .iter()
+                    .any(|code| starts_with_folded(code, &position))
+            {
+                continue;
+            }
+            // Familiarity narrows a position filter; on its own it asks nothing.
+            if has_pos
+                && let Some(minimum) = self.familiarity_min
+                && !row
+                    .position_ratings
+                    .iter()
+                    .any(|(code, rating)| *rating >= minimum && starts_with_folded(code, &position))
+            {
+                continue;
+            }
+            if let Some(matched) = matched
+                && !matched.contains(&row.uid)
+            {
+                continue;
+            }
+            if has_club && !player.club_key.contains(&club) {
+                continue;
             }
             visible.push(index as u32);
         }
@@ -264,7 +337,7 @@ fn familiarity(text: &str) -> Result<Option<u8>, String> {
     Ok(Some(value))
 }
 
-/// A contract cut-off must be an ISO `YYYY-MM-DD` date, which sorts as text.
+/// A contract cut-off must be a valid calendar ISO `YYYY-MM-DD` date, which sorts as text.
 fn contract_date(text: &str) -> Result<Option<String>, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -278,9 +351,8 @@ fn contract_date(text: &str) -> Result<Option<String>, String> {
             .iter()
             .enumerate()
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit());
-    let month = shaped.then(|| text[5..7].parse::<u8>().ok()).flatten();
-    let day = shaped.then(|| text[8..10].parse::<u8>().ok()).flatten();
-    if !matches!((month, day), (Some(1..=12), Some(1..=31))) {
+    let valid = shaped && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok();
+    if !valid {
         return Err(format!(
             "Contract end must be a date like 2028-06-30, not {text:?}"
         ));
@@ -319,7 +391,7 @@ pub fn csv_line(player: &PlayerRow) -> String {
 /// Neutralise spreadsheet formulas, then quote fields that would split the record.
 pub fn csv_field(text: &str) -> String {
     let escaped;
-    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
         escaped = format!("'{text}");
         escaped.as_str()
     } else {

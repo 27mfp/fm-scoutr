@@ -1,17 +1,11 @@
 //! Window-free state and data parsers for the Manager Home Dashboard (`DashboardView`).
-//!
-//! Aggregates offline save tables (`players`, `fixtures`, `finances`, `injuries`) into a compact
-//! [`DashboardData`] summary without touching `gpui` or a window.
 
+use super::fixtures_view::{FixtureRow, parse_club_fixtures_with_competitions};
+use chrono::{Months, NaiveDate};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{Months, NaiveDate};
-use serde_json::Value;
-
-use super::fixtures_view::{FixtureRow, parse_club_fixtures_with_competitions};
-
-/// Aggregated snapshot shown on the Manager Home Dashboard.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DashboardData {
     pub club_name: Option<String>,
@@ -34,313 +28,6 @@ pub struct DashboardData {
     pub latest_expenditure: Option<i64>,
     pub latest_finance_month: Option<String>,
 }
-
-/// Extract `(latest_finance_month, latest_balance, latest_income, latest_expenditure)` for
-/// `club_uid` from `fm_core`'s `finances` JSON lines.
-///
-/// Exact keys from `crates/fm-core/src/tables/finances.rs`: `club_uid`, `month`, `balance`,
-/// `total_income`, `total_expenditure`.
-pub fn parse_finances_latest(
-    finance_jsons: &[String],
-    club_uid: u32,
-) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
-    let target = u64::from(club_uid);
-    let mut best_month: Option<String> = None;
-    let mut best_values: Option<(Option<i64>, Option<i64>, Option<i64>)> = None;
-
-    for raw in finance_jsons {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        if value.get("club_uid").and_then(Value::as_u64) != Some(target) {
-            continue;
-        }
-        let month = value
-            .get("month")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        let is_newer = match (&best_month, &month) {
-            (None, _) => true,
-            (Some(prev), Some(curr)) => curr.as_str() >= prev.as_str(),
-            (Some(_), None) => false,
-        };
-        if is_newer {
-            best_month = month;
-            best_values = Some((
-                value.get("balance").and_then(Value::as_i64),
-                value.get("total_income").and_then(Value::as_i64),
-                value.get("total_expenditure").and_then(Value::as_i64),
-            ));
-        }
-    }
-
-    match best_values {
-        Some((balance, income, expenditure)) => (best_month, balance, income, expenditure),
-        None => (None, None, None, None),
-    }
-}
-
-/// Extract current club injuries as `(player_name, injury_detail)` pairs from `fm_core`'s
-/// `injuries` JSON lines.
-///
-/// Exact keys from `crates/fm-core/src/tables/injuries/mod.rs`: `kind` (`"typed"` for active
-/// typed injuries vs `"history"` for historical injury log entries), `player_uid`, `player_name`,
-/// `date`, `type_id`, `type_name`. Historical log rows (`kind == "history"`) are excluded.
-pub fn parse_club_injuries(
-    injury_jsons: &[String],
-    squad_uids: &HashSet<u64>,
-    player_names: &HashMap<u64, String>,
-) -> Vec<(String, String)> {
-    // Keep one entry per injured squad player, preferring the latest dated entry if duplicates occur.
-    let mut by_player: HashMap<u64, (String, String, String)> = HashMap::new();
-
-    for raw in injury_jsons {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        let kind = value.get("kind").and_then(Value::as_str);
-        if kind == Some("history") {
-            continue;
-        }
-        let Some(uid) = value.get("player_uid").and_then(Value::as_u64) else {
-            continue;
-        };
-        if !squad_uids.contains(&uid) {
-            continue;
-        }
-
-        let name = player_names
-            .get(&uid)
-            .cloned()
-            .or_else(|| {
-                value
-                    .get("player_name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| format!("Player #{uid}"));
-
-        let label = value
-            .get("type_name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                value
-                    .get("type_id")
-                    .and_then(Value::as_u64)
-                    .map(|id| format!("Injury #{id}"))
-            })
-            .unwrap_or_else(|| String::from("Injured"));
-
-        let date = value
-            .get("date")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default()
-            .to_owned();
-
-        let detail = if date.is_empty() {
-            label
-        } else {
-            format!("{label} · since {date}")
-        };
-
-        let replace = match by_player.get(&uid) {
-            None => true,
-            Some((_, _, existing_date)) => date.as_str() >= existing_date.as_str(),
-        };
-        if replace {
-            by_player.insert(uid, (name, detail, date));
-        }
-    }
-
-    let mut entries: Vec<(String, String, String)> = by_player.into_values().collect();
-    // Earliest onset date first (undated last), then player name ascending.
-    entries.sort_by(|a, b| {
-        a.2.is_empty()
-            .cmp(&b.2.is_empty())
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    entries
-        .into_iter()
-        .map(|(name, detail, _)| (name, detail))
-        .collect()
-}
-
-/// Assemble a complete [`DashboardData`] snapshot from raw decoded save table rows.
-#[allow(clippy::too_many_arguments)]
-pub fn build_dashboard_data(
-    club_uid: Option<u32>,
-    club_name: Option<String>,
-    in_game_date: Option<String>,
-    squad_jsons: &[String],
-    fixture_jsons: &[String],
-    finance_jsons: &[String],
-    injury_jsons: &[String],
-    loaned_out: usize,
-) -> DashboardData {
-    build_dashboard_data_with_competitions(
-        club_uid,
-        club_name,
-        in_game_date,
-        squad_jsons,
-        fixture_jsons,
-        finance_jsons,
-        injury_jsons,
-        loaned_out,
-        &HashMap::new(),
-    )
-}
-
-/// Same as [`build_dashboard_data`], resolving fixture competition labels from
-/// `competition_names` when available.
-#[allow(clippy::too_many_arguments)]
-pub fn build_dashboard_data_with_competitions(
-    club_uid: Option<u32>,
-    club_name: Option<String>,
-    in_game_date: Option<String>,
-    squad_jsons: &[String],
-    fixture_jsons: &[String],
-    finance_jsons: &[String],
-    injury_jsons: &[String],
-    loaned_out: usize,
-    competition_names: &HashMap<u64, String>,
-) -> DashboardData {
-    let parsed_players: Vec<Value> = squad_jsons
-        .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(Value::is_object)
-        .collect();
-
-    let squad_total = parsed_players.len();
-    let is_first_team = |v: &Value| v.get("team_slot").and_then(Value::as_u64) == Some(0);
-    let squad_first_team = parsed_players.iter().filter(|v| is_first_team(v)).count();
-    let has_first_team = squad_first_team > 0;
-
-    let today = in_game_date
-        .as_deref()
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    let deadline = today.and_then(|d| d.checked_add_months(Months::new(6)));
-
-    let mut squad_uids = HashSet::with_capacity(squad_total);
-    let mut player_names = HashMap::with_capacity(squad_total);
-    let mut ages = Vec::new();
-    let mut cas = Vec::new();
-    let mut expiring_6m = 0usize;
-    let mut loaned_in = 0usize;
-    let mut suspended = 0usize;
-
-    for player in &parsed_players {
-        if let Some(uid) = player.get("uid").and_then(Value::as_u64) {
-            squad_uids.insert(uid);
-            if let Some(name) = player
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                player_names.insert(uid, name.to_owned());
-            }
-        }
-        if has_first_team && !is_first_team(player) {
-            continue;
-        }
-        if let Some(age) = player.get("age").and_then(Value::as_u64) {
-            ages.push(age as f64);
-        }
-        if let Some(ca) = player
-            .get("ability")
-            .and_then(|a| a.get("current"))
-            .and_then(Value::as_u64)
-        {
-            cas.push(ca as f64);
-        }
-        if player.get("on_loan").and_then(Value::as_bool) == Some(true) {
-            loaned_in += 1;
-        }
-        if player
-            .get("suspensions")
-            .and_then(Value::as_array)
-            .is_some_and(|s| !s.is_empty())
-        {
-            suspended += 1;
-        }
-        if let (Some(today), Some(deadline), Some(end_str)) = (
-            today,
-            deadline,
-            player
-                .get("contract")
-                .and_then(|c| c.get("end"))
-                .and_then(Value::as_str),
-        ) && let Ok(end) = NaiveDate::parse_from_str(end_str, "%Y-%m-%d")
-            && (today..=deadline).contains(&end)
-        {
-            expiring_6m += 1;
-        }
-    }
-
-    let avg =
-        |vals: &[f64]| (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64);
-
-    let (next_match, recent_results) = if let Some(uid) = club_uid {
-        let name = club_name.as_deref().unwrap_or("");
-        let (upcoming, played) = parse_club_fixtures_with_competitions(
-            fixture_jsons,
-            uid,
-            name,
-            in_game_date.as_deref(),
-            competition_names,
-        );
-        (
-            upcoming.into_iter().next(),
-            played.into_iter().take(5).collect(),
-        )
-    } else {
-        (None, Vec::new())
-    };
-
-    let injured_players = parse_club_injuries(injury_jsons, &squad_uids, &player_names);
-    let injured_count = injured_players.len();
-
-    let (latest_finance_month, latest_balance, latest_income, latest_expenditure) = match club_uid {
-        Some(uid) => parse_finances_latest(finance_jsons, uid),
-        None => (None, None, None, None),
-    };
-
-    DashboardData {
-        club_name,
-        club_uid,
-        in_game_date,
-        next_match,
-        recent_results,
-        squad_first_team,
-        squad_total,
-        avg_age: avg(&ages),
-        avg_ca: avg(&cas),
-        expiring_6m,
-        injured_count,
-        injured_players,
-        loaned_in,
-        loaned_out,
-        suspended,
-        latest_balance,
-        latest_income,
-        latest_expenditure,
-        latest_finance_month,
-    }
-}
-
-/// Window-free state for the Manager Home Dashboard across renders.
 #[derive(Debug, Default)]
 pub struct DashboardView {
     pub save: Option<PathBuf>,
@@ -348,62 +35,239 @@ pub struct DashboardView {
     pub error: Option<String>,
     pub data: Option<DashboardData>,
 }
+fn ts<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v[k].as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_dashboard_data(
+    uid: Option<u32>,
+    name: Option<String>,
+    date: Option<String>,
+    squad: &[String],
+    fixtures: &[String],
+    finances: &[String],
+    injuries: &[String],
+    loaned_out: usize,
+) -> DashboardData {
+    build_dashboard_data_with_competitions(
+        uid,
+        name,
+        date,
+        squad,
+        fixtures,
+        finances,
+        injuries,
+        loaned_out,
+        &HashMap::new(),
+    )
+}
+
+pub fn parse_finances_latest(
+    jsons: &[String],
+    club_uid: u32,
+) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
+    let target = Some(u64::from(club_uid));
+    let mut best: Option<(Option<String>, Option<i64>, Option<i64>, Option<i64>)> = None;
+    for raw in jsons {
+        let Ok(v) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        if v["club_uid"].as_u64() != target {
+            continue;
+        }
+        let m = ts(&v, "month").map(str::to_owned);
+        let newer = match (&best, &m) {
+            (None, _) | (Some((None, ..)), _) => true,
+            (Some((Some(p), ..)), Some(c)) => c.as_str() >= p.as_str(),
+            _ => false,
+        };
+        if newer {
+            best = Some((
+                m,
+                v["balance"].as_i64(),
+                v["total_income"].as_i64(),
+                v["total_expenditure"].as_i64(),
+            ));
+        }
+    }
+    best.unwrap_or((None, None, None, None))
+}
+
+pub fn parse_club_injuries(
+    jsons: &[String],
+    squad: &HashSet<u64>,
+    names: &HashMap<u64, String>,
+) -> Vec<(String, String)> {
+    let mut by_p: HashMap<u64, (String, String, String)> = HashMap::new();
+    for raw in jsons {
+        let Ok(v) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let Some(uid) = v["player_uid"].as_u64().filter(|u| squad.contains(u)) else {
+            continue;
+        };
+        if v["kind"].as_str() == Some("history") {
+            continue;
+        }
+        let name = names
+            .get(&uid)
+            .cloned()
+            .or_else(|| ts(&v, "player_name").map(str::to_owned))
+            .unwrap_or_else(|| format!("Player #{uid}"));
+        let label = ts(&v, "type_name")
+            .map(str::to_owned)
+            .or_else(|| v["type_id"].as_u64().map(|id| format!("Injury #{id}")))
+            .unwrap_or_else(|| "Injured".into());
+        let date = ts(&v, "date").unwrap_or_default().to_owned();
+        let detail = if date.is_empty() {
+            label
+        } else {
+            format!("{label} · since {date}")
+        };
+        if by_p
+            .get(&uid)
+            .is_none_or(|(_, _, prev)| date.as_str() >= prev.as_str())
+        {
+            by_p.insert(uid, (name, detail, date));
+        }
+    }
+    let mut out: Vec<_> = by_p.into_values().collect();
+    out.sort_by(|a, b| {
+        a.2.is_empty()
+            .cmp(&b.2.is_empty())
+            .then(a.2.cmp(&b.2))
+            .then(a.0.cmp(&b.0))
+    });
+    out.into_iter().map(|(n, d, _)| (n, d)).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_dashboard_data_with_competitions(
+    club_uid: Option<u32>,
+    club_name: Option<String>,
+    in_game_date: Option<String>,
+    squad: &[String],
+    fixtures: &[String],
+    finances: &[String],
+    injuries: &[String],
+    loaned_out: usize,
+    comps: &HashMap<u64, String>,
+) -> DashboardData {
+    let players: Vec<Value> = squad
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(r).ok())
+        .filter(Value::is_object)
+        .collect();
+    let is_ft = |v: &Value| v["team_slot"].as_u64() == Some(0);
+    let mut d = DashboardData {
+        club_name,
+        club_uid,
+        in_game_date,
+        loaned_out,
+        squad_total: players.len(),
+        squad_first_team: players.iter().filter(|v| is_ft(v)).count(),
+        ..Default::default()
+    };
+    let today = d
+        .in_game_date
+        .as_deref()
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let deadline = today.and_then(|t| t.checked_add_months(Months::new(6)));
+    let (mut uids, mut names) = (
+        HashSet::with_capacity(d.squad_total),
+        HashMap::with_capacity(d.squad_total),
+    );
+    let (mut age_s, mut age_n, mut ca_s, mut ca_n) = (0.0f64, 0usize, 0.0f64, 0usize);
+    for p in &players {
+        if let Some(u) = p["uid"].as_u64() {
+            uids.insert(u);
+            if let Some(n) = ts(p, "name") {
+                names.insert(u, n.into());
+            }
+        }
+        if d.squad_first_team > 0 && !is_ft(p) {
+            continue;
+        }
+        if let Some(a) = p["age"].as_u64() {
+            (age_s, age_n) = (age_s + a as f64, age_n + 1);
+        }
+        if let Some(c) = p["ability"]["current"].as_u64() {
+            (ca_s, ca_n) = (ca_s + c as f64, ca_n + 1);
+        }
+        d.loaned_in += usize::from(p["on_loan"].as_bool() == Some(true));
+        d.suspended += usize::from(p["suspensions"].as_array().is_some_and(|s| !s.is_empty()));
+        if let (Some(t), Some(dl), Some(es)) = (today, deadline, p["contract"]["end"].as_str())
+            && NaiveDate::parse_from_str(es, "%Y-%m-%d").is_ok_and(|end| (t..=dl).contains(&end))
+        {
+            d.expiring_6m += 1;
+        }
+    }
+    (d.avg_age, d.avg_ca) = (
+        (age_n > 0).then(|| age_s / age_n as f64),
+        (ca_n > 0).then(|| ca_s / ca_n as f64),
+    );
+    if let Some(uid) = d.club_uid {
+        let (up, pl) = parse_club_fixtures_with_competitions(
+            fixtures,
+            uid,
+            d.club_name.as_deref().unwrap_or(""),
+            d.in_game_date.as_deref(),
+            comps,
+        );
+        (d.next_match, d.recent_results) =
+            (up.into_iter().next(), pl.into_iter().take(5).collect());
+        (
+            d.latest_finance_month,
+            d.latest_balance,
+            d.latest_income,
+            d.latest_expenditure,
+        ) = parse_finances_latest(finances, uid);
+    }
+    d.injured_players = parse_club_injuries(injuries, &uids, &names);
+    d.injured_count = d.injured_players.len();
+    d
+}
 
 impl DashboardView {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// True when the dashboard has not started or completed a read for `save`.
-    pub fn begin(&mut self, save: &Path) -> bool {
-        let held = self.save.as_deref() == Some(save);
-        if held && (self.reading || self.data.is_some() || self.error.is_some()) {
-            return false;
-        }
-        self.save = Some(save.to_path_buf());
-        self.reading = true;
-        self.error = None;
-        self.data = None;
-        true
-    }
-
-    /// Store completed dashboard data for `save` (ignores stale reads for another save).
     pub fn finish(&mut self, save: &Path, data: DashboardData) {
-        if self.save.as_deref() != Some(save) {
-            return;
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error, self.data) = (false, None, Some(data));
         }
-        self.reading = false;
-        self.error = None;
-        self.data = Some(data);
     }
-
-    /// Record a read failure for `save` (ignores stale failures for another save).
     pub fn failed(&mut self, save: &Path, error: String) {
-        if self.save.as_deref() != Some(save) {
-            return;
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error) = (false, Some(error));
         }
-        self.reading = false;
-        self.error = Some(error);
     }
-
-    /// Clear loaded state so the next [`Self::begin`] re-reads from disk.
     pub fn reset(&mut self) {
-        self.save = None;
-        self.reading = false;
-        self.error = None;
-        self.data = None;
+        *self = Self::default();
     }
-
     pub fn is_reading(&self) -> bool {
         self.reading
     }
-
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
-
     pub fn data(&self) -> Option<&DashboardData> {
         self.data.as_ref()
+    }
+
+    pub fn begin(&mut self, save: &Path) -> bool {
+        if self.save.as_deref() == Some(save)
+            && (self.reading || self.data.is_some() || self.error.is_some())
+        {
+            return false;
+        }
+        *self = Self {
+            save: Some(save.to_path_buf()),
+            reading: true,
+            ..Default::default()
+        };
+        true
     }
 }
 

@@ -1,835 +1,463 @@
 //! Live game & career management orchestration inside `FmScoutr`.
-//!
-//! All calls run on worker threads via `fm_mcp::engine` directly in-process (no MCP server or
-//! stdio transport) so the window never blocks while talking to the game bridge or reading saves.
 
 use super::*;
+use crate::manage_forms::{self as mf, StructuredKind as SK};
 use crate::manage_view::{ActionRun, ManageTab};
-use fm_mcp::engine::{self, ParamKind};
+use Worker as E;
+use fm_mcp::engine::{self, ParamKind as PK};
 use fm_mcp::fog::{self, FogOfWar};
 use serde_json::{Map, Value, json};
 
-/// Apply bridge address and fog-of-war settings at window startup without clearing an existing
-/// runtime override when the saved preference is blank.
-pub(super) fn apply_initial_engine_preferences(prefs: &Preferences) {
-    let trimmed = prefs.bridge_addr.trim();
-    if !trimmed.is_empty() {
-        fm_mcp::game::bridge::set_addr_override(Some(trimmed.to_owned()));
+type StructOp = Result<(String, String), usize>;
+type V<'a> = Option<&'a Value>;
+type W = Window;
+
+fn set_engine(prefs: &Preferences, initial: bool) {
+    let t = prefs.bridge_addr.trim();
+    if !initial || !t.is_empty() {
+        fm_mcp::game::bridge::set_addr_override((!t.is_empty()).then(|| t.to_owned()));
     }
-    if prefs.fog_of_war {
-        fog::set(FogOfWar::On);
-    } else if fog::get() == FogOfWar::Unset {
-        fog::set(FogOfWar::Off);
+    let f = [FogOfWar::Off, FogOfWar::On][prefs.fog_of_war as usize];
+    if prefs.fog_of_war || !initial || fog::get() == FogOfWar::Unset {
+        fog::set(f);
     }
 }
-
-/// Apply bridge address and fog-of-war settings after an explicit Settings change.
-pub(super) fn sync_engine_preferences(prefs: &Preferences) {
-    let addr = if prefs.bridge_addr.trim().is_empty() {
-        None
-    } else {
-        Some(prefs.bridge_addr.trim().to_owned())
+pub(super) fn apply_initial_engine_preferences(p: &Preferences) {
+    set_engine(p, true);
+}
+pub(super) fn sync_engine_preferences(p: &Preferences) {
+    set_engine(p, false);
+}
+fn save_err<E: std::fmt::Display>(r: Result<(), E>, what: &str) -> Option<String> {
+    r.err().map(|e| format!("Couldn't save {what}: {e}"))
+}
+fn edit_vec<T>(mut v: Vec<T>, op: Result<T, usize>) -> Vec<T> {
+    match op {
+        Ok(x) => v.push(x),
+        Err(i) if i < v.len() => drop(v.remove(i)),
+        Err(_) => {}
+    }
+    v
+}
+fn mutate_structured(cur: &str, n: &str, k: SK, op: StructOp) -> Res<Option<String>> {
+    let out = match k {
+        SK::StringList => {
+            mf::encode_string_list(&edit_vec(mf::parse_string_list(cur), op.map(|(k, _)| k)))
+        }
+        SK::IntList => {
+            let item = match op {
+                Ok((k, _)) => Ok(k
+                    .parse()
+                    .map_err(|_| format!("{n}: '{k}' must be an integer."))?),
+                Err(i) => Err(i),
+            };
+            mf::encode_int_list(&edit_vec(mf::parse_int_list(cur), item))
+        }
+        SK::KeyValueList { .. } => {
+            let it = op.map(|(k, v)| mf::TermEntry::new(k, v));
+            mf::encode_entries(&edit_vec(mf::parse_entries(cur, n), it), n)
+        }
+        SK::RawJson => return Ok(None),
     };
-    fm_mcp::game::bridge::set_addr_override(addr);
-    fog::set(if prefs.fog_of_war {
-        FogOfWar::On
-    } else {
-        FogOfWar::Off
-    });
+    Ok(Some(out))
+}
+fn struct_pair(act: &str, name: &str, schema: &Value) -> Option<(String, String)> {
+    let ps = mf::param_schema(schema, name);
+    match mf::structured_kind(act, name, ps) {
+        SK::StringList => Some((
+            format!("Add {} item…", name.replace('_', " ")),
+            String::new(),
+        )),
+        SK::IntList => Some(("Add integer (e.g. 1)…".into(), String::new())),
+        SK::KeyValueList {
+            key_label: k,
+            val_label: v,
+            ..
+        } => Some((k.into(), v.into())),
+        SK::RawJson => None,
+    }
 }
 
 impl FmScoutr {
-    /// Probe the live game bridge (`game_state`) on a worker thread.
-    pub(super) fn probe_live_game(&mut self, cx: &mut Context<Self>) {
-        if self.manage.probing_live {
-            return;
-        }
+    fn set_form_err(&mut self, err: Option<String>) {
+        let _ = self.manage.form.as_mut().map(|f| f.validation_error = err);
+    }
+    fn update_prefs(&mut self, cx: &mut Cx<'_>, f: impl FnOnce(&mut Self)) {
+        f(self);
+        self.save_display_preferences();
+        cx.notify();
+    }
+    pub(super) fn save_display_preferences(&mut self) {
+        let r = preferences::save_to(&self.display_preferences_path, &self.display_preferences);
+        self.display_preferences_error = save_err(r, "these preferences");
+    }
+    fn save_custom_presets(&mut self) {
+        let r = cp::save_to(&self.custom_presets_path, &self.custom_presets);
+        self.custom_presets_error = save_err(r, "custom presets");
+    }
+    pub(super) fn probe_live_game(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.manage.probing_live);
         self.manage.probing_live = true;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let snapshot = engine::probe_live();
-            let _ = sender.send(Worker::LiveProbed(snapshot));
-        });
-        cx.notify();
+        self.spawn_cx(cx, || E::LiveProbed(engine::probe_live()));
     }
-
-    /// Run bridge/plugin installation doctor checks on a worker thread.
-    pub(super) fn start_bridge_doctor(&mut self, cx: &mut Context<Self>) {
-        if self.manage.doctor_running {
-            return;
-        }
+    pub(super) fn start_bridge_doctor(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.manage.doctor_running);
         self.manage.doctor_running = true;
-        let saves_count = self.saves.len();
         let newest = self.saves.first().map(|s| s.file_name.clone());
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let checks = engine::run_doctor(saves_count, newest);
-            let _ = sender.send(Worker::DoctorDone(checks));
-        });
-        cx.notify();
+        let n = self.saves.len();
+        self.spawn_cx(cx, move || E::DoctorDone(engine::run_doctor(n, newest)));
     }
-
-    /// Preview or install BepInEx + FmAgent plugin directly from Settings (no CLI required).
-    pub(super) fn start_bridge_setup(&mut self, dry_run: bool, cx: &mut Context<Self>) {
-        if self.manage.setup_running {
-            return;
-        }
-        self.manage.setup_running = true;
-        self.manage.setup_outcome = None;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let machine = fm_mcp::setup::Machine::from_env(None);
-            let game_state = machine
-                .find_game()
-                .map(|dir| fm_mcp::setup::game_state(&dir))
-                .unwrap_or(fm_mcp::setup::GameState::Unknown);
+    pub(super) fn start_bridge_setup(&mut self, dry_run: bool, cx: &mut Cx<'_>) {
+        ret!(self.manage.setup_running);
+        (self.manage.setup_running, self.manage.setup_outcome) = (true, None);
+        self.spawn_cx(cx, move || {
+            use fm_mcp::setup::{self, GameState, Machine, SetupOptions};
+            let m = Machine::from_env(None);
+            let fg = m.find_game();
+            let gs = fg.map_or(GameState::Unknown, |d| setup::game_state(&d));
             let exe = std::env::current_exe().ok();
-            let options = fm_mcp::setup::SetupOptions {
-                dry_run,
-                plugin: None,
-                bepinex_zip: None,
-                reinstall_bepinex: false,
-                skip_skill: true,
-                force_skill: false,
-                game_closed: false,
-            };
-            let result = fm_mcp::setup::setup(&machine, &options, exe.as_deref(), game_state);
-            let _ = sender.send(Worker::SetupDone { dry_run, result });
+            let mut opts = SetupOptions::default();
+            (opts.dry_run, opts.skip_skill) = (dry_run, true);
+            E::SetupDone(dry_run, setup::setup(&m, &opts, exe.as_deref(), gs))
         });
-        cx.notify();
     }
-
-    /// Open the Manage workspace directly (works even before selecting a save).
-    pub(super) fn open_manage_view(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_manage_view(&mut self, cx: &mut Cx<'_>) {
         self.show_settings = false;
         self.set_view(View::Manage, cx);
     }
-
-    /// Switch domain tab inside Manage and keep the action form synced to an action in that tab.
-    pub(super) fn select_manage_tab(
-        &mut self,
-        tab: ManageTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn select_manage_tab(&mut self, tab: ManageTab, w: &mut W, cx: &mut Cx<'_>) {
         self.manage.tab = tab;
-        if let Some(domain) = tab.domain() {
-            let current_matches = self
-                .manage
-                .form
-                .as_ref()
-                .is_some_and(|form| form.spec.domain == domain);
-            if !current_matches
-                && let Some(first) = self
-                    .manage
-                    .catalog
-                    .iter()
-                    .find(|spec| spec.domain == domain)
-                    .map(|spec| spec.name)
-            {
-                self.manage.select_action(first, None);
-                self.rebuild_manage_param_inputs(window, cx);
-            }
+        let d = some!(tab.domain() => cx.notify());
+        let same = self
+            .manage
+            .form
+            .as_ref()
+            .is_some_and(|f| f.spec.domain == d);
+        if !same && let Some(s) = self.manage.catalog.iter().find(|s| s.domain == d) {
+            self.manage.select_action(s.name, None);
+            self.rebuild_manage_param_inputs(w, cx);
         }
         cx.notify();
     }
-
-    /// Select an action in the Manage workbench and rebuild its GPUI form inputs.
     pub(super) fn select_manage_action(
         &mut self,
-        name: &str,
-        prefill: Option<&Value>,
-        switch_domain: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        n: &str,
+        p: V<'_>,
+        s: bool,
+        w: &mut W,
+        c: &mut Cx<'_>,
     ) {
-        let ok = if switch_domain {
-            self.manage.open_action_in_domain(name, prefill)
+        let m = &mut self.manage;
+        let ok = if s {
+            m.open_action_in_domain(n, p)
         } else {
-            self.manage.select_action(name, prefill)
+            m.select_action(n, p)
         };
-        if ok {
-            self.rebuild_manage_param_inputs(window, cx);
-        }
-        cx.notify();
+        let _ = ok.then(|| self.rebuild_manage_param_inputs(w, c));
+        c.notify();
     }
-
-    /// Rebuild the GPUI `InputState` entities for the currently selected action's parameters.
-    pub(super) fn rebuild_manage_param_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn rebuild_manage_param_inputs(&mut self, w: &mut W, cx: &mut Cx<'_>) {
         self.manage_param_inputs.clear();
         self.manage_param_subscriptions.clear();
         self.manage_struct_inputs.clear();
         self.manage_raw_json_params.clear();
-        let Some(form) = self.manage.form.as_ref() else {
-            return;
-        };
-        let action_name = form.spec.name;
-        let input_schema = form.spec.input_schema.clone();
-        let params = form.spec.params.clone();
-        let existing = form.text_values.clone();
-        for param in params {
-            if matches!(param.kind, ParamKind::Boolean | ParamKind::Enum(_)) {
-                continue;
-            }
-            if matches!(param.kind, ParamKind::Json) {
-                let pschema = manage_forms::param_schema(&input_schema, &param.name);
-                let skind = manage_forms::structured_kind(action_name, &param.name, pschema);
-                match skind {
-                    manage_forms::StructuredKind::StringList => {
-                        let key_in = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(format!("Add {} item…", param.name.replace('_', " ")))
-                        });
-                        let val_in = cx.new(|cx| InputState::new(window, cx).placeholder(""));
-                        self.manage_struct_inputs
-                            .insert(param.name.clone(), (key_in, val_in));
+        let f = some!(self.manage.form.as_ref());
+        let (act, schema) = (f.spec.name, f.spec.input_schema.clone());
+        let (params, existing) = (f.spec.params.clone(), f.text_values.clone());
+        for p in params {
+            let ph = match &p.kind {
+                PK::Boolean | PK::Enum(_) => continue,
+                PK::Integer {
+                    minimum: Some(l),
+                    maximum: m,
+                } => m.map_or_else(|| format!(">= {l}"), |h| format!("{l}..={h}")),
+                PK::Integer { .. } => "integer".into(),
+                PK::Number => "number".into(),
+                PK::Json => {
+                    if let Some((kp, vp)) = struct_pair(act, &p.name, &schema) {
+                        let kv = (new_input(kp, None, w, cx), new_input(vp, None, w, cx));
+                        self.manage_struct_inputs.insert(p.name.clone(), kv);
                     }
-                    manage_forms::StructuredKind::IntList => {
-                        let key_in = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder("Add integer (e.g. 1)…")
-                        });
-                        let val_in = cx.new(|cx| InputState::new(window, cx).placeholder(""));
-                        self.manage_struct_inputs
-                            .insert(param.name.clone(), (key_in, val_in));
-                    }
-                    manage_forms::StructuredKind::KeyValueList {
-                        key_label,
-                        val_label,
-                        ..
-                    } => {
-                        let key_in =
-                            cx.new(|cx| InputState::new(window, cx).placeholder(key_label));
-                        let val_in =
-                            cx.new(|cx| InputState::new(window, cx).placeholder(val_label));
-                        self.manage_struct_inputs
-                            .insert(param.name.clone(), (key_in, val_in));
-                    }
-                    manage_forms::StructuredKind::RawJson => {}
+                    "JSON value (e.g. [...] or {...})".into()
                 }
-            }
-            let placeholder = match &param.kind {
-                ParamKind::Integer { minimum, maximum } => match (minimum, maximum) {
-                    (Some(min), Some(max)) => format!("{min}..={max}"),
-                    (Some(min), None) => format!(">= {min}"),
-                    _ => String::from("integer"),
-                },
-                ParamKind::Number => String::from("number"),
-                ParamKind::Json => String::from("JSON value (e.g. [...] or {...})"),
-                ParamKind::String => param
-                    .default
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("Enter {}", param.name.replace('_', " "))),
-                ParamKind::Boolean | ParamKind::Enum(_) => String::new(),
+                PK::String => {
+                    let def = p.default.as_ref().and_then(Value::as_str);
+                    let fb = || format!("Enter {}", p.name.replace('_', " "));
+                    def.map_or_else(fb, str::to_owned)
+                }
             };
-            let initial = existing.get(&param.name).cloned().unwrap_or_default();
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx).placeholder(placeholder);
-                if !initial.is_empty() {
-                    state.set_value(initial, window, cx);
-                }
-                state
+            let input = new_input(ph, existing.get(&p.name).cloned(), w, cx);
+            let pname = p.name.clone();
+            let sub = on_input_change(&input, cx, move |t, e, cx| {
+                let txt = e.read(cx).value().to_string();
+                (
+                    t.manage.form.as_mut().map(|f| f.set_text(&pname, txt)),
+                    cx.notify(),
+                );
             });
-            let param_name = param.name.clone();
-            let sub = cx.subscribe(
-                &input,
-                move |this, entity, event: &gpui_component::input::InputEvent, cx| {
-                    if matches!(event, gpui_component::input::InputEvent::Change) {
-                        let text = entity.read(cx).value().to_string();
-                        if let Some(form) = this.manage.form.as_mut() {
-                            form.set_text(&param_name, text);
-                        }
-                        cx.notify();
-                    }
-                },
-            );
-            self.manage_param_inputs.insert(param.name, input);
+            self.manage_param_inputs.insert(p.name, input);
             self.manage_param_subscriptions.push(sub);
         }
     }
-
-    /// Append one structured item (string, integer, or key/value entry) to a `ParamKind::Json`
-    /// form parameter and keep its underlying raw JSON input in sync.
-    pub(super) fn add_structured_param_item(
-        &mut self,
-        param_name: &str,
-        kind: manage_forms::StructuredKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((key_in, val_in)) = self.manage_struct_inputs.get(param_name).cloned() else {
-            return;
+    fn apply_struct(&mut self, n: &str, k: SK, op: StructOp, w: &mut W, cx: &mut Cx<'_>) -> bool {
+        let clr = op.is_ok();
+        let cur = self.manage.form.as_ref().and_then(|f| f.text_values.get(n));
+        let enc = match mutate_structured(cur.map_or("", String::as_str), n, k, op) {
+            Ok(Some(enc)) => enc,
+            Ok(None) => return false,
+            Err(err) => return (self.set_form_err(Some(err)), cx.notify(), false).2,
         };
-        let key_text = key_in.read(cx).value().trim().to_owned();
-        let val_text = val_in.read(cx).value().trim().to_owned();
-        if key_text.is_empty() {
-            return;
+        if let Some(f) = self.manage.form.as_mut() {
+            f.set_text(n, enc.clone());
+            let _ = clr.then(|| f.validation_error = None);
         }
-        let current = self
-            .manage
-            .form
-            .as_ref()
-            .and_then(|f| f.text_values.get(param_name))
-            .cloned()
-            .unwrap_or_default();
-        let encoded = match kind {
-            manage_forms::StructuredKind::StringList => {
-                let mut items = manage_forms::parse_string_list(&current);
-                items.push(key_text);
-                manage_forms::encode_string_list(&items)
-            }
-            manage_forms::StructuredKind::IntList => {
-                let Ok(n) = key_text.parse::<i64>() else {
-                    if let Some(form) = self.manage.form.as_mut() {
-                        form.validation_error =
-                            Some(format!("{param_name}: '{key_text}' must be an integer."));
-                    }
-                    cx.notify();
-                    return;
-                };
-                let mut items = manage_forms::parse_int_list(&current);
-                items.push(n);
-                manage_forms::encode_int_list(&items)
-            }
-            manage_forms::StructuredKind::KeyValueList { .. } => {
-                let mut entries = manage_forms::parse_entries(&current, param_name);
-                entries.push(manage_forms::TermEntry::new(key_text, val_text));
-                manage_forms::encode_entries(&entries, param_name)
-            }
-            manage_forms::StructuredKind::RawJson => return,
-        };
-        if let Some(form) = self.manage.form.as_mut() {
-            form.set_text(param_name, encoded.clone());
-            form.validation_error = None;
-        }
-        if let Some(raw_in) = self.manage_param_inputs.get(param_name) {
-            raw_in.update(cx, |s, cx| s.set_value(encoded, window, cx));
-        }
-        key_in.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        val_in.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        cx.notify();
+        let r = self.manage_param_inputs.get(n);
+        let _ = r.map(|r| set_inp(r, enc, w, cx));
+        true
     }
-
-    /// Remove item `index` from a structured `ParamKind::Json` form parameter.
-    pub(super) fn remove_structured_param_item(
-        &mut self,
-        param_name: &str,
-        kind: manage_forms::StructuredKind,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self
-            .manage
-            .form
-            .as_ref()
-            .and_then(|f| f.text_values.get(param_name))
-            .cloned()
-            .unwrap_or_default();
-        let encoded = match kind {
-            manage_forms::StructuredKind::StringList => {
-                let mut items = manage_forms::parse_string_list(&current);
-                if index < items.len() {
-                    items.remove(index);
-                }
-                manage_forms::encode_string_list(&items)
-            }
-            manage_forms::StructuredKind::IntList => {
-                let mut items = manage_forms::parse_int_list(&current);
-                if index < items.len() {
-                    items.remove(index);
-                }
-                manage_forms::encode_int_list(&items)
-            }
-            manage_forms::StructuredKind::KeyValueList { .. } => {
-                let mut entries = manage_forms::parse_entries(&current, param_name);
-                if index < entries.len() {
-                    entries.remove(index);
-                }
-                manage_forms::encode_entries(&entries, param_name)
-            }
-            manage_forms::StructuredKind::RawJson => return,
-        };
-        if let Some(form) = self.manage.form.as_mut() {
-            form.set_text(param_name, encoded.clone());
-        }
-        if let Some(raw_in) = self.manage_param_inputs.get(param_name) {
-            raw_in.update(cx, |s, cx| s.set_value(encoded, window, cx));
-        }
-        cx.notify();
-    }
-
-    /// Cancel waiting on the currently running Manage action so the UI unblocks immediately.
-    pub(super) fn cancel_running_manage_action(&mut self, cx: &mut Context<Self>) {
-        if self.manage.running_action.take().is_some() {
-            self.manage_active_run_id = None;
-            if let Some(form) = self.manage.form.as_mut() {
-                form.validation_error =
-                    Some(String::from("Cancelled waiting for live action response."));
-            }
+    pub(super) fn add_structured_param_item(&mut self, n: &str, k: SK, w: &mut W, cx: &mut Cx<'_>) {
+        let (ki, vi) = some!(self.manage_struct_inputs.get(n).cloned());
+        let (kt, vt) = (inp_trim(&ki, cx), inp_trim(&vi, cx));
+        ret!(kt.is_empty());
+        if self.apply_struct(n, k, Ok((kt, vt)), w, cx) {
+            set_inp(&ki, String::new(), w, cx);
+            set_inp(&vi, String::new(), w, cx);
             cx.notify();
         }
     }
-
-    /// Execute any engine action on a worker thread and report its structured [`ActionRun`].
-    pub(super) fn run_manage_action(
+    pub(super) fn remove_structured_param_item(
         &mut self,
-        name: &str,
-        arguments: Value,
-        applied: bool,
-        cx: &mut Context<Self>,
+        n: &str,
+        k: SK,
+        ix: usize,
+        w: &mut W,
+        cx: &mut Cx<'_>,
     ) {
-        if self.manage.running_action.is_some() {
-            return;
-        }
-        let title = self
-            .manage
-            .catalog
-            .iter()
-            .find(|s| s.name == name)
-            .map(|s| s.title.to_owned())
-            .unwrap_or_else(|| name.to_owned());
-        let id = self.manage.take_run_id();
-        self.manage_active_run_id = Some(id);
-        self.manage.running_action = Some(title.clone());
-        let action_name = name.to_owned();
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            let result = engine::execute(&action_name, &arguments);
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            let run =
-                ActionRun::from_result(id, action_name, title, arguments, applied, ms, result);
-            let _ = sender.send(Worker::ManageActionDone(run));
-        });
+        let _ = self.apply_struct(n, k, Err(ix), w, cx).then(|| cx.notify());
+    }
+    pub(super) fn cancel_running_manage_action(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.manage.running_action.take().is_none());
+        self.manage_active_run_id = None;
+        self.set_form_err(Some("Cancelled waiting for live action response.".into()));
         cx.notify();
     }
-
-    /// Validate and run the currently open action form (`apply = false` previews; `apply = true` executes).
-    pub(super) fn submit_manage_form(&mut self, apply: bool, cx: &mut Context<Self>) {
+    pub(super) fn run_manage_action(&mut self, n: &str, args: Value, ok: bool, cx: &mut Cx<'_>) {
+        ret!(self.manage.running_action.is_some());
+        let spec = self.manage.catalog.iter().find(|s| s.name == n);
+        let title = spec.map_or(n, |s| s.title).to_owned();
+        let id = self.manage.take_run_id();
+        (self.manage_active_run_id, self.manage.running_action) = (Some(id), Some(title.clone()));
+        let act = n.to_owned();
+        self.spawn_cx(cx, move || {
+            let t = Instant::now();
+            let res = engine::execute(&act, &args);
+            let run = ActionRun::from_result(id, act, title, args, ok, ms(t), res);
+            E::ManageActionDone(run)
+        });
+    }
+    pub(super) fn submit_manage_form(&mut self, apply: bool, cx: &mut Cx<'_>) {
         let planned = self.manage.current_planned_count();
-        let built = match self.manage.form.as_ref() {
-            Some(form) => {
-                let name = form.spec.name;
-                let read_only = form.spec.read_only;
-                form.build_arguments(apply, planned)
-                    .map(|args| (name, args, !read_only && apply))
+        let f = some!(self.manage.form.as_ref());
+        let (name, ro) = (f.spec.name, f.spec.read_only);
+        match f.build_arguments(apply, planned) {
+            Ok(args) => {
+                (
+                    self.set_form_err(None),
+                    self.run_manage_action(name, args, !ro && apply, cx),
+                )
+                    .1
             }
-            None => return,
-        };
-        match built {
-            Ok((name, args, applied)) => {
-                if let Some(form) = self.manage.form.as_mut() {
-                    form.validation_error = None;
-                }
-                self.run_manage_action(name, args, applied, cx);
-            }
-            Err(error) => {
-                if let Some(form) = self.manage.form.as_mut() {
-                    form.validation_error = Some(error);
-                }
-                cx.notify();
-            }
+            Err(err) => (self.set_form_err(Some(err)), cx.notify()).1,
         }
     }
-
-    /// Click an inbox row: select it and fetch its details & response options.
-    pub(super) fn select_inbox_message(
-        &mut self,
-        index: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.manage.selected_inbox = Some(index);
+    pub(super) fn select_inbox_message(&mut self, ix: i64, w: &mut W, cx: &mut Cx<'_>) {
+        self.manage.selected_inbox = Some(ix);
         self.manage.inbox_options.clear();
-        let args = json!({"index": index});
-        self.select_manage_action("game_inbox_view", Some(&args), false, window, cx);
+        let args = json!({"index": ix});
+        self.select_manage_action("game_inbox_view", Some(&args), false, w, cx);
         self.run_manage_action("game_inbox_view", args, false, cx);
     }
-
-    /// Fetch response options for the currently selected inbox message.
-    pub(super) fn load_inbox_options(&mut self, index: i64, cx: &mut Context<Self>) {
-        self.run_manage_action(
-            "game_inbox_options",
-            json!({"index": index, "chain": true}),
-            false,
-            cx,
-        );
+    pub(super) fn load_inbox_options(&mut self, ix: i64, cx: &mut Cx<'_>) {
+        let args = json!({"index": ix, "chain": true});
+        self.run_manage_action("game_inbox_options", args, false, cx);
     }
-
-    /// Jump from Players or Squad directly into Manage with a player action pre-filled.
-    pub(super) fn open_player_live_action(
-        &mut self,
-        action_name: &str,
-        player_name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let param_key = self
-            .manage
-            .catalog
-            .iter()
-            .find(|spec| spec.name == action_name)
-            .and_then(|spec| {
-                ["name", "player", "staff", "person", "query"]
-                    .into_iter()
-                    .find(|candidate| spec.params.iter().any(|p| p.name == *candidate))
-            })
-            .unwrap_or("name");
-        let mut map = Map::new();
-        map.insert(param_key.to_owned(), Value::String(player_name.to_owned()));
-        let prefill = Value::Object(map);
-        self.show_settings = false;
-        self.set_view(View::Manage, cx);
-        self.select_manage_action(action_name, Some(&prefill), true, window, cx);
-    }
-
-    /// Load the currently selected sidebar save into the live game (opens `game_load_save` prefilled).
-    pub(super) fn open_load_selected_save_in_game(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(entry) = self.selected_entry() else {
-            return;
+    pub(super) fn open_player_live_action(&mut self, a: &str, p: &str, w: &mut W, cx: &mut Cx<'_>) {
+        const KEYS: [&str; 5] = ["name", "player", "staff", "person", "query"];
+        let spec = self.manage.catalog.iter().find(|s| s.name == a);
+        let hit = |s: &engine::ActionSpec| {
+            KEYS.into_iter()
+                .find(|c| s.params.iter().any(|p| p.name == *c))
         };
-        let stem = entry
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&entry.file_name)
-            .to_owned();
-        let prefill = json!({"name": stem});
-        self.show_settings = false;
-        self.set_view(View::Manage, cx);
-        self.select_manage_action("game_load_save", Some(&prefill), true, window, cx);
+        let key = spec.and_then(hit).unwrap_or("name");
+        let map = Map::from_iter([(key.to_owned(), Value::String(p.to_owned()))]);
+        self.open_manage_view(cx);
+        self.select_manage_action(a, Some(&Value::Object(map)), true, w, cx);
     }
-
-    /// Save the bridge address typed in Settings and sync the runtime override immediately.
-    pub(super) fn save_bridge_addr_setting(&mut self, cx: &mut Context<Self>) {
-        let addr = self.bridge_addr_input.read(cx).value().trim().to_owned();
-        self.display_preferences.bridge_addr = addr;
-        sync_engine_preferences(&self.display_preferences);
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, &self.display_preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        self.manage.live = None;
+    fn open_load_stem(&mut self, path: &Path, fb: &str, w: &mut W, cx: &mut Cx<'_>) {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(fb);
+        self.open_manage_view(cx);
+        self.select_manage_action("game_load_save", Some(&json!({"name": stem})), true, w, cx);
+    }
+    pub(super) fn open_load_selected_save_in_game(&mut self, w: &mut W, cx: &mut Cx<'_>) {
+        let e = some!(self.selected_entry());
+        let (p, fb) = (e.path.clone(), e.file_name.clone());
+        self.open_load_stem(&p, &fb, w, cx);
+    }
+    pub(super) fn open_load_path_in_game(&mut self, path: &Path, w: &mut W, cx: &mut Cx<'_>) {
+        self.open_load_stem(path, "edited", w, cx);
+    }
+    pub(super) fn save_bridge_addr_setting(&mut self, cx: &mut Cx<'_>) {
+        let addr = inp_trim(&self.bridge_addr_input, cx);
+        self.update_prefs(cx, |t| {
+            t.display_preferences.bridge_addr = addr;
+            sync_engine_preferences(&t.display_preferences);
+            t.manage.live = None;
+        });
         self.probe_live_game(cx);
-        cx.notify();
     }
-
-    /// Toggle Fog of War mode from Settings or the Manage status bar.
-    pub(super) fn set_fog_of_war(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.display_preferences.fog_of_war = enabled;
-        fog::set(if enabled { FogOfWar::On } else { FogOfWar::Off });
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, &self.display_preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        cx.notify();
-    }
-
-    /// Scan `<catalog_dir>/edits/*.jsonl` on a worker thread for the Saves tab's Undo History.
-    pub(super) fn start_journals_scan(&mut self) {
-        let catalog = self.catalog_path.clone();
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let items = manage_view::list_journals(&catalog);
-            let _ = sender.send(Worker::EditJournals(items));
+    pub(super) fn set_fog_of_war(&mut self, on: bool, cx: &mut Cx<'_>) {
+        self.update_prefs(cx, |t| {
+            t.display_preferences.fog_of_war = on;
+            fog::set([FogOfWar::Off, FogOfWar::On][on as usize]);
         });
     }
-
-    /// Undo a persisted edit journal from the Saves tab.
+    pub(super) fn start_journals_scan(&mut self) {
+        let cat = self.catalog_path.clone();
+        self.spawn(move || E::EditJournals(manage_view::list_journals(&cat)));
+    }
     pub(super) fn start_journal_undo(
         &mut self,
         journal: PathBuf,
         output: PathBuf,
-        cx: &mut Context<Self>,
+        cx: &mut Cx<'_>,
     ) {
-        if self.journal_undo_running.is_some() {
-            return;
-        }
-        self.journal_undo_running = Some(journal.clone());
-        self.journal_undo_outcome = None;
+        ret!(self.journal_undo_running.is_some());
+        (self.journal_undo_running, self.journal_undo_outcome) = (Some(journal.clone()), None);
         let tracked = journal.clone();
-        spawn_undo(self.sender.clone(), journal, &output, move |result| {
-            Worker::JournalUndone {
-                journal: tracked,
-                result,
-            }
-        });
+        let done = move |r| E::JournalUndone(tracked, r);
+        spawn_undo(self.sender.clone(), journal, &output, done);
         cx.notify();
     }
-
-    /// Translate a UI label according to the user's selected language (EN / PT).
     pub(crate) fn tr(&self, key: &'static str) -> &'static str {
         i18n::tr(self.display_preferences.language, key)
     }
-
-    /// Change UI display language and persist it.
-    pub(super) fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
-        self.display_preferences.language = lang;
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, &self.display_preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        cx.notify();
+    pub(super) fn set_language(&mut self, lang: Language, cx: &mut Cx<'_>) {
+        self.update_prefs(cx, |t| t.display_preferences.language = lang);
     }
-
-    /// Toggle 5-second automatic live bridge polling on Manage and Home.
-    pub(super) fn set_auto_poll_live(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.display_preferences.auto_poll_live = enabled;
-        self.live_poll_ticks = 0;
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, &self.display_preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        if enabled {
-            self.probe_live_game(cx);
-        }
-        cx.notify();
-    }
-
-    /// Load a specific `.fm` path (e.g. a newly written edited save copy) in the live game.
-    pub(super) fn open_load_path_in_game(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("edited")
-            .to_owned();
-        let prefill = json!({"name": stem});
-        self.show_settings = false;
-        self.set_view(View::Manage, cx);
-        self.select_manage_action("game_load_save", Some(&prefill), true, window, cx);
-    }
-
-    /// Pull the live game's shortlist via `game_shortlist_read` and star matching players locally.
-    pub(super) fn start_shortlist_import_from_game(&mut self, cx: &mut Context<Self>) {
-        if self.shortlist_sync_running {
-            return;
-        }
-        self.shortlist_sync_running = true;
-        self.shortlist_sync_status = None;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            let names = engine::execute("game_shortlist_read", &json!({}))
-                .map(|val| {
-                    val.get("players")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|p| {
-                                    p.get("name").and_then(Value::as_str).map(str::to_owned)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                })
-                .map_err(|e| e.message);
-            let _ = sender.send(Worker::ShortlistImported { names });
+    pub(super) fn set_auto_poll_live(&mut self, on: bool, cx: &mut Cx<'_>) {
+        self.update_prefs(cx, |t| {
+            (t.display_preferences.auto_poll_live, t.live_poll_ticks) = (on, 0);
         });
-        cx.notify();
+        let _ = on.then(|| self.probe_live_game(cx));
     }
-
-    pub(super) fn finish_shortlist_import(
-        &mut self,
-        names: Result<Vec<String>, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let names = match names {
-            Ok(names) => names,
-            Err(err) => {
-                self.shortlist_sync_status = Some(Err(err));
-                cx.notify();
-                return;
-            }
+    pub(super) fn start_shortlist_import_from_game(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.shortlist_sync_running);
+        (self.shortlist_sync_running, self.shortlist_sync_status) = (true, None);
+        self.spawn_cx(cx, || {
+            let pick = |v: Value| {
+                let xs = some!(v.get("players").and_then(Value::as_array) => Vec::new());
+                let nm = |p: &Value| Some(p.get("name")?.as_str()?.to_owned());
+                xs.iter().filter_map(nm).collect()
+            };
+            let res = engine::execute("game_shortlist_read", &json!({}));
+            E::ShortlistImported(res.map(pick).map_err(|e| e.message))
+        });
+    }
+    pub(super) fn finish_shortlist_import(&mut self, names: Res<Vec<String>>, cx: &mut Cx<'_>) {
+        let career = self.selected_entry().map(|e| e.name.clone());
+        let pair = names.and_then(|n| Ok((n, career.ok_or("Select a career save first.")?)));
+        let (names, career) = match pair {
+            Ok(p) => p,
+            Err(e) => return (self.shortlist_sync_status = Some(Err(e)), cx.notify()).1,
         };
-        let Some(career) = self.selected_entry().map(|e| e.name.clone()) else {
-            self.shortlist_sync_status = Some(Err(String::from("Select a career save first.")));
-            cx.notify();
-            return;
-        };
-        let lowered: HashSet<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+        let low: HashSet<_> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
         let mut added = 0usize;
-        for player in self.players.iter() {
-            if lowered.contains(&player.row.name.to_ascii_lowercase())
-                && !self.shortlist.contains(&career, player.row.uid)
-            {
-                self.shortlist.toggle(&career, player.row.uid);
+        for p in self.players.iter() {
+            let ok = low.contains(&p.row.name.to_ascii_lowercase());
+            if ok && !self.shortlist.contains(&career, p.row.uid) {
+                self.shortlist.toggle(&career, p.row.uid);
                 added += 1;
             }
         }
-        if added > 0 {
-            let _ = crate::shortlist::save_to(&self.shortlist_path, &self.shortlist);
-        }
-        self.shortlist_sync_status = Some(Ok(format!(
-            "Synced {} live shortlisted player(s) ({added} newly starred in Scoutr).",
-            names.len()
-        )));
+        let _ = (added > 0).then(|| sl::save_to(&self.shortlist_path, &self.shortlist));
+        let n = names.len();
+        let msg =
+            format!("Synced {n} live shortlisted player(s) ({added} newly starred in Scoutr).");
+        self.shortlist_sync_status = Some(Ok(msg));
         self.refilter(cx);
         cx.notify();
     }
-
-    /// Sync the note editor box when opening a Player or Club drawer.
-    pub(super) fn sync_note_input_for(
-        &mut self,
-        kind: NoteKind,
-        uid: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.note_target == Some((kind, uid)) {
-            return;
-        }
-        self.note_target = Some((kind, uid));
-        let existing = self
-            .selected_entry()
-            .and_then(|e| self.notes.get(&e.name, kind, uid))
-            .unwrap_or("")
-            .to_owned();
-        self.note_input.update(cx, |input, cx| {
-            input.set_value(existing, window, cx);
-        });
+    pub(super) fn sync_note_input_for(&mut self, k: NoteKind, u: i64, w: &mut W, cx: &mut Cx<'_>) {
+        ret!(self.note_target == Some((k, u)));
+        self.note_target = Some((k, u));
+        let e = self.selected_entry();
+        let note = e.and_then(|e| self.notes.get(&e.name, k, u)).unwrap_or("");
+        set_inp(&self.note_input, note.to_owned(), w, cx);
     }
-
-    /// Save the current note for a Player or Club in the active career.
-    pub(super) fn save_entity_note(&mut self, kind: NoteKind, uid: i64, cx: &mut Context<Self>) {
-        let Some(career) = self.selected_entry().map(|e| e.name.clone()) else {
-            return;
-        };
-        let text = self.note_input.read(cx).value().to_string();
-        self.notes.set(&career, kind, uid, text);
-        self.notes_error = notes::save_to(&self.notes_path, &self.notes)
-            .err()
-            .map(|e| format!("Couldn't save notes: {e}"));
+    pub(super) fn save_entity_note(&mut self, kind: NoteKind, uid: i64, cx: &mut Cx<'_>) {
+        let career = some!(self.selected_entry().map(|e| e.name.clone()));
+        let val = self.note_input.read(cx).value().to_string();
+        self.notes.set(&career, kind, uid, val);
+        self.notes_error = save_err(notes::save_to(&self.notes_path, &self.notes), "notes");
         cx.notify();
     }
-
-    /// Add the selected field+op+value into the multi-field custom preset draft.
-    pub(super) fn add_custom_preset_draft_field(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_custom_preset_draft_field(&mut self, cx: &mut Cx<'_>) {
+        use {cp::CustomOp as CO, cp::SavedPresetField as F, fm_core::patch::PresetOp as PO};
         self.bulk_outcome = None;
-        let raw = self.custom_bulk_value.read(cx).value().trim().to_owned();
-        let op = match self.custom_bulk_op {
-            fm_core::patch::PresetOp::Set(_) => match raw.parse::<u32>() {
-                Ok(v) => crate::custom_presets::CustomOp::Set(v),
-                Err(_) => {
-                    self.bulk_outcome =
-                        Some(Err(String::from("Enter a non-negative whole number.")));
-                    cx.notify();
-                    return;
-                }
-            },
-            fm_core::patch::PresetOp::AtLeast(_) => match raw.parse::<u32>() {
-                Ok(v) => crate::custom_presets::CustomOp::AtLeast(v),
-                Err(_) => {
-                    self.bulk_outcome =
-                        Some(Err(String::from("Enter a non-negative whole number.")));
-                    cx.notify();
-                    return;
-                }
-            },
-            fm_core::patch::PresetOp::Add(_) => match raw.parse::<i32>() {
-                Ok(v) => crate::custom_presets::CustomOp::Add(v),
-                Err(_) => {
-                    self.bulk_outcome = Some(Err(String::from(
-                        "Enter a whole number delta (e.g. 1 or -1).",
-                    )));
-                    cx.notify();
-                    return;
-                }
-            },
+        let raw = inp_trim(&self.custom_bulk_value, cx);
+        let op = match parse_bulk_op(self.custom_bulk_op, &raw) {
+            Ok(PO::Set(v)) => CO::Set(v),
+            Ok(PO::AtLeast(v)) => CO::AtLeast(v),
+            Ok(PO::Add(v)) => CO::Add(v),
+            Err(e) => return (self.bulk_outcome = Some(Err(e)), cx.notify()).1,
         };
-        self.custom_preset_draft
-            .retain(|f| f.field != self.custom_bulk_field);
-        self.custom_preset_draft
-            .push(crate::custom_presets::SavedPresetField {
-                field: self.custom_bulk_field.to_owned(),
-                op,
-            });
+        let fld = self.custom_bulk_field;
+        self.custom_preset_draft.retain(|f| f.field != fld);
+        let field = fld.into();
+        self.custom_preset_draft.push(F { field, op });
         cx.notify();
     }
-
-    /// Persist the current multi-field draft as a reusable custom preset on disk.
-    pub(super) fn save_custom_preset(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_custom_preset(&mut self, cx: &mut Cx<'_>) {
         self.custom_presets_error = None;
-        let name = self.custom_preset_name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.custom_presets_error = Some(String::from("Enter a name for the preset."));
-            cx.notify();
-            return;
-        }
+        let name = inp_trim(&self.custom_preset_name, cx);
+        ret!(name.is_empty() => (self.custom_presets_error = Some("Enter a name for the preset.".into()), cx.notify()).1);
         if self.custom_preset_draft.is_empty() {
             self.add_custom_preset_draft_field(cx);
         }
-        if self.custom_preset_draft.is_empty() {
-            return;
+        ret!(self.custom_preset_draft.is_empty());
+        let fields = self.custom_preset_draft.clone();
+        let preset = cp::SavedPreset { name, fields };
+        match preset.to_core_preset() {
+            Err(err) => self.custom_presets_error = Some(err),
+            Ok(_) => {
+                (
+                    self.custom_presets.upsert(preset),
+                    self.save_custom_presets(),
+                )
+                    .1
+            }
         }
-        let preset = crate::custom_presets::SavedPreset {
-            name,
-            fields: self.custom_preset_draft.clone(),
-        };
-        if let Err(err) = preset.to_core_preset() {
-            self.custom_presets_error = Some(err);
-            cx.notify();
-            return;
-        }
-        self.custom_presets.upsert(preset);
-        self.custom_presets_error =
-            crate::custom_presets::save_to(&self.custom_presets_path, &self.custom_presets)
-                .err()
-                .map(|e| format!("Couldn't save custom presets: {e}"));
         cx.notify();
     }
-
-    /// Delete one saved custom preset by name.
-    pub(super) fn delete_custom_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn delete_custom_preset(&mut self, name: &str, cx: &mut Cx<'_>) {
         if self.custom_presets.remove(name) {
-            self.custom_presets_error =
-                crate::custom_presets::save_to(&self.custom_presets_path, &self.custom_presets)
-                    .err()
-                    .map(|e| format!("Couldn't save custom presets: {e}"));
+            self.save_custom_presets();
         }
         cx.notify();
     }
-
-    /// Stage one saved multi-field custom preset for bulk confirmation in Squad.
-    pub(super) fn stage_saved_custom_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn stage_saved_custom_preset(&mut self, name: &str, cx: &mut Cx<'_>) {
         self.bulk_outcome = None;
-        let Some(saved) = self.custom_presets.find(name) else {
-            return;
-        };
+        let saved = some!(self.custom_presets.find(name));
         match saved.to_core_preset() {
-            Ok(preset) => {
-                self.bulk_pending = Some(preset.name.clone());
-                self.custom_bulk_preset = Some(preset);
-            }
-            Err(err) => {
-                self.bulk_outcome = Some(Err(err));
-            }
+            Ok(p) => (self.bulk_pending, self.custom_bulk_preset) = (Some(p.name.clone()), Some(p)),
+            Err(err) => self.bulk_outcome = Some(Err(err)),
         }
         cx.notify();
     }
-
-    /// Compute the optimal Best XI for the loaded squad and selected formation.
-    pub(super) fn recompute_best_xi(&mut self, cx: &mut Context<Self>) {
-        let jsons: Vec<String> = self.squad.rows().iter().map(|r| r.json.clone()).collect();
-        self.best_xi = Some(tactical_ai::solve_best_xi(
-            self.best_xi_formation,
-            &jsons,
-            self.best_xi_first_team_only,
-        ));
+    pub(super) fn recompute_best_xi(&mut self, cx: &mut Cx<'_>) {
+        let jsons: Vec<_> = self.squad.rows().iter().map(|r| r.json.clone()).collect();
+        let (f, ft) = (self.best_xi_formation, self.best_xi_first_team_only);
+        self.best_xi = Some(tactical_ai::solve_best_xi(f, &jsons, ft));
         cx.notify();
     }
 }

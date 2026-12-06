@@ -1,204 +1,55 @@
-//! What the window says about the saves it lists: one group per career with its newest file
-//! first, and whether a save was written after the snapshot it was imported as.
-//!
-//! Nothing here reads a save, stats a file or renders a row: the window hands over what
-//! discovery found and this module decides the words and the order, so the grouping and the
-//! save-watch comparison are tested without a window.
-
-use std::cmp::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use fm_store::Snapshot;
+//! Career grouping, row titles, and save-watch staleness formatting for the sidebar.
 
 use crate::preferences::{ImportTime, Preferences};
 use crate::saves::{self, SaveEntry};
 use crate::saves_view::count_of;
+use fm_store::Snapshot;
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SECONDS_PER_MINUTE: u64 = 60;
-const SECONDS_PER_HOUR: u64 = 3_600;
-const SECONDS_PER_DAY: u64 = 86_400;
-
-/// How many saves each career shows by default before collapsing older backups.
 #[allow(dead_code)]
 pub const DEFAULT_VISIBLE_SAVES: usize = 3;
 
-/// One career in the sidebar: the name its containers carry, and its saves newest file first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub name: String,
-    /// Indices into the window's save list, newest file first.
     pub saves: Vec<usize>,
 }
-
-/// Group the saves by the career their container names, the most recently written career first.
-///
-/// The career comes from the container, not from the file name: `last save overwrite backup.fm`
-/// is the Chelsea career, and grouped by file name it would read as a career of its own. Inside a
-/// group the newest file is first, because the file written last is the one a reader opens. A
-/// save whose metadata did not read keeps its file stem as its name and so groups alone, which
-/// says what is known rather than guessing a career for it.
-pub fn group_saves(entries: &[SaveEntry]) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        match groups.iter_mut().find(|group| group.name == entry.name) {
-            Some(group) => group.saves.push(index),
-            None => groups.push(Group {
-                name: entry.name.clone(),
-                saves: vec![index],
-            }),
-        }
-    }
-    for group in &mut groups {
-        group
-            .saves
-            .sort_by(|a, b| newest_first(&entries[*a], &entries[*b]));
-    }
-    // Descending by newest file, so the career written last is the first heading; a career whose
-    // files report no time at all sorts after every career that reports one.
-    groups.sort_by(|a, b| {
-        newest_of(b, entries)
-            .cmp(&newest_of(a, entries))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    groups
-}
-
-/// Index into `entries` of the most recently saved file of the most recently played career.
-#[allow(dead_code)]
-pub fn latest_save_index(entries: &[SaveEntry]) -> Option<usize> {
-    group_saves(entries)
-        .first()
-        .and_then(|group| group.saves.first().copied())
-}
-
-/// The newest file time of a group, or `None` when none of its files reports one.
-fn newest_of(group: &Group, entries: &[SaveEntry]) -> Option<SystemTime> {
-    group
-        .saves
-        .iter()
-        .filter_map(|index| entries.get(*index)?.modified)
-        .max()
-}
-
-/// Newest first, and a file with no readable time after every file that has one.
-fn newest_first(a: &SaveEntry, b: &SaveEntry) -> Ordering {
-    b.modified.cmp(&a.modified)
-}
-
-/// A group's heading under the career name: how many saves it holds, and its newest save's
-/// in-game date and last-saved time.
-#[cfg(test)]
-pub fn group_heading(group: &Group, entries: &[SaveEntry], display: &Preferences) -> String {
-    group_heading_parts(group, entries, display).join("  ·  ")
-}
-
-/// The same heading as the units a narrow sidebar may move onto another line: a date or a
-/// date with its time is never split in the middle.
-pub fn group_heading_parts(
-    group: &Group,
-    entries: &[SaveEntry],
-    display: &Preferences,
-) -> Vec<String> {
-    let newest = group.saves.first().and_then(|index| entries.get(*index));
-    let count = count_of(group.saves.len(), "save");
-    match newest {
-        Some(newest) => vec![
-            count,
-            date_label(newest, display),
-            format!("saved {}", display.optional_timestamp(newest.modified)),
-        ],
-        None => vec![count],
-    }
-}
-
-/// One save's line under its career: its in-game date, then when the game last wrote the file.
-#[cfg(test)]
-pub fn save_line(entry: &SaveEntry, display: &Preferences) -> String {
-    save_parts(entry, display).join("  ·  ")
-}
-
-/// The same line as the units that wrap whole.
-pub fn save_parts(entry: &SaveEntry, display: &Preferences) -> Vec<String> {
-    vec![
-        date_label(entry, display),
-        format!("saved {}", display.optional_timestamp(entry.modified)),
-    ]
-}
-
-/// The sidebar's count beside "Careers": nothing at all for an empty list, which the main pane
-/// already explains, rather than `0 · 0 saves`.
-pub fn careers_count(careers: usize, saves: usize) -> Option<String> {
-    if saves == 0 {
-        return None;
-    }
-    Some(format!("{careers} · {}", count_of(saves, "save")))
-}
-
-/// A save's row title: its file name without the career the group above it already names, so
-/// the part that tells two saves apart is the part that survives a narrow sidebar. A file that
-/// does not start with its career's name keeps the whole name, and so does a file named exactly
-/// for its career — `123.fm` in the career `123` — which would otherwise be titled `.fm`.
-pub fn row_name(entry: &SaveEntry, career: &str) -> String {
-    let file = entry.file_name.as_str();
-    let (stem, extension) = match file.rfind('.') {
-        Some(dot) if dot > 0 => file.split_at(dot),
-        _ => (file, ""),
-    };
-    if let Some(rest) = stem.strip_prefix(career) {
-        let rest = rest.trim_start_matches([' ', '-', '_']);
-        if !rest.trim().is_empty() {
-            return format!("{rest}{extension}");
-        }
-    }
-    file.to_owned()
-}
-
-/// A row title cut into the pieces a narrow sidebar may wrap between: after a `-`, `_`, `.` or
-/// space, each separator staying at the end of the piece before it. The extension is glued to the
-/// last piece, so `.fm` never stands on a line of its own.
-pub fn name_units(name: &str) -> Vec<String> {
-    let (stem, extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 => name.split_at(dot),
-        _ => (name, ""),
-    };
-    let mut units = Vec::new();
-    let mut unit = String::new();
-    for ch in stem.chars() {
-        unit.push(ch);
-        if matches!(ch, '-' | '_' | '.' | ' ') {
-            units.push(std::mem::take(&mut unit));
-        }
-    }
-    match units.last_mut() {
-        Some(last) if unit.is_empty() => last.push_str(extension),
-        _ => {
-            unit.push_str(extension);
-            units.push(unit);
-        }
-    }
-    units
-}
-
-/// A save's in-game date, or that its own metadata did not read.
-fn date_label(entry: &SaveEntry, display: &Preferences) -> String {
-    match &entry.info {
-        Some(info) => info
-            .game_date
-            .map(|date| display.game_date(date))
-            .unwrap_or_else(|| String::from("no date")),
-        None => String::from("date unreadable"),
-    }
-}
-
-/// A save whose file was written after the snapshot imported from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub snapshot_id: i64,
     pub last_saved: String,
 }
+#[allow(dead_code)]
+pub fn latest_save_index(entries: &[SaveEntry]) -> Option<usize> {
+    group_saves(entries)
+        .first()
+        .and_then(|g| g.saves.first().copied())
+}
+#[cfg(test)]
+pub fn group_heading(g: &Group, entries: &[SaveEntry], d: &Preferences) -> String {
+    group_heading_parts(g, entries, d).join("  ·  ")
+}
+#[cfg(test)]
+pub fn save_line(entry: &SaveEntry, d: &Preferences) -> String {
+    save_parts(entry, d).join("  ·  ")
+}
+pub fn careers_count(careers: usize, saves: usize) -> Option<String> {
+    (saves > 0).then(|| format!("{careers} · {}", count_of(saves, "save")))
+}
+fn split_ext(name: &str) -> (&str, &str) {
+    name.rfind('.')
+        .filter(|&i| i > 0)
+        .map_or((name, ""), |i| name.split_at(i))
+}
+pub fn written_since_import(entry: &SaveEntry, snapshot: &Snapshot) -> Option<Written> {
+    (entry.modified? > imported_at(&snapshot.imported_at)?).then(|| Written {
+        snapshot_id: snapshot.id,
+        last_saved: saves::last_saved_label(entry.modified),
+    })
+}
 
 impl Written {
-    /// The line the identity area carries, naming the snapshot a re-import would replace.
     #[cfg(test)]
     pub fn line(&self) -> String {
         format!(
@@ -208,110 +59,121 @@ impl Written {
     }
 }
 
-/// Whether the save's file is newer than the snapshot the catalog imported from it.
-///
-/// The two times are compared as instants, never as strings: `Snapshot::imported_at` is SQLite's
-/// `CURRENT_TIMESTAMP`, `YYYY-MM-DD HH:MM:SS` in UTC, while the file's time is whatever the
-/// disk's metadata says. A stamp that is not that shape means the comparison cannot be made, and
-/// the window says nothing rather than warning on a guess.
-pub fn written_since_import(entry: &SaveEntry, snapshot: &Snapshot) -> Option<Written> {
-    let modified = entry.modified?;
-    let imported = imported_at(&snapshot.imported_at)?;
-    if modified <= imported {
-        return None;
+pub fn group_saves(entries: &[SaveEntry]) -> Vec<Group> {
+    let mut by_name: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
+    let mut groups: Vec<Group> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let slot = *by_name.entry(&e.name).or_insert_with(|| {
+            groups.push(Group {
+                name: e.name.clone(),
+                saves: vec![],
+            });
+            groups.len() - 1
+        });
+        groups[slot].saves.push(i);
     }
-    Some(Written {
-        snapshot_id: snapshot.id,
-        last_saved: saves::last_saved_label(entry.modified),
-    })
-}
-
-/// Parse SQLite's `YYYY-MM-DD HH:MM:SS` as the UTC instant it wrote, or `None` when the string is
-/// not that shape.
-pub fn imported_at(stamp: &str) -> Option<SystemTime> {
-    let bytes = stamp.as_bytes();
-    if bytes.len() != 19 {
-        return None;
+    for g in &mut groups {
+        g.saves
+            .sort_by(|a, b| entries[*b].modified.cmp(&entries[*a].modified));
     }
-    let shapes = bytes.iter().enumerate().all(|(index, byte)| match index {
-        4 | 7 => *byte == b'-',
-        // SQLite writes a space between the date and the clock; a stamp that spells the
-        // separator out is read as well.
-        10 => *byte == b' ' || *byte == b'T',
-        13 | 16 => *byte == b':',
-        _ => byte.is_ascii_digit(),
+    groups.sort_by(|a, b| {
+        let m = |g: &Group| g.saves.first().and_then(|&i| entries.get(i)?.modified);
+        m(b).cmp(&m(a)).then_with(|| a.name.cmp(&b.name))
     });
-    if !shapes {
-        return None;
-    }
-    let field = |from: usize, to: usize| stamp.get(from..to)?.parse::<i64>().ok();
-    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
-    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let days = days_from_civil(year, month as u32, day as u32);
-    if days < 0 {
-        return None;
-    }
-    let seconds = days as u64 * SECONDS_PER_DAY
-        + hour as u64 * SECONDS_PER_HOUR
-        + minute as u64 * SECONDS_PER_MINUTE
-        + second as u64;
-    Some(UNIX_EPOCH + Duration::from_secs(seconds))
+    groups
 }
 
-/// Days since 1970-01-01 for a proleptic Gregorian date: Howard Hinnant's `days_from_civil`, the
-/// inverse of the `civil_from_days` that `fm_core::backup` formats a file's stamp with.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_from_march = (i64::from(month) + 9) % 12;
-    let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+pub fn group_heading_parts(g: &Group, entries: &[SaveEntry], d: &Preferences) -> Vec<String> {
+    let mut parts = vec![count_of(g.saves.len(), "save")];
+    if let Some(n) = g.saves.first().and_then(|&i| entries.get(i)) {
+        parts.extend(save_parts(n, d));
+    }
+    parts
 }
 
-/// How long ago an instant was, in the unit a reader would use.
+pub fn save_parts(entry: &SaveEntry, d: &Preferences) -> Vec<String> {
+    let date = entry.info.as_ref().map_or_else(
+        || "date unreadable".into(),
+        |i| {
+            i.game_date
+                .map_or_else(|| "no date".into(), |g| d.game_date(g))
+        },
+    );
+    vec![
+        date,
+        format!("saved {}", d.optional_timestamp(entry.modified)),
+    ]
+}
+
+pub fn row_name(entry: &SaveEntry, career: &str) -> String {
+    let (stem, ext) = split_ext(&entry.file_name);
+    stem.strip_prefix(career)
+        .map(|r| r.trim_start_matches([' ', '-', '_']))
+        .filter(|r| !r.trim().is_empty())
+        .map_or_else(|| entry.file_name.clone(), |r| format!("{r}{ext}"))
+}
+
+pub fn name_units(name: &str) -> Vec<String> {
+    let (stem, ext) = split_ext(name);
+    let (mut units, mut unit) = (Vec::new(), String::new());
+    for ch in stem.chars() {
+        unit.push(ch);
+        if matches!(ch, '-' | '_' | '.' | ' ') {
+            units.push(std::mem::take(&mut unit));
+        }
+    }
+    match units.last_mut() {
+        Some(last) if unit.is_empty() => last.push_str(ext),
+        _ => {
+            unit.push_str(ext);
+            units.push(unit);
+        }
+    }
+    units
+}
+
+pub fn imported_at(stamp: &str) -> Option<SystemTime> {
+    let b = stamp.as_bytes();
+    let ok = b.len() == 19
+        && matches!(
+            (b[4], b[7], b[10], b[13], b[16]),
+            (b'-', b'-', b' ' | b'T', b':', b':')
+        )
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| matches!(i, 4 | 7 | 10 | 13 | 16) || c.is_ascii_digit());
+    let p = |r: std::ops::Range<usize>| ok.then(|| stamp[r].parse::<u32>().ok()).flatten();
+    let dt = chrono::NaiveDate::from_ymd_opt(p(0..4)? as i32, p(5..7)?, p(8..10)?)?.and_hms_opt(
+        p(11..13)?,
+        p(14..16)?,
+        p(17..19)?,
+    )?;
+    Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(dt.and_utc().timestamp()).ok()?))
+}
+
 pub fn ago(at: SystemTime, now: SystemTime) -> String {
-    let seconds = now
-        .duration_since(at)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    match seconds {
-        0..SECONDS_PER_MINUTE => String::from("just now"),
-        SECONDS_PER_MINUTE..SECONDS_PER_HOUR => format!(
-            "{} ago",
-            count_of((seconds / SECONDS_PER_MINUTE) as usize, "minute")
-        ),
-        SECONDS_PER_HOUR..SECONDS_PER_DAY => format!(
-            "{} ago",
-            count_of((seconds / SECONDS_PER_HOUR) as usize, "hour")
-        ),
-        days => format!("{} ago", count_of((days / SECONDS_PER_DAY) as usize, "day")),
-    }
+    let s = now.duration_since(at).map(|e| e.as_secs()).unwrap_or(0);
+    let (n, u) = match s {
+        0..60 => return "just now".into(),
+        60..3_600 => (s / 60, "minute"),
+        3_600..86_400 => (s / 3_600, "hour"),
+        _ => (s / 86_400, "day"),
+    };
+    format!("{} ago", count_of(n as usize, u))
 }
 
-/// The identity area's one line about the catalog: the snapshot this save was imported as and how
-/// long ago, or that there is none.
-pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime, display: &Preferences) -> String {
-    let Some(snapshot) = snapshot else {
-        return String::from("Not imported yet");
+pub fn catalog_line(snapshot: Option<&Snapshot>, now: SystemTime, d: &Preferences) -> String {
+    let Some(s) = snapshot else {
+        return "Not imported yet".into();
     };
-    match imported_at(&snapshot.imported_at) {
-        Some(at) => format!(
-            "Data imported {}",
-            match display.import_time {
-                ImportTime::Relative => ago(at, now),
-                ImportTime::Exact => display.timestamp(at),
-            }
-        ),
-        None => String::from("Data imported"),
-    }
+    let Some(at) = imported_at(&s.imported_at) else {
+        return "Data imported".into();
+    };
+    let t = match d.import_time {
+        ImportTime::Relative => ago(at, now),
+        ImportTime::Exact => d.timestamp(at),
+    };
+    format!("Data imported {t}")
 }
 
 #[cfg(test)]

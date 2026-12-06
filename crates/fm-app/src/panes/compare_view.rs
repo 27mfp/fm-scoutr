@@ -1,35 +1,15 @@
-//! The Compare tab: what two imported snapshots of one catalog differ by, table by table.
-//!
-//! Nothing here reads the catalog. The pane keeps the pair a reader picked, what the last worker
-//! read, and the pure rules that turn a [`SnapshotDiff`] into the lines it shows, so the choice
-//! of pair, the shape of every line and the truncation are all tested without a window.
-
-use std::rc::Rc;
+//! The Compare tab: diffing two imported snapshots of one catalog, table by table.
 
 use crate::preferences::Preferences;
 use fm_store::{Change, FieldChange, RowDiff, Snapshot, SnapshotDiff, TableDiff};
+use std::rc::Rc;
 
-/// What the pane shows in place of a comparison when the catalog holds fewer than two snapshots.
 pub const NEEDS_TWO: &str =
     "Compare needs two imported snapshots: import the same save twice, or two saves.";
-
-/// How many differing keys of one table the list holds before it stops.
 pub const KEY_LIMIT: u32 = 100;
-
-/// How many moved fields of one changed key the list names before it counts the rest. A row can
-/// hold fifty fields, and the first few are what a reader acts on.
 pub const FIELD_LIMIT: usize = 8;
-
-/// How many characters of one field value a key line shows before it cuts the value. A league
-/// table's `rows` field is one JSON value of tens of thousands of characters; shaping that as one
-/// line every frame is what froze the window.
 pub const VALUE_PREVIEW: usize = 120;
-
-/// How many characters of one value an expanded field shows. The whole value goes to the
-/// clipboard instead: a wrapped block of 50,000 characters is not something to read on screen.
 pub const VALUE_EXPANDED: usize = 4000;
-
-/// The summary table's columns, left to right. Every row has one cell per column.
 pub const TABLE_HEADERS: [&str; 9] = [
     "Table",
     "Old rows",
@@ -42,169 +22,113 @@ pub const TABLE_HEADERS: [&str; 9] = [
     "Changed",
 ];
 
-/// Which of the two pickers a click moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picker {
     Old,
     New,
 }
-
-/// What a worker thread read for the pane.
 pub enum CompareRead {
-    /// Every table's difference between the pair.
     Tables(Box<SnapshotDiff>),
-    /// One table's differing keys, already turned into the lines the pane shows, so neither a
-    /// render nor a return to the tab formats a value again.
     Keys {
         table: &'static str,
         lines: Vec<KeyLine>,
     },
 }
-
-/// What the pane holds for the pair its pickers show.
+#[derive(Default)]
 pub enum PairState {
-    /// The catalog holds fewer than two snapshots, so there is nothing to compare.
+    #[default]
     NeedsTwo,
-    /// A worker is reading the pair.
-    Comparing { old: i64, new: i64 },
-    /// The read failed; the pickers keep working and the message stays in the pane.
-    Failed { error: String },
-    /// The pair's differences.
-    Ready { diff: Rc<SnapshotDiff> },
+    Comparing {
+        old: i64,
+        new: i64,
+    },
+    Failed {
+        error: String,
+    },
+    Ready {
+        diff: Rc<SnapshotDiff>,
+    },
 }
-
-/// What the pane holds for the picked table's keys.
+#[derive(Default)]
 pub enum KeysState {
-    /// No table row is picked.
+    #[default]
     None,
-    /// The keys are being read.
-    Loading { table: &'static str },
-    /// The table has no keys to list, and `note` says why.
-    Keyless { note: String },
-    /// The table's differing keys, in the order the store returns them.
+    Loading {
+        table: &'static str,
+    },
+    Keyless {
+        note: String,
+    },
     Ready {
         table: &'static str,
         lines: Rc<Vec<KeyLine>>,
     },
-    /// The keys could not be read; the summary above them stays as it was.
-    Failed { table: &'static str, error: String },
+    Failed {
+        table: &'static str,
+        error: String,
+    },
 }
-
-/// One differing key as the pane lists it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct KeyLine {
-    /// "changed", "added" or "removed".
     pub change: &'static str,
-    /// The name the table indexes for the key, where it has one. A key without one is titled
-    /// by its key text instead of a dash.
     pub name: Option<String>,
-    /// The key columns and their values: `uid=12345`.
     pub key: String,
-    /// The moved fields of a changed key, at most [`FIELD_LIMIT`], with a `+N more` marker.
     pub fields: Vec<FieldLine>,
 }
-
-impl KeyLine {
-    /// What the line is titled by: the indexed name, or the key when the row has none.
-    pub fn title(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.key)
-    }
-}
-
-/// One moved field of a changed key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FieldLine {
-    /// `path old -> new`, each value cut at [`VALUE_PREVIEW`] characters.
     pub text: String,
-    /// When a value was cut: the same line with each value cut at [`VALUE_EXPANDED`] instead,
-    /// and the whole `old -> new` for the clipboard.
     pub long: Option<LongField>,
 }
-
-/// The longer forms of a field line whose values were cut.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LongField {
     pub expanded: String,
     pub full: String,
 }
-
-/// The Compare pane's state. It outlives a visit to the tab, so switching back shows the same
-/// pair without reading the catalog again.
+#[derive(Default)]
 pub struct CompareView {
-    /// The pair the pickers hold, as snapshot ids, so a list that grew cannot shift them.
     old: Option<i64>,
     new: Option<i64>,
     state: PairState,
-    /// The summary row the reader picked, by table name.
     selected: Option<&'static str>,
     keys: KeysState,
-    /// The field lines a reader expanded, by key line and field index.
     expanded: std::collections::HashSet<(usize, usize)>,
-    /// The two lists' scroll positions, kept here so a click, a key read or a visit to another
-    /// tab does not put either list back at its top.
     pub tables_scroll: gpui::ScrollHandle,
-    /// The summary's counts scroll sideways under a pinned table name; their header and their
-    /// rows share this one handle, so the two move together.
     pub counts_scroll: gpui::ScrollHandle,
     pub keys_scroll: gpui::ScrollHandle,
 }
 
-impl Default for CompareView {
-    fn default() -> Self {
-        Self::new()
+impl KeyLine {
+    pub fn title(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.key)
     }
 }
 
 impl CompareView {
     pub fn new() -> Self {
-        Self {
-            old: None,
-            new: None,
-            state: PairState::NeedsTwo,
-            selected: None,
-            keys: KeysState::None,
-            expanded: Default::default(),
-            tables_scroll: gpui::ScrollHandle::new(),
-            counts_scroll: gpui::ScrollHandle::new(),
-            keys_scroll: gpui::ScrollHandle::new(),
-        }
+        Self::default()
     }
-
-    /// Whether one field line shows its expanded value.
     pub fn is_expanded(&self, line: usize, field: usize) -> bool {
         self.expanded.contains(&(line, field))
     }
-
-    /// Expand or fold one field line.
     pub fn toggle_expanded(&mut self, line: usize, field: usize) {
         if !self.expanded.remove(&(line, field)) {
             self.expanded.insert((line, field));
         }
     }
-
-    /// What the pane holds for the pair its pickers show.
     pub fn state(&self) -> &PairState {
         &self.state
     }
-
-    /// What the pane holds for the picked table's keys.
     pub fn keys(&self) -> &KeysState {
         &self.keys
     }
-
-    /// The summary row the reader picked, by table name.
     pub fn selected(&self) -> Option<&'static str> {
         self.selected
     }
 
-    /// The pair to read next, or `None` when the pane already shows or is reading the pair its
-    /// pickers hold. It fills the pickers in from the catalog the first time and whenever an id
-    /// they hold is gone, which is why the caller needs no rule of its own.
     pub fn pending(&mut self, snapshots: &[Snapshot]) -> Option<(i64, i64)> {
         let Some(pair) = self.resolve(snapshots) else {
-            self.state = PairState::NeedsTwo;
-            self.selected = None;
-            self.keys = KeysState::None;
+            (self.state, self.selected, self.keys) = (PairState::NeedsTwo, None, KeysState::None);
             return None;
         };
         match &self.state {
@@ -214,104 +138,94 @@ impl CompareView {
         }
     }
 
-    /// Record that the pair is being read, and drop what was listed for the old one.
     pub fn reading(&mut self, old: i64, new: i64) {
-        self.old = Some(old);
-        self.new = Some(new);
-        self.state = PairState::Comparing { old, new };
-        self.selected = None;
-        self.keys = KeysState::None;
+        (self.old, self.new) = (Some(old), Some(new));
+        (self.state, self.selected, self.keys) =
+            (PairState::Comparing { old, new }, None, KeysState::None);
     }
 
-    /// Take what a worker read, unless the pane has moved on to another pair in the meantime.
     pub fn finish(&mut self, old: i64, new: i64, read: CompareRead) {
         if (self.old, self.new) != (Some(old), Some(new)) {
             return;
         }
         match read {
             CompareRead::Tables(diff) => {
-                self.state = PairState::Ready {
-                    diff: Rc::new(*diff),
+                (self.state, self.selected, self.keys) = (
+                    PairState::Ready {
+                        diff: Rc::new(*diff),
+                    },
+                    None,
+                    KeysState::None,
+                );
+            }
+            CompareRead::Keys { table, lines } if self.selected == Some(table) => {
+                self.expanded.clear();
+                self.keys_scroll.set_offset(gpui::Point::default());
+                self.keys = KeysState::Ready {
+                    table,
+                    lines: Rc::new(lines),
                 };
-                self.selected = None;
-                self.keys = KeysState::None;
             }
-            CompareRead::Keys { table, lines } => {
-                if self.selected == Some(table) {
-                    self.expanded.clear();
-                    self.keys_scroll.set_offset(gpui::Point::default());
-                    self.keys = KeysState::Ready {
-                        table,
-                        lines: Rc::new(lines),
-                    };
-                }
-            }
+            CompareRead::Keys { .. } => {}
         }
     }
 
-    /// Take a failed read. `table` names the table whose keys were being read, so a key read
-    /// that fails leaves the summary and its counts in place instead of blanking the pane.
     pub fn failed(&mut self, old: i64, new: i64, table: Option<&'static str>, error: String) {
         if (self.old, self.new) != (Some(old), Some(new)) {
             return;
         }
         match table {
-            Some(table) => {
-                if self.selected == Some(table) {
-                    self.keys = KeysState::Failed { table, error };
-                }
+            Some(table) if self.selected == Some(table) => {
+                self.keys = KeysState::Failed { table, error }
             }
+            Some(_) => {}
             None => self.state = PairState::Failed { error },
         }
     }
 
-    /// Move one picker through the catalog's newest-first list, skipping the snapshot the other
-    /// picker holds. Returns whether the pair moved, so an impossible click reads nothing.
     pub fn step(&mut self, snapshots: &[Snapshot], picker: Picker, delta: i32) -> bool {
         let Some((old, new)) = self.resolve(snapshots) else {
             return false;
         };
         let order = newest_first(snapshots);
-        let (current, other) = match picker {
-            Picker::Old => (old, new),
-            Picker::New => (new, old),
+        let (cur, other) = if picker == Picker::Old {
+            (old, new)
+        } else {
+            (new, old)
         };
-        let (Some(index), Some(other_index)) = (
-            order.iter().position(|snapshot| snapshot.id == current),
-            order.iter().position(|snapshot| snapshot.id == other),
+        let (Some(i), Some(oi)) = (
+            order.iter().position(|s| s.id == cur),
+            order.iter().position(|s| s.id == other),
         ) else {
             return false;
         };
-        let moved = step_index(index, other_index, order.len(), delta);
-        if moved == index {
+        let moved = step_index(i, oi, order.len(), delta);
+        if moved == i {
             return false;
         }
-        let id = order[moved].id;
-        match picker {
-            Picker::Old => self.old = Some(id),
-            Picker::New => self.new = Some(id),
+        if picker == Picker::Old {
+            self.old = Some(order[moved].id);
+        } else {
+            self.new = Some(order[moved].id);
         }
         true
     }
 
-    /// The label under one picker: the snapshot the pair holds on that side.
     pub fn picker_label(
         &self,
         snapshots: &[Snapshot],
         picker: Picker,
         display: &Preferences,
     ) -> String {
-        let id = match picker {
-            Picker::Old => self.old,
-            Picker::New => self.new,
+        let id = if picker == Picker::Old {
+            self.old
+        } else {
+            self.new
         };
-        id.and_then(|id| snapshots.iter().find(|snapshot| snapshot.id == id))
-            .map(|snapshot| snapshot_label(snapshot, display))
-            .unwrap_or_else(|| String::from("—"))
+        id.and_then(|id| snapshots.iter().find(|s| s.id == id))
+            .map_or_else(|| "—".into(), |s| snapshot_label(s, display))
     }
 
-    /// Pick a summary row. Returns the pair to read the table's keys for and the table's key
-    /// columns, or `None` when the table lists no keys or is already picked.
     pub fn select_table(
         &mut self,
         table: &'static str,
@@ -319,78 +233,61 @@ impl CompareView {
         if self.selected == Some(table) {
             return None;
         }
-        let (pair, listed) = match &self.state {
-            PairState::Ready { diff } => {
-                let known = diff.tables.iter().find(|known| known.table == table)?;
-                ((diff.old.id, diff.new.id), known)
-            }
-            _ => return None,
+        let PairState::Ready { diff } = &self.state else {
+            return None;
         };
-        let keyless = !listed.comparable || listed.key.is_empty();
+        let listed = diff.tables.iter().find(|t| t.table == table)?;
+        let (old, new, cols) = (diff.old.id, diff.new.id, listed.key);
         self.selected = Some(table);
-        if keyless {
+        if !listed.comparable || cols.is_empty() {
             self.keys = KeysState::Keyless {
                 note: keyless_note(listed),
             };
             return None;
         }
-        let columns = listed.key;
         self.keys = KeysState::Loading { table };
-        Some((pair.0, pair.1, columns))
+        Some((old, new, cols))
     }
 
-    /// Fill the pickers in from the catalog, keeping the ids that still exist. `None` when the
-    /// catalog cannot offer two snapshots.
     fn resolve(&mut self, snapshots: &[Snapshot]) -> Option<(i64, i64)> {
-        let (default_old, default_new) = default_pair(snapshots)?;
-        let existing =
-            |id: Option<i64>| id.filter(|id| snapshots.iter().any(|snapshot| snapshot.id == *id));
-        let mut old = existing(self.old).unwrap_or(default_old);
-        let mut new = existing(self.new).unwrap_or(default_new);
-        // One side's snapshot is gone from the catalog: the default pair is the only pair the
-        // pane can still read, and comparing a snapshot with itself says nothing.
+        let (d_old, d_new) = default_pair(snapshots)?;
+        let has = |id: Option<i64>| id.filter(|id| snapshots.iter().any(|s| s.id == *id));
+        let (mut old, mut new) = (
+            has(self.old).unwrap_or(d_old),
+            has(self.new).unwrap_or(d_new),
+        );
         if old == new {
-            old = default_old;
-            new = default_new;
+            (old, new) = (d_old, d_new);
         }
-        self.old = Some(old);
-        self.new = Some(new);
+        (self.old, self.new) = (Some(old), Some(new));
         Some((old, new))
     }
 }
 
-/// The two newest snapshots of one save, or the two newest snapshots when no two share a
-/// source. Returned as `(old, new)`: the older snapshot first.
 pub fn default_pair(snapshots: &[Snapshot]) -> Option<(i64, i64)> {
     let order = newest_first(snapshots);
     let newest = *order.first()?;
-    // Two imports of one save compare the same rows, so the older half of that pair answers
-    // "what changed since I last saved" better than the newest unrelated save would.
     let older = order[1..]
         .iter()
-        .find(|other| other.source == newest.source)
+        .find(|o| o.source == newest.source)
         .copied()
         .unwrap_or(*order.get(1)?);
     Some((older.id, newest.id))
 }
 
-/// The catalog's snapshots newest first. The pane orders them by id rather than trusting the
-/// list it is handed, so a snapshot appended after the window opened cannot pass for the oldest.
 fn newest_first(snapshots: &[Snapshot]) -> Vec<&Snapshot> {
-    let mut order = snapshots.iter().collect::<Vec<_>>();
-    order.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.id));
+    let mut order: Vec<_> = snapshots.iter().collect();
+    order.sort_by_key(|s| std::cmp::Reverse(s.id));
     order
 }
 
-/// Where a picker lands after one click: `delta` steps through the newest-first list, wrapping,
-/// and never onto the snapshot the other picker holds, so the pair is always two snapshots.
 pub fn step_index(current: usize, other: usize, count: usize, delta: i32) -> usize {
     if count < 3 {
         return current;
     }
-    let mut index = current;
+    let (count_i, mut index) = (count as i128, current);
     for _ in 0..count {
-        index = (index as i32 + delta).rem_euclid(count as i32) as usize;
+        index = (index as i128 + i128::from(delta)).rem_euclid(count_i) as usize;
         if index != other {
             return index;
         }
@@ -398,21 +295,36 @@ pub fn step_index(current: usize, other: usize, count: usize, delta: i32) -> usi
     current
 }
 
-/// A snapshot as the pickers and the pair line name it: save, game date and id.
-pub fn snapshot_label(snapshot: &Snapshot, display: &Preferences) -> String {
-    format!(
-        "{}  ·  {}  ·  snapshot {}",
-        snapshot.save_name,
-        snapshot
-            .game_date
-            .as_deref()
-            .map(|date| display.game_date_text(date))
-            .unwrap_or_else(|| "date unreadable".into()),
-        snapshot.id,
-    )
+pub fn table_cells(t: &TableDiff) -> [String; 9] {
+    let mut c = std::array::from_fn(|_| "—".into());
+    (c[0], c[1], c[2]) = (
+        t.table.into(),
+        count(t.old_imported, t.old_rows),
+        count(t.new_imported, t.new_rows),
+    );
+    if t.comparable {
+        (c[3], c[4], c[5]) = (grouped(t.unchanged), grouped(t.added), grouped(t.removed));
+        if !t.key.is_empty() {
+            (c[6], c[7], c[8]) = (
+                grouped(t.keys_added),
+                grouped(t.keys_removed),
+                grouped(t.keys_changed),
+            );
+        }
+    }
+    c
 }
 
-/// The pair a ready diff was read for.
+pub fn snapshot_label(s: &Snapshot, display: &Preferences) -> String {
+    format!(
+        "{}  ·  {}  ·  snapshot {}",
+        s.save_name,
+        s.game_date
+            .as_deref()
+            .map_or_else(|| "date unreadable".into(), |d| display.game_date_text(d)),
+        s.id
+    )
+}
 pub fn pair_line(diff: &SnapshotDiff, display: &Preferences) -> String {
     format!(
         "{}  →  {}",
@@ -420,8 +332,6 @@ pub fn pair_line(diff: &SnapshotDiff, display: &Preferences) -> String {
         snapshot_label(&diff.new, display)
     )
 }
-
-/// How many tables the pair imported between them, and how many of those differ.
 pub fn summary_line(diff: &SnapshotDiff) -> String {
     format!(
         "{} tables  ·  {} differ",
@@ -429,140 +339,82 @@ pub fn summary_line(diff: &SnapshotDiff) -> String {
         changed_tables(diff)
     )
 }
-
-/// The tables neither snapshot imported say nothing about either of them, so the pane leaves
-/// them out.
 pub fn imported_tables(diff: &SnapshotDiff) -> usize {
     diff.tables
         .iter()
-        .filter(|table| table.old_imported || table.new_imported)
+        .filter(|t| t.old_imported || t.new_imported)
         .count()
 }
-
-/// How many of the tables the pair imported differ at all.
 pub fn changed_tables(diff: &SnapshotDiff) -> usize {
     diff.tables
         .iter()
-        .filter(|table| (table.old_imported || table.new_imported) && differs(table))
+        .filter(|t| {
+            (t.old_imported || t.new_imported)
+                && (t.added > 0 || t.removed > 0 || t.keys_changed > 0)
+        })
         .count()
 }
-
-/// Whether a table's rows differ at all. `keys_changed` is what an edited row shows: it moves
-/// no row in or out, so the added and removed counts stay at zero while the row changed.
-fn differs(table: &TableDiff) -> bool {
-    table.added > 0 || table.removed > 0 || table.keys_changed > 0
-}
-
-/// One summary row's cells, in [`TABLE_HEADERS`] order.
-pub fn table_cells(table: &TableDiff) -> [String; 9] {
-    let mut cells = std::array::from_fn(|_| String::from("—"));
-    cells[0] = table.table.to_owned();
-    cells[1] = count(table.old_imported, table.old_rows);
-    cells[2] = count(table.new_imported, table.new_rows);
-    if !table.comparable {
-        return cells;
-    }
-    cells[3] = grouped(table.unchanged);
-    cells[4] = grouped(table.added);
-    cells[5] = grouped(table.removed);
-    // A table with no key of its own has no keys to count: a zero there would be read as "no
-    // key changed" rather than "keys are not what this table is compared by".
-    if !table.key.is_empty() {
-        cells[6] = grouped(table.keys_added);
-        cells[7] = grouped(table.keys_removed);
-        cells[8] = grouped(table.keys_changed);
-    }
-    cells
-}
-
-/// A table's row count, or that the snapshot never imported it. A catalog written before the
-/// table existed lacks it, which is not the same as importing it and finding no rows.
 fn count(imported: bool, rows: i64) -> String {
     if imported {
         grouped(rows)
     } else {
-        String::from("not imported")
+        "not imported".into()
     }
 }
-
-/// A count with its thousands grouped, the way every other count in the window reads.
 fn grouped(value: i64) -> String {
     crate::preferences::group_thousands(value)
 }
-
-/// A short note beside a table's counts, for the numbers that need one.
-pub fn table_note(table: &TableDiff) -> Option<String> {
-    if !table.comparable {
-        return Some(String::from(
-            "rows imported before hashes existed; re-import that save to compare",
-        ));
+pub fn table_note(t: &TableDiff) -> Option<String> {
+    if !t.comparable {
+        Some("rows imported before hashes existed; re-import that save to compare".into())
+    } else if t.key.is_empty() {
+        Some("no row key; compared by row content".into())
+    } else {
+        None
     }
-    if table.key.is_empty() {
-        return Some(String::from("no row key; compared by row content"));
-    }
-    None
 }
-
-/// Why a table has no keys to list.
-pub fn keyless_note(table: &TableDiff) -> String {
-    if !table.comparable {
+pub fn keyless_note(t: &TableDiff) -> String {
+    if !t.comparable {
         format!(
-            "The {} rows of one snapshot were imported before rows were hashed, so there are no \
-             keys to list; re-import that save to compare them.",
-            table.table
+            "The {} rows of one snapshot were imported before rows were hashed, so there are no keys to list; re-import that save to compare them.",
+            t.table
         )
     } else {
         format!(
-            "The {} table has no row key, so its rows are compared by content alone; there are \
-             no keys to list.",
-            table.table
+            "The {} table has no row key, so its rows are compared by content alone; there are no keys to list.",
+            t.table
         )
     }
 }
-
-/// How many keys one table has that differ between the pair.
-pub fn listed_keys(table: &TableDiff) -> i64 {
-    table.keys_changed + table.keys_added + table.keys_removed
+pub fn listed_keys(t: &TableDiff) -> i64 {
+    t.keys_changed + t.keys_added + t.keys_removed
 }
-
-/// Says how much of a table's differing keys the list holds, when it holds only the first few:
-/// the store stops at [`KEY_LIMIT`] rows and the pane says so rather than passing the head of
-/// the list for the whole of it.
 pub fn cap_line(shown: usize, keys: i64) -> Option<String> {
-    if keys <= shown as i64 {
-        return None;
-    }
-    Some(format!(
-        "{} of {} differing keys; the list stops there",
-        grouped(shown as i64),
-        grouped(keys)
-    ))
+    (keys > shown as i64).then(|| {
+        format!(
+            "{} of {} differing keys; the list stops there",
+            grouped(shown as i64),
+            grouped(keys)
+        )
+    })
 }
-
-/// The differing keys of one table, in the order the store returns them: changed first, then
-/// added, then removed. Built on the worker that read them: a value can be a whole JSON array.
-pub fn key_lines(rows: &[RowDiff], columns: &[&str]) -> Vec<KeyLine> {
+pub fn key_lines(rows: &[RowDiff], cols: &[&str]) -> Vec<KeyLine> {
     rows.iter()
-        .map(|row| KeyLine {
-            change: change_label(row.change),
-            name: row.name.clone().filter(|name| !name.trim().is_empty()),
-            key: key_text(columns, row),
-            fields: field_lines(&row.fields),
+        .map(|r| KeyLine {
+            change: change_label(r.change),
+            name: r.name.clone().filter(|n| !n.trim().is_empty()),
+            key: key_text(cols, r),
+            fields: field_lines(&r.fields),
         })
         .collect()
 }
-
-/// One key, as the columns that name it and their values.
-pub fn key_text(columns: &[&str], row: &RowDiff) -> String {
-    columns
-        .iter()
+pub fn key_text(cols: &[&str], row: &RowDiff) -> String {
+    cols.iter()
         .zip(&row.key)
-        .map(|(column, value)| format!("{column}={value}"))
+        .map(|(c, v)| format!("{c}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
 }
-
-/// What one key's change is called.
 pub fn change_label(change: Change) -> &'static str {
     match change {
         Change::Added => "added",
@@ -571,30 +423,25 @@ pub fn change_label(change: Change) -> &'static str {
     }
 }
 
-/// A changed key's moved fields, each as `path old -> new`, cut at [`FIELD_LIMIT`], and each
-/// value cut at [`VALUE_PREVIEW`] characters with the longer forms kept beside it.
 pub fn field_lines(fields: &[FieldChange]) -> Vec<FieldLine> {
-    let mut lines = fields
+    let mut lines: Vec<_> = fields
         .iter()
         .take(FIELD_LIMIT)
-        .map(|field| {
-            let (old, old_cut) = cut(&field.old, VALUE_PREVIEW);
-            let (new, new_cut) = cut(&field.new, VALUE_PREVIEW);
-            let long = (old_cut || new_cut).then(|| LongField {
-                expanded: format!(
-                    "{} {} -> {}",
-                    field.path,
-                    cut(&field.old, VALUE_EXPANDED).0,
-                    cut(&field.new, VALUE_EXPANDED).0
-                ),
-                full: format!("{} -> {}", field.old, field.new),
+        .map(|f| {
+            let ((old, oc), (new, nc)) = (cut(&f.old, VALUE_PREVIEW), cut(&f.new, VALUE_PREVIEW));
+            let long = (oc || nc).then(|| {
+                let (eo, en) = (cut(&f.old, VALUE_EXPANDED).0, cut(&f.new, VALUE_EXPANDED).0);
+                LongField {
+                    expanded: format!("{} {eo} -> {en}", f.path),
+                    full: format!("{} -> {}", f.old, f.new),
+                }
             });
             FieldLine {
-                text: format!("{} {old} -> {new}", field.path),
+                text: format!("{} {old} -> {new}", f.path),
                 long,
             }
         })
-        .collect::<Vec<_>>();
+        .collect();
     if fields.len() > FIELD_LIMIT {
         lines.push(FieldLine {
             text: format!("+{} more", fields.len() - FIELD_LIMIT),
@@ -604,17 +451,15 @@ pub fn field_lines(fields: &[FieldChange]) -> Vec<FieldLine> {
     lines
 }
 
-/// A value cut at `limit` characters, with how many it left out, and whether it was cut.
 pub fn cut(value: &str, limit: usize) -> (String, bool) {
-    let Some((index, _)) = value.char_indices().nth(limit) else {
+    let Some((i, _)) = value.char_indices().nth(limit) else {
         return (value.to_owned(), false);
     };
-    let left = value[index..].chars().count();
     (
         format!(
             "{}… (+{} characters)",
-            &value[..index],
-            grouped(left as i64)
+            &value[..i],
+            grouped(value[i..].chars().count() as i64)
         ),
         true,
     )

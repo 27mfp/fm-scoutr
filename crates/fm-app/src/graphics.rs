@@ -1,26 +1,27 @@
-//! Optional Football Manager artwork. Packs are mapped by their own `config.xml` files, the
-//! same way the game resolves a person's portrait or a club's normal logo. No network requests,
-//! downloads or guesses based on display names are involved.
-//!
-//! Scanning is done on a worker thread; tables receive a ready-to-use map and only look up
-//! images for rows the virtualized table asks to draw.
+//! Optional local Football Manager artwork indexed by `config.xml`, with cached thumbnails.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+use std::{env, fs, time::UNIX_EPOCH};
 
-use gpui::StyledImage;
-use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, div, img, prelude::*, px};
+use gpui::{AnyElement, Hsla, IntoElement, ObjectFit, StyledImage, div, img, prelude::*, px};
+
+const EXTS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "svg"];
+const FM_GAMES: [&str; 3] = [
+    "Football Manager 27",
+    "Football Manager 2027",
+    "Football Manager 26",
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct Graphics {
     faces: HashMap<i64, PathBuf>,
-    /// The path and the pixel area of the largest crest seen for a club. A pack with a
-    /// 512 px crest beats a 139 px one whatever order the folders are scanned in.
-    clubs: HashMap<i64, (u64, PathBuf)>,
-    /// Dedicated small club icons (`club/{uid}/icon`) from packs, used for compact table rows.
+    clubs: HashMap<i64, (Option<u64>, PathBuf)>,
     club_icons: HashMap<i64, PathBuf>,
     roots: Vec<PathBuf>,
 }
@@ -29,11 +30,9 @@ impl Graphics {
     pub fn face(&self, uid: i64) -> Option<&Path> {
         self.faces.get(&uid).map(PathBuf::as_path)
     }
-
     pub fn club(&self, uid: i64) -> Option<&Path> {
-        self.clubs.get(&uid).map(|(_, path)| path.as_path())
+        self.clubs.get(&uid).map(|(_, p)| p.as_path())
     }
-
     #[allow(dead_code)]
     pub fn club_icon(&self, uid: i64) -> Option<&Path> {
         self.club_icons
@@ -41,7 +40,6 @@ impl Graphics {
             .map(PathBuf::as_path)
             .or_else(|| self.club(uid))
     }
-
     pub fn summary(&self) -> String {
         if self.roots.is_empty() {
             return "No local graphics packs found".into();
@@ -49,512 +47,353 @@ impl Graphics {
         if self.faces.is_empty() && self.clubs.is_empty() && self.club_icons.is_empty() {
             return "No faces or club logos mapped in these folders".into();
         }
-        format!(
-            "{} faces · {} club logos",
-            crate::preferences::group_thousands(self.faces.len() as i64),
-            crate::preferences::group_thousands(self.clubs.len() as i64)
-        )
+        let g = crate::preferences::group_thousands;
+        let (f, c) = (g(self.faces.len() as i64), g(self.clubs.len() as i64));
+        format!("{f} faces · {c} club logos")
     }
-
     pub fn scan(configured: Option<&Path>) -> Self {
+        if let Ok(mut c) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
+            c.clear();
+        }
         Self::from_roots(&roots(configured))
     }
-
-    fn from_roots(roots: &[PathBuf]) -> Self {
-        let mut graphics = Self::default();
-        for root in roots {
-            if !root.is_dir() {
-                continue;
-            }
-            graphics.roots.push(root.to_path_buf());
-            // A pack may contain hundreds of thousands of portraits. Visiting entries is done
-            // once, off the UI thread, and only config.xml needs opening and parsing.
-            for entry in walkdir::WalkDir::new(root)
+    pub(crate) fn from_roots(roots: &[PathBuf]) -> Self {
+        let mut gfx = Self::default();
+        for root in roots.iter().filter(|r| r.is_dir()) {
+            gfx.roots.push(root.to_path_buf());
+            let walk = walkdir::WalkDir::new(root)
                 .follow_links(false)
-                .max_depth(16)
-                .into_iter()
-                .filter_map(Result::ok)
-            {
-                if !entry.file_type().is_file()
-                    || !entry.file_name().eq_ignore_ascii_case("config.xml")
+                .max_depth(16);
+            for e in walk.into_iter().flatten() {
+                if e.file_type().is_file()
+                    && e.file_name().eq_ignore_ascii_case("config.xml")
+                    && let Ok(xml) = fs::read_to_string(e.path())
                 {
-                    continue;
+                    gfx.read_config(e.path().parent().unwrap_or(root), &xml);
                 }
-                let Ok(xml) = std::fs::read_to_string(entry.path()) else {
-                    continue;
-                };
-                graphics.read_config(entry.path().parent().unwrap_or(root), &xml);
             }
         }
-        graphics
+        gfx
     }
-
     fn read_config(&mut self, dir: &Path, xml: &str) {
         let Ok(doc) = roxmltree::Document::parse(xml) else {
             return;
         };
-        for record in doc.descendants().filter(|node| node.has_tag_name("record")) {
-            let (Some(source), Some(destination)) =
-                (record.attribute("from"), record.attribute("to"))
-            else {
+        let files: Option<HashSet<OsString>> = fs::read_dir(dir).ok().map(|es| {
+            let ok = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file());
+            es.flatten().filter(ok).map(|e| e.file_name()).collect()
+        });
+        let area = |p: &Path| image_dimensions(p).map_or(0, |(w, h)| u64::from(w) * u64::from(h));
+        for rec in doc.descendants().filter(|n| n.has_tag_name("record")) {
+            let Some((k, uid, img)) = parse_record(dir, rec, files.as_ref()) else {
                 continue;
             };
-            let segments: Vec<&str> = destination.split('/').collect();
-            let (kind, uid) = if let Some(at) = segments.iter().position(|x| *x == "person") {
-                if segments.get(at + 2) != Some(&"portrait") {
-                    continue;
-                }
-                ("person", segments.get(at + 1).copied())
-            } else if let Some(at) = segments.iter().position(|x| *x == "club") {
-                match segments.get(at + 2).copied() {
-                    Some("logo") => ("club", segments.get(at + 1).copied()),
-                    Some("icon") => ("club_icon", segments.get(at + 1).copied()),
-                    _ => continue,
-                }
-            } else {
-                continue;
-            };
-            let Some(uid) = uid.and_then(parse_uid) else {
-                continue;
-            };
-            let Some(image) = image_path(dir, source) else {
-                continue;
-            };
-            match kind {
-                "person" => {
-                    self.faces.entry(uid).or_insert(image);
-                }
-                "club" => {
-                    let area = pixel_area(&image);
-                    match self.clubs.get(&uid) {
-                        Some((known, _)) if *known >= area => {}
-                        _ => {
-                            self.clubs.insert(uid, (area, image));
+            match k {
+                MappingKind::Person => drop(self.faces.entry(uid).or_insert(img)),
+                MappingKind::ClubIcon => drop(self.club_icons.entry(uid).or_insert(img)),
+                MappingKind::Club => match self.clubs.entry(uid) {
+                    Entry::Vacant(s) => drop(s.insert((None, img))),
+                    Entry::Occupied(mut s) => {
+                        let known = s.get().0.unwrap_or_else(|| {
+                            let a = area(&s.get().1);
+                            s.get_mut().0 = Some(a);
+                            a
+                        });
+                        let a = area(&img);
+                        if a > known {
+                            s.insert((Some(a), img));
                         }
                     }
-                }
-                "club_icon" => {
-                    self.club_icons.entry(uid).or_insert(image);
-                }
-                _ => unreachable!(),
+                },
             }
         }
     }
 }
 
-/// Header-only dimensions of an image file, using magic-byte format detection.
-fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
-    let reader = image::ImageReader::open(path).ok()?;
-    let reader = reader.with_guessed_format().ok()?;
-    reader.into_dimensions().ok()
+#[derive(Clone, Copy)]
+enum MappingKind {
+    Person,
+    Club,
+    ClubIcon,
 }
 
-/// The pixel area of an image, read from its header only. An unreadable or vector file
-/// counts as zero, so it never displaces a raster crest already indexed.
-fn pixel_area(path: &Path) -> u64 {
-    let Some((width, height)) = image_dimensions(path) else {
-        return 0;
-    };
-    u64::from(width) * u64::from(height)
+fn parse_record(
+    dir: &Path,
+    rec: roxmltree::Node<'_, '_>,
+    files: Option<&HashSet<OsString>>,
+) -> Option<(MappingKind, i64, PathBuf)> {
+    let (k, u) = parse_destination(rec.attribute("to")?)?;
+    let u = u.strip_prefix("r-").unwrap_or(u);
+    let uid = u.parse::<i64>().ok().filter(|&n| n > 0)?;
+    let img = image_path_cached(dir, rec.attribute("from")?, files)?;
+    Some((k, uid, img))
 }
-
-fn is_svg(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-}
-
-type ThumbKey = (PathBuf, u64, u64, u32);
-
-static THUMB_CACHE: OnceLock<Mutex<HashMap<ThumbKey, PathBuf>>> = OnceLock::new();
-static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn thumb_cache() -> &'static Mutex<HashMap<ThumbKey, PathBuf>> {
-    THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn thumb_cache_dir() -> PathBuf {
-    #[cfg(test)]
-    {
-        std::env::temp_dir().join(format!("fm-scoutr-test-thumbs-{}", std::process::id()))
-    }
-    #[cfg(not(test))]
-    {
-        if let Some(cache) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(cache).join("fm-scoutr/thumbs");
-        }
-        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(home).join(".cache/fm-scoutr/thumbs");
-        }
-        std::env::temp_dir().join("fm-scoutr/thumbs")
-    }
-}
-
-/// Deterministic 128-bit FNV-1a hash so on-disk thumbnails stay valid across app restarts.
-fn thumb_hash_hex(path: &Path, file_size: u64, mtime_secs: u64, target_px: u32) -> String {
-    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
-    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-    let mut hash = OFFSET_BASIS;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u128::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-    };
-    feed(path.as_os_str().as_encoded_bytes());
-    feed(&[0xff]);
-    feed(&file_size.to_le_bytes());
-    feed(&mtime_secs.to_le_bytes());
-    feed(&target_px.to_le_bytes());
-    format!("{hash:032x}")
-}
-
-/// Return a Lanczos3-downscaled PNG thumbnail for `path` when the source image is substantially
-/// larger than `target_px`. GPUI 0.2.2's Blade renderer samples textures without mipmaps
-/// (`mip_level_count: 1`), so downscaling a 512 px crest or 250 px portrait directly on the GPU
-/// produces severe aliasing; pre-filtering once on the CPU keeps table icons crisp.
-pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
-    if target_px == 0 || is_svg(path) {
-        return path.to_path_buf();
-    }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return path.to_path_buf();
-    };
-    let file_size = meta.len();
-    let mtime_secs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let key: ThumbKey = (path.to_path_buf(), file_size, mtime_secs, target_px);
-
-    if let Ok(cache) = thumb_cache().lock()
-        && let Some(cached) = cache.get(&key)
-    {
-        return cached.clone();
-    }
-
-    let hash = thumb_hash_hex(path, file_size, mtime_secs, target_px);
-    let dir = thumb_cache_dir();
-    let thumb_path = dir.join(format!("{hash}.png"));
-    if thumb_path.is_file() {
-        if let Ok(mut cache) = thumb_cache().lock() {
-            cache.insert(key, thumb_path.clone());
-        }
-        return thumb_path;
-    }
-
-    let Some((width, height)) = image_dimensions(path) else {
-        if let Ok(mut cache) = thumb_cache().lock() {
-            cache.insert(key, path.to_path_buf());
-        }
-        return path.to_path_buf();
-    };
-    let max_dim = width.max(height);
-    let min_source = if target_px == 160 {
-        240
-    } else {
-        target_px.saturating_add(16)
-    };
-    if max_dim <= min_source {
-        if let Ok(mut cache) = thumb_cache().lock() {
-            cache.insert(key, path.to_path_buf());
-        }
-        return path.to_path_buf();
-    }
-
-    let decoded = image::ImageReader::open(path)
-        .ok()
-        .and_then(|reader| reader.with_guessed_format().ok())
-        .and_then(|reader| reader.decode().ok());
-    let Some(decoded) = decoded else {
-        if let Ok(mut cache) = thumb_cache().lock() {
-            cache.insert(key, path.to_path_buf());
-        }
-        return path.to_path_buf();
-    };
-
-    let resized = decoded.resize(target_px, target_px, image::imageops::FilterType::Lanczos3);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return path.to_path_buf();
-    }
-    let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!("{hash}.{}.{seq}.tmp", std::process::id()));
-    if resized
-        .save_with_format(&tmp_path, image::ImageFormat::Png)
-        .is_err()
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return path.to_path_buf();
-    }
-    if std::fs::rename(&tmp_path, &thumb_path).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        if !thumb_path.is_file() {
-            return path.to_path_buf();
-        }
-    }
-    if let Ok(mut cache) = thumb_cache().lock() {
-        cache.insert(key, thumb_path.clone());
-    }
-    thumb_path
-}
-
-fn target_px_for_size(size: f32) -> Option<u32> {
-    if size <= 44.0 {
-        Some(72)
-    } else if size <= 96.0 {
-        Some(160)
-    } else {
-        None
-    }
-}
-
-fn parse_uid(raw: &str) -> Option<i64> {
-    raw.strip_prefix("r-")
-        .unwrap_or(raw)
-        .parse::<i64>()
-        .ok()
-        .filter(|uid| *uid > 0)
-}
-
-fn image_path(dir: &Path, source: &str) -> Option<PathBuf> {
-    let relative = Path::new(source);
-    // A user-supplied pack must never point the index outside its own config directory.
-    if !relative
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return None;
-    }
-    let stem = dir.join(relative);
-    if stem.is_file() && supported(&stem) {
-        return Some(stem);
-    }
-    for ext in ["png", "jpg", "jpeg", "webp", "svg"] {
-        let candidate = stem.with_extension(ext);
-        if candidate.is_file() {
-            return Some(candidate);
+fn parse_destination(dst: &str) -> Option<(MappingKind, &str)> {
+    let mut parts = dst.split('/');
+    while let Some(seg) = parts.next() {
+        if seg == "person" {
+            let uid = parts.next()?;
+            return (parts.next() == Some("portrait")).then_some((MappingKind::Person, uid));
+        } else if seg == "club" {
+            let uid = parts.next()?;
+            return match parts.next() {
+                Some("logo") => Some((MappingKind::Club, uid)),
+                Some("icon") => Some((MappingKind::ClubIcon, uid)),
+                _ => None,
+            };
         }
     }
     None
 }
+fn open_img(p: &Path) -> Option<image::ImageReader<std::io::BufReader<fs::File>>> {
+    image::ImageReader::open(p).ok()?.with_guessed_format().ok()
+}
+fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    open_img(path)?.into_dimensions().ok()
+}
 
-fn supported(path: &Path) -> bool {
-    path.extension()
+type ThumbKey = (PathBuf, u64, u64, u32);
+type ThumbFastKey = (PathBuf, u32);
+static THUMB_CACHE: OnceLock<Mutex<HashMap<ThumbKey, PathBuf>>> = OnceLock::new();
+static THUMB_FAST_CACHE: OnceLock<Mutex<HashMap<ThumbFastKey, PathBuf>>> = OnceLock::new();
+static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn cache_thumb(key: ThumbKey, fk: ThumbFastKey, val: PathBuf) -> PathBuf {
+    if let Ok(mut c) = THUMB_CACHE.get_or_init(Default::default).lock() {
+        c.insert(key, val.clone());
+    }
+    if let Ok(mut f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
+        f.insert(fk, val.clone());
+    }
+    val
+}
+fn xdg_dir(var: &str, sub: &str) -> Option<PathBuf> {
+    let get = |k| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    get(var).or_else(|| get("HOME").map(|h| h.join(sub)))
+}
+fn thumb_hash_hex(path: &Path, size: u64, mtime: u64, px: u32) -> String {
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    let parts: [&[u8]; 5] = [
+        path.as_os_str().as_encoded_bytes(),
+        &[0xff],
+        &size.to_le_bytes(),
+        &mtime.to_le_bytes(),
+        &px.to_le_bytes(),
+    ];
+    for b in parts.into_iter().flatten().copied() {
+        h = (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    format!("{h:032x}")
+}
+fn thumb_cache_dir() -> PathBuf {
+    if cfg!(test) {
+        env::temp_dir().join(format!("fm-scoutr-test-thumbs-{}", std::process::id()))
+    } else {
+        xdg_dir("XDG_CACHE_HOME", ".cache")
+            .unwrap_or_else(env::temp_dir)
+            .join("fm-scoutr/thumbs")
+    }
+}
+
+pub fn thumb_for(path: &Path, target_px: u32) -> PathBuf {
+    let svg = path
+        .extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|extension| {
-            ["png", "jpg", "jpeg", "webp", "svg"]
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
-}
-
-/// The user's data directory, resolved the same way the catalog is.
-fn data_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-}
-
-fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
-    let mut result = Vec::new();
-    // Optional override: accepts one or more roots using the OS's path-list separator.
-    if let Some(paths) = fm_core::paths::env_override("FM_SCOUTR_GRAPHICS", "FM_SCOUT_GRAPHICS") {
-        result.extend(std::env::split_paths(&paths));
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if target_px == 0 || svg {
+        return path.to_path_buf();
     }
-    if let Some(path) = configured {
-        result.push(path.to_path_buf());
+    let fk: ThumbFastKey = (path.to_path_buf(), target_px);
+    if let Ok(f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock()
+        && let Some(c) = f.get(&fk)
+    {
+        return c.clone();
     }
-    // Artwork taken from the game's own bundles, so a reader needs no downloaded pack. It is
-    // indexed before the packs, which keeps the official crest and portrait when both exist.
-    if let Some(data) = data_home() {
-        result.push(fm_core::paths::data_path(&data, "base-graphics"));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(home) = home {
-        for game in [
-            "Football Manager 27",
-            "Football Manager 2027",
-            "Football Manager 26",
-        ] {
-            result.push(
-                home.join("Documents/Sports Interactive")
-                    .join(game)
-                    .join("graphics"),
-            );
-            result.push(
-                home.join(".local/share/Sports Interactive")
-                    .join(game)
-                    .join("graphics"),
-            );
-            result.push(
-                home.join("Library/Application Support/Sports Interactive")
-                    .join(game)
-                    .join("graphics"),
-            );
+    let Ok(meta) = fs::metadata(path) else {
+        return path.to_path_buf();
+    };
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let key: ThumbKey = (path.to_path_buf(), size, mtime, target_px);
+    if let Ok(c) = THUMB_CACHE.get_or_init(Default::default).lock()
+        && let Some(p) = c.get(&key)
+    {
+        if let Ok(mut f) = THUMB_FAST_CACHE.get_or_init(Default::default).lock() {
+            f.insert(fk, p.clone());
         }
-        // Proton keeps Windows' Documents inside each prefix, and app ids differ by version.
-        for steam in [home.join(".local/share/Steam"), home.join(".steam/steam")] {
-            let compatdata = steam.join("steamapps/compatdata");
-            if let Ok(entries) = std::fs::read_dir(compatdata) {
-                for entry in entries.flatten() {
-                    let documents = entry
-                        .path()
-                        .join("pfx/drive_c/users/steamuser/Documents/Sports Interactive");
-                    for game in [
-                        "Football Manager 27",
-                        "Football Manager 2027",
-                        "Football Manager 26",
-                    ] {
-                        result.push(documents.join(game).join("graphics"));
-                    }
-                }
+        return p.clone();
+    }
+    let hash = thumb_hash_hex(path, size, mtime, target_px);
+    let pid = std::process::id();
+    let dir = thumb_cache_dir();
+    let dst = dir.join(format!("{hash}.png"));
+    if dst.is_file() {
+        return cache_thumb(key, fk, dst);
+    }
+    let min_src = if target_px == 160 {
+        240
+    } else {
+        target_px.saturating_add(16)
+    };
+    if image_dimensions(path).is_none_or(|(w, h)| w.max(h) <= min_src) {
+        return cache_thumb(key, fk, path.to_path_buf());
+    }
+    let Some(dec) = open_img(path).and_then(|r| r.decode().ok()) else {
+        return cache_thumb(key, fk, path.to_path_buf());
+    };
+    if fs::create_dir_all(&dir).is_err() {
+        return path.to_path_buf();
+    }
+    let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{hash}.{pid}.{seq}.tmp"));
+    let rsz = dec.resize(target_px, target_px, image::imageops::FilterType::Lanczos3);
+    let bad = rsz.save_with_format(&tmp, image::ImageFormat::Png).is_err()
+        || (fs::rename(&tmp, &dst).is_err() && !dst.is_file());
+    if bad {
+        let _ = fs::remove_file(&tmp);
+        return path.to_path_buf();
+    }
+    cache_thumb(key, fk, dst)
+}
+fn image_path_cached(dir: &Path, src: &str, files: Option<&HashSet<OsString>>) -> Option<PathBuf> {
+    let rel = Path::new(src);
+    let mut comps = rel.components();
+    let Component::Normal(first) = comps.next()? else {
+        return None;
+    };
+    let single = comps.next().is_none();
+    if !single && !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let sup = |p: &Path| {
+        let ext = p.extension().and_then(|s| s.to_str());
+        ext.is_some_and(|e| EXTS.iter().any(|s| e.eq_ignore_ascii_case(s)))
+    };
+    if single && let Some(fs) = files {
+        if sup(rel) && fs.contains(first) {
+            return Some(dir.join(first));
+        }
+        let stem = Path::new(first);
+        let hit = EXTS
+            .iter()
+            .map(|e| stem.with_extension(e))
+            .find(|c| fs.contains(c.as_os_str()));
+        return hit.map(|c| dir.join(c));
+    }
+    let stem = dir.join(rel);
+    if sup(&stem) && stem.is_file() {
+        return Some(stem);
+    }
+    EXTS.iter()
+        .map(|e| stem.with_extension(e))
+        .find(|c| c.is_file())
+}
+fn roots(configured: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(p) = fm_core::paths::env_override("FM_SCOUTR_GRAPHICS", "FM_SCOUT_GRAPHICS") {
+        out.extend(env::split_paths(&p));
+    }
+    out.extend(configured.map(Path::to_path_buf));
+    if let Some(d) = xdg_dir("XDG_DATA_HOME", ".local/share") {
+        out.push(fm_core::paths::data_path(&d, "base-graphics"));
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        let dirs = [
+            "Documents/Sports Interactive",
+            ".local/share/Sports Interactive",
+            "Library/Application Support/Sports Interactive",
+        ];
+        let mut bases: Vec<_> = dirs.into_iter().map(|b| home.join(b)).collect();
+        let tail = "pfx/drive_c/users/steamuser/Documents/Sports Interactive";
+        for steam in [".local/share/Steam", ".steam/steam"] {
+            if let Ok(es) = fs::read_dir(home.join(steam).join("steamapps/compatdata")) {
+                bases.extend(es.flatten().map(|e| e.path().join(tail)));
             }
+        }
+        for b in bases {
+            out.extend(FM_GAMES.iter().map(|g| b.join(g).join("graphics")));
         }
     }
     let mut seen = HashSet::new();
-    result.retain(|path| seen.insert(path.clone()));
-    result
+    out.retain(|p| seen.insert(p.clone()));
+    out
 }
-
 fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
+    let base = xdg_dir("XDG_CONFIG_HOME", ".config").unwrap_or_else(|| PathBuf::from(".config"));
     fm_core::paths::config_path(&base, "graphics-folder")
 }
-
-/// Saved selection from the native folder picker. Override is optional; automatic paths still
-/// work if the folder is removed, or on another machine with the same catalog.
 pub fn configured_folder() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(config_path()).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| PathBuf::from(text))
+    let s = fs::read_to_string(config_path()).ok()?;
+    (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()))
 }
-
 pub fn save_folder(path: &Path) -> std::io::Result<()> {
-    let config = config_path();
-    if let Some(parent) = config.parent() {
-        std::fs::create_dir_all(parent)?;
+    let cfg = config_path();
+    if let Some(p) = cfg.parent() {
+        fs::create_dir_all(p)?;
     }
-    std::fs::write(config, path.to_string_lossy().as_bytes())
+    fs::write(cfg, path.to_string_lossy().as_bytes())
 }
-
-/// A fixed-size visual token. Missing or invalid files fall back to initials, and the element
-/// always occupies the same space so rows do not jump when portraits finish decoding.
-pub fn picture(
-    path: Option<&Path>,
-    name: &str,
-    size: f32,
-    background: Hsla,
-    foreground: Hsla,
-) -> AnyElement {
-    artwork(
-        path,
-        name,
-        size,
-        background,
-        foreground,
-        ObjectFit::Cover,
-        true,
-    )
+pub fn picture(path: Option<&Path>, name: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
+    artwork(path, name, sz, bg, fg, ObjectFit::Cover, true)
 }
-
-/// A club crest in the same fixed token, but never cropped: packs are rarely square, and a shield
-/// loses its top or bottom under `Cover`. It is letterboxed inside the token instead, without
-/// corner clipping so shield outlines stay intact.
-pub fn crest(
-    path: Option<&Path>,
-    name: &str,
-    size: f32,
-    background: Hsla,
-    foreground: Hsla,
-) -> AnyElement {
-    artwork(
-        path,
-        name,
-        size,
-        background,
-        foreground,
-        ObjectFit::Contain,
-        false,
-    )
+pub fn crest(path: Option<&Path>, name: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
+    artwork(path, name, sz, bg, fg, ObjectFit::Contain, false)
 }
-
 fn artwork(
     path: Option<&Path>,
     name: &str,
-    size: f32,
-    background: Hsla,
-    foreground: Hsla,
+    sz: f32,
+    bg: Hsla,
+    fg: Hsla,
     fit: ObjectFit,
-    rounded: bool,
+    round: bool,
 ) -> AnyElement {
-    let label = initials(name);
-    match path {
-        Some(path) => {
-            let loading = label.clone();
-            let fallback = label.clone();
-            let source = match target_px_for_size(size) {
-                Some(target_px) => thumb_for(path, target_px),
-                None => path.to_path_buf(),
-            };
-            let mut element = img(source)
-                .w(px(size))
-                .h(px(size))
-                .flex_shrink_0()
-                .object_fit(fit);
-            if rounded {
-                element = element.rounded_md();
-            }
-            element
-                .with_loading(move || placeholder(&loading, size, background, foreground))
-                .with_fallback(move || placeholder(&fallback, size, background, foreground))
-                .into_any_element()
-        }
-        None => placeholder(&label, size, background, foreground),
-    }
+    let lbl = initials(name);
+    let Some(path) = path else {
+        return placeholder(&lbl, sz, bg, fg);
+    };
+    let (l1, l2) = (lbl.clone(), lbl);
+    let src = match sz {
+        s if s <= 44.0 => thumb_for(path, 72),
+        s if s <= 96.0 => thumb_for(path, 160),
+        _ => path.to_path_buf(),
+    };
+    let el = img(src).w(px(sz)).h(px(sz)).flex_shrink_0();
+    let el = el.object_fit(fit).when(round, |e| e.rounded_md());
+    let el = el.with_loading(move || placeholder(&l1, sz, bg, fg));
+    el.with_fallback(move || placeholder(&l2, sz, bg, fg))
+        .into_any_element()
 }
-
-fn placeholder(label: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyElement {
-    div()
-        .w(px(size))
-        .h(px(size))
-        .flex_shrink_0()
-        .rounded_md()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(background)
-        .text_color(foreground)
+fn placeholder(label: &str, sz: f32, bg: Hsla, fg: Hsla) -> AnyElement {
+    let a = div().w(px(sz)).h(px(sz)).flex_shrink_0().rounded_md();
+    let b = a.flex().items_center().justify_center().bg(bg);
+    b.text_color(fg)
         .text_xs()
         .child(label.to_owned())
         .into_any_element()
 }
-
-/// Two characters for a badge without art: the first and last words' leading letters, or the
-/// first two of a single word. Digits count, so `1860 München` is `1M` and `Schalke 04` is `S0`
-/// rather than a lone letter or `?`.
-fn initials(name: &str) -> String {
-    let parts: Vec<&str> = name.split_whitespace().collect();
-    let lead = |part: &str| part.chars().find(|ch| ch.is_alphanumeric());
-    let mut result = String::new();
-    let words: Vec<char> = parts.iter().filter_map(|part| lead(part)).collect();
-    if words.len() >= 2 {
-        for ch in [words[0], words[words.len() - 1]] {
-            result.extend(ch.to_uppercase());
-        }
-    } else {
-        for ch in name.chars().filter(|ch| ch.is_alphanumeric()).take(2) {
-            result.extend(ch.to_uppercase());
-        }
-    }
-    if result.is_empty() {
-        "?".into()
-    } else {
-        result
-    }
+pub(crate) fn initials(name: &str) -> String {
+    let mut it = name
+        .split_whitespace()
+        .filter_map(|p| p.chars().find(|c| c.is_alphanumeric()));
+    let picks: Vec<char> = match (it.next(), it.last()) {
+        (Some(a), Some(b)) => vec![a, b],
+        _ => name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .collect(),
+    };
+    let out: String = picks
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .take(2)
+        .collect();
+    if out.is_empty() { "?".into() } else { out }
 }
 
 #[cfg(test)]

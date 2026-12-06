@@ -125,6 +125,7 @@ pub(super) struct ImportState {
     pub(super) error: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) enum LoadState {
     Empty,
     Loading,

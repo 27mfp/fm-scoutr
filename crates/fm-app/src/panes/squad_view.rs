@@ -1,146 +1,23 @@
-//! The Squad tab: the club the save's human manager runs, its players, and one player's whole
-//! profile.
-//!
-//! Two reads answer it, both straight from the save file. `managed-clubs` names the club (one
-//! row), and `players::read_club` writes the rows of that club and nobody else's — the decode is
-//! what the players table pays either way, and writing 107 lines instead of 77,205 is the part
-//! that is worth filtering.
-//!
-//! Everything here is the list's shape and the profile's text; the reading and the drawing live
-//! in the window. The club field holds every team a club runs, youth and loans included, which
-//! is why each row carries its team slot: the senior team is one, and a reader can see at a
-//! glance which rows are not it.
-
-use std::path::{Path, PathBuf};
-
-use serde_json::{Map, Value};
+//! The Squad tab: the managed club, its players, overview stats, and open player profile.
 
 use crate::panes::Sort;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
-/// The column that holds the team slot, and the one that holds the transfer value.
 pub const TEAM: usize = 6;
 pub const VALUE: usize = 5;
-
-/// The list's headers, in the order [`SquadRow::cells`] fills them.
 pub const HEADERS: &[&str] = &["Name", "Age", "Position", "CA", "PA", "Value", "Team"];
-
-/// How many rows the pane keeps of a club that somehow holds more.
 pub const CAP: usize = 200;
-
-/// What the pane says when the save names no club to show.
 pub const NO_CLUB: &str = "This save does not name the club its human manager runs, so there is no squad to show. \
      The managed-clubs table in the Tables tab is where that row would be.";
 
-/// One player as the list shows him, with the row he came from kept for his profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SquadRow {
     pub uid: u64,
     pub name: String,
-    /// One value per [`HEADERS`] entry, empty where the save holds nothing.
     pub cells: Vec<String>,
-    /// The row's JSON, exactly as the reader wrote it.
     pub json: String,
 }
-
-/// The club the manager runs, from the one `managed-clubs` row.
-pub fn club(row: &str) -> Option<(u32, String)> {
-    let value: Value = serde_json::from_str(row).ok()?;
-    let club_uid = value.get("club_uid")?.as_u64()?;
-    let name = value.get("club_name")?.as_str().unwrap_or("").to_owned();
-    Some((club_uid as u32, name))
-}
-
-/// The club's players as list rows, senior team first and then by name inside each team.
-///
-/// A row that does not parse is dropped from the list — it could not be named, and a line of
-/// raw JSON among players reads as a bug — while the profile pane says so for a row it is asked
-/// about directly, which cannot happen if the row never reached the list.
-pub fn rows(json_rows: &[String]) -> Vec<SquadRow> {
-    let mut rows: Vec<SquadRow> = json_rows
-        .iter()
-        .filter_map(|json| {
-            let value: Value = serde_json::from_str(json).ok()?;
-            let object = value.as_object()?;
-            let uid = object.get("uid")?.as_u64()?;
-            let name = object
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("unnamed (uid {uid})"));
-            let cells = vec![
-                name.clone(),
-                number(object, &["age"]).unwrap_or_default(),
-                position(object),
-                number(object, &["ability", "current"]).unwrap_or_default(),
-                potential(object),
-                value_of(object),
-                number(object, &["team_slot"]).unwrap_or_default(),
-            ];
-            Some(SquadRow {
-                uid,
-                name,
-                cells,
-                json: json.clone(),
-            })
-        })
-        .collect();
-    // The senior team's slot is 0, so it reads first; inside a team, by name. The slot is a
-    // number, so it is compared as one — as text, "10" would sort before "2".
-    let slot = |row: &SquadRow| {
-        row.cells
-            .get(6)
-            .and_then(|cell| cell.parse::<u32>().ok())
-            .unwrap_or(u32::MAX)
-    };
-    rows.sort_by(|left, right| {
-        (slot(left), left.name.to_lowercase()).cmp(&(slot(right), right.name.to_lowercase()))
-    });
-    rows
-}
-
-/// A number at a path, as a cell: `None` when the field is absent or null, which is different
-/// from a zero the save actually holds.
-fn number(object: &Map<String, Value>, path: &[&str]) -> Option<String> {
-    let mut value = object.get(path[0])?;
-    for step in &path[1..] {
-        value = value.get(step)?;
-    }
-    value.as_u64().map(|number| number.to_string())
-}
-
-/// The first natural position, which is what a squad list shows; a player with none shows `-`.
-fn position(object: &Map<String, Value>) -> String {
-    object
-        .get("natural_positions")
-        .and_then(Value::as_array)
-        .and_then(|positions| positions.first())
-        .and_then(Value::as_str)
-        .unwrap_or("-")
-        .to_owned()
-}
-
-/// Potential is a number or, where the save keeps a range code, not a number at all.
-fn potential(object: &Map<String, Value>) -> String {
-    match number(object, &["ability", "potential"]) {
-        Some(potential) => potential,
-        None => String::from("-"),
-    }
-}
-
-/// A transfer value the save puts no number on is not worth zero: it is not for sale, and the
-/// window says so rather than printing a zero a reader would believe.
-fn value_of(object: &Map<String, Value>) -> String {
-    match object.get("transfer_value") {
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Null) | None => String::from("not for sale"),
-        Some(_) => String::from("?"),
-    }
-}
-
-/// The pane's state across renders: which save it holds, what it read, and which player is open.
-///
-/// Kept beside the list because a reader flips between tabs: coming back to the Squad tab shows
-/// the squad it read rather than reading the save again, and only a different save resets it.
 #[derive(Default)]
 pub struct SquadView {
     save: Option<PathBuf>,
@@ -150,34 +27,16 @@ pub struct SquadView {
     summary: String,
     error: Option<String>,
     profile: Option<usize>,
-    /// The order a header click put the list in. Reset when switching to a different save or club.
     sort: Sort,
-    /// The list's scroll position, so opening a player does not scroll the list away.
     pub list_scroll: gpui::ScrollHandle,
-    /// A club picked from the Clubs tab, for the save it was picked in; `None` is the club the
-    /// save's human manager runs.
     chosen: Option<Chosen>,
 }
-
-/// A club the reader asked to see the squad of, rather than the manager's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chosen {
     pub save: PathBuf,
     pub club_uid: u32,
     pub name: String,
 }
-
-/// A team slot as the list writes it: the senior team by name, any other team by its slot, so
-/// a `0` is never read as a count.
-pub fn team_label(slot: &str) -> String {
-    match slot.parse::<u32>() {
-        Ok(0) => String::from("First team"),
-        Ok(slot) => format!("Team slot {slot}"),
-        Err(_) => String::from("—"),
-    }
-}
-
-/// High-level squad summary computed from the decoded `SquadRow` list (no extra I/O).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SquadOverview {
     pub total: usize,
@@ -196,8 +55,106 @@ pub struct SquadOverview {
     pub unknown_position: usize,
 }
 
-/// Summarize the first team when present, otherwise all loaded players. Missing values
-/// stay absent; the player reader does not expose injuries or players loaned out elsewhere.
+pub fn club(row: &str) -> Option<(u32, String)> {
+    let v: Value = serde_json::from_str(row).ok()?;
+    Some((
+        v.get("club_uid")?.as_u64()? as u32,
+        v.get("club_name")?.as_str().unwrap_or("").to_owned(),
+    ))
+}
+pub fn team_label(slot: &str) -> String {
+    match slot.parse::<u32>() {
+        Ok(0) => "First team".into(),
+        Ok(s) => format!("Team slot {s}"),
+        Err(_) => "—".into(),
+    }
+}
+pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
+    let c = if club.trim().is_empty() {
+        format!("club {club_uid}")
+    } else {
+        club.into()
+    };
+    format!(
+        "{players} {} of {c}, every team included · read from the save in {ms:.0} ms",
+        if players == 1 { "player" } else { "players" }
+    )
+}
+pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
+    let w = players_text(players, first_team_only);
+    if first_team_only {
+        format!("Applies to {w} of the {squad} in the squad")
+    } else {
+        format!("Applies to {w}, every team included")
+    }
+}
+pub fn players_text(players: usize, first_team_only: bool) -> String {
+    match (first_team_only, players) {
+        (true, 1) => "1 first-team player".into(),
+        (true, n) => format!("{n} first-team players"),
+        (false, 1) => "1 player".into(),
+        (false, n) => format!("all {n} players"),
+    }
+}
+pub fn first_team(row: &SquadRow) -> bool {
+    row.cells.get(TEAM).is_some_and(|s| s == "0")
+}
+
+pub fn rows(json_rows: &[String]) -> Vec<SquadRow> {
+    let mut rows: Vec<SquadRow> = json_rows
+        .iter()
+        .filter_map(|json| {
+            let v: Value = serde_json::from_str(json).ok()?;
+            let obj = v.as_object()?;
+            let uid = obj.get("uid")?.as_u64()?;
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("unnamed (uid {uid})"), str::to_owned);
+            let num = |k: &str| {
+                obj.get(k)
+                    .and_then(Value::as_u64)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            };
+            let ab = |k: &str| v["ability"][k].as_u64().map(|n| n.to_string());
+            let pos = v["natural_positions"]
+                .as_array()
+                .and_then(|p| p.first()?.as_str())
+                .unwrap_or("-")
+                .to_owned();
+            let val = match obj.get("transfer_value") {
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::Null) | None => "not for sale".into(),
+                Some(_) => "?".into(),
+            };
+            let cells = vec![
+                name.clone(),
+                num("age"),
+                pos,
+                ab("current").unwrap_or_default(),
+                ab("potential").unwrap_or_else(|| "-".into()),
+                val,
+                num("team_slot"),
+            ];
+            Some(SquadRow {
+                uid,
+                name,
+                cells,
+                json: json.clone(),
+            })
+        })
+        .collect();
+    let slot = |r: &SquadRow| {
+        r.cells
+            .get(6)
+            .and_then(|c| c.parse::<u32>().ok())
+            .unwrap_or(u32::MAX)
+    };
+    rows.sort_by(|l, r| (slot(l), l.name.to_lowercase()).cmp(&(slot(r), r.name.to_lowercase())));
+    rows
+}
+
 pub fn analyze(rows: &[SquadRow], save_date: Option<&str>) -> SquadOverview {
     use chrono::{Months, NaiveDate};
     let mut out = SquadOverview {
@@ -206,143 +163,119 @@ pub fn analyze(rows: &[SquadRow], save_date: Option<&str>) -> SquadOverview {
     };
     let today = save_date.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     let deadline = today.and_then(|d| d.checked_add_months(Months::new(6)));
-    let has_first_team = rows.iter().any(first_team);
-    let mut ages = Vec::new();
-    let mut current = Vec::new();
-    let mut potential = Vec::new();
+    let has_ft = rows.iter().any(first_team);
+    let (mut age, mut ca, mut pa) = ((0u64, 0u64), (0u64, 0u64), (0u64, 0u64));
+    let add = |acc: &mut (u64, u64), v: Option<u64>| {
+        if let Some(n) = v {
+            acc.0 += n;
+            acc.1 += 1;
+        }
+    };
     for row in rows {
-        if first_team(row) {
+        let ft = first_team(row);
+        if ft {
             out.first_team += 1;
         } else {
             out.youth_and_reserves += 1;
         }
-        if has_first_team && !first_team(row) {
+        if has_ft && !ft {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(&row.json) else {
+        let Ok(v) = serde_json::from_str::<Value>(&row.json) else {
             continue;
         };
-        let pos = value["natural_positions"]
+        match v["natural_positions"]
             .as_array()
-            .and_then(|p| p.first())
-            .and_then(Value::as_str);
-        match pos {
+            .and_then(|p| p.first()?.as_str())
+        {
             Some("GK") => out.gk += 1,
             Some("SW" | "DL" | "DC" | "DR" | "WBL" | "WBR") => out.def += 1,
             Some("DM" | "ML" | "MC" | "MR" | "AML" | "AMC" | "AMR") => out.mid += 1,
-            Some("STC" | "STL" | "STR") => out.fwd += 1,
+            Some("ST" | "STC" | "STL" | "STR") => out.fwd += 1,
             _ => out.unknown_position += 1,
         }
-        if let Some(n) = value["age"].as_u64() {
-            ages.push(n);
-        }
-        if let Some(n) = value["ability"]["current"].as_u64() {
-            current.push(n);
-        }
-        if let Some(n) = value["ability"]["potential"].as_u64() {
-            potential.push(n);
-        }
-        if value["on_loan"].as_bool() == Some(true) {
-            out.loaned_in += 1;
-        }
-        if value["suspensions"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty())
-        {
-            out.suspended += 1;
-        }
-        if let (Some(today), Some(deadline), Some(end)) =
-            (today, deadline, value["contract"]["end"].as_str())
-            && let Ok(end) = NaiveDate::parse_from_str(end, "%Y-%m-%d")
-            && (today..=deadline).contains(&end)
+        add(&mut age, v["age"].as_u64());
+        add(&mut ca, v["ability"]["current"].as_u64());
+        add(&mut pa, v["ability"]["potential"].as_u64());
+        out.loaned_in += usize::from(v["on_loan"].as_bool() == Some(true));
+        out.suspended += usize::from(v["suspensions"].as_array().is_some_and(|s| !s.is_empty()));
+        if let (Some(t), Some(dl), Some(end)) = (today, deadline, v["contract"]["end"].as_str())
+            && NaiveDate::parse_from_str(end, "%Y-%m-%d").is_ok_and(|e| (t..=dl).contains(&e))
         {
             out.expiring_soon += 1;
         }
     }
-    let average = |values: &[u64]| {
-        (!values.is_empty()).then(|| values.iter().sum::<u64>() as f32 / values.len() as f32)
-    };
-    out.avg_age = average(&ages);
-    out.avg_ca = average(&current);
-    out.avg_pa = average(&potential);
+    let avg = |(s, n): (u64, u64)| (n > 0).then(|| s as f32 / n as f32);
+    (out.avg_age, out.avg_ca, out.avg_pa) = (avg(age), avg(ca), avg(pa));
     out
 }
 
-/// The line under the club's name: how many players, of which club, and how long the read took.
-/// The club is named; its uid is only the fallback for a club the save leaves unnamed.
-pub fn summary(players: usize, club: &str, club_uid: u32, ms: f64) -> String {
-    let club = if club.trim().is_empty() {
-        format!("club {club_uid}")
-    } else {
-        club.to_owned()
-    };
-    let noun = if players == 1 { "player" } else { "players" };
-    format!("{players} {noun} of {club}, every team included · read from the save in {ms:.0} ms")
-}
-
-/// Who a squad action reaches, beside the list's own count: the scope's players and which
-/// scope it is, so `26` next to `105` reads as the first team of a 105-player squad.
-pub fn scope_line(first_team_only: bool, players: usize, squad: usize) -> String {
-    if first_team_only {
-        format!(
-            "Applies to {} of the {squad} in the squad",
-            players_text(players, true)
-        )
-    } else {
-        format!(
-            "Applies to {}, every team included",
-            players_text(players, false)
-        )
-    }
-}
-
-/// A player count with the scope it counts: `26 first-team players`, `105 players`.
-pub fn players_text(players: usize, first_team_only: bool) -> String {
-    match (first_team_only, players) {
-        (true, 1) => String::from("1 first-team player"),
-        (true, count) => format!("{count} first-team players"),
-        (false, 1) => String::from("1 player"),
-        (false, count) => format!("all {count} players"),
-    }
-}
-
-/// Where a running edit stands, as one line: which of the apply's four steps it is on. Before
-/// the worker names its first step the edit is only starting.
 pub fn phase_line(phase: Option<fm_core::patch::Phase>) -> String {
-    use fm_core::patch::Phase;
-    let Some(phase) = phase else {
-        return String::from("Starting the edit…");
+    use fm_core::patch::Phase::*;
+    let Some(p) = phase else {
+        return "Starting the edit…".into();
     };
-    let step = match phase {
-        Phase::ReadingPlayers => 1,
-        Phase::Writing => 2,
-        Phase::Verifying => 3,
-        Phase::ReadingBack => 4,
+    let step = match p {
+        ReadingPlayers => 1,
+        Writing => 2,
+        Verifying => 3,
+        ReadingBack => 4,
     };
-    format!("Step {step} of 4 · {}…", phase.label())
-}
-
-/// Whether a row is in the senior team, which is what "first team only" keeps.
-pub fn first_team(row: &SquadRow) -> bool {
-    row.cells.get(TEAM).is_some_and(|slot| slot == "0")
-}
-
-/// What one cell sorts by: the cell as written, except the placeholders a cell shows for a
-/// value the save does not hold, which sort last in either direction like any missing value.
-fn sort_key(row: &SquadRow, column: usize) -> Option<String> {
-    let cell = row.cells.get(column)?;
-    match cell.as_str() {
-        "" | "-" | "not for sale" | "?" => None,
-        _ => Some(cell.clone()),
-    }
+    format!("Step {step} of 4 · {}…", p.label())
 }
 
 impl SquadView {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn chosen_for(&self, save: &Path) -> Option<&Chosen> {
+        self.chosen.as_ref().filter(|c| c.save == save)
+    }
+    pub fn chosen_uid(&self) -> Option<u32> {
+        self.chosen.as_ref().map(|c| c.club_uid)
+    }
+    pub fn wants(&self, chosen: Option<u32>) -> bool {
+        self.chosen_uid() == chosen
+    }
+    pub fn failed(&mut self, save: &Path, error: String) {
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error) = (false, Some(error));
+        }
+    }
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+    pub fn club(&self) -> Option<&str> {
+        self.club.as_deref()
+    }
+    pub fn rows(&self) -> &[SquadRow] {
+        &self.rows
+    }
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+    pub fn opened(&self) -> Option<&SquadRow> {
+        self.profile.and_then(|i| self.rows.get(i))
+    }
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+    pub fn sort_by(&mut self, column: usize) {
+        self.sort = self.sort.cycle(column);
+    }
+    pub fn open(&mut self, index: usize) {
+        self.profile = (self.profile != Some(index)).then_some(index);
+    }
 
-    /// True when the pane holds nothing for this save, which is when a read should start.
+    fn clear_data(&mut self) {
+        (self.club, self.error, self.profile) = (None, None, None);
+        self.rows.clear();
+        self.summary.clear();
+    }
+
     pub fn begin(&mut self, save: &Path) -> bool {
         let held = self.save.as_deref() == Some(save);
         if held && (self.reading || self.club.is_some() || self.error.is_some()) {
@@ -351,13 +284,8 @@ impl SquadView {
         if !held {
             self.sort = Sort::default();
         }
-        self.save = Some(save.to_path_buf());
-        self.reading = true;
-        self.club = None;
-        self.rows.clear();
-        self.summary.clear();
-        self.error = None;
-        self.profile = None;
+        (self.save, self.reading) = (Some(save.to_path_buf()), true);
+        self.clear_data();
         true
     }
 
@@ -368,113 +296,34 @@ impl SquadView {
         rows: Vec<SquadRow>,
         summary: String,
     ) {
-        if self.save.as_deref() != Some(save) {
-            return;
+        if self.save.as_deref() == Some(save) {
+            (self.reading, self.error, self.club) = (false, None, club);
+            (self.rows, self.summary, self.profile) = (rows, summary, None);
         }
-        self.reading = false;
-        self.error = None;
-        self.club = club;
-        self.rows = rows;
-        self.summary = summary;
-        self.profile = None;
     }
 
-    /// Show another club's squad in this save, or the manager's own again with `None`. The pane
-    /// forgets what it read, so the next [`SquadView::begin`] reads the chosen club.
     pub fn choose(&mut self, chosen: Option<Chosen>) {
-        if self.chosen == chosen {
-            return;
+        if self.chosen != chosen {
+            (self.chosen, self.save, self.reading, self.sort) =
+                (chosen, None, false, Sort::default());
+            self.clear_data();
         }
-        self.chosen = chosen;
-        self.save = None;
-        self.reading = false;
-        self.club = None;
-        self.rows.clear();
-        self.summary.clear();
-        self.error = None;
-        self.profile = None;
-        self.sort = Sort::default();
     }
 
-    /// The club picked from Clubs for `save`, if one is. A club picked in another save is not
-    /// carried over, because a club uid belongs to the save it was read from.
-    pub fn chosen_for(&self, save: &Path) -> Option<&Chosen> {
-        self.chosen.as_ref().filter(|chosen| chosen.save == save)
-    }
-
-    /// The uid of the picked club whatever the save, which is what a read's outcome is checked
-    /// against.
-    pub fn chosen_uid(&self) -> Option<u32> {
-        self.chosen.as_ref().map(|chosen| chosen.club_uid)
-    }
-
-    /// Whether an outcome read for `chosen` (a club uid, or the manager's club) is still the one
-    /// the pane is waiting for.
-    pub fn wants(&self, chosen: Option<u32>) -> bool {
-        self.chosen_uid() == chosen
-    }
-
-    pub fn failed(&mut self, save: &Path, error: String) {
-        if self.save.as_deref() != Some(save) {
-            return;
-        }
-        self.reading = false;
-        self.error = Some(error);
-    }
-
-    pub fn is_reading(&self) -> bool {
-        self.reading
-    }
-
-    pub fn club(&self) -> Option<&str> {
-        self.club.as_deref()
-    }
-
-    pub fn rows(&self) -> &[SquadRow] {
-        &self.rows
-    }
-
-    pub fn summary(&self) -> &str {
-        &self.summary
-    }
-
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    /// The player whose profile is open, or none.
-    pub fn opened(&self) -> Option<&SquadRow> {
-        self.profile.and_then(|index| self.rows.get(index))
-    }
-
-    /// Where the list's order stands, for the header row to write.
-    pub fn sort(&self) -> Sort {
-        self.sort
-    }
-
-    /// Order the list by one column, as a header click asks: ascending, descending, then the
-    /// read's own order (senior team first, by name) again.
-    pub fn sort_by(&mut self, column: usize) {
-        self.sort = self.sort.cycle(column);
-    }
-
-    /// The rows' indices in the order the list shows them. Numbers compare as numbers, so an
-    /// age of 9 comes before 10 and a value of 900,000 before 12,000,000.
     pub fn order(&self) -> Vec<usize> {
-        let indices: Vec<usize> = (0..self.rows.len()).collect();
-        let Some(column) = self.sort.column() else {
-            return indices;
+        let idx: Vec<usize> = (0..self.rows.len()).collect();
+        let Some(col) = self.sort.column() else {
+            return idx;
         };
-        let keys: Vec<Option<String>> = self.rows.iter().map(|row| sort_key(row, column)).collect();
-        self.sort.order(&indices, &keys)
-    }
-
-    /// Open a player by his place in the list, or close the one already open.
-    pub fn open(&mut self, index: usize) {
-        self.profile = match self.profile {
-            Some(open) if open == index => None,
-            _ => Some(index),
-        };
+        let keys: Vec<Option<String>> = self
+            .rows
+            .iter()
+            .map(|r| {
+                let c = r.cells.get(col)?;
+                (!matches!(c.as_str(), "" | "-" | "not for sale" | "?")).then(|| c.clone())
+            })
+            .collect();
+        self.sort.order(&idx, &keys)
     }
 }
 
