@@ -6040,11 +6040,21 @@ mod pending_actions {
         preferred_parents: &[String],
         priority_labels: &[&str],
     ) -> Result<Vec<(String, Element)>, ToolError> {
-        let tabs: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 80 }))?
+        let tabs_root = shown(json!({ "name": SECONDARY_TABS, "limit": 5 }))?
             .into_iter()
-            .filter(|el| el.under(SECONDARY_TABS))
-            .filter_map(|el| plain(&el).map(|t| (t, el)))
-            .collect();
+            .next();
+        let tabs: Vec<(String, Element)> = if let Some(root) = tabs_root {
+            shown(json!({ "type": "SIText", "under": root.path, "limit": 80 }))?
+                .into_iter()
+                .filter_map(|el| plain(&el).map(|t| (t, el)))
+                .collect()
+        } else {
+            shown(json!({ "type": "SIText", "limit": 200 }))?
+                .into_iter()
+                .filter(|el| el.under(SECONDARY_TABS))
+                .filter_map(|el| plain(&el).map(|t| (t, el)))
+                .collect()
+        };
         let mut ranked: Vec<(u8, String, Element)> = tabs
             .into_iter()
             .map(|(label, el)| {
@@ -6096,12 +6106,42 @@ mod pending_actions {
         child_dd: &Element,
         min_children: usize,
     ) -> Result<Option<String>, ToolError> {
-        press(child_dd)?;
+        let before: Option<Vec<String>> = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children >= min_children)
+            .map(|m| format!("{}/{}", m.path, m.children - 1))
+            .map(|p| {
+                dropdown_rows_under(&p).map(|rows| rows.into_iter().map(|(l, _, _)| l).collect())
+            })
+            .transpose()?;
+        match bridge::ui_hover(&child_dd.path, None) {
+            Ok(_) => {}
+            Err(err)
+                if err.code == Code::BackendError
+                    && err.message.contains("unknown op 'ui_hover'") =>
+            {
+                press(child_dd)?;
+            }
+            Err(_) => return Ok(None),
+        }
         poll_for(MENU_TRIES, || {
-            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            let Some(sub_path) = find(json!({ "name": MENU, "limit": 3 }))?
                 .into_iter()
                 .find(|el| el.shown && el.children >= min_children)
-                .map(|m| format!("{}/{}", m.path, m.children - 1)))
+                .map(|m| format!("{}/{}", m.path, m.children - 1))
+            else {
+                return Ok(None);
+            };
+            if let Some(ref prev) = before {
+                let now: Vec<String> = dropdown_rows_under(&sub_path)?
+                    .into_iter()
+                    .map(|(l, _, _)| l)
+                    .collect();
+                if now.is_empty() || now == *prev {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(sub_path))
         })
     }
 
@@ -8823,7 +8863,7 @@ mod tests {
                     }
                     json!({ "matches": matches })
                 }
-                "ui_press" => {
+                "ui_press" | "ui_hover" => {
                     let path = req["path"].as_str().unwrap_or("");
                     match path {
                         "0/squad/row0/name" => {
@@ -9112,7 +9152,7 @@ mod tests {
                     }
                     json!({ "matches": matches })
                 }
-                "ui_press" => {
+                "ui_press" | "ui_hover" => {
                     let path = req["path"].as_str().unwrap_or("");
                     match path {
                         "0/squad/row0/name" => {
@@ -9623,7 +9663,7 @@ mod tests {
                     }
                     json!({ "matches": matches })
                 }
-                "ui_press" => {
+                "ui_press" | "ui_hover" => {
                     let path = req["path"].as_str().unwrap_or("");
                     match path {
                         "0/squad/row0/name" => {
