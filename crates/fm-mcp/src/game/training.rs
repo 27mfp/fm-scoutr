@@ -2853,6 +2853,2197 @@ pub fn training_schedule_manage(arguments: &Value) -> ToolResult {
     schedule_manage::run(arguments)
 }
 
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+mod coaches_manage {
+    use super::*;
+    use crate::game::labels;
+    use crate::game::ui::{self, matches_any, open_panels};
+
+    const COACHES_STEP: &str = "TrainingCoaches";
+    const COACHES_TAB_LABELS: [&str; 3] = ["Preparadores", "Treinadores", "Coaches"];
+    const COACHES_ANCHORS: [&str; 4] = [
+        "CoachAssignments",
+        "TrainingCoachesCard",
+        "TrainingCoachesTool",
+        "CoachesCard",
+    ];
+    pub(super) const EVENT_ASSISTANT_ASSIGN: &str = "EventFmxAssistantAssignCoaches";
+    pub(super) const EVENT_CLEAR_COACHES: &str = "EventFmxClearCoaches";
+    pub(super) const EVENT_ASSIGN_COACH: &str = "EventFmxAssignCoach";
+    pub(super) const EVENT_UNASSIGN_COACH: &str = "EventFmxUnassignCoach";
+
+    const COACH_ASSIGNMENT_REF: &str = "CoachAssignmentReference";
+    const CATEGORY_RATINGS_REF: &str = "TrainingCategoryCoachRatingsReference";
+    const CATEGORY_WORKLOADS_REF: &str = "TrainingCategoryWorkloadsReference";
+
+    /// Actions supported by `game_training_coaches_manage`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum CoachAction {
+        Read,
+        AssistantAssign,
+        Clear,
+        Assign,
+        Unassign,
+    }
+
+    impl CoachAction {
+        pub(super) fn parse(text: &str) -> Option<Self> {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "read" => Some(Self::Read),
+                "assistant_assign" => Some(Self::AssistantAssign),
+                "clear" => Some(Self::Clear),
+                "assign" => Some(Self::Assign),
+                "unassign" => Some(Self::Unassign),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_str(self) -> &'static str {
+            match self {
+                Self::Read => "read",
+                Self::AssistantAssign => "assistant_assign",
+                Self::Clear => "clear",
+                Self::Assign => "assign",
+                Self::Unassign => "unassign",
+            }
+        }
+
+        pub(super) fn event_name(self) -> Option<&'static str> {
+            match self {
+                Self::Read => None,
+                Self::AssistantAssign => Some(EVENT_ASSISTANT_ASSIGN),
+                Self::Clear => Some(EVENT_CLEAR_COACHES),
+                Self::Assign => Some(EVENT_ASSIGN_COACH),
+                Self::Unassign => Some(EVENT_UNASSIGN_COACH),
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) enum CategoryTarget {
+        Index(usize),
+        Label(String),
+    }
+
+    impl CategoryTarget {
+        fn parse(value: Option<&Value>) -> Result<Option<Self>, ToolError> {
+            match value {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Number(n)) if n.as_u64().is_some() => {
+                    Ok(Some(Self::Index(n.as_u64().unwrap() as usize)))
+                }
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        Err(ToolError::invalid(
+                            "category must be a non-empty label or 0-based index",
+                            "Pass category as a category name (e.g. \"Attacking\") or 0-based index.",
+                        ))
+                    } else {
+                        Ok(Some(Self::Label(trimmed.to_owned())))
+                    }
+                }
+                Some(_) => Err(ToolError::invalid(
+                    "category must be a non-empty string or 0-based integer index",
+                    "Pass category as a category name or 0-based index.",
+                )),
+            }
+        }
+
+        fn as_json(&self) -> Value {
+            match self {
+                Self::Index(i) => json!(i),
+                Self::Label(s) => json!(s),
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct CoachCategory {
+        pub(super) name: String,
+        pub(super) rating: Option<Value>,
+        pub(super) workload: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct CoachCell {
+        pub(super) category_index: usize,
+        pub(super) category: String,
+        pub(super) assigned: bool,
+        pub(super) enabled: bool,
+        pub(super) toggle_path: Option<String>,
+        pub(super) assign_button: Option<Element>,
+        pub(super) unassign_button: Option<Element>,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct CoachRow {
+        pub(super) name: String,
+        pub(super) role: Option<String>,
+        pub(super) workload: Option<String>,
+        pub(super) row_path: Option<String>,
+        pub(super) select_path: Option<String>,
+        pub(super) assigned_categories: Vec<String>,
+        pub(super) cells: Vec<CoachCell>,
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct CoachButtons {
+        assistant_assign: Vec<Element>,
+        clear: Vec<Element>,
+        assign: Vec<Element>,
+        unassign: Vec<Element>,
+    }
+
+    struct CoachesSnapshot {
+        coaches: Vec<CoachRow>,
+        categories: Vec<CoachCategory>,
+        buttons: CoachButtons,
+        available_actions: Vec<Value>,
+    }
+
+    impl CoachesSnapshot {
+        fn coaches_json(&self) -> Vec<Value> {
+            self.coaches
+                .iter()
+                .map(|row| {
+                    let cells: Vec<Value> = row
+                        .cells
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "index": c.category_index,
+                                "category": c.category,
+                                "assigned": c.assigned,
+                                "enabled": c.enabled,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "name": row.name,
+                        "role": row.role,
+                        "workload": row.workload,
+                        "assigned_categories": row.assigned_categories,
+                        "cells": cells,
+                    })
+                })
+                .collect()
+        }
+
+        fn categories_json(&self) -> Vec<Value> {
+            self.categories
+                .iter()
+                .enumerate()
+                .map(|(index, cat)| {
+                    json!({
+                        "index": index,
+                        "name": cat.name,
+                        "rating": cat.rating,
+                        "workload": cat.workload,
+                    })
+                })
+                .collect()
+        }
+
+        fn state_json(&self) -> Value {
+            json!({
+                "coaches": self.coaches_json(),
+                "categories": self.categories_json(),
+            })
+        }
+    }
+
+    /// Extract a `(parent_label, tab_label)` hint for the Coaches tab from `ui_bindings(subtabs: true)`.
+    pub(super) fn coaches_subtab_hint(reply: &Value) -> Option<(Option<String>, String)> {
+        let subtabs = reply.get("subtabs")?.as_array()?;
+        for entry in subtabs {
+            let label = entry
+                .get("label")
+                .and_then(Value::as_str)
+                .map(strip_markup)
+                .filter(|s| !s.is_empty());
+            let action = entry.get("action").and_then(Value::as_str).unwrap_or("");
+            let parent = entry
+                .get("parent")
+                .and_then(Value::as_str)
+                .map(strip_markup)
+                .filter(|s| !s.is_empty());
+            let matches_action = action.to_ascii_lowercase().contains("coach");
+            let matches_label = label.as_deref().is_some_and(|lbl| {
+                matches_any(lbl, &COACHES_TAB_LABELS)
+                    || COACHES_TAB_LABELS
+                        .iter()
+                        .any(|c| lbl.to_lowercase().contains(&c.to_lowercase()))
+            });
+            if (matches_action || matches_label)
+                && let Some(lbl) = label
+            {
+                return Some((parent, lbl));
+            }
+        }
+        None
+    }
+
+    fn record_str(rec: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+        for want in keys {
+            for (k, v) in rec {
+                if k.eq_ignore_ascii_case(want)
+                    && let Some(raw) = v.as_str()
+                {
+                    let clean = strip_markup(raw);
+                    if !clean.is_empty() {
+                        return Some(clean);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn record_val(rec: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<Value> {
+        for want in keys {
+            for (k, v) in rec {
+                if k.eq_ignore_ascii_case(want) && !v.is_null() {
+                    return Some(match v {
+                        Value::String(s) => json!(strip_markup(s)),
+                        other => other.clone(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Parse training categories, coach star ratings, and workloads from bound records
+    /// (`TrainingCategoryCoachRatingsReference` and `TrainingCategoryWorkloadsReference`).
+    pub(super) fn parse_bound_categories(
+        ratings_reply: Option<&Value>,
+        workloads_reply: Option<&Value>,
+    ) -> Vec<CoachCategory> {
+        const NAME_KEYS: &[&str] = &[
+            "CategoryName",
+            "Category",
+            "TrainingCategory",
+            "Name",
+            "Title",
+            "Label",
+        ];
+        const RATING_KEYS: &[&str] = &[
+            "Rating",
+            "Stars",
+            "StarRating",
+            "CoachRating",
+            "Quality",
+            "Value",
+        ];
+        const WORKLOAD_KEYS: &[&str] = &["Workload", "Load", "WorkloadText", "Intensity", "Level"];
+
+        let mut categories: Vec<CoachCategory> = Vec::new();
+        if let Some(records) = ratings_reply
+            .and_then(|r| r.get("records"))
+            .and_then(Value::as_array)
+        {
+            for entry in records {
+                let Some(rec) = entry.get("record").and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(name) = record_str(rec, NAME_KEYS) else {
+                    continue;
+                };
+                let rating = record_val(rec, RATING_KEYS);
+                let workload = record_str(rec, WORKLOAD_KEYS);
+                if let Some(existing) = categories
+                    .iter_mut()
+                    .find(|c| c.name.eq_ignore_ascii_case(&name))
+                {
+                    if existing.rating.is_none() {
+                        existing.rating = rating;
+                    }
+                    if existing.workload.is_none() {
+                        existing.workload = workload;
+                    }
+                } else {
+                    categories.push(CoachCategory {
+                        name,
+                        rating,
+                        workload,
+                    });
+                }
+            }
+        }
+        if let Some(records) = workloads_reply
+            .and_then(|r| r.get("records"))
+            .and_then(Value::as_array)
+        {
+            for entry in records {
+                let Some(rec) = entry.get("record").and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(name) = record_str(rec, NAME_KEYS) else {
+                    continue;
+                };
+                let workload = record_str(rec, WORKLOAD_KEYS);
+                if let Some(existing) = categories
+                    .iter_mut()
+                    .find(|c| c.name.eq_ignore_ascii_case(&name))
+                {
+                    if workload.is_some() {
+                        existing.workload = workload;
+                    }
+                } else {
+                    categories.push(CoachCategory {
+                        name,
+                        rating: None,
+                        workload,
+                    });
+                }
+            }
+        }
+        categories
+    }
+
+    /// Parse coach assignment records from `CoachAssignmentReference` bound records.
+    pub(super) fn parse_bound_coaches(assignments_reply: Option<&Value>) -> Vec<CoachRow> {
+        const COACH_KEYS: &[&str] = &[
+            "CoachName",
+            "PersonName",
+            "StaffName",
+            "Name",
+            "FullName",
+            "DisplayName",
+            "ShortName",
+        ];
+        const ROLE_KEYS: &[&str] = &["Job", "JobTitle", "Role", "RoleName", "Position"];
+        const WORKLOAD_KEYS: &[&str] = &["Workload", "CoachingWorkload", "Load", "WorkloadText"];
+        const CATEGORY_KEYS: &[&str] = &["CategoryName", "Category", "TrainingCategory"];
+        const META_BOOL_KEYS: &[&str] = &[
+            "Enabled",
+            "Shown",
+            "IsValid",
+            "Selected",
+            "IsAssigned",
+            "Assigned",
+            "CanAssign",
+            "CanUnassign",
+        ];
+
+        let mut coaches: Vec<CoachRow> = Vec::new();
+        let Some(records) = assignments_reply
+            .and_then(|r| r.get("records"))
+            .and_then(Value::as_array)
+        else {
+            return coaches;
+        };
+
+        for entry in records {
+            let Some(rec) = entry.get("record").and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(name) = record_str(rec, COACH_KEYS) else {
+                continue;
+            };
+            let role = record_str(rec, ROLE_KEYS);
+            let workload = record_str(rec, WORKLOAD_KEYS);
+            let mut assigned_cats: Vec<String> = Vec::new();
+
+            if let Some(cat) = record_str(rec, CATEGORY_KEYS) {
+                let is_assigned = rec
+                    .iter()
+                    .find(|(k, _)| {
+                        k.eq_ignore_ascii_case("Assigned") || k.eq_ignore_ascii_case("IsAssigned")
+                    })
+                    .and_then(|(_, v)| v.as_bool())
+                    .unwrap_or(true);
+                if is_assigned {
+                    assigned_cats.push(cat);
+                }
+            }
+            for (k, v) in rec {
+                if k.eq_ignore_ascii_case("Categories")
+                    || k.eq_ignore_ascii_case("AssignedCategories")
+                {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                let clean = strip_markup(s);
+                                if !clean.is_empty()
+                                    && !assigned_cats
+                                        .iter()
+                                        .any(|seen| seen.eq_ignore_ascii_case(&clean))
+                                {
+                                    assigned_cats.push(clean);
+                                }
+                            }
+                        }
+                    } else if let Some(s) = v.as_str() {
+                        for part in s.split(',') {
+                            let clean = strip_markup(part);
+                            if !clean.is_empty()
+                                && !assigned_cats
+                                    .iter()
+                                    .any(|seen| seen.eq_ignore_ascii_case(&clean))
+                            {
+                                assigned_cats.push(clean);
+                            }
+                        }
+                    }
+                } else if v.as_bool() == Some(true)
+                    && !META_BOOL_KEYS.iter().any(|m| k.eq_ignore_ascii_case(m))
+                    && !assigned_cats
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(k))
+                {
+                    assigned_cats.push(k.clone());
+                }
+            }
+
+            if let Some(existing) = coaches.iter_mut().find(|c| same_player(&c.name, &name)) {
+                if existing.role.is_none() {
+                    existing.role = role;
+                }
+                if existing.workload.is_none() {
+                    existing.workload = workload;
+                }
+                for cat in assigned_cats {
+                    if !existing
+                        .assigned_categories
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(&cat))
+                    {
+                        existing.assigned_categories.push(cat);
+                    }
+                }
+            } else {
+                coaches.push(CoachRow {
+                    name,
+                    role,
+                    workload,
+                    row_path: None,
+                    select_path: None,
+                    assigned_categories: assigned_cats,
+                    cells: Vec::new(),
+                });
+            }
+        }
+        coaches
+    }
+
+    fn row_prefix_for_coaches(coach_elements: &[&Element]) -> Vec<String> {
+        if coach_elements.is_empty() {
+            return Vec::new();
+        }
+        if coach_elements.len() == 1 {
+            let path = &coach_elements[0].path;
+            let segments: Vec<&str> = path.split('/').collect();
+            let take = segments.len().saturating_sub(2).max(1);
+            return vec![segments[..take].join("/")];
+        }
+        let common = coach_elements
+            .iter()
+            .skip(1)
+            .map(|el| shared_segments(&coach_elements[0].path, &el.path))
+            .min()
+            .unwrap_or(0);
+        coach_elements
+            .iter()
+            .map(|el| {
+                let segs: Vec<&str> = el.path.split('/').collect();
+                let take = (common + 1).min(segs.len());
+                segs[..take].join("/")
+            })
+            .collect()
+    }
+
+    fn is_coach_name_element(el: &Element) -> bool {
+        el.shown
+            && plain(el).is_some()
+            && (el.name.as_deref() == Some("primary-text")
+                || el.name.as_deref() == Some("CoachName")
+                || el.under("staff-name-button-template")
+                || el.under("person-name-button-template")
+                || el.under("player-name-button-template")
+                || el.under("CoachName"))
+    }
+
+    fn is_category_header_element(el: &Element) -> bool {
+        el.shown
+            && plain(el).is_some()
+            && (el.under("CategoryHeader")
+                || el.under("ColumnHeader")
+                || el.ancestors.first().map(String::as_str) == Some("Header"))
+    }
+
+    /// Combine UI elements (`SIText`s, `Toggle`s, per-row `EventFmxAssignCoach` /
+    /// `EventFmxUnassignCoach` `SIButton`s) with bound records into unified coach rows and
+    /// category columns.
+    pub(super) fn merge_coaches_and_categories(
+        texts: &[Element],
+        toggles: &[Element],
+        assign_buttons: &[Element],
+        unassign_buttons: &[Element],
+        bound_coaches: Vec<CoachRow>,
+        mut categories: Vec<CoachCategory>,
+    ) -> (Vec<CoachRow>, Vec<CoachCategory>) {
+        // Collect category headers from UI when bound category records are absent.
+        if categories.is_empty() {
+            for el in texts.iter().filter(|el| is_category_header_element(el)) {
+                if let Some(name) = plain(el)
+                    && !categories
+                        .iter()
+                        .any(|c| c.name.eq_ignore_ascii_case(&name))
+                {
+                    categories.push(CoachCategory {
+                        name,
+                        rating: None,
+                        workload: None,
+                    });
+                }
+            }
+        }
+
+        let coach_els: Vec<&Element> = texts
+            .iter()
+            .filter(|el| is_coach_name_element(el))
+            .collect();
+        let row_prefixes = row_prefix_for_coaches(&coach_els);
+
+        let mut coaches: Vec<CoachRow> = Vec::new();
+        for (coach_el, row_prefix) in coach_els.iter().zip(row_prefixes.iter()) {
+            let Some(name) = plain(coach_el) else {
+                continue;
+            };
+            let prefix_slash = format!("{row_prefix}/");
+            let row_toggles: Vec<&Element> = toggles
+                .iter()
+                .filter(|t| t.shown && t.path.starts_with(&prefix_slash))
+                .collect();
+            let row_assigns: Vec<&Element> = assign_buttons
+                .iter()
+                .filter(|b| b.shown && b.path.starts_with(&prefix_slash))
+                .collect();
+            let row_unassigns: Vec<&Element> = unassign_buttons
+                .iter()
+                .filter(|b| b.shown && b.path.starts_with(&prefix_slash))
+                .collect();
+
+            let bound_match = bound_coaches.iter().find(|b| same_player(&b.name, &name));
+            let cell_count = row_toggles
+                .len()
+                .max(row_assigns.len())
+                .max(row_unassigns.len())
+                .max(
+                    if row_toggles.is_empty() && row_assigns.is_empty() && row_unassigns.is_empty()
+                    {
+                        0
+                    } else {
+                        categories.len()
+                    },
+                );
+            while categories.len() < cell_count {
+                let idx = categories.len();
+                categories.push(CoachCategory {
+                    name: format!("Category {idx}"),
+                    rating: None,
+                    workload: None,
+                });
+            }
+
+            let mut cells = Vec::with_capacity(cell_count);
+            let mut assigned_categories: Vec<String> = Vec::new();
+            for i in 0..cell_count {
+                let cat_name = categories
+                    .get(i)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| format!("Category {i}"));
+                let toggle = row_toggles.get(i).copied();
+                let assign_btn = row_assigns.get(i).copied().cloned();
+                let unassign_btn = row_unassigns.get(i).copied().cloned();
+                let assigned = if let Some(t) = toggle {
+                    t.value.as_deref() == Some("true")
+                } else if let Some(b) = bound_match {
+                    b.assigned_categories
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&cat_name))
+                } else {
+                    unassign_btn.as_ref().is_some_and(|b| b.enabled)
+                        && assign_btn.as_ref().is_none_or(|b| !b.enabled)
+                };
+                let enabled = toggle.map(|t| t.enabled).unwrap_or_else(|| {
+                    assign_btn.as_ref().is_some_and(|b| b.enabled)
+                        || unassign_btn.as_ref().is_some_and(|b| b.enabled)
+                });
+                if assigned {
+                    assigned_categories.push(cat_name.clone());
+                }
+                cells.push(CoachCell {
+                    category_index: i,
+                    category: cat_name,
+                    assigned,
+                    enabled,
+                    toggle_path: toggle.map(|t| t.path.clone()),
+                    assign_button: assign_btn,
+                    unassign_button: unassign_btn,
+                });
+            }
+
+            if assigned_categories.is_empty()
+                && let Some(b) = bound_match
+            {
+                assigned_categories = b.assigned_categories.clone();
+            }
+
+            coaches.push(CoachRow {
+                name,
+                role: bound_match.and_then(|b| b.role.clone()),
+                workload: bound_match.and_then(|b| b.workload.clone()),
+                row_path: Some(row_prefix.clone()),
+                select_path: Some(coach_el.path.clone()),
+                assigned_categories,
+                cells,
+            });
+        }
+
+        // Merge any coaches present only in bound records.
+        for bound in bound_coaches {
+            if !coaches.iter().any(|c| same_player(&c.name, &bound.name)) {
+                coaches.push(bound);
+            }
+        }
+
+        (coaches, categories)
+    }
+
+    pub(super) fn resolve_category_index(
+        categories: &[CoachCategory],
+        target: &CategoryTarget,
+    ) -> Option<usize> {
+        match target {
+            CategoryTarget::Index(idx) => (*idx < categories.len()).then_some(*idx),
+            CategoryTarget::Label(raw) => {
+                let needle = raw.trim().to_lowercase();
+                if let Some(exact) = categories
+                    .iter()
+                    .position(|c| c.name.trim().to_lowercase() == needle)
+                {
+                    return Some(exact);
+                }
+                if let Some(sub) = categories
+                    .iter()
+                    .position(|c| c.name.trim().to_lowercase().contains(&needle))
+                {
+                    return Some(sub);
+                }
+                raw.trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&idx| idx < categories.len())
+            }
+        }
+    }
+
+    pub(super) fn resolve_coach_index(coaches: &[CoachRow], want: &str) -> Option<usize> {
+        let needle = want.trim().to_lowercase();
+        if let Some(exact) = coaches
+            .iter()
+            .position(|c| c.name.trim().to_lowercase() == needle)
+        {
+            return Some(exact);
+        }
+        if let Some(same) = coaches.iter().position(|c| same_player(&c.name, want)) {
+            return Some(same);
+        }
+        coaches
+            .iter()
+            .position(|c| c.name.trim().to_lowercase().contains(&needle))
+    }
+
+    fn find_open_coaches_panel_path() -> Result<Option<String>, ToolError> {
+        for panel in open_panels()? {
+            if panel.to_ascii_lowercase().contains("coach")
+                && let Some(el) = find(json!({ "name": panel, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown)
+            {
+                return Ok(Some(el.path));
+            }
+        }
+        for anchor in COACHES_ANCHORS {
+            if let Some(el) = find(json!({ "name": anchor, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown)
+            {
+                return Ok(Some(el.path));
+            }
+        }
+        Ok(None)
+    }
+
+    fn matches_tab_candidates(text: &str, candidates: &[String]) -> bool {
+        let norm_text = labels::norm(text);
+        candidates.iter().any(|c| labels::norm(c) == norm_text)
+            || matches_any(text, &COACHES_TAB_LABELS)
+    }
+
+    fn open_coaches_view() -> Result<String, ToolError> {
+        if let Some(path) = find_open_coaches_panel_path()? {
+            return Ok(path);
+        }
+        if !panel_open(TRAINING_SCREEN)? {
+            bridge::open_tab(Some(TRAINING_SCREEN))?;
+            wait_for_panel(COACHES_STEP, TRAINING_SCREEN)?;
+            pause();
+        }
+        if let Some(path) = find_open_coaches_panel_path()? {
+            return Ok(path);
+        }
+
+        let subtab_hint = bridge::ui_bindings(&[], true)?
+            .as_ref()
+            .and_then(coaches_subtab_hint);
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some((_, ref live)) = subtab_hint {
+            candidates.push(live.clone());
+        }
+        for &lbl in &COACHES_TAB_LABELS {
+            if !candidates
+                .iter()
+                .any(|c| labels::norm(c) == labels::norm(lbl))
+            {
+                candidates.push(lbl.to_owned());
+            }
+        }
+
+        // First look for a direct secondary tab on TrainingScreen.
+        let direct_tab = shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .find(|el| {
+                (el.under(SECONDARY_TABS) || el.under("ButtonOrDropdownSwitch"))
+                    && plain(el)
+                        .as_deref()
+                        .is_some_and(|t| matches_tab_candidates(t, &candidates))
+            })
+            .or_else(|| {
+                shown_labelled(
+                    json!({ "type": "SIText", "limit": 20 }),
+                    &COACHES_TAB_LABELS,
+                )
+                .ok()?
+                .into_iter()
+                .find(|el| el.under(SECONDARY_TABS) || el.under("ButtonOrDropdownSwitch"))
+            });
+
+        if let Some(tab) = direct_tab {
+            press(&tab)?;
+            if let Some(path) = poll_for(MENU_TRIES, find_open_coaches_panel_path)? {
+                return Ok(path);
+            }
+        } else if let Some((Some(parent_label), _)) = subtab_hint {
+            // Coaches lives under a parent dropdown tab (e.g. "Treino" -> "Preparadores").
+            if let Some(parent_tab) = shown(json!({ "type": "SIText", "limit": 80 }))?
+                .into_iter()
+                .find(|el| {
+                    el.under(SECONDARY_TABS)
+                        && plain(el)
+                            .as_deref()
+                            .is_some_and(|t| labels::norm(t) == labels::norm(&parent_label))
+                })
+            {
+                press(&parent_tab)?;
+                if let Some(menu) = poll_for(MENU_TRIES, || {
+                    Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                        .into_iter()
+                        .find(|el| el.shown && el.children > 0))
+                })? && let Some(item) =
+                    shown(json!({ "type": "SIText", "under": menu.path, "limit": 40 }))?
+                        .into_iter()
+                        .find(|el| {
+                            plain(el)
+                                .as_deref()
+                                .is_some_and(|t| matches_tab_candidates(t, &candidates))
+                        })
+                {
+                    press(&item)?;
+                    if let Some(path) = poll_for(MENU_TRIES, find_open_coaches_panel_path)? {
+                        return Ok(path);
+                    }
+                }
+            }
+        }
+
+        if let Some(path) = find_open_coaches_panel_path()? {
+            return Ok(path);
+        }
+        // Coaches may render inline inside TrainingScreen without a separate panel name.
+        if let Some(screen) = find(json!({ "name": TRAINING_SCREEN, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown)
+        {
+            return Ok(screen.path);
+        }
+        Err(not_confirmed(
+            COACHES_STEP,
+            "TrainingScreen Coaches view did not open",
+        ))
+    }
+
+    fn discover_coach_buttons(card: &str) -> Result<CoachButtons, ToolError> {
+        let mut buttons = CoachButtons::default();
+        if let Some(found) = ui::buttons_by_event(card, EVENT_ASSISTANT_ASSIGN)? {
+            buttons.assistant_assign = found;
+        }
+        if let Some(found) = ui::buttons_by_event(card, EVENT_CLEAR_COACHES)? {
+            buttons.clear = found;
+        }
+        if let Some(found) = ui::buttons_by_event(card, EVENT_ASSIGN_COACH)? {
+            buttons.assign = found;
+        }
+        if let Some(found) = ui::buttons_by_event(card, EVENT_UNASSIGN_COACH)? {
+            buttons.unassign = found;
+        }
+        Ok(buttons)
+    }
+
+    fn build_available_actions(buttons: &CoachButtons) -> Result<Vec<Value>, ToolError> {
+        let specs: [(&str, &str, &[Element]); 4] = [
+            (
+                "assistant_assign",
+                EVENT_ASSISTANT_ASSIGN,
+                &buttons.assistant_assign,
+            ),
+            ("clear", EVENT_CLEAR_COACHES, &buttons.clear),
+            ("assign", EVENT_ASSIGN_COACH, &buttons.assign),
+            ("unassign", EVENT_UNASSIGN_COACH, &buttons.unassign),
+        ];
+        let mut out = Vec::new();
+        for (action, event, els) in specs {
+            if els.is_empty() {
+                continue;
+            }
+            let lbls = labels(els)?;
+            let enabled = els.iter().any(|el| el.enabled);
+            let primary = els
+                .iter()
+                .zip(&lbls)
+                .find(|(el, _)| el.enabled)
+                .or_else(|| els.iter().zip(&lbls).next());
+            if let Some((el, lbl)) = primary {
+                out.push(json!({
+                    "action": action,
+                    "event": event,
+                    "enabled": enabled,
+                    "count": els.len(),
+                    "label": lbl.as_deref().map(strip_markup),
+                    "path": el.path,
+                }));
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_coaches_snapshot(card: &str) -> Result<CoachesSnapshot, ToolError> {
+        let assignments_rec = bridge::ui_bound_records(Some(COACH_ASSIGNMENT_REF), &[])?;
+        let ratings_rec = bridge::ui_bound_records(Some(CATEGORY_RATINGS_REF), &[])?;
+        let workloads_rec = bridge::ui_bound_records(Some(CATEGORY_WORKLOADS_REF), &[])?;
+
+        let bound_categories = parse_bound_categories(ratings_rec.as_ref(), workloads_rec.as_ref());
+        let bound_coaches = parse_bound_coaches(assignments_rec.as_ref());
+
+        let buttons = discover_coach_buttons(card)?;
+        let available_actions = build_available_actions(&buttons)?;
+
+        let texts = shown(json!({ "type": "SIText", "under": card, "limit": 200 }))?;
+        let mut toggles = shown(json!({ "type": "Toggle", "under": card, "limit": 200 }))?;
+        for extra in shown(json!({ "type": "ExpandedToggle", "under": card, "limit": 200 }))? {
+            if !toggles.iter().any(|seen| seen.path == extra.path) {
+                toggles.push(extra);
+            }
+        }
+
+        let (coaches, categories) = merge_coaches_and_categories(
+            &texts,
+            &toggles,
+            &buttons.assign,
+            &buttons.unassign,
+            bound_coaches,
+            bound_categories,
+        );
+
+        Ok(CoachesSnapshot {
+            coaches,
+            categories,
+            buttons,
+            available_actions,
+        })
+    }
+
+    pub(super) fn run(arguments: &Value) -> ToolResult {
+        let action_raw = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("read");
+        let action = CoachAction::parse(action_raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown training coaches action {action_raw:?}"),
+                "Pass action as read, assistant_assign, clear, assign, or unassign.",
+            )
+        })?;
+
+        let coach_arg = match arguments.get("coach") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "coach must be a non-empty string",
+                    "Pass coach as the coach's name from game_training_coaches_manage.",
+                ));
+            }
+        };
+        let category_arg = CategoryTarget::parse(arguments.get("category"))?;
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if matches!(action, CoachAction::Assign | CoachAction::Unassign) {
+            if coach_arg.is_none() {
+                return Err(ToolError::invalid(
+                    format!("coach is required for action {:?}", action.as_str()),
+                    "Pass coach as the coach's name and category as the category label or 0-based index.",
+                ));
+            }
+            if category_arg.is_none() {
+                return Err(ToolError::invalid(
+                    format!("category is required for action {:?}", action.as_str()),
+                    "Pass category as the category label or 0-based index.",
+                ));
+            }
+        }
+
+        let card = open_coaches_view()?;
+        let snapshot = read_coaches_snapshot(&card)?;
+
+        if action == CoachAction::Read || !confirm {
+            let ready = match action {
+                CoachAction::Read => true,
+                CoachAction::AssistantAssign => {
+                    snapshot.buttons.assistant_assign.iter().any(|b| b.enabled)
+                }
+                CoachAction::Clear => snapshot.buttons.clear.iter().any(|b| b.enabled),
+                CoachAction::Assign | CoachAction::Unassign => {
+                    let coach_idx = coach_arg
+                        .as_deref()
+                        .and_then(|c| resolve_coach_index(&snapshot.coaches, c));
+                    let cat_idx = category_arg
+                        .as_ref()
+                        .and_then(|c| resolve_category_index(&snapshot.categories, c));
+                    match (coach_idx, cat_idx) {
+                        (Some(ci), Some(ki)) => {
+                            let row = &snapshot.coaches[ci];
+                            if let Some(cell) = row.cells.get(ki) {
+                                cell.enabled
+                            } else if action == CoachAction::Assign {
+                                snapshot.buttons.assign.iter().any(|b| b.enabled)
+                            } else {
+                                snapshot.buttons.unassign.iter().any(|b| b.enabled)
+                            }
+                        }
+                        _ => false,
+                    }
+                }
+            };
+            return Ok(json!({
+                "action": action.as_str(),
+                "confirmed": false,
+                "changed": false,
+                "ready": ready,
+                "coach": coach_arg,
+                "category": category_arg.as_ref().map(CategoryTarget::as_json),
+                "coaches": snapshot.coaches_json(),
+                "categories": snapshot.categories_json(),
+                "available_actions": snapshot.available_actions,
+            }));
+        }
+
+        let before = snapshot.state_json();
+
+        match action {
+            CoachAction::Read => unreachable!(),
+            CoachAction::AssistantAssign | CoachAction::Clear => {
+                let event = action.event_name().unwrap();
+                let candidates = if action == CoachAction::AssistantAssign {
+                    &snapshot.buttons.assistant_assign
+                } else {
+                    &snapshot.buttons.clear
+                };
+                if candidates.is_empty() {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "training coaches action {:?} ({event}) is unavailable on the current coaches view",
+                            action.as_str()
+                        ),
+                        "Check available_actions for controls bound on TrainingScreen's Coaches tab.",
+                    )
+                    .with_details(json!({ "available_actions": snapshot.available_actions })));
+                }
+                let Some(btn) = candidates.iter().find(|b| b.enabled) else {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!(
+                            "training coaches action {:?} ({event}) is currently disabled",
+                            action.as_str()
+                        ),
+                        "Ensure coaching assignments are editable and not locked by staff delegation.",
+                    )
+                    .with_details(json!({ "available_actions": snapshot.available_actions })));
+                };
+                press(btn)?;
+                let (modal_title, modal_message, modal_handled) =
+                    crate::game::club::wait_for_modal_and_handle(true)?;
+                let (_, after) = read_until(
+                    READ_BACK_TRIES,
+                    || Ok(read_coaches_snapshot(&card)?.state_json()),
+                    |after: &Value| *after != before,
+                )?;
+                let changed = after != before;
+                Ok(json!({
+                    "action": action.as_str(),
+                    "confirmed": true,
+                    "changed": changed,
+                    "event": event,
+                    "modal": modal_handled.then(|| json!({
+                        "title": modal_title,
+                        "message": modal_message,
+                    })),
+                    "before": before,
+                    "after": after,
+                }))
+            }
+            CoachAction::Assign | CoachAction::Unassign => {
+                let want_coach = coach_arg.as_deref().expect("validated non-empty coach");
+                let want_cat = category_arg.as_ref().expect("validated category");
+                let coach_names: Vec<&str> =
+                    snapshot.coaches.iter().map(|c| c.name.as_str()).collect();
+                let Some(coach_idx) = resolve_coach_index(&snapshot.coaches, want_coach) else {
+                    return Err(ToolError::new(
+                        Code::NotFound,
+                        Backend::GameBridge,
+                        format!("no coach row matches {want_coach:?}"),
+                        "Call game_training_coaches_manage with action=\"read\" to see coach names.",
+                    )
+                    .with_details(json!({ "coaches": coach_names })));
+                };
+                let cat_names: Vec<&str> = snapshot
+                    .categories
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect();
+                let Some(cat_idx) = resolve_category_index(&snapshot.categories, want_cat) else {
+                    return Err(ToolError::invalid(
+                        format!("no training category matches {}", want_cat.as_json()),
+                        "Pass one of the listed category labels or a 0-based index.",
+                    )
+                    .with_details(json!({ "categories": cat_names })));
+                };
+                let matched_coach = snapshot.coaches[coach_idx].clone();
+                let matched_cat = snapshot.categories[cat_idx].name.clone();
+                let event = action.event_name().unwrap();
+
+                let mut pressed_event: Option<&'static str> = None;
+                let mut already_in_state = false;
+
+                if let Some(cell) = matched_coach.cells.get(cat_idx) {
+                    let row_btn = if action == CoachAction::Assign {
+                        cell.assign_button.as_ref()
+                    } else {
+                        cell.unassign_button.as_ref()
+                    };
+                    if let Some(btn) = row_btn {
+                        if !btn.enabled {
+                            return Err(ToolError::new(
+                                Code::PreconditionFailed,
+                                Backend::GameBridge,
+                                format!(
+                                    "{} control ({event}) for {} / {} is disabled",
+                                    action.as_str(),
+                                    matched_coach.name,
+                                    matched_cat
+                                ),
+                                "This coach-category assignment is currently locked.",
+                            ));
+                        }
+                        press(btn)?;
+                        pressed_event = Some(event);
+                    } else if let Some(ref toggle_path) = cell.toggle_path {
+                        if !cell.enabled {
+                            return Err(ToolError::new(
+                                Code::PreconditionFailed,
+                                Backend::GameBridge,
+                                format!(
+                                    "assignment toggle for {} / {} is disabled",
+                                    matched_coach.name, matched_cat
+                                ),
+                                "Check if coaching assignments are delegated or locked.",
+                            ));
+                        }
+                        let want_assigned = action == CoachAction::Assign;
+                        if cell.assigned == want_assigned {
+                            already_in_state = true;
+                        } else {
+                            bridge::ui_press(toggle_path, None, false)?;
+                        }
+                    } else {
+                        return Err(ToolError::new(
+                            Code::PreconditionFailed,
+                            Backend::GameBridge,
+                            format!(
+                                "no interactive control found for {} / {}",
+                                matched_coach.name, matched_cat
+                            ),
+                            "Check available_actions for the controls exposed on the coaches view.",
+                        )
+                        .with_details(json!({ "available_actions": snapshot.available_actions })));
+                    }
+                } else {
+                    // Fallback to card-level EventFmxAssignCoach / EventFmxUnassignCoach button.
+                    let card_btns = if action == CoachAction::Assign {
+                        &snapshot.buttons.assign
+                    } else {
+                        &snapshot.buttons.unassign
+                    };
+                    if card_btns.is_empty() {
+                        return Err(ToolError::new(
+                            Code::PreconditionFailed,
+                            Backend::GameBridge,
+                            format!(
+                                "no control ({event}) available to {} {} on {}",
+                                action.as_str(),
+                                matched_coach.name,
+                                matched_cat
+                            ),
+                            "Check available_actions and coaches cells on the coaches view.",
+                        )
+                        .with_details(json!({ "available_actions": snapshot.available_actions })));
+                    }
+                    let Some(btn) = card_btns.iter().find(|b| b.enabled) else {
+                        return Err(ToolError::new(
+                            Code::PreconditionFailed,
+                            Backend::GameBridge,
+                            format!(
+                                "{} control ({event}) is currently disabled",
+                                action.as_str()
+                            ),
+                            "Check if coaching assignments are delegated or locked.",
+                        )
+                        .with_details(json!({ "available_actions": snapshot.available_actions })));
+                    };
+                    if let Some(ref select_path) = matched_coach.select_path {
+                        bridge::ui_press(select_path, None, false)?;
+                        pause();
+                    }
+                    press(btn)?;
+                    pressed_event = Some(event);
+                }
+
+                if already_in_state {
+                    return Ok(json!({
+                        "action": action.as_str(),
+                        "confirmed": true,
+                        "changed": false,
+                        "coach": matched_coach.name,
+                        "category": matched_cat,
+                        "category_index": cat_idx,
+                        "before": before,
+                        "after": before,
+                    }));
+                }
+
+                let (modal_title, modal_message, modal_handled) =
+                    crate::game::club::wait_for_modal_and_handle(true)?;
+                let (_, after) = read_until(
+                    READ_BACK_TRIES,
+                    || Ok(read_coaches_snapshot(&card)?.state_json()),
+                    |after: &Value| *after != before,
+                )?;
+                let changed = after != before;
+                Ok(json!({
+                    "action": action.as_str(),
+                    "confirmed": true,
+                    "changed": changed,
+                    "coach": matched_coach.name,
+                    "category": matched_cat,
+                    "category_index": cat_idx,
+                    "event": pressed_event,
+                    "modal": modal_handled.then(|| json!({
+                        "title": modal_title,
+                        "message": modal_message,
+                    })),
+                    "before": before,
+                    "after": after,
+                }))
+            }
+        }
+    }
+}
+
+/// The `game_training_coaches_manage` tool: inspect or manage coach training assignments on
+/// `TrainingScreen`'s Coaches view (`read`, `assistant_assign`, `clear`, `assign`, `unassign`).
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+pub fn training_coaches_manage(arguments: &Value) -> ToolResult {
+    coaches_manage::run(arguments)
+}
+
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+mod player_training {
+    use super::*;
+    use crate::game::labels;
+    use crate::game::recruitment::open_own_player;
+    use crate::game::ui::{self, matches_any};
+
+    const PLAYER_REPORT: &str = "PlayerReport";
+    const QUICK_CHAT_CARD: &str = "QuickChatDynamicCard";
+    const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
+    const CHILD_DROPDOWN: &str = "ChildDropdown";
+    const QUICK_CHAT_ROUNDS: usize = 12;
+
+    /// Actions supported by `game_player_training_manage`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum PlayerTrainingAction {
+        Read,
+        NewPosition,
+        NewTrait,
+        AskStaffTrait,
+        Footedness,
+        Rest,
+        CancelRest,
+        CoachingCourse,
+    }
+
+    impl PlayerTrainingAction {
+        pub(super) fn parse(text: &str) -> Option<Self> {
+            match text.trim().to_ascii_lowercase().as_str() {
+                "read" => Some(Self::Read),
+                "new_position" => Some(Self::NewPosition),
+                "new_trait" => Some(Self::NewTrait),
+                "ask_staff_trait" => Some(Self::AskStaffTrait),
+                "footedness" => Some(Self::Footedness),
+                "rest" => Some(Self::Rest),
+                "cancel_rest" => Some(Self::CancelRest),
+                "coaching_course" => Some(Self::CoachingCourse),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_str(self) -> &'static str {
+            match self {
+                Self::Read => "read",
+                Self::NewPosition => "new_position",
+                Self::NewTrait => "new_trait",
+                Self::AskStaffTrait => "ask_staff_trait",
+                Self::Footedness => "footedness",
+                Self::Rest => "rest",
+                Self::CancelRest => "cancel_rest",
+                Self::CoachingCourse => "coaching_course",
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    pub(super) struct ActionSpec {
+        pub(super) action: PlayerTrainingAction,
+        pub(super) key: &'static str,
+        pub(super) action_ids: &'static [&'static str],
+        pub(super) fallback_labels: &'static [&'static str],
+    }
+
+    pub(super) const ACTION_SPECS: [ActionSpec; 7] = [
+        ActionSpec {
+            action: PlayerTrainingAction::NewPosition,
+            key: "new_position",
+            action_ids: &["PersonTrainingNewPosition"],
+            fallback_labels: &[
+                "Nova Posição",
+                "Treinar Nova Posição",
+                "New Position",
+                "Train New Position",
+            ],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::NewTrait,
+            key: "new_trait",
+            action_ids: &["PersonTrainingNewPreferredMove"],
+            fallback_labels: &[
+                "Novo Movimento Preferido",
+                "Treinar Traço",
+                "New Trait",
+                "Discuss New Trait",
+                "Train New Trait",
+            ],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::AskStaffTrait,
+            key: "ask_staff_trait",
+            action_ids: &["PlayerAskStaffToSuggestPlayerTraitTraining"],
+            fallback_labels: &["Pedir sugestão de traço", "Ask Staff To Suggest Trait"],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::Footedness,
+            key: "footedness",
+            action_ids: &["PlayerFootednessTraitTraining"],
+            fallback_labels: &["Pé Mais Fraco", "Weaker Foot"],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::Rest,
+            key: "rest",
+            action_ids: &["PersonRestTrainingSchedule", "PersonTrainingIntensityRest"],
+            fallback_labels: &["Descansar", "Rest"],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::CancelRest,
+            key: "cancel_rest",
+            action_ids: &["PersonCancelRestTrainingSchedule"],
+            fallback_labels: &["Cancelar Descanso", "Cancel Rest"],
+        },
+        ActionSpec {
+            action: PlayerTrainingAction::CoachingCourse,
+            key: "coaching_course",
+            action_ids: &["PersonCoachingCourse"],
+            fallback_labels: &["Enviar para Curso de Treinador", "Send on Coaching Course"],
+        },
+    ];
+
+    #[derive(Clone, Debug)]
+    struct ResolvedSpec {
+        spec: &'static ActionSpec,
+        resolved_action_id: &'static str,
+        live_labels: Vec<String>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct SubmenuOption {
+        label: String,
+        category: Option<String>,
+        enabled: bool,
+    }
+
+    #[derive(Clone, Debug)]
+    struct DiscoveredAction {
+        action: PlayerTrainingAction,
+        key: &'static str,
+        action_id: &'static str,
+        label: String,
+        enabled: bool,
+        owner_tab: Element,
+        parent_dd: Option<Element>,
+        entry_el: Element,
+        child_dd: Option<Element>,
+        submenu_depth: usize,
+        submenu_options: Vec<SubmenuOption>,
+    }
+
+    impl DiscoveredAction {
+        fn option_labels(&self) -> Vec<String> {
+            self.submenu_options
+                .iter()
+                .map(|o| match &o.category {
+                    Some(cat) => format!("{cat} / {}", o.label),
+                    None => o.label.clone(),
+                })
+                .collect()
+        }
+
+        fn to_json(&self) -> Value {
+            let options: Vec<Value> = self
+                .submenu_options
+                .iter()
+                .enumerate()
+                .map(|(index, opt)| {
+                    json!({
+                        "index": index,
+                        "label": opt.label,
+                        "category": opt.category,
+                        "enabled": opt.enabled,
+                    })
+                })
+                .collect();
+            json!({
+                "action": self.key,
+                "action_id": self.action_id,
+                "label": self.label,
+                "enabled": self.enabled,
+                "has_submenu": self.child_dd.is_some(),
+                "options": options,
+            })
+        }
+    }
+
+    /// Resolve a spec's live display labels via `ui::subtab_action_label(action_id)?` first,
+    /// ahead of its bilingual fallback labels.
+    pub(super) fn resolve_spec_live_labels(
+        spec: &'static ActionSpec,
+    ) -> Result<(Option<&'static str>, Vec<String>), ToolError> {
+        let mut matched_id = None;
+        let mut live = Vec::new();
+        for &action_id in spec.action_ids {
+            if let Some(label) = ui::subtab_action_label(action_id)? {
+                let trimmed = label.trim();
+                if !trimmed.is_empty() {
+                    if matched_id.is_none() {
+                        matched_id = Some(action_id);
+                    }
+                    if !live
+                        .iter()
+                        .any(|seen: &String| labels::norm(seen) == labels::norm(trimmed))
+                    {
+                        live.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        Ok((matched_id, live))
+    }
+
+    /// Whether a menu row's `label` matches one of the live resolved labels (when present) or
+    /// falls back to the spec's bilingual fallback labels.
+    pub(super) fn entry_matches_action(
+        label: &str,
+        live_labels: &[String],
+        fallback_labels: &[&str],
+    ) -> bool {
+        let norm_lbl = labels::norm(label);
+        if !live_labels.is_empty() {
+            return live_labels
+                .iter()
+                .any(|live| labels::norm(live) == norm_lbl);
+        }
+        let lower = label.trim().to_lowercase();
+        matches_any(label, fallback_labels)
+            || fallback_labels.iter().any(|f| {
+                let fl = f.to_lowercase();
+                lower == fl || lower.contains(&fl)
+            })
+    }
+
+    /// Match a `choice` (0-based integer index, numeric string, exact label, or substring) against
+    /// submenu options (supporting both flat labels and `"Category / Label"`).
+    pub(super) fn resolve_choice_index(
+        options: &[(Option<String>, String)],
+        choice: &Value,
+    ) -> Option<usize> {
+        if let Some(idx) = choice.as_u64() {
+            let idx = idx as usize;
+            return (idx < options.len()).then_some(idx);
+        }
+        let raw = choice.as_str()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let lower = raw.to_lowercase();
+        if let Some(exact) = options.iter().position(|(cat, lbl)| {
+            lbl.trim().to_lowercase() == lower
+                || cat
+                    .as_deref()
+                    .is_some_and(|c| format!("{c} / {lbl}").to_lowercase() == lower)
+        }) {
+            return Some(exact);
+        }
+        if let Some(sub) = options.iter().position(|(cat, lbl)| {
+            lbl.trim().to_lowercase().contains(&lower)
+                || cat
+                    .as_deref()
+                    .is_some_and(|c| format!("{c} / {lbl}").to_lowercase().contains(&lower))
+        }) {
+            return Some(sub);
+        }
+        raw.parse::<usize>().ok().filter(|&idx| idx < options.len())
+    }
+
+    fn subtab_parent_hints(specs: &[ResolvedSpec]) -> Result<Vec<String>, ToolError> {
+        let Some(reply) = bridge::ui_bindings(&[], true)? else {
+            return Ok(Vec::new());
+        };
+        let mut parents = Vec::new();
+        let Some(arr) = reply.get("subtabs").and_then(Value::as_array) else {
+            return Ok(parents);
+        };
+        for entry in arr {
+            if entry.get("is_valid").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(action) = entry.get("action").and_then(Value::as_str) else {
+                continue;
+            };
+            let wanted = specs.iter().any(|rs| {
+                rs.spec
+                    .action_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(action))
+            });
+            if wanted
+                && let Some(parent) = entry
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .map(strip_markup)
+                    .filter(|s| !s.is_empty())
+                && !parents
+                    .iter()
+                    .any(|seen: &String| seen.eq_ignore_ascii_case(&parent))
+            {
+                parents.push(parent);
+            }
+        }
+        Ok(parents)
+    }
+
+    fn dropdown_rows_under(
+        menu_child_path: &str,
+    ) -> Result<Vec<(String, Element, Option<Element>)>, ToolError> {
+        let rows = find(json!({ "type": "DropdownRow", "under": menu_child_path, "limit": 60 }))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if !row.shown {
+                continue;
+            }
+            let label = shown(json!({ "type": "SIText", "under": row.path, "limit": 10 }))?
+                .into_iter()
+                .find(|t| t.name.as_deref() != Some("TooltipLabel") && plain(t).is_some());
+            let Some(mut label_el) = label else {
+                continue;
+            };
+            let Some(text) = plain(&label_el) else {
+                continue;
+            };
+            // Reflect disabled state from either the row or the label text.
+            label_el.enabled &= row.enabled;
+            let child_dd = find(json!({
+                "name": CHILD_DROPDOWN,
+                "under": row.path,
+                "limit": 3,
+            }))?
+            .into_iter()
+            .find(|el| el.shown);
+            out.push((text, label_el, child_dd));
+        }
+        Ok(out)
+    }
+
+    fn close_floating_menu(tab_to_toggle: Option<&Element>) -> Result<(), ToolError> {
+        let is_open = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .any(|el| el.shown && el.children > 0);
+        if is_open && let Some(tab) = tab_to_toggle {
+            let _ = press(tab);
+            pause();
+        }
+        Ok(())
+    }
+
+    fn open_player_tab_menu(tab: &Element) -> Result<Option<Element>, ToolError> {
+        let was_open = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .any(|el| el.shown && el.children > 0);
+        if was_open {
+            press(tab)?;
+            if let Some(m) = poll_for(2, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })? {
+                return Ok(Some(m));
+            }
+        }
+        press(tab)?;
+        poll_for(MENU_TRIES, || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children > 0))
+        })
+    }
+
+    fn open_child_submenu(
+        child_dd: &Element,
+        min_children: usize,
+    ) -> Result<Option<String>, ToolError> {
+        press(child_dd)?;
+        poll_for(MENU_TRIES, || {
+            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                .into_iter()
+                .find(|el| el.shown && el.children >= min_children)
+                .map(|m| format!("{}/{}", m.path, m.children - 1)))
+        })
+    }
+
+    fn ordered_player_report_tabs(
+        preferred_parents: &[String],
+    ) -> Result<Vec<(String, Element)>, ToolError> {
+        const PRIORITY_LABELS: &[&str] = &[
+            "Desenvolvimento",
+            "Development",
+            "Treino",
+            "Training",
+            "Dados Pessoais",
+            "Personal Details",
+        ];
+        let tabs: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 80 }))?
+            .into_iter()
+            .filter(|el| el.under(SECONDARY_TABS))
+            .filter_map(|el| plain(&el).map(|t| (t, el)))
+            .collect();
+        let mut ranked: Vec<(u8, String, Element)> = tabs
+            .into_iter()
+            .map(|(label, el)| {
+                let rank = if preferred_parents
+                    .iter()
+                    .any(|p| labels::norm(p) == labels::norm(&label))
+                {
+                    0
+                } else if PRIORITY_LABELS
+                    .iter()
+                    .any(|p| label.trim().eq_ignore_ascii_case(p))
+                    || matches_any(&label, PRIORITY_LABELS)
+                {
+                    1
+                } else {
+                    2
+                };
+                (rank, label, el)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _, _)| *rank);
+        Ok(ranked.into_iter().map(|(_, lbl, el)| (lbl, el)).collect())
+    }
+
+    /// Read options from a matched action's `ChildDropdown` (supporting one nested category level
+    /// such as `Train New Trait -> Category -> Specific Trait`).
+    fn read_submenu_options(
+        child_dd: &Element,
+        depth: usize,
+    ) -> Result<Vec<SubmenuOption>, ToolError> {
+        let Some(sub_path) = open_child_submenu(child_dd, depth)? else {
+            return Ok(Vec::new());
+        };
+        let rows = dropdown_rows_under(&sub_path)?;
+        let mut options = Vec::new();
+        for (lbl, el, nested_dd) in rows {
+            if let Some(nested) = nested_dd
+                && let Some(nested_path) = open_child_submenu(&nested, depth + 1)?
+            {
+                let nested_rows = dropdown_rows_under(&nested_path)?;
+                if !nested_rows.is_empty() {
+                    for (leaf_lbl, leaf_el, _) in nested_rows {
+                        options.push(SubmenuOption {
+                            label: leaf_lbl,
+                            category: Some(lbl.clone()),
+                            enabled: el.enabled && leaf_el.enabled,
+                        });
+                    }
+                    continue;
+                }
+            }
+            options.push(SubmenuOption {
+                label: lbl,
+                category: None,
+                enabled: el.enabled,
+            });
+        }
+        Ok(options)
+    }
+
+    struct QuickChatState {
+        body_language: Option<String>,
+        bubbles: Vec<String>,
+        choices: Vec<(String, Element)>,
+        exit_btn: Option<Element>,
+    }
+
+    fn read_quick_chat_state(card_path: &str) -> Result<QuickChatState, ToolError> {
+        let texts = shown(json!({ "type": "SIText", "under": card_path, "limit": 150 }))?;
+        let mut body_language: Option<String> = None;
+        let mut bubbles: Vec<String> = Vec::new();
+        let mut choices: Vec<(String, Element)> = Vec::new();
+        let mut exit_btn: Option<Element> = None;
+
+        for el in texts {
+            let Some(text) = plain(&el) else {
+                continue;
+            };
+            if el.under("BodyLanguage") && el.name.as_deref() == Some("text") {
+                body_language = Some(text);
+            } else if el.under("SpeakToMeetingAnswerActionButton")
+                && el.name.as_deref() == Some("text")
+            {
+                choices.push((text, el));
+            } else if el.under(QUICK_CHAT_EXIT)
+                && el.under("StandardButton")
+                && el.name.as_deref() == Some("text")
+            {
+                exit_btn = Some(el);
+            } else if (el.under("NPCBubbleFrame")
+                || (el.under("unity-content-container")
+                    && !el.under("SubActions")
+                    && el.name.as_deref() == Some("text")
+                    && el.path.contains("/1/1/0/0/0/0/")))
+                && !bubbles.contains(&text)
+            {
+                bubbles.push(text);
+            }
+        }
+        Ok(QuickChatState {
+            body_language,
+            bubbles,
+            choices,
+            exit_btn,
+        })
+    }
+
+    fn handle_training_quick_chat(
+        preferred_choice: Option<&Value>,
+    ) -> Result<Option<Value>, ToolError> {
+        if !panel_opens(QUICK_CHAT_CARD, MODAL_TRIES)? {
+            return Ok(None);
+        }
+        let Some(card_path) = find(json!({ "name": QUICK_CHAT_CARD, "limit": 3 }))?
+            .into_iter()
+            .next()
+            .map(|el| el.path)
+        else {
+            return Ok(None);
+        };
+        let mut transcript: Vec<Value> = Vec::new();
+        let mut closed = false;
+        let mut pending_choice = preferred_choice;
+
+        for _ in 0..QUICK_CHAT_ROUNDS {
+            let QuickChatState {
+                body_language,
+                bubbles,
+                choices,
+                exit_btn,
+            } = read_quick_chat_state(&card_path)?;
+            if choices.is_empty() {
+                if let Some(exit_el) = exit_btn {
+                    press(&exit_el)?;
+                    closed = panel_closes(QUICK_CHAT_CARD, MODAL_TRIES)?;
+                } else {
+                    closed = !panel_open(QUICK_CHAT_CARD)?;
+                }
+                transcript.push(json!({
+                    "body_language": body_language,
+                    "bubbles": bubbles,
+                    "ended": true,
+                }));
+                break;
+            }
+            let pick_idx = if let Some(choice) = pending_choice.take() {
+                let pairs: Vec<(Option<String>, String)> =
+                    choices.iter().map(|(l, _)| (None, l.clone())).collect();
+                resolve_choice_index(&pairs, choice).unwrap_or(0)
+            } else {
+                0
+            };
+            let (choice_text, choice_el) = &choices[pick_idx];
+            transcript.push(json!({
+                "body_language": body_language,
+                "bubbles": bubbles,
+                "spoke": choice_text,
+            }));
+            press(choice_el)?;
+            pause();
+            if !panel_open(QUICK_CHAT_CARD)? {
+                closed = true;
+                break;
+            }
+        }
+        Ok(Some(json!({
+            "closed": closed,
+            "transcript": transcript,
+        })))
+    }
+
+    pub(super) fn run(arguments: &Value) -> ToolResult {
+        let player = arguments
+            .get("player")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "player is required",
+                    "Pass the squad player's name (for example from save_squad_list).",
+                )
+            })?;
+        let action_raw = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("read");
+        let action = PlayerTrainingAction::parse(action_raw).ok_or_else(|| {
+            ToolError::invalid(
+                format!("unknown player training action {action_raw:?}"),
+                "Pass action as read, new_position, new_trait, ask_staff_trait, footedness, rest, cancel_rest, or coaching_course.",
+            )
+        })?;
+        let choice_arg = match arguments.get("choice") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) if n.as_u64().is_some() => Some(Value::Number(n.clone())),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                Some(Value::String(s.trim().to_owned()))
+            }
+            Some(_) => {
+                return Err(ToolError::invalid(
+                    "choice must be a non-empty string or 0-based integer index",
+                    "Omit choice to inspect submenu options first.",
+                ));
+            }
+        };
+        let confirm = arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let matched_player = open_own_player(player)?;
+
+        // Resolve each action's live label via ui::subtab_action_label(action_id)? first.
+        let mut resolved_specs: Vec<ResolvedSpec> = Vec::with_capacity(ACTION_SPECS.len());
+        for spec in &ACTION_SPECS {
+            let (matched_id, live_labels) = resolve_spec_live_labels(spec)?;
+            resolved_specs.push(ResolvedSpec {
+                spec,
+                resolved_action_id: matched_id.unwrap_or(spec.action_ids[0]),
+                live_labels,
+            });
+        }
+        let preferred_parents = subtab_parent_hints(&resolved_specs)?;
+        let tabs = ordered_player_report_tabs(&preferred_parents)?;
+
+        let mut discovered: Vec<DiscoveredAction> = Vec::new();
+        for (_, tab_el) in &tabs {
+            let Some(menu) = open_player_tab_menu(tab_el)? else {
+                continue;
+            };
+            let top_rows = dropdown_rows_under(&format!("{}/0", menu.path))?;
+            for (lbl, el, child_dd) in &top_rows {
+                for rs in &resolved_specs {
+                    if discovered.iter().any(|d| d.action == rs.spec.action) {
+                        continue;
+                    }
+                    if entry_matches_action(lbl, &rs.live_labels, rs.spec.fallback_labels) {
+                        let should_inspect_sub =
+                            action == PlayerTrainingAction::Read || action == rs.spec.action;
+                        let submenu_options = if should_inspect_sub && let Some(dd) = child_dd {
+                            read_submenu_options(dd, 2)?
+                        } else {
+                            Vec::new()
+                        };
+                        discovered.push(DiscoveredAction {
+                            action: rs.spec.action,
+                            key: rs.spec.key,
+                            action_id: rs.resolved_action_id,
+                            label: lbl.clone(),
+                            enabled: el.enabled,
+                            owner_tab: tab_el.clone(),
+                            parent_dd: None,
+                            entry_el: el.clone(),
+                            child_dd: child_dd.clone(),
+                            submenu_depth: 2,
+                            submenu_options,
+                        });
+                    }
+                }
+            }
+
+            // Also scan 1-level ChildDropdown submenus (e.g. Desenvolvimento -> Treino -> ...).
+            for (_, _, maybe_dd) in &top_rows {
+                let Some(dd) = maybe_dd else {
+                    continue;
+                };
+                if discovered
+                    .iter()
+                    .any(|d| d.child_dd.as_ref().is_some_and(|c| c.path == dd.path))
+                {
+                    continue;
+                }
+                let Some(sub_path) = open_child_submenu(dd, 2)? else {
+                    continue;
+                };
+                let sub_rows = dropdown_rows_under(&sub_path)?;
+                for (lbl, el, child_dd) in sub_rows {
+                    for rs in &resolved_specs {
+                        if discovered.iter().any(|d| d.action == rs.spec.action) {
+                            continue;
+                        }
+                        if entry_matches_action(&lbl, &rs.live_labels, rs.spec.fallback_labels) {
+                            let should_inspect_sub =
+                                action == PlayerTrainingAction::Read || action == rs.spec.action;
+                            let submenu_options =
+                                if should_inspect_sub && let Some(ref nested_dd) = child_dd {
+                                    read_submenu_options(nested_dd, 3)?
+                                } else {
+                                    Vec::new()
+                                };
+                            discovered.push(DiscoveredAction {
+                                action: rs.spec.action,
+                                key: rs.spec.key,
+                                action_id: rs.resolved_action_id,
+                                label: lbl.clone(),
+                                enabled: el.enabled,
+                                owner_tab: tab_el.clone(),
+                                parent_dd: Some(dd.clone()),
+                                entry_el: el.clone(),
+                                child_dd: child_dd.clone(),
+                                submenu_depth: 3,
+                                submenu_options,
+                            });
+                        }
+                    }
+                }
+            }
+            close_floating_menu(Some(tab_el))?;
+
+            if action != PlayerTrainingAction::Read && discovered.iter().any(|d| d.action == action)
+            {
+                break;
+            }
+            if discovered.len() == ACTION_SPECS.len() {
+                break;
+            }
+        }
+
+        let available_actions: Vec<Value> =
+            discovered.iter().map(DiscoveredAction::to_json).collect();
+
+        if action == PlayerTrainingAction::Read || !confirm {
+            let target = discovered.iter().find(|d| d.action == action);
+            let mut selected_preview: Option<String> = None;
+            let mut options_out: Vec<String> = Vec::new();
+            if let Some(t) = target {
+                options_out = t.option_labels();
+                if let Some(ref choice) = choice_arg
+                    && !t.submenu_options.is_empty()
+                {
+                    let pairs: Vec<(Option<String>, String)> = t
+                        .submenu_options
+                        .iter()
+                        .map(|o| (o.category.clone(), o.label.clone()))
+                        .collect();
+                    let Some(idx) = resolve_choice_index(&pairs, choice) else {
+                        return Err(ToolError::invalid(
+                            format!("no submenu option matching {choice} for {:?}", t.label),
+                            format!("Available options: {}", options_out.join(", ")),
+                        )
+                        .with_details(json!({ "options": options_out })));
+                    };
+                    selected_preview = Some(options_out[idx].clone());
+                }
+            }
+            return Ok(json!({
+                "player": matched_player,
+                "action": action.as_str(),
+                "confirmed": false,
+                "changed": false,
+                "available": action == PlayerTrainingAction::Read || target.is_some(),
+                "enabled": target.map(|t| t.enabled),
+                "action_id": target.map(|t| t.action_id),
+                "entry": target.map(|t| t.label.clone()),
+                "options": options_out,
+                "selected_preview": selected_preview,
+                "available_actions": available_actions,
+            }));
+        }
+
+        let Some(target) = discovered.iter().find(|d| d.action == action) else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "player training action {:?} is unavailable for {matched_player}",
+                    action.as_str()
+                ),
+                "Call game_player_training_manage with action=\"read\" to inspect available training actions for this player.",
+            )
+            .with_details(json!({ "available_actions": available_actions })));
+        };
+        if !target.enabled {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!(
+                    "{:?} ({}) is currently disabled for {matched_player}",
+                    target.label, target.action_id
+                ),
+                "The game does not currently allow this training action for this player.",
+            )
+            .with_details(json!({ "available_actions": available_actions })));
+        }
+
+        // Reopen the owner tab menu fresh so element paths are current before pressing.
+        let menu = open_player_tab_menu(&target.owner_tab)?.ok_or_else(|| {
+            not_confirmed(
+                PLAYER_REPORT,
+                format!("menu did not reopen for {:?}", target.label),
+            )
+        })?;
+        let entry_rows = if let Some(ref p_dd) = target.parent_dd {
+            let sub = open_child_submenu(p_dd, 2)?
+                .ok_or_else(|| not_confirmed(PLAYER_REPORT, "parent submenu did not reopen"))?;
+            dropdown_rows_under(&sub)?
+        } else {
+            dropdown_rows_under(&format!("{}/0", menu.path))?
+        };
+        let (_, fresh_entry, fresh_child_dd) = entry_rows
+            .into_iter()
+            .find(|(lbl, _, _)| lbl.eq_ignore_ascii_case(&target.label))
+            .unwrap_or_else(|| {
+                (
+                    target.label.clone(),
+                    target.entry_el.clone(),
+                    target.child_dd.clone(),
+                )
+            });
+
+        let mut executed_choice: Option<String> = None;
+        let mut choice_used_in_submenu = false;
+
+        if let Some(ref dd) = fresh_child_dd {
+            let Some(sub_path) = open_child_submenu(dd, target.submenu_depth)? else {
+                close_floating_menu(Some(&target.owner_tab))?;
+                return Err(not_confirmed(
+                    PLAYER_REPORT,
+                    format!("submenu for {:?} did not open", target.label),
+                ));
+            };
+            let sub_rows = dropdown_rows_under(&sub_path)?;
+            // Flatten 1-level or 2-level submenu options with fresh elements.
+            let mut fresh_options: Vec<(Option<String>, String, Option<Element>, Element)> =
+                Vec::new();
+            for (lbl, el, nested_dd) in sub_rows {
+                if let Some(nested) = nested_dd
+                    && let Some(nested_path) =
+                        open_child_submenu(&nested, target.submenu_depth + 1)?
+                {
+                    let nested_rows = dropdown_rows_under(&nested_path)?;
+                    if !nested_rows.is_empty() {
+                        for (leaf_lbl, mut leaf_el, _) in nested_rows {
+                            leaf_el.enabled &= el.enabled;
+                            fresh_options.push((
+                                Some(lbl.clone()),
+                                leaf_lbl,
+                                Some(nested.clone()),
+                                leaf_el,
+                            ));
+                        }
+                        continue;
+                    }
+                }
+                fresh_options.push((None, lbl, None, el));
+            }
+            let offered: Vec<String> = fresh_options
+                .iter()
+                .map(|(cat, lbl, _, _)| match cat {
+                    Some(c) => format!("{c} / {lbl}"),
+                    None => lbl.clone(),
+                })
+                .collect();
+            let Some(ref choice) = choice_arg else {
+                close_floating_menu(Some(&target.owner_tab))?;
+                return Err(ToolError::invalid(
+                    format!(
+                        "{:?} requires choosing one of its submenu options",
+                        target.label
+                    ),
+                    format!("Pass choice as one of: {}", offered.join(", ")),
+                )
+                .with_details(json!({ "options": offered })));
+            };
+            let pairs: Vec<(Option<String>, String)> = fresh_options
+                .iter()
+                .map(|(cat, lbl, _, _)| (cat.clone(), lbl.clone()))
+                .collect();
+            let Some(idx) = resolve_choice_index(&pairs, choice) else {
+                close_floating_menu(Some(&target.owner_tab))?;
+                return Err(ToolError::invalid(
+                    format!("no submenu option matching {choice} for {:?}", target.label),
+                    format!("Available options: {}", offered.join(", ")),
+                )
+                .with_details(json!({ "options": offered })));
+            };
+            let (cat, leaf_lbl, nested_parent, opt_el) = &fresh_options[idx];
+            if !opt_el.enabled {
+                close_floating_menu(Some(&target.owner_tab))?;
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!(
+                        "option {:?} under {:?} is disabled for {matched_player}",
+                        offered[idx], target.label
+                    ),
+                    "Pick an enabled option from the submenu.",
+                )
+                .with_details(json!({ "options": offered })));
+            }
+            let el_to_press = if let Some(nested_dd) = nested_parent {
+                // Reopen the matched nested category submenu so its leaf path is active.
+                if let Some(nested_path) = open_child_submenu(nested_dd, target.submenu_depth + 1)?
+                {
+                    dropdown_rows_under(&nested_path)?
+                        .into_iter()
+                        .find(|(l, _, _)| l.eq_ignore_ascii_case(leaf_lbl))
+                        .map(|(_, e, _)| e)
+                        .unwrap_or_else(|| opt_el.clone())
+                } else {
+                    opt_el.clone()
+                }
+            } else {
+                opt_el.clone()
+            };
+            press(&el_to_press)?;
+            executed_choice = Some(match cat {
+                Some(c) => format!("{c} / {leaf_lbl}"),
+                None => leaf_lbl.clone(),
+            });
+            choice_used_in_submenu = true;
+        } else {
+            press(&fresh_entry)?;
+        }
+
+        let (dialog_title, dialog_message, dialog_confirmed) =
+            crate::game::club::wait_for_modal_and_handle(true)?;
+        let quick_chat_choice = if choice_used_in_submenu {
+            None
+        } else {
+            choice_arg.as_ref()
+        };
+        let quick_chat = handle_training_quick_chat(quick_chat_choice)?;
+
+        Ok(json!({
+            "player": matched_player,
+            "action": action.as_str(),
+            "action_id": target.action_id,
+            "entry": target.label,
+            "choice": executed_choice,
+            "confirmed": true,
+            "changed": true,
+            "dialog_title": dialog_title,
+            "dialog_message": dialog_message,
+            "dialog_confirmed": dialog_confirmed,
+            "quick_chat": quick_chat,
+        }))
+    }
+}
+
+/// The `game_player_training_manage` tool: inspect or trigger individual player training /
+/// development actions on `PlayerReport` (`read`, `new_position`, `new_trait`, `ask_staff_trait`,
+/// `footedness`, `rest`, `cancel_rest`, `coaching_course`).
+#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+pub fn player_training_manage(arguments: &Value) -> ToolResult {
+    player_training::run(arguments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4294,5 +6485,873 @@ mod tests {
             json!("General - Overall")
         );
         assert_eq!(pressed.lock().unwrap()[0], "0/cal/tb/reset");
+    }
+
+    #[test]
+    fn training_coaches_manage_validates_arguments_before_the_game() {
+        let code = |args: Value| training_coaches_manage(&args).unwrap_err().code;
+        assert_eq!(code(json!({"action": "bogus"})), Code::InvalidArgument);
+        assert_eq!(code(json!({"action": "assign"})), Code::InvalidArgument);
+        assert_eq!(
+            code(json!({"action": "assign", "coach": "Rui Pedro"})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"action": "unassign", "category": "Attacking"})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"action": "assign", "coach": "", "category": 0})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"action": "assign", "coach": "Rui Pedro", "category": true})),
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn coaches_parsers_combine_bound_records_and_ui_rows() {
+        use coaches_manage::{
+            CategoryTarget, coaches_subtab_hint, merge_coaches_and_categories,
+            parse_bound_categories, parse_bound_coaches, resolve_category_index,
+            resolve_coach_index,
+        };
+
+        let subtabs = json!({
+            "subtabs": [
+                { "parent": "Training", "label": "Intensity", "action": "None" },
+                { "parent": "Training", "label": "Preparadores", "action": "CoachAssignments" }
+            ]
+        });
+        assert_eq!(
+            coaches_subtab_hint(&subtabs),
+            Some((Some("Training".to_owned()), "Preparadores".to_owned()))
+        );
+
+        let ratings = json!({
+            "records": [
+                { "path": "Training.TrainingCategoryCoachRatingsReference.0", "record": { "CategoryName": "Attacking", "Rating": 4.5 } },
+                { "path": "Training.TrainingCategoryCoachRatingsReference.1", "record": { "CategoryName": "Defending", "Rating": 4.0 } }
+            ]
+        });
+        let workloads = json!({
+            "records": [
+                { "path": "Training.TrainingCategoryWorkloadsReference.0", "record": { "CategoryName": "Attacking", "Workload": "Light" } },
+                { "path": "Training.TrainingCategoryWorkloadsReference.1", "record": { "CategoryName": "Defending", "Workload": "Average" } }
+            ]
+        });
+        let categories = parse_bound_categories(Some(&ratings), Some(&workloads));
+        assert_eq!(categories.len(), 2);
+        assert_eq!(categories[0].name, "Attacking");
+        assert_eq!(categories[0].rating, Some(json!(4.5)));
+        assert_eq!(categories[0].workload.as_deref(), Some("Light"));
+
+        let assignments = json!({
+            "records": [
+                {
+                    "path": "Training.CoachAssignmentReference.0",
+                    "record": { "CoachName": "João Tralhão", "JobTitle": "Assistant Manager", "Workload": "Light", "CategoryName": "Attacking", "Assigned": true }
+                }
+            ]
+        });
+        let bound_coaches = parse_bound_coaches(Some(&assignments));
+        assert_eq!(bound_coaches.len(), 1);
+        assert_eq!(bound_coaches[0].assigned_categories, vec!["Attacking"]);
+
+        let texts = vec![
+            element(
+                "0/coaches/rows/0/name/primary-text",
+                Some("primary-text"),
+                "João Tralhão",
+                None,
+                &["staff-name-button-template"],
+            ),
+            element(
+                "0/coaches/rows/1/name/primary-text",
+                Some("primary-text"),
+                "Nuno Gomes",
+                None,
+                &["staff-name-button-template"],
+            ),
+        ];
+        let toggles = vec![
+            element("0/coaches/rows/0/c0/t", None, "", Some("true"), &[]),
+            element("0/coaches/rows/0/c1/t", None, "", Some("false"), &[]),
+            element("0/coaches/rows/1/c0/t", None, "", Some("false"), &[]),
+            element("0/coaches/rows/1/c1/t", None, "", Some("true"), &[]),
+        ];
+        let (coaches, merged_cats) =
+            merge_coaches_and_categories(&texts, &toggles, &[], &[], bound_coaches, categories);
+        assert_eq!(coaches.len(), 2);
+        assert_eq!(coaches[0].role.as_deref(), Some("Assistant Manager"));
+        assert_eq!(coaches[0].assigned_categories, vec!["Attacking"]);
+        assert_eq!(coaches[1].assigned_categories, vec!["Defending"]);
+
+        assert_eq!(resolve_coach_index(&coaches, "nuno gomes"), Some(1));
+        assert_eq!(
+            resolve_category_index(&merged_cats, &CategoryTarget::Label("defending".into())),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_category_index(&merged_cats, &CategoryTarget::Label("0".into())),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_category_index(&merged_cats, &CategoryTarget::Index(1)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn training_coaches_manage_read_dry_run_assign_and_assistant_assign_flow() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use coaches_manage::{
+            EVENT_ASSIGN_COACH, EVENT_ASSISTANT_ASSIGN, EVENT_CLEAR_COACHES, EVENT_UNASSIGN_COACH,
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct State {
+            coaches_open: bool,
+            modal_open: bool,
+            // [coach_idx][cat_idx]: 2 coaches x 2 categories
+            assigned: [[bool; 2]; 2],
+            pressed: Vec<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            coaches_open: false,
+            modal_open: false,
+            assigned: [[true, false], [false, false]],
+            pressed: Vec::new(),
+        }));
+        let clear_enabled = Arc::new(AtomicBool::new(false));
+
+        let st_srv = state.clone();
+        let clear_srv = clear_enabled.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let mut st = st_srv.lock().unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec![TRAINING_SCREEN];
+                    if st.coaches_open {
+                        panels.push("TrainingCoachesCard");
+                    }
+                    if st.modal_open {
+                        panels.push(MODAL_DIALOG);
+                    }
+                    json!({ "phase": "in_game", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if name == Some("TrainingCoachesCard") && st.coaches_open {
+                        json!([{
+                            "path": "0/coaches", "name": "TrainingCoachesCard", "type": "Panel",
+                            "shown": true, "enabled": true, "children": 4, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some(MODAL_DIALOG) && st.modal_open {
+                        json!([{
+                            "path": "0/modal", "name": MODAL_DIALOG, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIButton") && under == Some("0/modal") {
+                        json!([{
+                            "path": "0/modal/confirm", "name": "confirm", "type": "SIButton",
+                            "shown": true, "enabled": true, "children": 1,
+                            "ancestors": ["si-visible-primary"], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/modal") {
+                        json!([
+                            {
+                                "path": "0/modal/title", "name": "dialog-title", "type": "SIText",
+                                "text": "Auto Assign Coaches", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/desc", "name": "dialog-description", "type": "SIText",
+                                "text": "Replace current coach assignments?", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/confirm/lbl", "name": null, "type": "SIText",
+                                "text": "Confirm", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["si-visible-primary"], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under.is_none() && !st.coaches_open {
+                        json!([{
+                            "path": "0/tabs/coaches", "name": null, "type": "SIText",
+                            "text": "Preparadores", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["ButtonOrDropdownSwitch", SECONDARY_TABS], "classes": []
+                        }])
+                    } else if kind == Some("SIButton") && under == Some("0/coaches") {
+                        json!([
+                            {
+                                "path": "0/coaches/tb/auto", "name": "AutoBtn", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/tb/clear", "name": "ClearBtn", "type": "SIButton",
+                                "shown": true, "enabled": clear_srv.load(Ordering::SeqCst),
+                                "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/1/c1/assign", "name": "AssignBtn", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/1/c1/unassign", "name": "UnassignBtn", "type": "SIButton",
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText")
+                        && under.is_some_and(|u| u.starts_with("0/coaches/tb/"))
+                    {
+                        let txt = if under == Some("0/coaches/tb/auto") {
+                            "Assistant Assign"
+                        } else {
+                            "Clear Coaches"
+                        };
+                        json!([{
+                            "path": format!("{}/lbl", under.unwrap()), "name": null, "type": "SIText",
+                            "text": txt, "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/coaches") {
+                        json!([
+                            {
+                                "path": "0/coaches/rows/0/name/primary-text", "name": "primary-text",
+                                "type": "SIText", "text": "João Tralhão", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["staff-name-button-template"], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/1/name/primary-text", "name": "primary-text",
+                                "type": "SIText", "text": "Nuno Gomes", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["staff-name-button-template"], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("Toggle") && under == Some("0/coaches") {
+                        json!([
+                            {
+                                "path": "0/coaches/rows/0/c0/t", "name": null, "type": "Toggle",
+                                "value": if st.assigned[0][0] { "true" } else { "false" },
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/0/c1/t", "name": null, "type": "Toggle",
+                                "value": if st.assigned[0][1] { "true" } else { "false" },
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/1/c0/t", "name": null, "type": "Toggle",
+                                "value": if st.assigned[1][0] { "true" } else { "false" },
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/coaches/rows/1/c1/t", "name": null, "type": "Toggle",
+                                "value": if st.assigned[1][1] { "true" } else { "false" },
+                                "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => {
+                    if req.get("subtabs") == Some(&json!(true)) {
+                        json!({
+                            "items": [],
+                            "subtabs": [{ "parent": null, "label": "Preparadores", "action": "CoachAssignments" }]
+                        })
+                    } else if let Some(filter) = req.get("filter").and_then(Value::as_str) {
+                        let records = match filter {
+                            "CoachAssignmentReference" => json!([
+                                { "path": "Training.CoachAssignmentReference.0", "record": { "CoachName": "João Tralhão", "JobTitle": "Assistant Manager" } },
+                                { "path": "Training.CoachAssignmentReference.1", "record": { "CoachName": "Nuno Gomes", "JobTitle": "Coach" } }
+                            ]),
+                            "TrainingCategoryCoachRatingsReference" => json!([
+                                { "path": "Training.TrainingCategoryCoachRatingsReference.0", "record": { "CategoryName": "Attacking", "Rating": 4.5 } },
+                                { "path": "Training.TrainingCategoryCoachRatingsReference.1", "record": { "CategoryName": "Defending", "Rating": 3.5 } }
+                            ]),
+                            "TrainingCategoryWorkloadsReference" => json!([
+                                { "path": "Training.TrainingCategoryWorkloadsReference.0", "record": { "CategoryName": "Attacking", "Workload": "Light" } },
+                                { "path": "Training.TrainingCategoryWorkloadsReference.1", "record": { "CategoryName": "Defending", "Workload": "Heavy" } }
+                            ]),
+                            _ => json!([]),
+                        };
+                        json!({ "items": [], "records": records })
+                    } else {
+                        json!({
+                            "items": [
+                                {
+                                    "path": "0/coaches/tb/auto",
+                                    "events": [{ "type": "EventToPluginContext", "event_name": EVENT_ASSISTANT_ASSIGN }]
+                                },
+                                {
+                                    "path": "0/coaches/tb/clear",
+                                    "events": [{ "type": "EventToPluginContext", "event_name": EVENT_CLEAR_COACHES }]
+                                },
+                                {
+                                    "path": "0/coaches/rows/1/c1/assign",
+                                    "events": [{ "type": "EventToPluginContext", "event_name": EVENT_ASSIGN_COACH }]
+                                },
+                                {
+                                    "path": "0/coaches/rows/1/c1/unassign",
+                                    "events": [{ "type": "EventToPluginContext", "event_name": EVENT_UNASSIGN_COACH }]
+                                }
+                            ]
+                        })
+                    }
+                }
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    st.pressed.push(p.clone());
+                    match p.as_str() {
+                        "0/tabs/coaches" => st.coaches_open = true,
+                        "0/coaches/rows/0/c1/t" => st.assigned[0][1] = !st.assigned[0][1],
+                        "0/coaches/rows/1/c1/assign" => st.assigned[1][1] = true,
+                        "0/coaches/rows/1/c1/unassign" => st.assigned[1][1] = false,
+                        "0/coaches/tb/auto" => st.modal_open = true,
+                        "0/modal/confirm" | "0/modal/confirm/lbl" => {
+                            st.modal_open = false;
+                            st.assigned = [[true, false], [false, true]];
+                        }
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Read opens the Coaches tab and reads coaches, categories, and available_actions.
+        let read = training_coaches_manage(&json!({})).unwrap();
+        assert_eq!(read["action"], json!("read"));
+        assert_eq!(read["confirmed"], json!(false));
+        assert_eq!(read["changed"], json!(false));
+        assert_eq!(read["coaches"][0]["name"], json!("João Tralhão"));
+        assert_eq!(read["categories"][0]["name"], json!("Attacking"));
+        assert_eq!(read["categories"][1]["workload"], json!("Heavy"));
+        assert!(read["available_actions"].as_array().unwrap().len() >= 2);
+        // Only the tab navigation press occurred, nothing mutating.
+        assert_eq!(state.lock().unwrap().pressed, vec!["0/tabs/coaches"]);
+
+        // 2. Dry-run assign does not press anything.
+        let dry = training_coaches_manage(&json!({
+            "action": "assign",
+            "coach": "João Tralhão",
+            "category": "Defending",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(dry["confirmed"], json!(false));
+        assert_eq!(dry["changed"], json!(false));
+        assert_eq!(dry["ready"], json!(true));
+        assert_eq!(state.lock().unwrap().pressed.len(), 1);
+
+        // 3. Disabled clear control is refused cleanly with PreconditionFailed.
+        let err =
+            training_coaches_manage(&json!({"action": "clear", "confirm": true})).unwrap_err();
+        assert_eq!(err.code, Code::PreconditionFailed);
+
+        // 4. Confirmed assign toggles João Tralhão / Defending and reads updated assignments back.
+        let assigned = training_coaches_manage(&json!({
+            "action": "assign",
+            "coach": "joão tralhão",
+            "category": "Defending",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(assigned["confirmed"], json!(true));
+        assert_eq!(assigned["changed"], json!(true));
+        assert_eq!(
+            assigned["after"]["coaches"][0]["assigned_categories"],
+            json!(["Attacking", "Defending"])
+        );
+
+        // 5. Confirmed assistant_assign presses EventFmxAssistantAssignCoaches, confirms modal, and reads back.
+        let auto = training_coaches_manage(&json!({
+            "action": "assistant_assign",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(auto["confirmed"], json!(true));
+        assert_eq!(auto["changed"], json!(true));
+        assert_eq!(auto["event"], json!(EVENT_ASSISTANT_ASSIGN));
+        assert_eq!(auto["modal"]["title"], json!("Auto Assign Coaches"));
+        assert_eq!(
+            auto["after"]["coaches"][1]["assigned_categories"],
+            json!(["Defending"])
+        );
+    }
+
+    #[test]
+    fn player_training_manage_validates_arguments_before_the_game() {
+        let code = |args: Value| player_training_manage(&args).unwrap_err().code;
+        assert_eq!(code(json!({})), Code::InvalidArgument);
+        assert_eq!(code(json!({"player": "  "})), Code::InvalidArgument);
+        assert_eq!(
+            code(json!({"player": "João Neves", "action": "bogus"})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"player": "João Neves", "action": "rest", "choice": ""})),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            code(json!({"player": "João Neves", "action": "rest", "choice": false})),
+            Code::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn player_training_action_id_resolution_prefers_subtab_bindings_and_falls_back() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use player_training::{
+            ACTION_SPECS, PlayerTrainingAction, entry_matches_action, resolve_choice_index,
+            resolve_spec_live_labels,
+        };
+
+        // 1. Live third-language (German) subtabs override bilingual fallbacks, and dual rest ActionID resolves.
+        let server = ScriptedServer::start(move |line| {
+            let id = id_of(line);
+            json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "items": [],
+                    "subtabs": [
+                        {
+                            "parent": "Entwicklung",
+                            "action": "PersonTrainingNewPosition",
+                            "is_valid": true,
+                            "items": [{ "Text": "Neue Position trainieren" }]
+                        },
+                        {
+                            "parent": "Entwicklung",
+                            "action": "PersonTrainingIntensityRest",
+                            "is_valid": true,
+                            "items": [{ "Text": "Pause einlegen" }]
+                        }
+                    ]
+                }
+            })
+            .to_string()
+        });
+        {
+            let _env = BridgeEnv::set(server.addr());
+            let pos_spec = ACTION_SPECS
+                .iter()
+                .find(|s| s.action == PlayerTrainingAction::NewPosition)
+                .unwrap();
+            let (id, labels) = resolve_spec_live_labels(pos_spec).unwrap();
+            assert_eq!(id, Some("PersonTrainingNewPosition"));
+            assert_eq!(labels, vec!["Neue Position trainieren"]);
+            assert!(entry_matches_action(
+                "Neue Position trainieren",
+                &labels,
+                pos_spec.fallback_labels
+            ));
+
+            let rest_spec = ACTION_SPECS
+                .iter()
+                .find(|s| s.action == PlayerTrainingAction::Rest)
+                .unwrap();
+            let (rest_id, rest_labels) = resolve_spec_live_labels(rest_spec).unwrap();
+            assert_eq!(rest_id, Some("PersonTrainingIntensityRest"));
+            assert_eq!(rest_labels, vec!["Pause einlegen"]);
+        }
+
+        // 2. Older bridge without ui_bindings falls back cleanly to bilingual labels.
+        let old_server = ScriptedServer::start(move |line| {
+            let id = id_of(line);
+            json!({
+                "id": id,
+                "ok": false,
+                "error": "NotSupportedException: unknown op 'ui_bindings'"
+            })
+            .to_string()
+        });
+        {
+            let _env = BridgeEnv::set(old_server.addr());
+            let trait_spec = ACTION_SPECS
+                .iter()
+                .find(|s| s.action == PlayerTrainingAction::NewTrait)
+                .unwrap();
+            let (id, labels) = resolve_spec_live_labels(trait_spec).unwrap();
+            assert_eq!(id, None);
+            assert!(labels.is_empty());
+            assert!(entry_matches_action(
+                "Treinar Traço",
+                &labels,
+                trait_spec.fallback_labels
+            ));
+            assert!(entry_matches_action(
+                "Discuss New Trait",
+                &labels,
+                trait_spec.fallback_labels
+            ));
+        }
+
+        // 3. Choice index resolution supports 0-based index, exact, substring, and "Category / Label".
+        let opts = vec![
+            (None, "1 Dia".to_owned()),
+            (None, "1 Semana".to_owned()),
+            (
+                Some("Movement".to_owned()),
+                "Gets Forward Whenever Possible".to_owned(),
+            ),
+        ];
+        assert_eq!(resolve_choice_index(&opts, &json!(1)), Some(1));
+        assert_eq!(resolve_choice_index(&opts, &json!("1 semana")), Some(1));
+        assert_eq!(resolve_choice_index(&opts, &json!("Gets Forward")), Some(2));
+        assert_eq!(
+            resolve_choice_index(&opts, &json!("Movement / Gets Forward Whenever Possible")),
+            Some(2)
+        );
+        assert_eq!(resolve_choice_index(&opts, &json!(9)), None);
+    }
+
+    #[test]
+    fn player_training_manage_read_dry_run_rest_modal_and_trait_quick_chat() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{Arc, Mutex};
+
+        struct State {
+            menu_depth: usize, // 0 = closed, 1 = top tab menu, 2 = rest submenu
+            modal_open: bool,
+            quick_chat_stage: u8, // 0 = closed, 1 = choices, 2 = exit only
+            pressed: Vec<String>,
+        }
+
+        let state = Arc::new(Mutex::new(State {
+            menu_depth: 0,
+            modal_open: false,
+            quick_chat_stage: 0,
+            pressed: Vec::new(),
+        }));
+
+        let st_srv = state.clone();
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let mut st = st_srv.lock().unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let mut panels = vec!["PlayerReport"];
+                    if st.modal_open {
+                        panels.push(MODAL_DIALOG);
+                    }
+                    if st.quick_chat_stage > 0 {
+                        panels.push("QuickChatDynamicCard");
+                    }
+                    json!({ "phase": "in_game", "open_panels": panels })
+                }
+                "ui_bindings" => json!({
+                    "items": [],
+                    "subtabs": [
+                        {
+                            "parent": "Desenvolvimento",
+                            "action": "PersonRestTrainingSchedule",
+                            "is_valid": true,
+                            "items": [{ "Text": "Descansar" }]
+                        },
+                        {
+                            "parent": "Desenvolvimento",
+                            "action": "PersonTrainingNewPreferredMove",
+                            "is_valid": true,
+                            "items": [{ "Text": "Discutir Novo Traço" }]
+                        },
+                        {
+                            "parent": "Desenvolvimento",
+                            "action": "PersonCancelRestTrainingSchedule",
+                            "is_valid": true,
+                            "items": [{ "Text": "Cancelar Descanso" }]
+                        }
+                    ]
+                }),
+                "ui_find" => {
+                    let name = req["name"].as_str();
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if name == Some("PlayerName") {
+                        json!([{
+                            "path": "0/pr/title/name", "name": "PlayerName", "type": "SIText",
+                            "text": "João Neves", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some(MENU) {
+                        if st.menu_depth > 0 {
+                            json!([{
+                                "path": "0/float", "name": MENU, "type": "VisualElement",
+                                "shown": true, "enabled": true, "children": st.menu_depth,
+                                "ancestors": [], "classes": []
+                            }])
+                        } else {
+                            json!([])
+                        }
+                    } else if name == Some(MODAL_DIALOG) && st.modal_open {
+                        json!([{
+                            "path": "0/modal", "name": MODAL_DIALOG, "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some("QuickChatDynamicCard") && st.quick_chat_stage > 0 {
+                        json!([{
+                            "path": "0/chat", "name": "QuickChatDynamicCard", "type": "Panel",
+                            "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIButton") && under == Some("0/modal") {
+                        json!([{
+                            "path": "0/modal/confirm", "name": "confirm", "type": "SIButton",
+                            "shown": true, "enabled": true, "children": 1,
+                            "ancestors": ["si-visible-primary"], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/modal") {
+                        json!([
+                            {
+                                "path": "0/modal/title", "name": "dialog-title", "type": "SIText",
+                                "text": "Descansar Jogador", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/desc", "name": "dialog-description", "type": "SIText",
+                                "text": "Confirmar descanso de 1 Semana?", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/modal/confirm/lbl", "name": null, "type": "SIText",
+                                "text": "Confirmar", "shown": true, "enabled": true,
+                                "children": 0, "ancestors": ["si-visible-primary"], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under == Some("0/chat") {
+                        if st.quick_chat_stage == 1 {
+                            json!([
+                                {
+                                    "path": "0/chat/bl", "name": "text", "type": "SIText",
+                                    "text": "Receptivo", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["BodyLanguage"], "classes": []
+                                },
+                                {
+                                    "path": "0/chat/b1", "name": "text", "type": "SIText",
+                                    "text": "O que tens em mente?", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["NPCBubbleFrame"], "classes": []
+                                },
+                                {
+                                    "path": "0/chat/c0", "name": "text", "type": "SIText",
+                                    "text": "Quero que tentes passes a rasgar.", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["SpeakToMeetingAnswerActionButton"], "classes": []
+                                }
+                            ])
+                        } else {
+                            json!([
+                                {
+                                    "path": "0/chat/b2", "name": "text", "type": "SIText",
+                                    "text": "Vou trabalhar nisso!", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["NPCBubbleFrame"], "classes": []
+                                },
+                                {
+                                    "path": "0/chat/exit", "name": "text", "type": "SIText",
+                                    "text": "Terminar conversa", "shown": true, "enabled": true,
+                                    "children": 0, "ancestors": ["StandardButton", "ExitButtonsVisible"], "classes": []
+                                }
+                            ])
+                        }
+                    } else if kind == Some("SIText") && under.is_none() {
+                        json!([{
+                            "path": "0/pr/tabs/dev", "name": null, "type": "SIText",
+                            "text": "Desenvolvimento", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": ["ButtonOrDropdownSwitch", SECONDARY_TABS], "classes": []
+                        }])
+                    } else if kind == Some("DropdownRow") && under == Some("0/float/0") {
+                        json!([
+                            {
+                                "path": "0/float/0/r_rest", "name": null, "type": "DropdownRow",
+                                "shown": true, "enabled": true, "children": 2, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/float/0/r_trait", "name": null, "type": "DropdownRow",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/float/0/r_cancel", "name": null, "type": "DropdownRow",
+                                "shown": true, "enabled": false, "children": 1, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under == Some("0/float/0/r_rest") {
+                        json!([{
+                            "path": "0/float/0/r_rest/t", "name": null, "type": "SIText",
+                            "text": "Descansar", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if name == Some("ChildDropdown") && under == Some("0/float/0/r_rest") {
+                        json!([{
+                            "path": "0/float/0/r_rest/dd", "name": "ChildDropdown", "type": "VisualElement",
+                            "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/float/0/r_trait") {
+                        json!([{
+                            "path": "0/float/0/r_trait/t", "name": null, "type": "SIText",
+                            "text": "Discutir Novo Traço", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/float/0/r_cancel") {
+                        json!([{
+                            "path": "0/float/0/r_cancel/t", "name": null, "type": "SIText",
+                            "text": "Cancelar Descanso", "shown": true, "enabled": false,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("DropdownRow") && under == Some("0/float/1") {
+                        json!([
+                            {
+                                "path": "0/float/1/opt0", "name": null, "type": "DropdownRow",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            },
+                            {
+                                "path": "0/float/1/opt1", "name": null, "type": "DropdownRow",
+                                "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": []
+                            }
+                        ])
+                    } else if kind == Some("SIText") && under == Some("0/float/1/opt0") {
+                        json!([{
+                            "path": "0/float/1/opt0/t", "name": null, "type": "SIText",
+                            "text": "1 Dia", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else if kind == Some("SIText") && under == Some("0/float/1/opt1") {
+                        json!([{
+                            "path": "0/float/1/opt1/t", "name": null, "type": "SIText",
+                            "text": "1 Semana", "shown": true, "enabled": true,
+                            "children": 0, "ancestors": [], "classes": []
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    st.pressed.push(p.clone());
+                    match p.as_str() {
+                        "0/pr/tabs/dev" => {
+                            st.menu_depth = if st.menu_depth == 0 { 1 } else { 0 };
+                        }
+                        "0/float/0/r_rest/dd" => st.menu_depth = 2,
+                        "0/float/1/opt1/t" => {
+                            st.menu_depth = 0;
+                            st.modal_open = true;
+                        }
+                        "0/modal/confirm" | "0/modal/confirm/lbl" => st.modal_open = false,
+                        "0/float/0/r_trait/t" => {
+                            st.menu_depth = 0;
+                            st.quick_chat_stage = 1;
+                        }
+                        "0/chat/c0" => st.quick_chat_stage = 2,
+                        "0/chat/exit" => st.quick_chat_stage = 0,
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Read lists available actions + submenu options and closes the floating menu cleanly.
+        let read = player_training_manage(&json!({"player": "João Neves"})).unwrap();
+        assert_eq!(read["player"], json!("João Neves"));
+        assert_eq!(read["action"], json!("read"));
+        assert_eq!(read["confirmed"], json!(false));
+        assert_eq!(read["changed"], json!(false));
+        assert_eq!(read["available_actions"].as_array().unwrap().len(), 3);
+        assert_eq!(read["available_actions"][0]["action"], json!("rest"));
+        assert_eq!(
+            read["available_actions"][0]["options"][1]["label"],
+            json!("1 Semana")
+        );
+        assert_eq!(state.lock().unwrap().menu_depth, 0);
+
+        // 2. Dry-run rest with choice previews without pressing any leaf option.
+        let dry = player_training_manage(&json!({
+            "player": "João Neves",
+            "action": "rest",
+            "choice": "1 Semana",
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(dry["confirmed"], json!(false));
+        assert_eq!(dry["changed"], json!(false));
+        assert_eq!(dry["selected_preview"], json!("1 Semana"));
+        assert_eq!(state.lock().unwrap().menu_depth, 0);
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .pressed
+                .iter()
+                .any(|p| p == "0/float/1/opt1/t")
+        );
+
+        // 3. Disabled action (cancel_rest) and unavailable action (coaching_course) fail with PreconditionFailed.
+        let disabled_err = player_training_manage(&json!({
+            "player": "João Neves",
+            "action": "cancel_rest",
+            "confirm": true,
+        }))
+        .unwrap_err();
+        assert_eq!(disabled_err.code, Code::PreconditionFailed);
+
+        let missing_err = player_training_manage(&json!({
+            "player": "João Neves",
+            "action": "coaching_course",
+            "confirm": true,
+        }))
+        .unwrap_err();
+        assert_eq!(missing_err.code, Code::PreconditionFailed);
+
+        // 4. Confirmed rest selects "1 Semana" and confirms GenericModalDialog.
+        let rested = player_training_manage(&json!({
+            "player": "João Neves",
+            "action": "rest",
+            "choice": "1 Semana",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(rested["confirmed"], json!(true));
+        assert_eq!(rested["changed"], json!(true));
+        assert_eq!(rested["action_id"], json!("PersonRestTrainingSchedule"));
+        assert_eq!(rested["choice"], json!("1 Semana"));
+        assert_eq!(rested["dialog_title"], json!("Descansar Jogador"));
+        assert_eq!(rested["dialog_confirmed"], json!(true));
+
+        // 5. Confirmed new_trait triggers leaf entry and handles QuickChatDynamicCard cleanly.
+        let trait_res = player_training_manage(&json!({
+            "player": "João Neves",
+            "action": "new_trait",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(trait_res["confirmed"], json!(true));
+        assert_eq!(trait_res["changed"], json!(true));
+        assert_eq!(
+            trait_res["action_id"],
+            json!("PersonTrainingNewPreferredMove")
+        );
+        assert_eq!(trait_res["quick_chat"]["closed"], json!(true));
+        assert_eq!(
+            trait_res["quick_chat"]["transcript"][0]["spoke"],
+            json!("Quero que tentes passes a rasgar.")
+        );
+        assert_eq!(state.lock().unwrap().quick_chat_stage, 0);
     }
 }

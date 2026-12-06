@@ -804,7 +804,6 @@ pub fn new_career(arguments: &Value) -> ToolResult {
     }))
 }
 
-#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
 mod advanced_setup {
     use super::*;
 
@@ -813,6 +812,8 @@ mod advanced_setup {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(super) struct AdvancedCareerArgs {
         pub(super) profile: Option<String>,
+        pub(super) database_version: Option<String>,
+        pub(super) game_mode: Option<String>,
         pub(super) nations: Vec<String>,
         pub(super) deselect_nations: Vec<String>,
         pub(super) database_size: Option<String>,
@@ -867,6 +868,8 @@ mod advanced_setup {
 
     pub(super) fn parse_advanced_args(arguments: &Value) -> Result<AdvancedCareerArgs, ToolError> {
         let profile = parse_optional_string(arguments, "profile")?;
+        let database_version = parse_optional_string(arguments, "database_version")?;
+        let game_mode = parse_optional_string(arguments, "game_mode")?;
         let nations = parse_string_list(arguments, "nations")?;
         let deselect_nations = parse_string_list(arguments, "deselect_nations")?;
         for want in &nations {
@@ -895,6 +898,8 @@ mod advanced_setup {
         };
         Ok(AdvancedCareerArgs {
             profile,
+            database_version,
+            game_mode,
             nations,
             deselect_nations,
             database_size,
@@ -1196,39 +1201,57 @@ mod advanced_setup {
         el.name.as_deref().is_some_and(matches_hint) || el.ancestors.iter().any(|a| matches_hint(a))
     }
 
-    fn classify_setup_dropdown(
-        el: &Element,
-        label: &str,
-        binding_item: Option<&Value>,
-    ) -> Option<&'static str> {
-        let is_db = |s: &str| {
-            let lower = s.to_ascii_lowercase();
-            lower.contains("database") || lower.contains("dbsize") || lower.contains("db_size")
-        };
-        let is_date = |s: &str| {
-            let lower = s.to_ascii_lowercase();
-            lower.contains("startdate")
-                || lower.contains("start_date")
-                || lower.contains("gamedate")
-        };
-        if el.name.as_deref().is_some_and(is_db) || el.ancestors.iter().any(|a| is_db(a)) {
-            return Some("database_size");
+    pub(super) fn canonical_database_size_aliases(want: &str) -> &'static [&'static str] {
+        match want.trim().to_lowercase().as_str() {
+            "small" | "pequena" => &["small", "pequena"],
+            "medium" | "média" | "media" => &["medium", "média", "media"],
+            "large" | "grande" => &["large", "grande"],
+            "custom" | "personalizada" => &["custom", "personalizada"],
+            _ => &[],
         }
-        if el.name.as_deref().is_some_and(is_date) || el.ancestors.iter().any(|a| is_date(a)) {
-            return Some("start_date");
-        }
-        if let Some(item) = binding_item {
-            let evs = binding_item_events(item);
-            if evs.iter().any(|e| is_db(e)) {
-                return Some("database_size");
+    }
+
+    pub(super) fn canonical_game_mode_aliases(want: &str) -> &'static [&'static str] {
+        match want.trim().to_lowercase().as_str() {
+            "original" => &["original"],
+            "real world" | "mundo real" => &["real world", "mundo real"],
+            "your world" | "o teu mundo" | "o seu mundo" => {
+                &["your world", "o teu mundo", "o seu mundo"]
             }
-            if evs.iter().any(|e| is_date(e)) {
-                return Some("start_date");
-            }
+            _ => &[],
         }
-        let lower_lbl = label.trim().to_ascii_lowercase();
-        if matches!(
-            lower_lbl.as_str(),
+    }
+
+    fn is_database_version_hint(s: &str) -> bool {
+        s.contains("databaseversion")
+            || s.contains("dbversion")
+            || s.contains("database_version")
+            || s.contains("databasetype")
+            || s.contains("database_type")
+            || s.contains("editordata")
+    }
+
+    fn is_database_size_hint(s: &str) -> bool {
+        s.contains("dbsize")
+            || s.contains("db_size")
+            || s.contains("databasesize")
+            || s.contains("database_size")
+    }
+
+    fn is_game_mode_hint(s: &str) -> bool {
+        s.contains("gamemode")
+            || s.contains("game_mode")
+            || s.contains("worldmode")
+            || s.contains("career_mode")
+    }
+
+    fn is_start_date_hint(s: &str) -> bool {
+        s.contains("startdate") || s.contains("start_date") || s.contains("gamedate")
+    }
+
+    fn is_database_size_label(label: &str) -> bool {
+        matches!(
+            label.trim().to_lowercase().as_str(),
             "small"
                 | "medium"
                 | "large"
@@ -1238,14 +1261,114 @@ mod advanced_setup {
                 | "media"
                 | "grande"
                 | "personalizada"
-        ) {
-            return Some("database_size");
+        )
+    }
+
+    fn is_game_mode_label(label: &str) -> bool {
+        matches!(
+            label.trim().to_lowercase().as_str(),
+            "original" | "real world" | "mundo real" | "your world" | "o teu mundo" | "o seu mundo"
+        )
+    }
+
+    fn is_database_version_label(label: &str) -> bool {
+        if is_database_size_label(label) {
+            return false;
         }
-        if label
+        let lower = label.trim().to_lowercase();
+        lower.contains("27.")
+            || lower.contains("football manager")
+            || lower.contains("official")
+            || lower.contains("default")
+            || lower.contains("padrão")
+            || lower.contains("padrao")
+            || lower.contains("oficial")
+            || lower.contains(".fmf")
+    }
+
+    fn is_start_date_label(label: &str) -> bool {
+        label
             .split(|c: char| !c.is_ascii_digit())
             .any(|part| part.len() == 4 && part.starts_with("20"))
-        {
+    }
+
+    fn own_hints(el: &Element, binding_item: Option<&Value>) -> Vec<String> {
+        let mut hints = Vec::new();
+        if let Some(name) = el.name.as_deref() {
+            hints.push(name.to_lowercase());
+        }
+        if let Some(item) = binding_item {
+            for ev in binding_item_events(item) {
+                hints.push(ev.to_lowercase());
+            }
+        }
+        hints
+    }
+
+    fn ancestor_hints(el: &Element) -> Vec<String> {
+        el.ancestors.iter().map(|a| a.to_lowercase()).collect()
+    }
+
+    fn classify_by_explicit_hints(hints: &[String]) -> Option<&'static str> {
+        if hints.iter().any(|h| is_database_version_hint(h)) {
+            return Some("database_version");
+        }
+        if hints.iter().any(|h| is_database_size_hint(h)) {
+            return Some("database_size");
+        }
+        if hints.iter().any(|h| is_game_mode_hint(h)) {
+            return Some("game_mode");
+        }
+        if hints.iter().any(|h| is_start_date_hint(h)) {
             return Some("start_date");
+        }
+        None
+    }
+
+    fn has_game_mode_hint(el: &Element, binding_item: Option<&Value>) -> bool {
+        own_hints(el, binding_item)
+            .iter()
+            .chain(ancestor_hints(el).iter())
+            .any(|h| is_game_mode_hint(h))
+    }
+
+    fn is_game_mode_control(el: &Element, label: &str, binding_item: Option<&Value>) -> bool {
+        has_game_mode_hint(el, binding_item) || is_game_mode_label(label)
+    }
+
+    pub(super) fn classify_setup_dropdown(
+        el: &Element,
+        label: &str,
+        binding_item: Option<&Value>,
+    ) -> Option<&'static str> {
+        let own = own_hints(el, binding_item);
+        if let Some(role) = classify_by_explicit_hints(&own) {
+            return Some(role);
+        }
+        let ancestors = ancestor_hints(el);
+        if let Some(role) = classify_by_explicit_hints(&ancestors) {
+            return Some(role);
+        }
+
+        if is_database_size_label(label) {
+            return Some("database_size");
+        }
+        if is_database_version_label(label) {
+            return Some("database_version");
+        }
+        if is_game_mode_label(label) {
+            return Some("game_mode");
+        }
+        if is_start_date_label(label) {
+            return Some("start_date");
+        }
+
+        if own
+            .iter()
+            .chain(ancestors.iter())
+            .any(|h| h.contains("database"))
+        {
+            return Some("database_size");
         }
         None
     }
@@ -1290,6 +1413,7 @@ mod advanced_setup {
     struct AdvancedSetupSnapshot {
         nations: Vec<SetupToggle>,
         options: Vec<SetupToggle>,
+        game_mode_controls: Vec<SetupToggle>,
         dropdowns: Vec<(Option<&'static str>, Element, String)>,
         start_button: Option<(Element, Option<String>)>,
     }
@@ -1320,27 +1444,41 @@ mod advanced_setup {
                 .find(|item| item.get("path").and_then(Value::as_str) == Some(path))
         };
 
+        let start_button = find_advanced_start_button(&buttons, &binding_items);
+        let start_path = start_button.as_ref().map(|(btn, _)| btn.path.as_str());
+
         let mut toggle_candidates: Vec<Element> = Vec::new();
         for el in toggles.into_iter().chain(radios).chain(checkboxes) {
             if !toggle_candidates.iter().any(|seen| seen.path == el.path) {
                 toggle_candidates.push(el);
             }
         }
+        let mut extra_buttons: Vec<Element> = Vec::new();
         for btn in &buttons {
-            if item_for(&btn.path).is_some_and(|item| {
+            let b_item = item_for(&btn.path);
+            let is_nation_btn = b_item.is_some_and(|item| {
                 binding_item_events(item).iter().any(|ev| {
                     ev.eq_ignore_ascii_case("EventSelectNation")
                         || ev.eq_ignore_ascii_case("EventDeselectNation")
                 })
-            }) && !toggle_candidates.iter().any(|seen| seen.path == btn.path)
+            });
+            let is_mode_btn =
+                start_path != Some(btn.path.as_str()) && has_game_mode_hint(btn, b_item);
+            if (is_nation_btn || is_mode_btn)
+                && !toggle_candidates.iter().any(|seen| seen.path == btn.path)
             {
                 toggle_candidates.push(btn.clone());
+            } else if start_path != Some(btn.path.as_str())
+                && !toggle_candidates.iter().any(|seen| seen.path == btn.path)
+            {
+                extra_buttons.push(btn.clone());
             }
         }
 
         let toggle_labels = labels(&toggle_candidates)?;
         let mut nations = Vec::new();
         let mut options = Vec::new();
+        let mut game_mode_controls = Vec::new();
         for (el, lbl) in toggle_candidates.into_iter().zip(toggle_labels) {
             let label = lbl
                 .map(|t| strip_markup(&t))
@@ -1359,18 +1497,40 @@ mod advanced_setup {
             let selected = match nation_event.as_deref() {
                 Some(ev) if ev.eq_ignore_ascii_case("EventDeselectNation") => true,
                 Some(ev) if ev.eq_ignore_ascii_case("EventSelectNation") => false,
-                _ => el.value.as_deref() == Some("true"),
+                _ => el.value.as_deref() == Some("true") || el.is_active_segment(),
             };
             let entry = SetupToggle {
-                label,
+                label: label.clone(),
                 selected,
                 element: el.clone(),
                 event: nation_event,
             };
             if is_nation_control(&el, b_item) {
                 nations.push(entry);
+            } else if is_game_mode_control(&el, &label, b_item) {
+                game_mode_controls.push(entry);
             } else {
                 options.push(entry);
+            }
+        }
+
+        if !extra_buttons.is_empty() {
+            let btn_labels = labels(&extra_buttons)?;
+            for (btn, lbl) in extra_buttons.into_iter().zip(btn_labels) {
+                let label = lbl
+                    .map(|t| strip_markup(&t))
+                    .or_else(|| plain(&btn))
+                    .unwrap_or_default();
+                if label.is_empty() || !is_game_mode_label(&label) {
+                    continue;
+                }
+                let selected = btn.value.as_deref() == Some("true") || btn.is_active_segment();
+                game_mode_controls.push(SetupToggle {
+                    label,
+                    selected,
+                    element: btn,
+                    event: None,
+                });
             }
         }
 
@@ -1385,25 +1545,78 @@ mod advanced_setup {
             })
             .collect();
 
-        let start_button = find_advanced_start_button(&buttons, &binding_items);
         Ok(AdvancedSetupSnapshot {
             nations,
             options,
+            game_mode_controls,
             dropdowns,
             start_button,
         })
     }
 
-    fn find_toggle_match<'a>(controls: &'a [SetupToggle], want: &str) -> Option<&'a SetupToggle> {
-        let needle = want.trim().to_lowercase();
-        controls
-            .iter()
-            .find(|c| c.label.trim().to_lowercase() == needle)
-            .or_else(|| {
-                controls
-                    .iter()
-                    .find(|c| c.label.trim().to_lowercase().contains(&needle))
-            })
+    fn matching_candidates(want: &str, aliases: &[&str]) -> Vec<String> {
+        let mut out = Vec::with_capacity(1 + aliases.len());
+        let primary = want.trim().to_lowercase();
+        if !primary.is_empty() {
+            out.push(primary);
+        }
+        for alias in aliases {
+            let norm = alias.trim().to_lowercase();
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        out
+    }
+
+    fn find_toggle_match<'a>(
+        controls: &'a [SetupToggle],
+        want: &str,
+        aliases: &[&str],
+    ) -> Option<&'a SetupToggle> {
+        let candidates = matching_candidates(want, aliases);
+        for cand in &candidates {
+            if let Some(ctrl) = controls
+                .iter()
+                .find(|c| c.label.trim().to_lowercase() == *cand)
+            {
+                return Some(ctrl);
+            }
+        }
+        for cand in &candidates {
+            if let Some(ctrl) = controls
+                .iter()
+                .find(|c| c.label.trim().to_lowercase().contains(cand.as_str()))
+            {
+                return Some(ctrl);
+            }
+        }
+        None
+    }
+
+    fn option_position_with_aliases(
+        options: &[String],
+        want: &str,
+        aliases: &[&str],
+    ) -> Option<usize> {
+        let candidates = matching_candidates(want, aliases);
+        for cand in &candidates {
+            if let Some(idx) = options
+                .iter()
+                .position(|opt| opt.trim().to_lowercase() == *cand)
+            {
+                return Some(idx);
+            }
+        }
+        for cand in &candidates {
+            if let Some(idx) = options
+                .iter()
+                .position(|opt| opt.trim().to_lowercase().contains(cand.as_str()))
+            {
+                return Some(idx);
+            }
+        }
+        None
     }
 
     fn select_setup_dropdown(
@@ -1411,9 +1624,12 @@ mod advanced_setup {
         dropdown: &Element,
         before: &str,
         want: &str,
-    ) -> Result<String, ToolError> {
-        if before.trim().eq_ignore_ascii_case(want.trim()) {
-            return Ok(before.to_owned());
+        aliases: &[&str],
+    ) -> Result<(String, bool), ToolError> {
+        let candidates = matching_candidates(want, aliases);
+        let before_norm = before.trim().to_lowercase();
+        if candidates.contains(&before_norm) {
+            return Ok((before.to_owned(), false));
         }
         if !dropdown.enabled {
             return Err(ToolError::new(
@@ -1425,13 +1641,7 @@ mod advanced_setup {
         }
         let list = open_list(step, || press(dropdown))?;
         let (rows, options) = list_rows(&list)?;
-        let needle = want.trim().to_lowercase();
-        let idx = position(&options, want).or_else(|| {
-            options
-                .iter()
-                .position(|opt| opt.trim().to_lowercase().contains(&needle))
-        });
-        let Some(idx) = idx else {
+        let Some(idx) = option_position_with_aliases(&options, want, aliases) else {
             let keep = position(&options, before)
                 .and_then(|i| rows.get(i))
                 .or_else(|| rows.iter().find(|r| r.enabled));
@@ -1443,6 +1653,7 @@ mod advanced_setup {
         let chosen = options[idx].clone();
         press(&rows[idx])?;
         pause();
+        let chosen_norm = chosen.trim().to_lowercase();
         let _ = read_until(
             READ_BACK_TRIES,
             || {
@@ -1453,10 +1664,46 @@ mod advanced_setup {
                     .unwrap_or_default())
             },
             |after: &String| {
-                after.trim().eq_ignore_ascii_case(&chosen) || after.to_lowercase().contains(&needle)
+                let norm = after.trim().to_lowercase();
+                norm == chosen_norm || candidates.iter().any(|c| norm.contains(c.as_str()))
             },
         )?;
-        Ok(chosen)
+        Ok((chosen, true))
+    }
+
+    fn dropdown_value(
+        dropdowns: &[(Option<&'static str>, Element, String)],
+        role: &str,
+    ) -> Option<String> {
+        dropdowns
+            .iter()
+            .find(|(r, _, _)| *r == Some(role))
+            .map(|(_, _, label)| label.clone())
+    }
+
+    fn current_game_mode(snapshot: &AdvancedSetupSnapshot) -> Option<String> {
+        dropdown_value(&snapshot.dropdowns, "game_mode").or_else(|| {
+            snapshot
+                .game_mode_controls
+                .iter()
+                .find(|c| c.selected)
+                .map(|c| c.label.clone())
+        })
+    }
+
+    fn dropdowns_to_json(dropdowns: &[(Option<&'static str>, Element, String)]) -> Vec<Value> {
+        dropdowns
+            .iter()
+            .map(|(role, el, label)| {
+                json!({
+                    "role": role,
+                    "value": label,
+                    "label": label,
+                    "enabled": el.enabled,
+                    "path": el.path,
+                })
+            })
+            .collect()
     }
 
     pub(super) fn run(arguments: &Value) -> ToolResult {
@@ -1560,7 +1807,7 @@ mod advanced_setup {
             )?
         };
 
-        let snapshot = read_advanced_setup_state()?;
+        let mut snapshot = read_advanced_setup_state()?;
         let selected_nations: Vec<String> = snapshot
             .nations
             .iter()
@@ -1569,16 +1816,10 @@ mod advanced_setup {
             .collect();
         let available_nations: Vec<String> =
             snapshot.nations.iter().map(|n| n.label.clone()).collect();
-        let current_db_size = snapshot
-            .dropdowns
-            .iter()
-            .find(|(role, _, _)| *role == Some("database_size"))
-            .map(|(_, _, label)| label.clone());
-        let current_start_date = snapshot
-            .dropdowns
-            .iter()
-            .find(|(role, _, _)| *role == Some("start_date"))
-            .map(|(_, _, label)| label.clone());
+        let current_db_version = dropdown_value(&snapshot.dropdowns, "database_version");
+        let current_mode = current_game_mode(&snapshot);
+        let current_db_size = dropdown_value(&snapshot.dropdowns, "database_size");
+        let current_start_date = dropdown_value(&snapshot.dropdowns, "start_date");
         let options_json: Vec<Value> = snapshot
             .options
             .iter()
@@ -1591,18 +1832,7 @@ mod advanced_setup {
                 })
             })
             .collect();
-        let dropdowns_json: Vec<Value> = snapshot
-            .dropdowns
-            .iter()
-            .map(|(role, el, label)| {
-                json!({
-                    "role": role,
-                    "label": label,
-                    "enabled": el.enabled,
-                    "path": el.path,
-                })
-            })
-            .collect();
+        let dropdowns_json = dropdowns_to_json(&snapshot.dropdowns);
         let can_start = snapshot
             .start_button
             .as_ref()
@@ -1614,6 +1844,8 @@ mod advanced_setup {
                 "profile": selected_profile_name,
                 "selected_nations": selected_nations,
                 "available_nations": available_nations,
+                "database_version": current_db_version,
+                "game_mode": current_mode,
                 "database_size": current_db_size,
                 "start_date": current_start_date,
                 "options": options_json,
@@ -1621,6 +1853,8 @@ mod advanced_setup {
                 "can_start": can_start,
                 "confirmed": false,
                 "requested": {
+                    "database_version": args.database_version,
+                    "game_mode": args.game_mode,
                     "nations": args.nations,
                     "deselect_nations": args.deselect_nations,
                     "database_size": args.database_size,
@@ -1630,10 +1864,135 @@ mod advanced_setup {
             }));
         }
 
-        // Apply nation additions.
+        // 1. Apply game_mode (via dropdown or radio/tile button if offered).
+        let mut applied_game_mode = current_mode;
+        if let Some(want_mode) = args.game_mode.as_deref() {
+            let aliases = canonical_game_mode_aliases(want_mode);
+            if let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("game_mode"))
+            {
+                let (chosen, changed) =
+                    select_setup_dropdown("game_mode", dd, before, want_mode, aliases)?;
+                applied_game_mode = Some(chosen);
+                if changed {
+                    snapshot = read_advanced_setup_state()?;
+                }
+            } else if !snapshot.game_mode_controls.is_empty() {
+                let mode_labels: Vec<String> = snapshot
+                    .game_mode_controls
+                    .iter()
+                    .map(|c| c.label.clone())
+                    .collect();
+                let Some(ctrl) =
+                    find_toggle_match(&snapshot.game_mode_controls, want_mode, aliases)
+                else {
+                    return Err(invalid_choice("game_mode", want_mode, &mode_labels));
+                };
+                if !ctrl.element.enabled {
+                    return Err(ToolError::new(
+                        Code::PreconditionFailed,
+                        Backend::GameBridge,
+                        format!("game mode control {:?} is disabled", ctrl.label),
+                        "Inspect game_mode controls from a dry-run call to see available modes.",
+                    ));
+                }
+                let chosen = ctrl.label.clone();
+                if !ctrl.selected {
+                    press(&ctrl.element)?;
+                    pause();
+                    snapshot = read_advanced_setup_state()?;
+                }
+                applied_game_mode = Some(chosen);
+            } else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no game mode dropdown or option was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_to_json(&snapshot.dropdowns) })));
+            }
+        }
+
+        // 2. Apply database_version (via dropdown, before database_size and nations).
+        let mut applied_db_version = dropdown_value(&snapshot.dropdowns, "database_version");
+        if let Some(want_ver) = args.database_version.as_deref() {
+            let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("database_version"))
+            else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no database version dropdown was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_to_json(&snapshot.dropdowns) })));
+            };
+            let (chosen, changed) =
+                select_setup_dropdown("database_version", dd, before, want_ver, &[])?;
+            applied_db_version = Some(chosen);
+            if changed {
+                snapshot = read_advanced_setup_state()?;
+            }
+        }
+
+        // 3. Apply database_size (using bilingual alias matching).
+        let mut applied_db_size = dropdown_value(&snapshot.dropdowns, "database_size");
+        if let Some(want_db) = args.database_size.as_deref() {
+            let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("database_size"))
+            else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no database size dropdown was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_to_json(&snapshot.dropdowns) })));
+            };
+            let (chosen, _) = select_setup_dropdown(
+                "database_size",
+                dd,
+                before,
+                want_db,
+                canonical_database_size_aliases(want_db),
+            )?;
+            applied_db_size = Some(chosen);
+        }
+
+        // 4. Apply start_date dropdown.
+        let mut applied_start_date = dropdown_value(&snapshot.dropdowns, "start_date");
+        if let Some(want_date) = args.start_date.as_deref() {
+            let Some((_, dd, before)) = snapshot
+                .dropdowns
+                .iter()
+                .find(|(role, _, _)| *role == Some("start_date"))
+            else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "no start date dropdown was found on the advanced setup screen",
+                    "Inspect dropdowns from a dry-run call to see the available controls.",
+                )
+                .with_details(json!({ "dropdowns": dropdowns_to_json(&snapshot.dropdowns) })));
+            };
+            let (chosen, _) = select_setup_dropdown("start_date", dd, before, want_date, &[])?;
+            applied_start_date = Some(chosen);
+        }
+
+        let available_nations: Vec<String> =
+            snapshot.nations.iter().map(|n| n.label.clone()).collect();
+
+        // 5. Apply nation additions.
         let mut added_nations: Vec<String> = Vec::new();
         for want in &args.nations {
-            let Some(ctrl) = find_toggle_match(&snapshot.nations, want) else {
+            let Some(ctrl) = find_toggle_match(&snapshot.nations, want, &[]) else {
                 return Err(invalid_choice("nations", want, &available_nations));
             };
             if !ctrl.selected
@@ -1656,10 +2015,10 @@ mod advanced_setup {
             }
         }
 
-        // Apply nation removals.
+        // 6. Apply nation removals.
         let mut removed_nations: Vec<String> = Vec::new();
         for want in &args.deselect_nations {
-            let Some(ctrl) = find_toggle_match(&snapshot.nations, want) else {
+            let Some(ctrl) = find_toggle_match(&snapshot.nations, want, &[]) else {
                 return Err(invalid_choice("deselect_nations", want, &available_nations));
             };
             if ctrl.selected
@@ -1682,49 +2041,11 @@ mod advanced_setup {
             }
         }
 
-        // Apply database size dropdown.
-        let mut applied_db_size = current_db_size.clone();
-        if let Some(want_db) = args.database_size.as_deref() {
-            let Some((_, dd, before)) = snapshot
-                .dropdowns
-                .iter()
-                .find(|(role, _, _)| *role == Some("database_size"))
-            else {
-                return Err(ToolError::new(
-                    Code::PreconditionFailed,
-                    Backend::GameBridge,
-                    "no database size dropdown was found on the advanced setup screen",
-                    "Inspect dropdowns from a dry-run call to see the available controls.",
-                )
-                .with_details(json!({ "dropdowns": dropdowns_json })));
-            };
-            applied_db_size = Some(select_setup_dropdown("database_size", dd, before, want_db)?);
-        }
-
-        // Apply start date dropdown.
-        let mut applied_start_date = current_start_date.clone();
-        if let Some(want_date) = args.start_date.as_deref() {
-            let Some((_, dd, before)) = snapshot
-                .dropdowns
-                .iter()
-                .find(|(role, _, _)| *role == Some("start_date"))
-            else {
-                return Err(ToolError::new(
-                    Code::PreconditionFailed,
-                    Backend::GameBridge,
-                    "no start date dropdown was found on the advanced setup screen",
-                    "Inspect dropdowns from a dry-run call to see the available controls.",
-                )
-                .with_details(json!({ "dropdowns": dropdowns_json })));
-            };
-            applied_start_date = Some(select_setup_dropdown("start_date", dd, before, want_date)?);
-        }
-
-        // Toggle requested advanced options.
+        // 7. Toggle requested advanced options.
         let mut toggled_options: Vec<String> = Vec::new();
         let option_labels: Vec<String> = snapshot.options.iter().map(|o| o.label.clone()).collect();
         for want in &args.options {
-            let Some(ctrl) = find_toggle_match(&snapshot.options, want) else {
+            let Some(ctrl) = find_toggle_match(&snapshot.options, want, &[]) else {
                 return Err(invalid_choice("options", want, &option_labels));
             };
             if !ctrl.element.enabled {
@@ -1739,6 +2060,27 @@ mod advanced_setup {
             pause();
             toggled_options.push(ctrl.label.clone());
         }
+
+        let final_dropdowns_json: Vec<Value> = snapshot
+            .dropdowns
+            .iter()
+            .map(|(role, el, label)| {
+                let effective = match *role {
+                    Some("database_version") => applied_db_version.as_deref().unwrap_or(label),
+                    Some("game_mode") => applied_game_mode.as_deref().unwrap_or(label),
+                    Some("database_size") => applied_db_size.as_deref().unwrap_or(label),
+                    Some("start_date") => applied_start_date.as_deref().unwrap_or(label),
+                    _ => label.as_str(),
+                };
+                json!({
+                    "role": role,
+                    "value": effective,
+                    "label": effective,
+                    "enabled": el.enabled,
+                    "path": el.path,
+                })
+            })
+            .collect();
 
         // Re-read the start button in case selecting nations enabled it, then press confirm/start.
         let after_buttons = shown(json!({ "type": "SIButton", "limit": 120 }))?;
@@ -1797,11 +2139,14 @@ mod advanced_setup {
             "profile": selected_profile_name,
             "confirmed": true,
             "start_event": start_event,
+            "database_version": applied_db_version,
+            "game_mode": applied_game_mode,
             "added_nations": added_nations,
             "removed_nations": removed_nations,
             "database_size": applied_db_size,
             "start_date": applied_start_date,
             "toggled_options": toggled_options,
+            "dropdowns": final_dropdowns_json,
             "modal": dialog_handled.then(|| json!({
                 "title": dialog_title,
                 "message": dialog_message,
@@ -1812,9 +2157,9 @@ mod advanced_setup {
 }
 
 /// The `game_new_career_advanced` tool: open (or reuse) the Advanced Career Setup / Database
-/// screen, inspect its playable nations, database size, start date and advanced options, and on
-/// `confirm: true` apply requested changes and press confirm/start game.
-#[allow(dead_code)] // Wired into tools/mod.rs in the follow-up integration commit.
+/// screen, inspect its database version, game mode, playable nations, database size, start date
+/// and advanced options, and on `confirm: true` apply requested changes and press confirm/start
+/// game.
 pub fn new_career_advanced(arguments: &Value) -> ToolResult {
     advanced_setup::run(arguments)
 }
@@ -2572,6 +2917,8 @@ mod tests {
         use advanced_setup::parse_advanced_args;
         let parsed = parse_advanced_args(&json!({
             "profile": "Miguel",
+            "database_version": "Football Manager 27.1",
+            "game_mode": "Real World",
             "nations": ["Portugal", "England"],
             "deselect_nations": ["France"],
             "database_size": "Large",
@@ -2581,6 +2928,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(parsed.profile.as_deref(), Some("Miguel"));
+        assert_eq!(
+            parsed.database_version.as_deref(),
+            Some("Football Manager 27.1")
+        );
+        assert_eq!(parsed.game_mode.as_deref(), Some("Real World"));
         assert_eq!(parsed.nations, vec!["Portugal", "England"]);
         assert_eq!(parsed.deselect_nations, vec!["France"]);
         assert_eq!(parsed.database_size.as_deref(), Some("Large"));
@@ -2591,8 +2943,15 @@ mod tests {
         );
         assert!(parsed.confirm);
 
-        // Default confirm is false.
-        assert!(!parse_advanced_args(&json!({})).unwrap().confirm);
+        // Blank optional strings normalize to None; default confirm is false.
+        let empty = parse_advanced_args(&json!({
+            "database_version": "   ",
+            "game_mode": "",
+        }))
+        .unwrap();
+        assert!(!empty.confirm);
+        assert_eq!(empty.database_version, None);
+        assert_eq!(empty.game_mode, None);
 
         // Conflicting nation in both nations and deselect_nations is rejected.
         let conflict = parse_advanced_args(&json!({
@@ -2603,6 +2962,18 @@ mod tests {
         assert_eq!(conflict.code, Code::InvalidArgument);
 
         // Invalid types are rejected before touching the bridge.
+        assert_eq!(
+            parse_advanced_args(&json!({"database_version": 27}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            parse_advanced_args(&json!({"game_mode": true}))
+                .unwrap_err()
+                .code,
+            Code::InvalidArgument
+        );
         assert_eq!(
             parse_advanced_args(&json!({"nations": "Portugal"}))
                 .unwrap_err()
@@ -2621,6 +2992,165 @@ mod tests {
                 .code,
             Code::InvalidArgument
         );
+    }
+
+    #[test]
+    fn classify_setup_dropdown_distinguishes_all_four_roles() {
+        use advanced_setup::{
+            canonical_database_size_aliases, canonical_game_mode_aliases, classify_setup_dropdown,
+        };
+
+        let make_dd = |name: Option<&str>, ancestors: &[&str]| {
+            Element::parse(&json!({
+                "path": "0/adv/dd",
+                "name": name,
+                "type": "SIDropdown",
+                "shown": true,
+                "enabled": true,
+                "ancestors": ancestors,
+            }))
+        };
+
+        // 1. Generic/unhinted dropdowns separated purely by label.
+        let generic = make_dd(Some("Dropdown"), &["DatabaseSetupScreen"]);
+        assert_eq!(
+            classify_setup_dropdown(&generic, "Football Manager 27.1", None),
+            Some("database_version")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic, "Pequena", None),
+            Some("database_size")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic, "Mundo Real", None),
+            Some("game_mode")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic, "Julho 2026", None),
+            Some("start_date")
+        );
+
+        // 2. Generic "Database" element with version-like label vs size label vs unknown fallback.
+        let generic_db = make_dd(Some("DatabaseDropdown"), &["DatabaseSection"]);
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Football Manager 27.1", None),
+            Some("database_version")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Padrão", None),
+            Some("database_version")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Oficial", None),
+            Some("database_version")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Official Default", None),
+            Some("database_version")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Pequena", None),
+            Some("database_size")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "Large", None),
+            Some("database_size")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&generic_db, "12 000 jogadores", None),
+            Some("database_size")
+        );
+
+        // 3. Explicit structural and binding hints win even on ambiguous labels like "Original".
+        let db_ver_dd = make_dd(Some("DatabaseVersionDropdown"), &["TopBar"]);
+        assert_eq!(
+            classify_setup_dropdown(&db_ver_dd, "Original", None),
+            Some("database_version")
+        );
+        let editor_dd = make_dd(Some("EditorDataSelect"), &["TopBar"]);
+        assert_eq!(
+            classify_setup_dropdown(&editor_dd, "Portugal Tier 5", None),
+            Some("database_version")
+        );
+        let db_type_binding = json!({
+            "path": "0/adv/dd",
+            "events": [{ "event_name": "EventSetDatabaseType" }]
+        });
+        assert_eq!(
+            classify_setup_dropdown(&make_dd(None, &[]), "Custom", Some(&db_type_binding)),
+            Some("database_version")
+        );
+
+        let db_size_dd = make_dd(Some("DbSizeDropdown"), &["DatabaseSection"]);
+        assert_eq!(
+            classify_setup_dropdown(&db_size_dd, "27.1 custom", None),
+            Some("database_size")
+        );
+
+        let mode_dd = make_dd(Some("GameModeDropdown"), &["SetupSection"]);
+        assert_eq!(
+            classify_setup_dropdown(&mode_dd, "Qualquer Modo", None),
+            Some("game_mode")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&make_dd(None, &[]), "Original", None),
+            Some("game_mode")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&make_dd(None, &[]), "O Teu Mundo", None),
+            Some("game_mode")
+        );
+        assert_eq!(
+            classify_setup_dropdown(&make_dd(None, &[]), "O Seu Mundo", None),
+            Some("game_mode")
+        );
+
+        let date_dd = make_dd(Some("StartDateDropdown"), &["DatabaseSection"]);
+        assert_eq!(
+            classify_setup_dropdown(&date_dd, "Pré-época", None),
+            Some("start_date")
+        );
+
+        // 4. Bilingual canonical aliases.
+        assert_eq!(
+            canonical_database_size_aliases("small"),
+            &["small", "pequena"]
+        );
+        assert_eq!(
+            canonical_database_size_aliases("Pequena"),
+            &["small", "pequena"]
+        );
+        assert_eq!(
+            canonical_database_size_aliases("MÉDIA"),
+            &["medium", "média", "media"]
+        );
+        assert_eq!(
+            canonical_database_size_aliases("large"),
+            &["large", "grande"]
+        );
+        assert_eq!(
+            canonical_database_size_aliases("personalizada"),
+            &["custom", "personalizada"]
+        );
+        assert!(canonical_database_size_aliases("unknown").is_empty());
+
+        assert_eq!(
+            canonical_game_mode_aliases("Real World"),
+            &["real world", "mundo real"]
+        );
+        assert_eq!(
+            canonical_game_mode_aliases("Mundo Real"),
+            &["real world", "mundo real"]
+        );
+        assert_eq!(
+            canonical_game_mode_aliases("Your World"),
+            &["your world", "o teu mundo", "o seu mundo"]
+        );
+        assert_eq!(
+            canonical_game_mode_aliases("O Seu Mundo"),
+            &["your world", "o teu mundo", "o seu mundo"]
+        );
+        assert_eq!(canonical_game_mode_aliases("Original"), &["original"]);
     }
 
     #[test]
@@ -3023,5 +3553,389 @@ mod tests {
         assert_eq!(stage.load(Ordering::SeqCst), 2);
         assert!(england_selected.load(Ordering::SeqCst));
         assert!(fake_players.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn new_career_advanced_portuguese_client_selects_small_as_pequena_with_db_version_and_game_mode()
+     {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU8, Ordering},
+        };
+
+        // Screen stage: 1 = AdvancedSetup, 2 = WorldCreation
+        let stage = Arc::new(AtomicU8::new(1));
+        // Which dropdown is open: 0 = none, 1 = db_version, 2 = game_mode, 3 = db_size
+        let open_dd = Arc::new(AtomicU8::new(0));
+        let db_version = Arc::new(Mutex::new("Football Manager 27.0".to_owned()));
+        let game_mode = Arc::new(Mutex::new("Original".to_owned()));
+        let db_size = Arc::new(Mutex::new("Média".to_owned()));
+        let england_selected = Arc::new(AtomicBool::new(false));
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let stage_srv = stage.clone();
+        let open_dd_srv = open_dd.clone();
+        let db_ver_srv = db_version.clone();
+        let mode_srv = game_mode.clone();
+        let db_size_srv = db_size.clone();
+        let eng_srv = england_selected.clone();
+        let pressed_srv = pressed.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let st = stage_srv.load(Ordering::SeqCst);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let panels = if st == 1 {
+                        json!(["GameCreationAdvancedSetupScreen"])
+                    } else {
+                        json!([WORLD_CREATION])
+                    };
+                    json!({ "phase": "main_menu", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if st == 1 {
+                        if kind == Some("SIButton") {
+                            json!([{
+                                "path": "0/adv/start", "name": GAME_START_BUTTON,
+                                "type": "SIButton", "shown": true, "enabled": true,
+                                "children": 1, "ancestors": ["Footer"], "classes": []
+                            }])
+                        } else if kind == Some("Toggle") {
+                            let eng = if eng_srv.load(Ordering::SeqCst) {
+                                "true"
+                            } else {
+                                "false"
+                            };
+                            json!([
+                                {
+                                    "path": "0/adv/nations/pt", "name": "NationTogglePT",
+                                    "type": "Toggle", "value": "true", "shown": true,
+                                    "enabled": true, "children": 1,
+                                    "ancestors": ["NationsList"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/nations/en", "name": "NationToggleEN",
+                                    "type": "Toggle", "value": eng, "shown": true,
+                                    "enabled": true, "children": 1,
+                                    "ancestors": ["NationsList"], "classes": []
+                                }
+                            ])
+                        } else if kind == Some("SIDropdown") {
+                            json!([
+                                {
+                                    "path": "0/adv/ver_dd", "name": "DatabaseDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["DatabaseSection"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/mode_dd", "name": "GameModeDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["GameModeSection"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/size_dd", "name": "DatabaseSizeDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["DatabaseSection"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/date_dd", "name": "StartDateDropdown",
+                                    "type": "SIDropdown", "shown": true, "enabled": true,
+                                    "children": 1, "ancestors": ["DateSection"], "classes": []
+                                }
+                            ])
+                        } else if kind == Some("DropdownRow") {
+                            match open_dd_srv.load(Ordering::SeqCst) {
+                                1 => json!([
+                                    { "path": "0/dd/ver/list/0", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/ver/list/1", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] }
+                                ]),
+                                2 => json!([
+                                    { "path": "0/dd/mode/list/0", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/mode/list/1", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/mode/list/2", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] }
+                                ]),
+                                3 => json!([
+                                    { "path": "0/dd/size/list/0", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/size/list/1", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/size/list/2", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] },
+                                    { "path": "0/dd/size/list/3", "type": "DropdownRow", "shown": true, "enabled": true, "children": 1, "ancestors": [], "classes": [] }
+                                ]),
+                                _ => json!([]),
+                            }
+                        } else if kind == Some("SIText") {
+                            let cur_ver = db_ver_srv.lock().unwrap().clone();
+                            let cur_mode = mode_srv.lock().unwrap().clone();
+                            let cur_size = db_size_srv.lock().unwrap().clone();
+                            let all_texts = vec![
+                                json!({ "path": "0/adv/nations/pt/t", "type": "SIText", "text": "Portugal", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/nations/en/t", "type": "SIText", "text": "Inglaterra", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/ver_dd/t", "type": "SIText", "text": cur_ver, "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/mode_dd/t", "type": "SIText", "text": cur_mode, "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/size_dd/t", "type": "SIText", "text": cur_size, "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/date_dd/t", "type": "SIText", "text": "Portugal (Julho 2026)", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/ver/list/0/t", "type": "SIText", "text": "Football Manager 27.0", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/ver/list/1/t", "type": "SIText", "text": "Football Manager 27.1", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/mode/list/0/t", "type": "SIText", "text": "Original", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/mode/list/1/t", "type": "SIText", "text": "Mundo Real", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/mode/list/2/t", "type": "SIText", "text": "O Teu Mundo", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/size/list/0/t", "type": "SIText", "text": "Pequena", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/size/list/1/t", "type": "SIText", "text": "Média", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/size/list/2/t", "type": "SIText", "text": "Grande", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/dd/size/list/3/t", "type": "SIText", "text": "Personalizada", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                            ];
+                            let filtered: Vec<Value> = match under {
+                                Some(prefix) => {
+                                    let p = format!("{prefix}/");
+                                    all_texts
+                                        .into_iter()
+                                        .filter(|el| {
+                                            el["path"]
+                                                .as_str()
+                                                .is_some_and(|path| path.starts_with(&p))
+                                        })
+                                        .collect()
+                                }
+                                None => all_texts,
+                            };
+                            Value::Array(filtered)
+                        } else {
+                            json!([])
+                        }
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => json!({
+                    "items": [{
+                        "path": "0/adv/start",
+                        "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxCreateGame" }]
+                    }]
+                }),
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    pressed_srv.lock().unwrap().push(p.clone());
+                    match p.as_str() {
+                        "0/adv/ver_dd" => open_dd_srv.store(1, Ordering::SeqCst),
+                        "0/dd/ver/list/1" => {
+                            *db_ver_srv.lock().unwrap() = "Football Manager 27.1".to_owned();
+                            open_dd_srv.store(0, Ordering::SeqCst);
+                        }
+                        "0/adv/mode_dd" => open_dd_srv.store(2, Ordering::SeqCst),
+                        "0/dd/mode/list/1" => {
+                            *mode_srv.lock().unwrap() = "Mundo Real".to_owned();
+                            open_dd_srv.store(0, Ordering::SeqCst);
+                        }
+                        "0/adv/size_dd" => open_dd_srv.store(3, Ordering::SeqCst),
+                        "0/dd/size/list/0" => {
+                            *db_size_srv.lock().unwrap() = "Pequena".to_owned();
+                            open_dd_srv.store(0, Ordering::SeqCst);
+                        }
+                        "0/adv/nations/en" => eng_srv.store(true, Ordering::SeqCst),
+                        "0/adv/start" => stage_srv.store(2, Ordering::SeqCst),
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        // 1. Dry-run reports all 4 dropdown roles and their current Portuguese values.
+        let dry = new_career_advanced(&json!({
+            "database_version": "Football Manager 27.1",
+            "game_mode": "Real World",
+            "database_size": "small",
+            "nations": ["Inglaterra"],
+            "confirm": false,
+        }))
+        .unwrap();
+        assert_eq!(dry["confirmed"], json!(false));
+        assert_eq!(dry["database_version"], json!("Football Manager 27.0"));
+        assert_eq!(dry["game_mode"], json!("Original"));
+        assert_eq!(dry["database_size"], json!("Média"));
+        assert_eq!(dry["start_date"], json!("Portugal (Julho 2026)"));
+        assert_eq!(dry["dropdowns"][0]["role"], json!("database_version"));
+        assert_eq!(dry["dropdowns"][0]["value"], json!("Football Manager 27.0"));
+        assert_eq!(dry["dropdowns"][1]["role"], json!("game_mode"));
+        assert_eq!(dry["dropdowns"][1]["value"], json!("Original"));
+        assert_eq!(dry["dropdowns"][2]["role"], json!("database_size"));
+        assert_eq!(dry["dropdowns"][2]["value"], json!("Média"));
+        assert_eq!(dry["dropdowns"][3]["role"], json!("start_date"));
+        assert_eq!(dry["dropdowns"][3]["value"], json!("Portugal (Julho 2026)"));
+        assert!(pressed.lock().unwrap().is_empty());
+
+        // 2. Confirmed run applies game_mode -> database_version -> database_size ("small" -> "Pequena")
+        //    -> nations -> start.
+        let run = new_career_advanced(&json!({
+            "database_version": "Football Manager 27.1",
+            "game_mode": "Real World",
+            "database_size": "small",
+            "nations": ["Inglaterra"],
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(run["confirmed"], json!(true));
+        assert_eq!(run["screen"], json!(WORLD_CREATION));
+        assert_eq!(run["game_mode"], json!("Mundo Real"));
+        assert_eq!(run["database_version"], json!("Football Manager 27.1"));
+        assert_eq!(run["database_size"], json!("Pequena"));
+        assert_eq!(run["start_date"], json!("Portugal (Julho 2026)"));
+        assert_eq!(run["added_nations"], json!(["Inglaterra"]));
+        assert_eq!(
+            *pressed.lock().unwrap(),
+            vec![
+                "0/adv/mode_dd",
+                "0/dd/mode/list/1",
+                "0/adv/ver_dd",
+                "0/dd/ver/list/1",
+                "0/adv/size_dd",
+                "0/dd/size/list/0",
+                "0/adv/nations/en",
+                "0/adv/start",
+            ]
+        );
+        assert_eq!(*game_mode.lock().unwrap(), "Mundo Real");
+        assert_eq!(*db_version.lock().unwrap(), "Football Manager 27.1");
+        assert_eq!(*db_size.lock().unwrap(), "Pequena");
+        assert!(england_selected.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn new_career_advanced_selects_game_mode_radio_button_bilingually() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicU8, Ordering},
+        };
+
+        let stage = Arc::new(AtomicU8::new(1));
+        // 0 = Original, 1 = Mundo Real, 2 = O Teu Mundo
+        let selected_mode = Arc::new(AtomicU8::new(0));
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let stage_srv = stage.clone();
+        let mode_srv = selected_mode.clone();
+        let pressed_srv = pressed.clone();
+
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let id = id_of(line);
+            let st = stage_srv.load(Ordering::SeqCst);
+            let result = match req["op"].as_str().unwrap() {
+                "game_state" => {
+                    let panels = if st == 1 {
+                        json!(["GameCreationAdvancedSetupScreen"])
+                    } else {
+                        json!([WORLD_CREATION])
+                    };
+                    json!({ "phase": "main_menu", "open_panels": panels })
+                }
+                "ui_find" => {
+                    let kind = req["type"].as_str();
+                    let under = req["under"].as_str();
+                    let matches = if st == 1 {
+                        if kind == Some("SIButton") {
+                            json!([{
+                                "path": "0/adv/start", "name": GAME_START_BUTTON,
+                                "type": "SIButton", "shown": true, "enabled": true,
+                                "children": 1, "ancestors": ["Footer"], "classes": []
+                            }])
+                        } else if kind == Some("SIRadioButton") {
+                            let cur = mode_srv.load(Ordering::SeqCst);
+                            json!([
+                                {
+                                    "path": "0/adv/modes/0", "name": "ModeOrig",
+                                    "type": "SIRadioButton", "value": if cur == 0 { "true" } else { "false" },
+                                    "shown": true, "enabled": true, "children": 1,
+                                    "ancestors": ["GameModeSelector"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/modes/1", "name": "ModeReal",
+                                    "type": "SIRadioButton", "value": if cur == 1 { "true" } else { "false" },
+                                    "shown": true, "enabled": true, "children": 1,
+                                    "ancestors": ["GameModeSelector"], "classes": []
+                                },
+                                {
+                                    "path": "0/adv/modes/2", "name": "ModeYour",
+                                    "type": "SIRadioButton", "value": if cur == 2 { "true" } else { "false" },
+                                    "shown": true, "enabled": true, "children": 1,
+                                    "ancestors": ["GameModeSelector"], "classes": []
+                                }
+                            ])
+                        } else if kind == Some("SIText") {
+                            let all_texts = vec![
+                                json!({ "path": "0/adv/modes/0/t", "type": "SIText", "text": "Original", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/modes/1/t", "type": "SIText", "text": "Mundo Real", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                                json!({ "path": "0/adv/modes/2/t", "type": "SIText", "text": "O Teu Mundo", "shown": true, "enabled": true, "children": 0, "ancestors": [], "classes": [] }),
+                            ];
+                            let filtered: Vec<Value> = match under {
+                                Some(prefix) => {
+                                    let p = format!("{prefix}/");
+                                    all_texts
+                                        .into_iter()
+                                        .filter(|el| {
+                                            el["path"]
+                                                .as_str()
+                                                .is_some_and(|path| path.starts_with(&p))
+                                        })
+                                        .collect()
+                                }
+                                None => all_texts,
+                            };
+                            Value::Array(filtered)
+                        } else {
+                            json!([])
+                        }
+                    } else {
+                        json!([])
+                    };
+                    json!({ "matches": matches })
+                }
+                "ui_bindings" => json!({
+                    "items": [{
+                        "path": "0/adv/start",
+                        "events": [{ "type": "GenericActionEventContext", "event_name": "EventFmxCreateGame" }]
+                    }]
+                }),
+                "ui_press" => {
+                    let p = req["path"].as_str().unwrap().to_owned();
+                    pressed_srv.lock().unwrap().push(p.clone());
+                    match p.as_str() {
+                        "0/adv/modes/2" => mode_srv.store(2, Ordering::SeqCst),
+                        "0/adv/start" => stage_srv.store(2, Ordering::SeqCst),
+                        other => panic!("unexpected press {other}"),
+                    }
+                    json!({ "pressed": true })
+                }
+                other => panic!("unexpected op {other}"),
+            };
+            json!({ "id": id, "ok": true, "result": result }).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+
+        let dry = new_career_advanced(&json!({ "game_mode": "Your World" })).unwrap();
+        assert_eq!(dry["game_mode"], json!("Original"));
+        assert_eq!(dry["options"], json!([]));
+
+        let run = new_career_advanced(&json!({
+            "game_mode": "Your World",
+            "confirm": true,
+        }))
+        .unwrap();
+        assert_eq!(run["game_mode"], json!("O Teu Mundo"));
+        assert_eq!(run["screen"], json!(WORLD_CREATION));
+        assert_eq!(
+            *pressed.lock().unwrap(),
+            vec!["0/adv/modes/2", "0/adv/start"]
+        );
+        assert_eq!(selected_mode.load(Ordering::SeqCst), 2);
     }
 }
