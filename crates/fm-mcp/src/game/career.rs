@@ -30,6 +30,8 @@ use crate::reply::{Backend, Code, ToolError, ToolResult};
 const INBOX: &str = "PortalMessagesTool";
 const POST_MATCH_NEWS: &str = "PostMatchNewsPanel";
 const MEETING: &str = "TeamSpeakToDynamicCard";
+const PLAYER_MEETING: &str = "PlayerAndAgentMeetingDynamicCard";
+const MEETING_PANELS: [&str; 2] = [MEETING, PLAYER_MEETING];
 const TACTIC_TOOL: &str = "TacticalPlannerTool";
 const SET_PIECES_TOOL: &str = "OnThePitchSetPiecesTool";
 const REGISTRATION_CARD: &str = "SquadRegistrationCard";
@@ -55,6 +57,7 @@ const ACTION_BARS: [&str; 2] = [
 ];
 const ACTION_TITLE: &str = "Title";
 const MEETING_OPTIONS: &str = "NewsResponseOptionalButtons";
+const MEETING_SUB_ACTIONS: &str = "SubActions";
 const OPTION_BUTTON: &str = "StandardButton";
 const OPTION_TEXT: &str = "text";
 const GROUP_TITLE: &str = "GroupTitle";
@@ -548,10 +551,17 @@ fn is_decision(reason: &str) -> bool {
     [A_DECISION, AN_OFFER, NEEDS_NAVIGATION].contains(&reason)
 }
 
+fn open_meeting_panel(panels: &[String]) -> Option<&'static str> {
+    MEETING_PANELS
+        .iter()
+        .copied()
+        .find(|&name| panels.iter().any(|panel| panel == name))
+}
+
 /// The tool that owns a blocking screen already listed in `panels`, by panel name in any language.
 fn open_screen_tool(panels: &[String]) -> Option<&'static str> {
     let open = |name: &str| panels.iter().any(|panel| panel == name);
-    if open(MEETING) {
+    if open_meeting_panel(panels).is_some() {
         Some("game_meeting")
     } else if open(TACTIC_TOOL) {
         Some("game_tactic_create")
@@ -606,8 +616,18 @@ fn tool_for(panels: &[String], texts: &[&str]) -> Option<&'static str> {
         Some("game_set_pieces_setup")
     } else if has(&["táctic", "tactic"]) {
         Some("game_tactic_create")
-    } else if has(&["inscrição", "registration", "envia lista", "submit squad"]) {
-        // Before "plantel": a signing's "Inscrição do Plantel" is the squad registration.
+    } else if has(&[
+        "inscrição",
+        "registration",
+        "envia lista",
+        "submit squad",
+        "escolhas no plantel",
+        "inscreve jogadores",
+        "squad selection",
+        "register players",
+    ]) {
+        // Before "plantel": a signing's "Inscrição do Plantel" and UEFA registration prompts
+        // ("As escolhas no plantel", "inscreve jogadores para as próximas fases") are registrations.
         Some("game_squad_register")
     } else if has(&["numeração", "squad number"]) {
         Some("game_squad_numbers_set")
@@ -636,7 +656,7 @@ fn blocker_next_step(tool: Option<&str>, panels: &[String], index: Option<i64>) 
     let trade_open = screen_open(crate::game::recruitment::TRADE_TOOL);
     match tool {
         Some(tool)
-            if screen_open(MEETING)
+            if open_meeting_panel(panels).is_some()
                 || screen_open(TACTIC_TOOL)
                 || screen_open(SET_PIECES_TOOL)
                 || screen_open(REGISTRATION_CARD)
@@ -1905,7 +1925,14 @@ fn read_meeting() -> Result<Vec<Group>, ToolError> {
     let mut titles = Vec::new();
     let mut raw_options = Vec::new();
     let mut seen = BTreeSet::new();
-    for container in shown_named(MEETING_OPTIONS)? {
+    let mut containers = shown_named(MEETING_OPTIONS)?;
+    // 1-on-1 player/agent meetings (PlayerAndAgentMeetingDynamicCard) also place opening choices
+    // under SubActions/SpeakToMeetingAnswerActionButton before exit options appear under
+    // NewsResponseOptionalButtons.
+    if open_meeting_panel(&open_panels()?) == Some(PLAYER_MEETING) {
+        containers.extend(shown_named(MEETING_SUB_ACTIONS)?);
+    }
+    for container in containers {
         for text in shown(json!({ "type": "SIText", "under": container.path }))? {
             let Some(label) = text.text.clone().filter(|label| !label.trim().is_empty()) else {
                 continue;
@@ -1939,8 +1966,12 @@ fn groups_json(groups: &[Group]) -> Vec<Value> {
         .collect()
 }
 
+fn active_meeting_panel() -> Result<Option<&'static str>, ToolError> {
+    Ok(open_meeting_panel(&open_panels()?))
+}
+
 fn meeting_open() -> Result<bool, ToolError> {
-    Ok(open_panels()?.iter().any(|panel| panel == MEETING))
+    Ok(active_meeting_panel()?.is_some())
 }
 
 /// What the meeting card shows.
@@ -1973,7 +2004,7 @@ fn read_card() -> Result<Card, ToolError> {
 }
 
 /// Close the card: the end option when it is on screen, the exit otherwise.
-fn end_meeting(groups: &[Group]) -> Result<String, ToolError> {
+fn end_meeting(panel: &str, groups: &[Group]) -> Result<String, ToolError> {
     let end = flat(groups)
         .into_iter()
         .find(|option| is_end_label(&option.label));
@@ -1994,27 +2025,30 @@ fn end_meeting(groups: &[Group]) -> Result<String, ToolError> {
     };
     press(&element)?;
     pause();
-    wait_for_panel_closed("meeting", MEETING)?;
+    wait_for_panel_closed("meeting", panel)?;
     Ok(label)
 }
 
-/// The `game_meeting` tool: hold the team meeting that is open, round by round.
+/// The `game_meeting` tool: hold the team or player/agent meeting that is open, round by round.
 ///
-/// Each round picks `choices[round]`, or the first option when none is given; after the last
-/// given choice, or after [`MAX_ROUNDS`] rounds, the meeting is ended with its end option or its
-/// exit and the closing is confirmed. With no `choices` the meeting runs on first options until
-/// the game itself offers the end.
+/// Supports both `TeamSpeakToDynamicCard` (team meetings) and `PlayerAndAgentMeetingDynamicCard`
+/// (1-on-1 player/agent meetings opened from the inbox). Each round picks `choices[round]`, or
+/// the first option when none is given; after the last given choice, or after [`MAX_ROUNDS`]
+/// rounds, the meeting is ended with its end option or its exit and the closing is confirmed.
+/// With no `choices` the meeting runs on first options until the game itself offers the end.
 pub fn meeting(arguments: &Value) -> ToolResult {
     let choices = parse_choices(arguments)?;
     let list_only = arguments["list_only"].as_bool().unwrap_or(false);
-    if !meeting_open()? {
+    let Some(meeting_panel) = active_meeting_panel()? else {
         return Err(ToolError::new(
             Code::PreconditionFailed,
             Backend::GameBridge,
-            format!("no team meeting is open ({MEETING} is not in open_panels)"),
+            format!(
+                "no meeting is open (neither {MEETING} nor {PLAYER_MEETING} is in open_panels)"
+            ),
             "Open it with game_inbox_open_action (the message's meeting action), then call game_meeting.",
         ));
-    }
+    };
     if list_only {
         let card = read_card()?;
         let groups = match &card {
@@ -2024,6 +2058,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         return Ok(json!({
             "listed": true,
             "open": true,
+            "panel": meeting_panel,
             "exit_only": matches!(card, Card::Exit),
             "groups": groups,
             "next_step": "Call game_meeting with choices, one option number or label per round.",
@@ -2035,12 +2070,12 @@ pub fn meeting(arguments: &Value) -> ToolResult {
     let ended_with = loop {
         let groups = match read_card()? {
             Card::Closed => break None,
-            Card::Exit => break Some(end_meeting(&[])?),
+            Card::Exit => break Some(end_meeting(meeting_panel, &[])?),
             Card::Options(groups) => groups,
         };
         let explicit_done = choices.as_ref().is_some_and(|given| round >= given.len());
         if explicit_done || round >= MAX_ROUNDS {
-            break Some(end_meeting(&groups)?);
+            break Some(end_meeting(meeting_panel, &groups)?);
         }
         let options = flat(&groups);
         let labels: Vec<String> = options.iter().map(|option| option.label.clone()).collect();
@@ -2097,7 +2132,7 @@ pub fn meeting(arguments: &Value) -> ToolResult {
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
         round += 1;
     };
-    wait_for_panel_closed("meeting", MEETING)
+    wait_for_panel_closed("meeting", meeting_panel)
         .map_err(|error| with_extra(error, vec![("transcript", json!(transcript))]))?;
     // The exit leaves the meeting half held: live (2026-12-01) its message still waited for an
     // answer and reopening it resumed the conversation where it was left.

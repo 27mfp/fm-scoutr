@@ -54,6 +54,8 @@ const DIALOG_DESCRIPTION: &str = "dialog-description";
 const PLAYBACK_CONTROLS: &str = "MatchPlaybackControls";
 const SETTINGS_BUTTON: &str = "settings";
 const INSTANT_RESULT_TOGGLE: &str = "InstantResultEnabled";
+const MATCH_PLAN_DROPDOWN: &str = "MatchPlanPresetDropdown";
+const FLOATING_MENU: &str = "FloatingElement";
 const SCORE: &str = "Score";
 const CLOCK: &str = "time";
 const SCORE_BAR: &str = "scorebar";
@@ -230,12 +232,113 @@ pub(crate) fn pick<'a>(found: &'a [Element], prefer: &[&str]) -> Option<&'a Elem
         .find_map(|anchor| usable().find(|element| element.under(anchor)))
 }
 
+/// An instant-result match plan choice for `MatchPlanPresetDropdown` on `InstantResultPanel`:
+/// a 0-based option index, a label/substring, or a PT/EN alias (e.g. `"play_for_win"`,
+/// `"Jogar para ganhar"`, `"big_win"`, `"counter"`, `"draw"`, `"strangle"`, `"none"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MatchPlanChoice {
+    Index(usize),
+    Label(String),
+}
+
+/// Canonical match-plan alias groups (aliases + PT/EN labels shown in `MatchPlanPresetDropdown`).
+const MATCH_PLAN_GROUPS: [&[&str]; 9] = [
+    &[
+        "none",
+        "no_plan",
+        "no plan",
+        "não usar plano de jogo",
+        "nao usar plano de jogo",
+        "do not use match plan",
+        "do not use",
+    ],
+    &["play_for_draw", "play for draw", "jogar para o empate"],
+    &[
+        "settle_for_draw",
+        "settle for draw",
+        "settle for a draw",
+        "draw",
+        "contentar-se com um empate",
+    ],
+    &["play_for_win", "play for win", "win", "jogar para ganhar"],
+    &[
+        "big_win",
+        "go_for_big_win",
+        "go for big win",
+        "play_for_big_win",
+        "tentar uma vitória reforçada",
+        "tentar uma vitoria reforcada",
+        "vitória reforçada",
+        "vitoria reforcada",
+    ],
+    &[
+        "counter",
+        "sit_back_and_counter",
+        "sit back and counter",
+        "park_the_bus",
+        "jogar fechado e contra-atacar",
+        "contra-atacar",
+    ],
+    &[
+        "leave_late",
+        "leave_it_late",
+        "leave it late",
+        "deixar para tarde",
+    ],
+    &[
+        "weather_the_storm",
+        "weather the storm",
+        "hold",
+        "aguentar a pressão",
+        "aguentar a pressao",
+    ],
+    &[
+        "strangle",
+        "strangle_the_game",
+        "strangle the game",
+        "estrangular o jogo",
+    ],
+];
+
+/// Resolve a `MatchPlanChoice` against the live labels shown in `MatchPlanPresetDropdown`.
+pub(crate) fn resolve_match_plan(choice: &MatchPlanChoice, labels: &[String]) -> Option<usize> {
+    match choice {
+        MatchPlanChoice::Index(idx) => (*idx < labels.len()).then_some(*idx),
+        MatchPlanChoice::Label(query) => {
+            let q = query.trim().to_lowercase();
+            if q.is_empty() {
+                return None;
+            }
+            // 1. Exact case-insensitive match.
+            if let Some(i) = labels.iter().position(|l| l.trim().to_lowercase() == q) {
+                return Some(i);
+            }
+            // 2. Substring match on live labels.
+            if let Some(i) = labels.iter().position(|l| l.to_lowercase().contains(&q)) {
+                return Some(i);
+            }
+            // 3. Canonical PT/EN alias group match.
+            if let Some(group) = MATCH_PLAN_GROUPS
+                .iter()
+                .find(|g| g.iter().any(|alias| *alias == q))
+            {
+                return labels.iter().position(|l| {
+                    let lower = l.to_lowercase();
+                    group.iter().any(|alias| lower.contains(alias))
+                });
+            }
+            None
+        }
+    }
+}
+
 /// The tool's arguments, checked.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Options {
     quick_pick: QuickPick,
     watch: bool,
     until: Until,
+    match_plan: Option<MatchPlanChoice>,
 }
 
 /// Where the run stops before the result, to let the caller act.
@@ -294,10 +397,34 @@ impl Options {
                 ));
             }
         };
+        let match_plan = match arguments.get("match_plan").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::Number(n)) => {
+                let idx = n.as_u64().ok_or_else(|| {
+                    ToolError::invalid(
+                        format!("match_plan {n} must be a non-negative integer or a plan name"),
+                        "Pass match_plan as a 0-based index or a plan name (e.g. \"play_for_win\", \"Jogar para ganhar\", \"big_win\", \"counter\").",
+                    )
+                })?;
+                Some(MatchPlanChoice::Index(idx as usize))
+            }
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                Some(MatchPlanChoice::Label(s.trim().to_string()))
+            }
+            Some(other) => {
+                return Err(ToolError::invalid(
+                    format!(
+                        "match_plan {other} must be a non-empty string or non-negative integer"
+                    ),
+                    "Pass match_plan as a 0-based index or a plan name (e.g. \"play_for_win\", \"Jogar para ganhar\", \"big_win\", \"counter\").",
+                ));
+            }
+        };
         Ok(Self {
             quick_pick,
             watch,
             until,
+            match_plan,
         })
     }
 }
@@ -443,10 +570,98 @@ fn selection_instant_result() -> Result<Option<Element>, ToolError> {
         .find(|label| label.under(INSTANT_RESULT_TOGGLE) && label.under(SELECTION_ANCESTORS[0])))
 }
 
+/// Select a match plan from `MatchPlanPresetDropdown` on `InstantResultPanel`, if present.
+/// Returns `(selected_label, available_labels)`. When `choice` is `None`, reads the current
+/// selection without touching the dropdown.
+fn apply_match_plan(
+    choice: Option<&MatchPlanChoice>,
+    log: &mut Log,
+) -> Result<(Option<String>, Vec<String>), ToolError> {
+    let step = "instant_result_match_plan";
+    let dropdown = shown(json!({ "name": MATCH_PLAN_DROPDOWN }))?
+        .into_iter()
+        .find(|el| el.shown && el.enabled && el.under(INSTANT_RESULT));
+    let Some(dropdown) = dropdown else {
+        if choice.is_some() {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                "InstantResultPanel shows no MatchPlanPresetDropdown to select a match_plan",
+                "Omit match_plan when confirming instant result from this screen.",
+            ));
+        }
+        return Ok((None, Vec::new()));
+    };
+    let current_label = || -> Result<Option<String>, ToolError> {
+        Ok(
+            shown(json!({ "type": "SIText", "name": "text", "under": dropdown.path }))?
+                .into_iter()
+                .find_map(|el| el.text.filter(|t| !t.trim().is_empty())),
+        )
+    };
+    let current = current_label()?;
+    let Some(want) = choice else {
+        return Ok((current, Vec::new()));
+    };
+    let open_floating = || -> Result<Option<Element>, ToolError> {
+        Ok(find(json!({ "name": FLOATING_MENU, "limit": 5 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children > 0))
+    };
+    let menu = if let Some(existing) = open_floating()? {
+        existing
+    } else {
+        press(&dropdown)?;
+        wait_tries(
+            step,
+            "MatchPlanPresetDropdown menu opening",
+            WAIT_TRIES,
+            open_floating,
+        )?
+    };
+    let option_els: Vec<Element> = shown(json!({
+        "type": "SIText",
+        "name": "text",
+        "under": menu.path,
+        "limit": 50
+    }))?
+    .into_iter()
+    .filter(|el| el.shown && el.enabled && el.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+    .collect();
+    let labels: Vec<String> = option_els.iter().filter_map(|el| el.text.clone()).collect();
+    let Some(picked_idx) = resolve_match_plan(want, &labels) else {
+        let _ = press(&dropdown);
+        return Err(ToolError::invalid(
+            format!("no instant-result match plan matches {want:?}"),
+            "Pass match_plan as a 0-based index, an alias (play_for_win, big_win, counter, play_for_draw, settle_for_draw, leave_late, weather_the_storm, strangle, none), or one of details.options.",
+        )
+        .with_details(json!({ "options": labels })));
+    };
+    let chosen_label = labels[picked_idx].clone();
+    press(&option_els[picked_idx])?;
+    wait_tries(
+        step,
+        "chosen match plan showing in MatchPlanPresetDropdown",
+        WAIT_TRIES,
+        || {
+            Ok(current_label()?
+                .filter(|shown| shown.trim().eq_ignore_ascii_case(chosen_label.trim())))
+        },
+    )?;
+    log.push(
+        Stage::InstantResult,
+        format!("selected match plan: {chosen_label}"),
+    );
+    Ok((Some(chosen_label), labels))
+}
+
 /// Put the instant result on from the match screen: open the match settings, switch "Resultado Instantâneo" on, which
 /// opens its confirmation panel, and confirm it. The toggle's own state is not trusted: if the
 /// first press does not open the panel (the switch was on and went off), it is pressed again.
-fn instant_result(log: &mut Log) -> Result<Screen, ToolError> {
+fn instant_result(
+    log: &mut Log,
+    match_plan: Option<&MatchPlanChoice>,
+) -> Result<(Screen, Option<String>, Vec<String>), ToolError> {
     let step = "instant_result";
     let settings = wait_button(
         step,
@@ -486,6 +701,7 @@ fn instant_result(log: &mut Log) -> Result<Screen, ToolError> {
         ));
     }
     log.push(Stage::Match, "switched the instant result on");
+    let (selected_plan, available_plans) = apply_match_plan(match_plan, log)?;
     let confirm = wait_button(step, PRIMARY_LABEL, &[INSTANT_RESULT], true, WAIT_TRIES)?;
     press(&confirm)?;
     let screen = wait_past("simulation", Stage::InstantResult, SIMULATE_TRIES)?;
@@ -493,7 +709,7 @@ fn instant_result(log: &mut Log) -> Result<Screen, ToolError> {
         Stage::InstantResult,
         "confirmed; the game simulated the match",
     );
-    Ok(screen)
+    Ok((screen, selected_plan, available_plans))
 }
 
 /// What the start dialog offers: the start of the match, or only an acknowledgement of a warning.
@@ -995,6 +1211,8 @@ pub fn play(arguments: &Value) -> ToolResult {
     }
     let mut repicked = false;
     let mut simulating = false;
+    let mut selected_plan: Option<String> = None;
+    let mut available_plans: Vec<String> = Vec::new();
     for _ in 0..MAX_STEPS {
         let stage = screen.stage;
         screen = match stage {
@@ -1085,9 +1303,16 @@ pub fn play(arguments: &Value) -> ToolResult {
                     log.push(stage, "stopped on the match screen, as asked");
                     return finish(log, stage, &screen, json!({ "match_screen": read }));
                 }
-                instant_result(&mut log)?
+                let (next_screen, plan, plans) =
+                    instant_result(&mut log, options.match_plan.as_ref())?;
+                selected_plan = plan;
+                available_plans = plans;
+                next_screen
             }
             Stage::InstantResult => {
+                let (plan, plans) = apply_match_plan(options.match_plan.as_ref(), &mut log)?;
+                selected_plan = plan;
+                available_plans = plans;
                 let confirm = wait_button(
                     stage.name(),
                     PRIMARY_LABEL,
@@ -1112,7 +1337,15 @@ pub fn play(arguments: &Value) -> ToolResult {
                 },
             )?,
             Stage::Finished => {
-                let result = read_result(&mut log)?;
+                let mut result = read_result(&mut log)?;
+                if let Some(obj) = result.as_object_mut() {
+                    if let Some(plan) = selected_plan.take() {
+                        obj.insert("match_plan".into(), json!(plan));
+                    }
+                    if !available_plans.is_empty() {
+                        obj.insert("match_plans".into(), json!(available_plans));
+                    }
+                }
                 log.push(stage, "read the result");
                 return finish(log, stage, &screen, result);
             }
@@ -2450,6 +2683,78 @@ mod tests {
     }
 
     #[test]
+    fn resolve_match_plan_handles_index_exact_substring_and_pt_en_aliases() {
+        let labels: Vec<String> = vec![
+            "Não usar plano de jogo",
+            "Jogar para o empate",
+            "Contentar-se com um empate",
+            "Jogar para ganhar",
+            "Tentar uma vitória reforçada",
+            "Jogar fechado e contra-atacar",
+            "Deixar para tarde",
+            "Aguentar a pressão",
+            "Estrangular o jogo",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Index(0), &labels),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Index(8), &labels),
+            Some(8)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Index(9), &labels),
+            None
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("Jogar para ganhar".into()), &labels),
+            Some(3)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("contra-atacar".into()), &labels),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("play_for_win".into()), &labels),
+            Some(3)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("big_win".into()), &labels),
+            Some(4)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("counter".into()), &labels),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("strangle".into()), &labels),
+            Some(8)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("none".into()), &labels),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_match_plan(&MatchPlanChoice::Label("unknown_plan".into()), &labels),
+            None
+        );
+
+        let parsed = Options::parse(&json!({"match_plan": "play_for_win"})).unwrap();
+        assert_eq!(
+            parsed.match_plan,
+            Some(MatchPlanChoice::Label("play_for_win".into()))
+        );
+        let parsed_idx = Options::parse(&json!({"match_plan": 4})).unwrap();
+        assert_eq!(parsed_idx.match_plan, Some(MatchPlanChoice::Index(4)));
+        assert!(Options::parse(&json!({"match_plan": ""})).is_err());
+        assert!(Options::parse(&json!({"match_plan": -1})).is_err());
+    }
+
+    #[test]
     fn progress_is_a_later_stage_and_never_a_frame_in_transit() {
         assert!(Stage::Tactics.is_past(Stage::Fixtures));
         assert!(!Stage::Fixtures.is_past(Stage::Fixtures));
@@ -2701,7 +3006,8 @@ mod tests {
             Options {
                 quick_pick: QuickPick::IfEmpty,
                 watch: false,
-                until: Until::Result
+                until: Until::Result,
+                match_plan: None,
             }
         );
         let options = Options::parse(
