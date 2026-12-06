@@ -1085,6 +1085,100 @@ fn meeting_server(exit_only: bool) -> ScriptedServer {
 }
 
 #[test]
+fn a_player_and_agent_meeting_is_driven_through_sub_actions_and_exit() {
+    let mut round = 0usize;
+    let mut open = true;
+    let server = ScriptedServer::start(move |line| {
+        let request: Value = serde_json::from_str(line).unwrap();
+        let mut elements = Vec::new();
+        match round {
+            0 => {
+                elements.push(el("0/5/0/sub", "VisualElement", "SubActions", "", &[]));
+                elements.push(el(
+                    "0/5/0/sub/0/0",
+                    "SIText",
+                    "text",
+                    "Será que podes dar uma palavrinha ao William Kokolo?",
+                    &["StandardButton", "SubActions"],
+                ));
+            }
+            _ => {
+                elements.push(el(
+                    "0/5/0/exit",
+                    "VisualElement",
+                    "NewsResponseOptionalButtons",
+                    "",
+                    &[],
+                ));
+                elements.push(el(
+                    "0/5/0/exit/0/0",
+                    "SIText",
+                    "text",
+                    "Terminar conversa",
+                    &["StandardButton", "NewsResponseOptionalButtons"],
+                ));
+            }
+        }
+        let result = match request["op"].as_str().unwrap() {
+            "game_state" => game_state(if open {
+                &["PlayerAndAgentMeetingDynamicCard"]
+            } else {
+                &[]
+            }),
+            "ui_find" => find_in(&elements, &request),
+            "ui_press" => {
+                let path = request["path"].as_str().unwrap();
+                if round >= 1 && path == "0/5/0/exit/0/0" {
+                    open = false;
+                } else {
+                    round += 1;
+                }
+                json!({"pressed": true})
+            }
+            op => panic!("unexpected op {op}"),
+        };
+        reply(line, result)
+    });
+    let _env = BridgeEnv::set(server.addr());
+    let listed = meeting(&json!({"list_only": true})).unwrap();
+    assert_eq!(listed["panel"], json!("PlayerAndAgentMeetingDynamicCard"));
+    assert_eq!(listed["groups"][0]["options"].as_array().unwrap().len(), 1);
+
+    let reply = meeting(&json!({})).unwrap();
+    assert_eq!(reply["closed"], json!(true));
+    assert_eq!(reply["concluded"], json!(true));
+    assert_eq!(
+        presses(&server.requests()),
+        ["0/5/0/sub/0/0", "0/5/0/exit/0/0"]
+    );
+}
+
+#[test]
+fn uefa_registration_titles_route_to_game_squad_register() {
+    assert_eq!(
+        tool_for(
+            &[],
+            &["As escolhas no plantel do Académico de Viseu", "Responder"]
+        ),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        tool_for(
+            &[],
+            &[
+                "Académico de Viseu inscreve jogadores para as próximas fases",
+                "Responder"
+            ]
+        ),
+        Some("game_squad_register")
+    );
+    assert_eq!(
+        open_screen_tool(&["PlayerAndAgentMeetingDynamicCard".to_string()]),
+        Some("game_meeting")
+    );
+}
+
+#[test]
 fn a_meeting_follows_the_choices_and_ends_with_the_end_option() {
     let server = meeting_server(false);
     let _env = BridgeEnv::set(server.addr());
