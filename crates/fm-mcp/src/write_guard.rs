@@ -211,6 +211,7 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
                 NativeFlag::GuardOnly
             }
         }
+        "game_agent_offers_manage" => NativeFlag::ConfirmDryRun,
         "game_match_sub"
         | "game_match_tactics"
         | "game_scouting_manage"

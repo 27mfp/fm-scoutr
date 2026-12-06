@@ -1936,33 +1936,73 @@ const INTERACTION_LABELS: [&str; 2] = ["interacção", "interaction"];
 /// The container that holds a quick chat's exit button once the player has answered.
 const QUICK_CHAT_EXIT: &str = "ExitButtonsVisible";
 
+fn find_visible_squad_player_link(player: &str) -> Result<Option<(String, Element)>, ToolError> {
+    let texts = shown(json!({ "name": "primary-text", "limit": 200 }))?;
+    let mut best: Option<(u8, String, Element)> = None;
+    for el in texts {
+        if !el.under("player-name-button-template") {
+            continue;
+        }
+        if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
+            continue;
+        }
+        let Some(name) = plain(&el) else {
+            continue;
+        };
+        if let Some(score) = match_label_score(&name, player)
+            && best.as_ref().is_none_or(|(s, ..)| score > *s)
+        {
+            best = Some((score, name, el));
+        }
+    }
+    Ok(best.map(|(_, name, el)| (name, el)))
+}
+
 fn open_squad_player_report(player: &str) -> Result<String, ToolError> {
-    // Always open from SquadScreen so we pick our own player rather than a namesake from the
-    // global player database.
+    // Always open from SquadScreen first so we pick our own player rather than a namesake from
+    // the global player database.
     bridge::open_tab(Some(SQUAD_SCREEN))?;
     wait_for_panel(PLAYER_REPORT, SQUAD_SCREEN)?;
     pause();
+
+    // Fast path: check currently visible rows on SquadScreen (preserves mock-bridge tests).
+    if let Some((matched_name, link_el)) = find_visible_squad_player_link(player)? {
+        bridge::ui_follow_link(&link_el.path, None, 0)?;
+        wait_for_panel(PLAYER_REPORT, PLAYER_REPORT)?;
+        pause();
+        return Ok(matched_name);
+    }
+
+    // Scroll SquadScreen's virtualised `playertable` (typically ~12 rows visible out of 24+).
+    if let Some(scroll) = find(json!({ "type": "SIScrollView", "limit": 30 }))?
+        .into_iter()
+        .find(|sv| sv.shown && sv.under("playertable") && !sv.under("ScrollView_Headers"))
+    {
+        let mut offset = 0.0_f64;
+        for step in 0..10 {
+            if step > 0 {
+                offset += 360.0;
+                let _ = bridge::ui_set_value(&scroll.path, json!(offset));
+                pause();
+            }
+            if let Some((matched_name, link_el)) = find_visible_squad_player_link(player)? {
+                bridge::ui_follow_link(&link_el.path, None, 0)?;
+                wait_for_panel(PLAYER_REPORT, PLAYER_REPORT)?;
+                pause();
+                return Ok(matched_name);
+            }
+        }
+        let _ = bridge::ui_set_value(&scroll.path, json!(0.0));
+    }
+
+    // Fallback: handles overlay cards sitting on top of SquadScreen or Sub-23/Sub-19 players.
+    if let Ok(matched_name) = crate::game::recruitment::open_own_player(player) {
+        return Ok(matched_name);
+    }
+
     let (matched_name, link_el) =
         wait_for(PLAYER_REPORT, "squad player link on SquadScreen", || {
-            let texts = shown(json!({ "name": "primary-text", "limit": 200 }))?;
-            let mut best: Option<(u8, String, Element)> = None;
-            for el in texts {
-                if !el.under("player-name-button-template") {
-                    continue;
-                }
-                if !el.text.as_deref().is_some_and(|t| t.contains("link=\"0\"")) {
-                    continue;
-                }
-                let Some(name) = plain(&el) else {
-                    continue;
-                };
-                if let Some(score) = match_label_score(&name, player) {
-                    if best.as_ref().is_none_or(|(s, ..)| score > *s) {
-                        best = Some((score, name, el));
-                    }
-                }
-            }
-            Ok(best.map(|(_, name, el)| (name, el)))
+            find_visible_squad_player_link(player)
         })?;
     bridge::ui_follow_link(&link_el.path, None, 0)?;
     wait_for_panel(PLAYER_REPORT, PLAYER_REPORT)?;
@@ -7870,6 +7910,156 @@ mod pending_actions {
     }
 }
 
+/// Dismiss FM 27's first-visit `TutorialDialog` ("Entendi" / "Got it") when it covers a newly
+/// opened club card.
+fn dismiss_tutorial_dialog() -> Result<(), ToolError> {
+    if !panel_open("TutorialDialog")? {
+        return Ok(());
+    }
+    if let Some(btn) = shown(json!({ "name": "EndTutorialButton", "limit": 5 }))?
+        .into_iter()
+        .find(|b| b.enabled)
+    {
+        press(&btn)?;
+        let _ = poll_for(MENU_TRIES, || {
+            Ok((!panel_open("TutorialDialog")?).then_some(()))
+        });
+    }
+    Ok(())
+}
+
+/// Parse `ClubFinancesCard` `SIText` elements into structured balances, budgets, projections,
+/// and monthly income/expenditure tables.
+fn parse_finances_card(texts: &[Element]) -> Value {
+    let by_name = |name: &str| -> Option<String> {
+        texts
+            .iter()
+            .find(|t| t.name.as_deref() == Some(name))
+            .and_then(plain)
+    };
+    let overall_balance = by_name("OveralValue");
+    let season_projection = by_name("ProjectionsValue");
+    let monthly_income_total = by_name("IncomeValue");
+    let monthly_expenditure_total = by_name("ExpenditureValue");
+
+    // Extract the three budget tiles (Transfer, Wage, Scouting) by their structural container
+    // ancestors (`AvailableBudget`, `tile-states-wage-budget-small`, `AvailableBudgetFrame`).
+    let mut transfer_budget: Option<String> = None;
+    let mut wage_budget: Option<String> = None;
+    let mut scouting_budget: Option<String> = None;
+    for el in texts
+        .iter()
+        .filter(|t| t.name.as_deref() == Some("AvailableValueText"))
+    {
+        let Some(val) = plain(el) else { continue };
+        if el.under("tile-states-wage-budget-small") {
+            wage_budget = Some(val);
+        } else if el.under("Frame1000003019") {
+            transfer_budget = Some(val);
+        } else if el.under("AvailableValueFrame") && transfer_budget.is_some() {
+            scouting_budget = Some(val);
+        } else if transfer_budget.is_none() {
+            transfer_budget = Some(val);
+        } else if wage_budget.is_none() {
+            wage_budget = Some(val);
+        } else if scouting_budget.is_none() {
+            scouting_budget = Some(val);
+        }
+    }
+
+    // Parse 4-column breakdown tables (`Detail`, `Total`, `% of Total`, `Last Month`) for
+    // Income (between `IncomeValue` and `ExpenditureText`) and Expenditure (after `ExpenditureValue`).
+    let income_start = texts
+        .iter()
+        .position(|t| t.name.as_deref() == Some("IncomeValue"));
+    let exp_start = texts
+        .iter()
+        .position(|t| t.name.as_deref() == Some("ExpenditureText"));
+    let exp_val_start = texts
+        .iter()
+        .position(|t| t.name.as_deref() == Some("ExpenditureValue"));
+
+    let parse_table_rows = |slice: &[Element]| -> Vec<Value> {
+        let cells: Vec<String> = slice
+            .iter()
+            .filter(|t| t.name.as_deref() == Some("Text"))
+            .filter_map(plain)
+            .collect();
+        cells
+            .chunks_exact(4)
+            .map(|row| {
+                json!({
+                    "detail": row[0],
+                    "total": row[1],
+                    "percent_of_total": row[2],
+                    "last_month_change": row[3],
+                })
+            })
+            .collect()
+    };
+
+    let income_breakdown = match (income_start, exp_start) {
+        (Some(s), Some(e)) if s < e => parse_table_rows(&texts[s + 1..e]),
+        (Some(s), None) => parse_table_rows(&texts[s + 1..]),
+        _ => Vec::new(),
+    };
+    let expenditure_breakdown = match exp_val_start {
+        Some(s) => parse_table_rows(&texts[s + 1..]),
+        None => Vec::new(),
+    };
+
+    json!({
+        "overall_balance": overall_balance,
+        "season_projection": season_projection,
+        "transfer_budget": transfer_budget,
+        "wage_budget": wage_budget,
+        "scouting_budget": scouting_budget,
+        "monthly_income_total": monthly_income_total,
+        "monthly_expenditure_total": monthly_expenditure_total,
+        "income_breakdown": income_breakdown,
+        "expenditure_breakdown": expenditure_breakdown,
+    })
+}
+
+/// The `game_finances_read` tool: open `ClubFinancesCard` on `ClubScreen` (via `SelectSubtabEvent`,
+/// dismissing any first-visit tutorial dialog) and return live club finances (overall balance,
+/// season projection, transfer/wage/scouting budgets, and monthly income/expenditure tables).
+pub fn finances_read(_arguments: &Value) -> ToolResult {
+    const FINANCES_CARD: &str = "ClubFinancesCard";
+    if !crate::game::secondary_tabs::open_by_event(CLUB_SCREEN, FINANCES_CARD)? {
+        bridge::open_tab(Some(CLUB_SCREEN))?;
+        wait_for_panel(FINANCES_CARD, CLUB_SCREEN)?;
+        pause();
+        if !panel_open(FINANCES_CARD)? {
+            let link = crate::game::ui::shown_labelled(
+                json!({ "type": "SIText", "limit": 60 }),
+                &["Finanças", "Finances"],
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                not_confirmed(FINANCES_CARD, "Finances entry not found on ClubScreen")
+            })?;
+            press(&link)?;
+            wait_for_panel(FINANCES_CARD, FINANCES_CARD)?;
+        }
+    }
+    dismiss_tutorial_dialog()?;
+    let card = wait_for(FINANCES_CARD, "ClubFinancesCard showing", || {
+        Ok(find(json!({ "name": FINANCES_CARD, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown))
+    })?;
+    let texts = wait_for(FINANCES_CARD, "finance values loaded", || {
+        let ts = shown(json!({ "type": "SIText", "under": card.path, "limit": 200 }))?;
+        let ready = ts
+            .iter()
+            .any(|t| matches!(t.name.as_deref(), Some("OveralValue" | "IncomeValue")));
+        Ok(ready.then_some(ts))
+    })?;
+    Ok(parse_finances_card(&texts))
+}
+
 #[allow(unused_imports)]
 pub use pending_actions::{
     discipline_manage, friendly_cancel, internationals_manage, medical_manage,
@@ -9837,5 +10027,146 @@ mod tests {
         .unwrap_err();
         assert_eq!(unavail.code, crate::reply::Code::PreconditionFailed);
         assert!(unavail.next_step.contains("game_inbox_respond"));
+    }
+
+    #[test]
+    fn parse_finances_card_extracts_balances_budgets_and_tables() {
+        let mk = |name: Option<&str>, text: &str, ancestors: &[&str]| -> Element {
+            Element::parse(&json!({
+                "path": "0/fin/x",
+                "name": name,
+                "type": "SIText",
+                "text": text,
+                "shown": true,
+                "enabled": true,
+                "ancestors": ancestors,
+            }))
+        };
+        let texts = vec![
+            mk(Some("OveralValue"), "1,53M €", &["OverallBalance"]),
+            mk(Some("ProjectionsValue"), "-3,68M€", &["Projection"]),
+            mk(Some("AvailableValueText"), "0 €", &["Frame1000003019"]),
+            mk(
+                Some("AvailableValueText"),
+                "3,3m € p/s",
+                &["tile-states-wage-budget-small"],
+            ),
+            mk(
+                Some("AvailableValueText"),
+                "112m €",
+                &["AvailableValueFrame"],
+            ),
+            mk(Some("IncomeValue"), "145m €", &["Income"]),
+            mk(Some("Text"), "Receitas de Bilheteira", &["Row"]),
+            mk(Some("Text"), "61 318 €", &["Row"]),
+            mk(Some("Text"), "42%", &["Row"]),
+            mk(Some("Text"), "0%", &["Row"]),
+            mk(Some("ExpenditureText"), "Despesa", &["ExpHeader"]),
+            mk(Some("ExpenditureValue"), "222m €", &["ExpHeader"]),
+            mk(Some("Text"), "Salários de Jogadores", &["Row"]),
+            mk(Some("Text"), "81 800 €", &["Row"]),
+            mk(Some("Text"), "36%", &["Row"]),
+            mk(Some("Text"), "0%", &["Row"]),
+        ];
+        let parsed = super::parse_finances_card(&texts);
+        assert_eq!(parsed["overall_balance"], json!("1,53M €"));
+        assert_eq!(parsed["season_projection"], json!("-3,68M€"));
+        assert_eq!(parsed["transfer_budget"], json!("0 €"));
+        assert_eq!(parsed["wage_budget"], json!("3,3m € p/s"));
+        assert_eq!(parsed["scouting_budget"], json!("112m €"));
+        assert_eq!(parsed["monthly_income_total"], json!("145m €"));
+        assert_eq!(parsed["monthly_expenditure_total"], json!("222m €"));
+        assert_eq!(
+            parsed["income_breakdown"],
+            json!([{
+                "detail": "Receitas de Bilheteira",
+                "total": "61 318 €",
+                "percent_of_total": "42%",
+                "last_month_change": "0%",
+            }])
+        );
+        assert_eq!(
+            parsed["expenditure_breakdown"],
+            json!([{
+                "detail": "Salários de Jogadores",
+                "total": "81 800 €",
+                "percent_of_total": "36%",
+                "last_month_change": "0%",
+            }])
+        );
+    }
+
+    #[test]
+    fn open_squad_player_report_scrolls_playertable_for_offscreen_row() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        let scrolled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_scroll = std::sync::Arc::clone(&scrolled);
+        let opened_report = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_report = std::sync::Arc::clone(&opened_report);
+        let server = ScriptedServer::start(move |line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            let result = match req["op"].as_str().unwrap() {
+                "open_tab" => json!({"dispatched": true}),
+                "game_state" => json!({
+                    "phase": "in_game",
+                    "open_panels": if seen_report.load(std::sync::atomic::Ordering::SeqCst) {
+                        vec![PLAYER_REPORT]
+                    } else {
+                        vec![SQUAD_SCREEN]
+                    }
+                }),
+                "ui_find" => match (req["name"].as_str(), req["type"].as_str()) {
+                    (Some("primary-text"), _) => {
+                        if seen_scroll.load(std::sync::atomic::Ordering::SeqCst) {
+                            json!({"matches": [{
+                                "path": "0/squad/row20/name",
+                                "name": "primary-text",
+                                "type": "SIText",
+                                "text": "<link=\"0\">Paulinho</link>",
+                                "shown": true,
+                                "enabled": true,
+                                "ancestors": ["player-name-button-template", "playertable"]
+                            }]})
+                        } else {
+                            json!({"matches": [{
+                                "path": "0/squad/row0/name",
+                                "name": "primary-text",
+                                "type": "SIText",
+                                "text": "<link=\"0\">Luís Silva</link>",
+                                "shown": true,
+                                "enabled": true,
+                                "ancestors": ["player-name-button-template", "playertable"]
+                            }]})
+                        }
+                    }
+                    (_, Some("SIScrollView")) => json!({"matches": [{
+                        "path": "0/squad/playertable/scroll",
+                        "name": "ScrollView",
+                        "type": "SIScrollView",
+                        "shown": true,
+                        "enabled": true,
+                        "ancestors": ["playertable"]
+                    }]}),
+                    _ => json!({"matches": []}),
+                },
+                "ui_set_value" => {
+                    assert_eq!(req["path"], json!("0/squad/playertable/scroll"));
+                    seen_scroll.store(true, std::sync::atomic::Ordering::SeqCst);
+                    json!({"set": true})
+                }
+                "ui_press" | "ui_follow_link" => {
+                    assert_eq!(req["path"], json!("0/squad/row20/name"));
+                    seen_report.store(true, std::sync::atomic::Ordering::SeqCst);
+                    json!({"followed": true})
+                }
+                op => panic!("unexpected op {op}"),
+            };
+            json!({"id": id_of(line), "ok": true, "result": result}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let matched = super::open_squad_player_report("Paulinho").unwrap();
+        assert_eq!(matched, "Paulinho");
+        assert!(scrolled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(opened_report.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

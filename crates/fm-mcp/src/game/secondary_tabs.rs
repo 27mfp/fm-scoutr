@@ -36,9 +36,10 @@ const fn bound(panel: &'static str, asset_guid: &'static str) -> SecondaryTab {
 /// carries the manager's id, Transfer Status carries the viewed player's id on `PlayerReport`,
 /// Messages (`PortalMessagesTool`) carries no object id (like `GoOnHolidayCard`, `ObjectUniqueID`
 /// is `-1` and the panel binds `human.Team` from the portal), and the others carry the club's.
-const ROWS: [SecondaryTab; 33] = [
+const ROWS: [SecondaryTab; 35] = [
     // ClubScreen
     bound("ClubVisionCard", "eeeab88fa446f5147a744eefc51bf031"),
+    bound("ClubFinancesCard", "bfe8536ad46ef054cb5682ca44d91b0c"),
     bound("ClubFacilitiesCard", "6ac245609970052488a498460d16d4f7"),
     bound("ClubAffiliatesCard", "08c2d1212edd2e4479a4e725a4d6bc85"),
     bound("ClubSupportersCard", "0bc05f9601b07db468b6ec7078a417db"),
@@ -62,6 +63,10 @@ const ROWS: [SecondaryTab; 33] = [
     ),
     // RecruitmentScreen
     bound("RecruitmentClausesCard", "13766ffa5c7373840b9107ebea20da52"),
+    bound(
+        "RecruitmentAgentOffersCard",
+        "ab4a032f168f1404bba7507b09e1cc64",
+    ),
     bound(
         "RecruitmentScoutAssignmentsCard",
         "5ccd19d87218c4a40b10dd2f612884da",
