@@ -1,17 +1,17 @@
-//! The window: the save list, the import progress and the players table.
-//!
-//! Everything that can take longer than a frame — reading saves, importing one, decoding the
-//! player rows — runs on its own thread and reports back through one channel that a single
-//! gpui task drains. That keeps the import's minute off the UI thread without moving any reader
-//! or store logic into the app. The name query runs on a worker; the window filters the rows
-//! already in memory when the matching uids arrive.
-//!
-//! [`FmScoutr`] and its constructor live here; what it does is split by concern. `worker` holds
-//! the messages and the one place they are applied, `selection` the save list, `import` the
-//! catalog's snapshots, `snapshot` the rows read from one, `tabs` the other tabs' reads, `edit`
-//! the two writes, `keys` the shortcuts and `state` the small types they share. `render/` is the
-//! markup.
+//! Main `FmScoutr` GPUI window state, construction, shared helpers, and root render.
 
+use fm_core::SaveInfo;
+use fm_core::backup::{self, Backup};
+use fm_store::View as CatalogView;
+use fm_store::{Catalog, CatalogRow, CatalogTable, PlayerRow, Progress, Result as SRes, Snapshot};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, PathPromptOptions,
+    Render, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::table::{Table, TableEvent};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeMode, h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,38 +19,30 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Instant, SystemTime};
 
-use fm_core::SaveInfo;
-use fm_core::backup::{self, Backup};
-use fm_store::{CatalogRow, CatalogTable, PlayerRow, Progress, Snapshot, View as CatalogView};
-use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, IntoElement, KeyBinding, PathPromptOptions,
-    Render, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
-};
-use gpui_component::Icon;
-use gpui_component::input::InputState;
-use gpui_component::table::{Table, TableEvent};
-use gpui_component::{
-    ActiveTheme, Disableable, Sizable, Theme, ThemeMode, button::Button, button::ButtonVariants,
-    h_flex, v_flex,
-};
-
-#[cfg(test)]
-mod edit_tests;
-#[cfg(test)]
-mod manage_tests;
-#[cfg(test)]
-mod players_tests;
-#[cfg(test)]
-mod ui_tests;
-#[cfg(test)]
-mod view_tests;
+macro_rules! ret {
+    ($c:expr $(=> $v:expr)?) => { if $c { return $($v)?; } };
+}
+macro_rules! some {
+    ($e:expr $(=> $v:expr)?) => { match $e { Some(v) => v, None => return $($v)? } };
+}
+macro_rules! make_scoutr {
+    ($($k:ident $(: $v:expr)?),* $(,)? ; $($d:ident),* $(,)?) => {
+        Self { $($k $(: $v)?,)* $($d: Default::default(),)* }
+    };
+}
 
 mod edit;
+#[cfg(test)]
+mod edit_tests;
 mod import;
 mod keys;
 mod manage;
+#[cfg(test)]
+mod manage_tests;
 pub(crate) mod player_profile_data;
-mod render;
+#[cfg(test)]
+mod players_tests;
+pub(crate) mod render;
 mod saved_filters;
 mod selection;
 mod shortlist;
@@ -61,87 +53,113 @@ mod table_fit;
 mod tabs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui_tests;
+#[cfg(test)]
+mod view_tests;
 mod worker;
-
-use player_profile_data::ProfileSection;
-
-use edit::*;
-pub use keys::bind_switcher_keys;
-use selection::*;
-use state::*;
-use worker::*;
 
 use crate::catalog_table::{self, CatalogTableState};
 use crate::club_profile::ClubProfile;
 use crate::compare_view::{self, CompareRead, KeysState, PairState, Picker};
-use crate::dashboard_view;
 use crate::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_line, slug};
-use crate::fixtures_view;
 use crate::graphics::Graphics;
 use crate::i18n::{self, Language};
 use crate::icons::Glyph;
-use crate::labels;
-use crate::manage_boards;
-use crate::manage_forms;
-use crate::manage_view;
 use crate::notes::{self, NoteKind};
 use crate::player_compare::{ComparePlayer, PlayerComparison};
 use crate::player_edit::{self, EditStatus, PlayerEdit};
 use crate::players_table::{self, PlayerTableState};
-use crate::preferences::{self, Preferences};
+use crate::preferences::{self as pr, MAX_UI_SCALE, MIN_UI_SCALE, Preferences};
 use crate::saves::{self, SaveEntry};
 use crate::saves_list::{self, Group};
 use crate::saves_view::{self, SavesView};
-use crate::squad_view;
 use crate::staff_profile::StaffProfile;
 use crate::tables_view::{self, TableState, TablesView};
-use crate::tactical_ai;
+use crate::{custom_presets as cp, preferences, saved_filters as sf, shortlist as sl};
+use crate::{dashboard_view, fixtures_view, labels, manage_boards, manage_forms, manage_view};
+use crate::{squad_view, tactical_ai};
+pub use keys::bind_switcher_keys;
+use {edit::*, player_profile_data::ProfileSection, selection::*, state::*, worker::*};
 
-/// The tables share a viewport with the save sidebar. Using the full window width makes the
-/// name/club columns too wide and hides useful CA/PA values in a half-screen window.
-pub(crate) fn sidebar_width(window: &Window, collapsed: bool) -> f32 {
-    let width = f32::from(window.viewport_size().width);
-    if collapsed {
-        return 60.;
-    }
-    if width < 780. {
-        220.
-    } else if width < 1050. {
-        280.
-    } else {
-        340.
-    }
+pub(super) type Cx<'a> = Context<'a, FmScoutr>;
+pub(super) type Win = Window;
+pub(super) type Res<T> = Result<T, String>;
+type Roots = fn() -> Vec<PathBuf>;
+type Inp = Entity<InputState>;
+type Sh = SharedString;
+type ProfileJsonCache = (
+    i64,
+    i64,
+    usize,
+    Rc<serde_json::Value>,
+    Rc<Vec<tactical_ai::RoleRating>>,
+);
+type SquadOverviewCache = (usize, usize, Option<String>, squad_view::SquadOverview);
+
+pub(super) fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
-
-pub(crate) fn table_available_width(window: &Window, collapsed: bool) -> f32 {
-    (f32::from(window.viewport_size().width) - sidebar_width(window, collapsed) - 40.).max(320.)
+pub(super) fn ro_cat<T>(p: &Path, f: impl FnOnce(&Catalog) -> SRes<T>) -> Res<T> {
+    Catalog::open_read_only(p)
+        .and_then(|c| f(&c))
+        .map_err(|e| e.to_string())
 }
-
-/// Apply the display-only theme and zoom preferences at startup and after a settings change.
-///
-/// The UI scale is applied twice on purpose: `set_rem_size` scales rem-based component spacing,
-/// and the theme's font sizes scale text that components set in pixels. Neither touches the
-/// game's calendar, the catalog or any save byte.
-pub(crate) fn apply_appearance(preferences: &Preferences, window: &mut Window, cx: &mut App) {
-    use crate::preferences::ThemeChoice;
-
-    let mode = match preferences.theme {
-        ThemeChoice::System => ThemeMode::from(window.appearance()),
-        ThemeChoice::Light => ThemeMode::Light,
-        ThemeChoice::Dark => ThemeMode::Dark,
+pub(super) fn inp_trim(e: &Inp, cx: &Cx<'_>) -> String {
+    e.read(cx).value().trim().to_owned()
+}
+pub(super) fn set_inp(e: &Inp, v: String, w: &mut Win, cx: &mut Cx<'_>) {
+    e.update(cx, |s, cx| s.set_value(v, w, cx));
+}
+pub(crate) fn sidebar_width(w: &Window, collapsed: bool) -> f32 {
+    const W: [f32; 3] = [220., 280., 340.];
+    let vw = f32::from(w.viewport_size().width);
+    [W[(vw >= 780.) as usize + (vw >= 1050.) as usize], 60.][collapsed as usize]
+}
+pub(crate) fn table_available_width(w: &Window, collapsed: bool) -> f32 {
+    (f32::from(w.viewport_size().width) - sidebar_width(w, collapsed) - 40.).max(320.)
+}
+pub(crate) fn apply_appearance(prefs: &Preferences, w: &mut Window, cx: &mut App) {
+    use pr::ThemeChoice as T;
+    let m = match prefs.theme {
+        T::System => ThemeMode::from(w.appearance()),
+        T::Light => ThemeMode::Light,
+        T::Dark => ThemeMode::Dark,
     };
-    Theme::change(mode, Some(window), cx);
-    let scale = preferences.ui_scale.clamp(
-        crate::preferences::MIN_UI_SCALE,
-        crate::preferences::MAX_UI_SCALE,
-    ) as f32;
-    window.set_rem_size(px(16.0 * scale));
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(16.0 * scale);
-    theme.mono_font_size = px(13.0 * scale);
+    Theme::change(m, Some(w), cx);
+    let s = prefs.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) as f32;
+    w.set_rem_size(px(16.0 * s));
+    let t = Theme::global_mut(cx);
+    (t.font_size, t.mono_font_size) = (px(16.0 * s), px(13.0 * s));
+}
+pub(super) fn new_input(
+    ph: impl Into<Sh>,
+    init: Option<String>,
+    w: &mut Win,
+    cx: &mut Cx<'_>,
+) -> Inp {
+    let ph = ph.into();
+    cx.new(|cx| {
+        let mut s = InputState::new(w, cx).placeholder(ph);
+        let v = init.filter(|v| !v.is_empty());
+        let _ = v.map(|v| s.set_value(v, w, cx));
+        s
+    })
+}
+pub(super) fn on_input_change(
+    ent: &Inp,
+    cx: &mut Cx<'_>,
+    mut f: impl FnMut(&mut FmScoutr, Inp, &mut Cx<'_>) + 'static,
+) -> Subscription {
+    cx.subscribe(ent, move |t, e, ev: &InputEvent, cx| {
+        let _ = matches!(ev, InputEvent::Change).then(|| f(t, e, cx));
+    })
+}
+fn ld<T>(c: &Path, e: &str, p: fn() -> PathBuf, l: fn(&Path) -> T) -> (PathBuf, T) {
+    let path = if cfg!(test) { c.with_extension(e) } else { p() };
+    (path.clone(), l(&path))
 }
 
-/// One preloaded browsable catalog table (Clubs or Staff) and its UI state.
 pub(crate) struct CatalogSlot {
     pub(crate) rows: Rc<Vec<CatalogRow>>,
     pub(crate) visible: Rc<Vec<u32>>,
@@ -151,28 +169,12 @@ pub(crate) struct CatalogSlot {
     pub(crate) headers: &'static [&'static str],
     pub(crate) loaded_for: Option<i64>,
 }
-
 impl CatalogSlot {
     pub(crate) fn new() -> Self {
-        Self {
-            rows: Rc::new(Vec::new()),
-            visible: Rc::new(Vec::new()),
-            table: None,
-            table_subscription: None,
-            state: LoadState::Empty,
-            headers: &[],
-            loaded_for: None,
-        }
+        make_scoutr!(state: LoadState::Empty; rows, visible, table, table_subscription, headers, loaded_for)
     }
-
     pub(super) fn clear(&mut self) {
-        self.rows = Rc::new(Vec::new());
-        self.visible = Rc::new(Vec::new());
-        self.table = None;
-        self.table_subscription = None;
-        self.state = LoadState::Empty;
-        self.headers = &[];
-        self.loaded_for = None;
+        *self = Self::new();
     }
 }
 
@@ -185,24 +187,16 @@ pub struct FmScoutr {
     save_watch: SaveWatch,
     save_folder_pending: bool,
     save_folder_error: Option<String>,
-    /// The careers currently expanded in the sidebar, by container name. Starts empty so all
-    /// careers begin minimized on launch.
     pub(super) expanded_careers: HashSet<String>,
-    /// Careers whose full save list (beyond `DEFAULT_VISIBLE_SAVES`) is expanded in the sidebar.
     pub(super) expanded_save_lists: HashSet<String>,
     snapshots: Vec<Snapshot>,
     selected: Option<usize>,
-    /// The metadata captured when the reader requested removal (never a mutable index).
     remove_pending: Option<SaveEntry>,
     remove_running: Option<PathBuf>,
     remove_message: Option<Result<String, String>>,
     sidebar_collapsed: bool,
-    /// Where the save list was scrolled, kept while the sidebar is folded away.
     sidebar_scroll: gpui::ScrollHandle,
-    /// The window size and rem size the sidebar was last drawn at: a change scrolls the
-    /// selected save back into view.
     sidebar_layout: Option<(f32, f32, f32)>,
-    /// Frames left in which to scroll the selected save into view after such a change.
     sidebar_follow: u8,
     sidebar_animation: sidebar_animation::SidebarAnimation,
     show_settings: bool,
@@ -211,8 +205,6 @@ pub struct FmScoutr {
     display_preferences_path: PathBuf,
     display_preferences_error: Option<String>,
     import: Option<ImportState>,
-    /// The save revision an automatic import already attempted, so a failed import is not retried
-    /// every time the folder watcher reports the same file.
     auto_import_attempt: Option<(PathBuf, Option<SystemTime>)>,
     view: View,
     graphics: Rc<Graphics>,
@@ -220,67 +212,51 @@ pub struct FmScoutr {
     graphics_folder: Option<PathBuf>,
     graphics_error: Option<String>,
     players: Rc<Vec<PlayerView>>,
-    /// Save-local nation ID to display name map for the loaded snapshot.
     pub(super) nations_map: Rc<HashMap<i64, String>>,
-    /// Player row uid to the game's person uid, for portraits outside the players table.
     person_uids: HashMap<i64, i64>,
-    /// A folder change arrived while a scan was running; run it again when that one ends.
     rescan_pending: bool,
     visible: Rc<Vec<u32>>,
     table: Option<Entity<PlayerTableState>>,
     player_table_subscription: Option<Subscription>,
-    /// Whether the Players optional-column picker popover is open.
     pub(super) show_column_picker: bool,
     player_profile: Option<OpenPlayerProfile>,
     player_profile_all_fields: bool,
     player_profile_section: ProfileSection,
     player_history: Option<PlayerHistory>,
     player_progression: Option<PlayerProgression>,
-    /// The player chosen for a comparison, and the pair once the second one is picked.
     compare_candidate: Option<ComparePlayer>,
     player_comparison: Option<PlayerComparison>,
     compare_error: Option<String>,
-    /// The staged edit of the player currently open, if any.
     player_edit: Option<PlayerEdit>,
     edit_error: Option<String>,
-    /// The squad preset awaiting confirmation, and the last bulk outcome for this save.
     bulk_pending: Option<String>,
-    /// Custom bulk edit preset staged from the Squad tab, if any.
     custom_bulk_open: bool,
     custom_bulk_field: &'static str,
     custom_bulk_op: fm_core::patch::PresetOp,
     custom_bulk_value: Entity<InputState>,
     custom_bulk_preset: Option<fm_core::patch::Preset>,
     custom_preset_name: Entity<InputState>,
-    custom_preset_draft: Vec<crate::custom_presets::SavedPresetField>,
+    custom_preset_draft: Vec<cp::SavedPresetField>,
     custom_field_filter: Entity<InputState>,
-    custom_presets: crate::custom_presets::CustomPresets,
+    custom_presets: cp::CustomPresets,
     custom_presets_path: PathBuf,
     custom_presets_error: Option<String>,
-    /// Offline Best XI solver state inside the Squad tab.
     best_xi_open: bool,
     best_xi_formation: &'static str,
     best_xi_first_team_only: bool,
     best_xi: Option<tactical_ai::BestXiResult>,
-    /// Extra club counts read alongside Squad (active typed injuries & players loaned out).
     squad_injured_count: usize,
     squad_loaned_out_count: usize,
     bulk_confirm_borrowed: bool,
     bulk_first_team_only: bool,
     bulk_outcome: Option<Result<EditOutcome, String>>,
     bulk_running: bool,
-    /// The step the running squad preset has reached, as its worker names them.
     bulk_phase: Option<fm_core::patch::Phase>,
-    /// The step the running player edit has reached, and the player it is for.
     player_edit_phase: Option<(u32, fm_core::patch::Phase)>,
     bulk_save: Option<PathBuf>,
     players_state: LoadState,
     loaded_for: Option<i64>,
-    /// The source file and stamp for the last unified `.fm` preload (managed club, squad,
-    /// fixtures, dashboard).
     save_preload_source: Option<(PathBuf, Option<SystemTime>)>,
-    /// The source file and stamp for the last managed-club read. Late results for another
-    /// career or an older file revision must never highlight the current career's players.
     managed_club_source: Option<(PathBuf, Option<SystemTime>)>,
     managed_club: Option<(u32, String)>,
     highlight_my_club: bool,
@@ -288,10 +264,8 @@ pub struct FmScoutr {
     pub(super) staff_catalog: CatalogSlot,
     compare: compare_view::CompareView,
     squad: squad_view::SquadView,
-    /// The staff member a Staff row click opened, read-only.
     staff_profile: Option<StaffProfile>,
     club_profile: Option<ClubProfile>,
-    /// Active tab index in the Club Profile drawer.
     pub(super) club_profile_tab: usize,
     saves_pane: SavesView,
     tables: TablesView,
@@ -308,37 +282,30 @@ pub struct FmScoutr {
     edit_journals: Vec<manage_view::JournalItem>,
     journal_undo_running: Option<PathBuf>,
     journal_undo_outcome: Option<(PathBuf, Result<EditOutcome, String>)>,
-    /// Per-career notes for players and clubs.
     notes: notes::Notes,
     notes_path: PathBuf,
     notes_error: Option<String>,
     note_input: Entity<InputState>,
     note_target: Option<(NoteKind, i64)>,
-    /// Live shortlist synchronization state.
     shortlist_sync_running: bool,
     shortlist_sync_status: Option<Result<String, String>>,
-    /// Global Ctrl+K command palette.
     palette_open: bool,
     palette_input: Entity<InputState>,
     palette_selected: usize,
-    /// Periodic live bridge poll tick counter (125 * 40ms = 5s).
+    pub(super) palette_cache: render::palette::PaletteCache,
+    pub(super) profile_json_cache: Option<ProfileJsonCache>,
+    pub(super) squad_overview_cache: Option<SquadOverviewCache>,
     live_poll_ticks: u16,
     inputs: Inputs,
     show_ability_filters: bool,
     show_more_filters: bool,
-    /// The Players filter that keeps only the human manager's club.
     my_club_filter: bool,
-    /// When managing a club whose gender is known (`0` = men's, `1` = women's), hide players at
-    /// opposite-gender clubs while keeping free agents.
     same_gender_filter: bool,
-    /// The reader's starred players per career, its file, and the last failure to write it.
-    shortlist: crate::shortlist::Shortlist,
+    shortlist: sl::Shortlist,
     shortlist_path: PathBuf,
     shortlist_error: Option<String>,
-    /// The Players filter that keeps only the selected career's starred players.
     shortlist_filter: bool,
-    /// Named filter combinations, their file, the name being typed and the last write failure.
-    saved_filters: crate::saved_filters::SavedFilters,
+    saved_filters: sf::SavedFilters,
     saved_filters_path: PathBuf,
     saved_filters_error: Option<String>,
     saved_filter_name: Entity<InputState>,
@@ -352,479 +319,185 @@ pub struct FmScoutr {
     events: Receiver<Worker>,
     sender: Sender<Worker>,
     _subscriptions: Vec<Subscription>,
-    /// The measured height of the Players and Clubs/Staff tables; see [`table_fit`].
     table_fit: Rc<table_fit::TableFit>,
 }
 
 impl FmScoutr {
-    pub fn new(
-        catalog_path: PathBuf,
-        started: Instant,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_save_roots(catalog_path, started, window, cx, saves::roots)
+    pub fn new(cat: PathBuf, started: Instant, w: &mut Window, cx: &mut Cx<'_>) -> Self {
+        Self::with_save_roots(cat, started, w, cx, saves::roots)
     }
-
-    fn with_save_roots(
-        catalog_path: PathBuf,
-        started: Instant,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        roots: fn() -> Vec<PathBuf>,
-    ) -> Self {
+    fn with_save_roots(cat: PathBuf, st: Instant, w: &mut Win, cx: &mut Cx<'_>, r: Roots) -> Self {
         let (sender, events) = mpsc::channel();
-        let inputs = Inputs::new(window, cx);
-        let mut subscriptions: Vec<Subscription> = inputs
-            .all()
-            .map(|state| {
-                cx.subscribe(
-                    state,
-                    |this, _, event: &gpui_component::input::InputEvent, cx| {
-                        if matches!(event, gpui_component::input::InputEvent::Change) {
-                            this.refilter(cx);
-                        }
-                    },
-                )
-            })
-            .collect();
-        // Headless UI tests use a sibling of their scratch catalog, never the user's real
-        // preferences. Tests run in parallel and must not overwrite the desktop's settings.
-        #[cfg(test)]
-        let display_preferences_path = catalog_path.with_extension("display.json");
-        #[cfg(not(test))]
-        let display_preferences_path = preferences::config_path();
-        let display_preferences = preferences::load_from(&display_preferences_path);
-        #[cfg(test)]
-        let shortlist_path = catalog_path.with_extension("shortlist.json");
-        #[cfg(not(test))]
-        let shortlist_path = crate::shortlist::data_path();
-        let shortlist = crate::shortlist::load_from(&shortlist_path);
-        #[cfg(test)]
-        let saved_filters_path = catalog_path.with_extension("saved-filters.json");
-        #[cfg(not(test))]
-        let saved_filters_path = crate::saved_filters::config_path();
-        let saved_filters = crate::saved_filters::load_from(&saved_filters_path);
-        #[cfg(test)]
-        let custom_presets_path = catalog_path.with_extension("custom-presets.json");
-        #[cfg(not(test))]
-        let custom_presets_path = crate::custom_presets::config_path();
-        let custom_presets = crate::custom_presets::load_from(&custom_presets_path);
-        #[cfg(test)]
-        let notes_path = catalog_path.with_extension("notes.json");
-        #[cfg(not(test))]
-        let notes_path = notes::data_path();
-        let notes = notes::load_from(&notes_path);
-        let saved_filter_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Name this filter"));
-        let manage_search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search all actions (name, domain, description)…")
+        let inputs = Inputs::new(w, cx);
+        let sub_f = |s| on_input_change(s, cx, |t, _, cx| t.refilter(cx));
+        let mut subs: Vec<_> = inputs.all().map(sub_f).collect();
+        let (dp_path, dp) = ld(&cat, "display.json", pr::config_path, pr::load_from);
+        let (shortlist_path, shortlist) = ld(&cat, "shortlist.json", sl::data_path, sl::load_from);
+        let (saved_filters_path, saved_filters) =
+            ld(&cat, "saved-filters.json", sf::config_path, sf::load_from);
+        let (custom_presets_path, custom_presets) =
+            ld(&cat, "custom-presets.json", cp::config_path, cp::load_from);
+        let (notes_path, notes) = ld(&cat, "notes.json", notes::data_path, notes::load_from);
+        let mut inp = |ph, v| new_input(ph, v, w, cx);
+        let saved_filter_name = inp("Name this filter", None);
+        let manage_search_input = inp("Search all actions (name, domain, description)…", None);
+        let custom_field_filter = inp("Filter 63 writable fields…", None);
+        let pal_ph = "Jump to tab, player, club, or any of the 158 actions…";
+        let palette_input = inp(pal_ph, None);
+        let addr = fm_mcp::game::bridge::DEFAULT_ADDR;
+        let bridge_addr_input = inp(addr, Some(dp.bridge_addr.clone()));
+        let custom_bulk_value = inp("Value (e.g. 10000, 180, or 1)", Some("10000".into()));
+        let custom_preset_name = inp("Preset name (e.g. Match Ready)", None);
+        let note_input = inp("Add a career note…", None);
+        let s_br = cx.subscribe_in(&bridge_addr_input, w, |t, _, ev: &InputEvent, _, cx| {
+            let enter = matches!(ev, InputEvent::PressEnter { .. });
+            let _ = enter.then(|| t.save_bridge_addr_setting(cx));
         });
-        let custom_bulk_value = cx.new(|cx| {
-            let mut state =
-                InputState::new(window, cx).placeholder("Value (e.g. 10000, 180, or 1)");
-            state.set_value(String::from("10000"), window, cx);
-            state
-        });
-        let custom_preset_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Preset name (e.g. Match Ready)"));
-        let custom_field_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter 63 writable fields…"));
-        let note_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a career note…"));
-        let palette_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Jump to tab, player, club, or any of the 158 actions…")
-        });
-        subscriptions.push(cx.subscribe(
-            &custom_field_filter,
-            |_this, _, event: &gpui_component::input::InputEvent, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe(
-            &palette_input,
-            |this, _, event: &gpui_component::input::InputEvent, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    this.palette_selected = 0;
-                    cx.notify();
-                }
-            },
-        ));
-        let initial_bridge_addr = display_preferences.bridge_addr.clone();
-        let bridge_addr_input = cx.new(|cx| {
-            let mut state =
-                InputState::new(window, cx).placeholder(fm_mcp::game::bridge::DEFAULT_ADDR);
-            if !initial_bridge_addr.is_empty() {
-                state.set_value(initial_bridge_addr, window, cx);
-            }
-            state
-        });
-        subscriptions.push(cx.subscribe(
-            &manage_search_input,
-            |this, entity, event: &gpui_component::input::InputEvent, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    this.manage.search_query = entity.read(cx).value().to_string();
-                    cx.notify();
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &bridge_addr_input,
-            window,
-            |this, _, event: &gpui_component::input::InputEvent, _window, cx| {
-                if matches!(event, gpui_component::input::InputEvent::PressEnter { .. }) {
-                    this.save_bridge_addr_setting(cx);
-                }
-            },
-        ));
-        // The Save button follows the name as it is typed, and Enter saves.
-        subscriptions.push(cx.subscribe_in(
+        let s_sf = cx.subscribe_in(
             &saved_filter_name,
-            window,
-            |this, _, event: &gpui_component::input::InputEvent, window, cx| match event {
-                gpui_component::input::InputEvent::Change => cx.notify(),
-                gpui_component::input::InputEvent::PressEnter { .. } => {
-                    this.save_current_filter(window, cx);
-                }
+            w,
+            |t, _, ev: &InputEvent, w, cx| match ev {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => t.save_current_filter(w, cx),
                 _ => {}
             },
-        ));
-        let mut this = Self {
-            started,
-            catalog_path,
-            catalog_error: None,
-            saves: Vec::new(),
-            scanning: true,
-            save_watch: Self::start_save_watch(sender.clone(), roots),
-            save_folder_pending: false,
-            save_folder_error: None,
-            expanded_careers: HashSet::new(),
-            expanded_save_lists: HashSet::new(),
-            snapshots: Vec::new(),
-            selected: None,
-            remove_pending: None,
-            remove_running: None,
-            remove_message: None,
-            sidebar_collapsed: false,
-            sidebar_scroll: gpui::ScrollHandle::default(),
-            sidebar_layout: None,
-            sidebar_follow: 0,
-            sidebar_animation: sidebar_animation::SidebarAnimation::default(),
-            show_settings: false,
-            show_advanced_settings: false,
-            display_preferences,
-            display_preferences_path,
-            display_preferences_error: None,
-            import: None,
-            auto_import_attempt: None,
-            view: View::Players,
-            graphics: Rc::new(Graphics::default()),
-            graphics_ready: false,
-            graphics_folder: crate::graphics::configured_folder(),
-            graphics_error: None,
-            players: Rc::new(Vec::new()),
-            nations_map: Rc::new(HashMap::new()),
-            person_uids: HashMap::new(),
-            rescan_pending: false,
-            visible: Rc::new(Vec::new()),
-            table: None,
-            player_table_subscription: None,
-            show_column_picker: false,
-            player_profile: None,
-            player_profile_all_fields: false,
-            player_profile_section: ProfileSection::default(),
-            player_history: None,
-            player_progression: None,
-            compare_candidate: None,
-            player_comparison: None,
-            compare_error: None,
-            player_edit: None,
-            edit_error: None,
-            bulk_pending: None,
-            custom_bulk_open: false,
-            custom_bulk_field: "condition",
-            custom_bulk_op: fm_core::patch::PresetOp::Set(10_000),
-            custom_bulk_value,
-            custom_bulk_preset: None,
-            custom_preset_name,
-            custom_preset_draft: Vec::new(),
-            custom_field_filter,
-            custom_presets,
-            custom_presets_path,
-            custom_presets_error: None,
-            best_xi_open: false,
-            best_xi_formation: "4-3-3",
-            best_xi_first_team_only: true,
-            best_xi: None,
-            squad_injured_count: 0,
-            squad_loaned_out_count: 0,
-            bulk_confirm_borrowed: false,
-            bulk_first_team_only: true,
-            bulk_outcome: None,
-            bulk_running: false,
-            bulk_phase: None,
-            player_edit_phase: None,
-            bulk_save: None,
-            players_state: LoadState::Empty,
-            loaded_for: None,
-            save_preload_source: None,
-            managed_club_source: None,
-            managed_club: None,
-            highlight_my_club: true,
-            clubs_catalog: CatalogSlot::new(),
-            staff_catalog: CatalogSlot::new(),
-            compare: compare_view::CompareView::new(),
-            squad: squad_view::SquadView::new(),
-            staff_profile: None,
-            club_profile: None,
-            club_profile_tab: 0,
-            saves_pane: SavesView::new(),
-            tables: TablesView::new(),
-            dashboard: dashboard_view::DashboardView::new(),
-            fixtures: fixtures_view::FixturesView::new(),
-            manage: manage_view::ManageView::new(),
-            manage_active_run_id: None,
-            manage_search_input,
-            manage_param_inputs: HashMap::new(),
-            manage_struct_inputs: HashMap::new(),
-            manage_raw_json_params: HashSet::new(),
-            manage_param_subscriptions: Vec::new(),
-            bridge_addr_input,
-            edit_journals: Vec::new(),
-            journal_undo_running: None,
-            journal_undo_outcome: None,
-            notes,
-            notes_path,
-            notes_error: None,
-            note_input,
-            note_target: None,
-            shortlist_sync_running: false,
-            shortlist_sync_status: None,
-            palette_open: false,
-            palette_input,
-            palette_selected: 0,
-            live_poll_ticks: 0,
-            inputs,
-            show_ability_filters: false,
-            show_more_filters: false,
-            my_club_filter: false,
-            same_gender_filter: true,
-            shortlist,
-            shortlist_path,
-            shortlist_error: None,
-            shortlist_filter: false,
-            saved_filters,
-            saved_filters_path,
-            saved_filters_error: None,
-            saved_filter_name,
-            show_saved_filters: false,
-            filter: PlayerFilter::default(),
-            filter_error: None,
-            search_error: None,
-            name_search: None,
-            name_request: 0,
-            export: None,
-            events,
-            sender,
-            _subscriptions: subscriptions,
-            table_fit: Rc::default(),
-        };
+        );
+        subs.extend([
+            on_input_change(&custom_field_filter, cx, |_, _, cx| cx.notify()),
+            on_input_change(&palette_input, cx, |t, _, cx| {
+                t.palette_selected = 0;
+                cx.notify();
+            }),
+            on_input_change(&manage_search_input, cx, |t, e, cx| {
+                t.manage.search_query = e.read(cx).value().to_string();
+                cx.notify();
+            }),
+            s_br,
+            s_sf,
+        ]);
+        let mut this = make_scoutr!(
+            started: st, catalog_path: cat, scanning: true, save_watch: Self::start_save_watch(sender.clone(), r),
+            display_preferences: dp, display_preferences_path: dp_path, view: View::Players,
+            graphics_folder: crate::graphics::configured_folder(), custom_bulk_field: "condition",
+            custom_bulk_op: fm_core::patch::PresetOp::Set(10_000), custom_bulk_value, custom_preset_name,
+            custom_field_filter, custom_presets, custom_presets_path, best_xi_formation: "4-3-3",
+            best_xi_first_team_only: true, bulk_first_team_only: true, players_state: LoadState::Empty,
+            highlight_my_club: true, clubs_catalog: CatalogSlot::new(), staff_catalog: CatalogSlot::new(),
+            compare: compare_view::CompareView::new(), squad: squad_view::SquadView::new(),
+            saves_pane: SavesView::new(), tables: TablesView::new(), dashboard: dashboard_view::DashboardView::new(),
+            fixtures: fixtures_view::FixturesView::new(), manage: manage_view::ManageView::new(),
+            manage_search_input, bridge_addr_input, notes, notes_path, note_input, palette_input, inputs,
+            same_gender_filter: true, shortlist, shortlist_path, saved_filters, saved_filters_path,
+            saved_filter_name, events, sender, _subscriptions: subs;
+            catalog_error, saves, save_folder_pending, save_folder_error, expanded_careers, expanded_save_lists,
+            snapshots, selected, remove_pending, remove_running, remove_message, sidebar_collapsed, sidebar_scroll,
+            sidebar_layout, sidebar_follow, sidebar_animation, show_settings, show_advanced_settings,
+            display_preferences_error, import, auto_import_attempt, graphics, graphics_ready, graphics_error,
+            players, nations_map, person_uids, rescan_pending, visible, table, player_table_subscription,
+            show_column_picker, player_profile, player_profile_all_fields, player_profile_section, player_history,
+            player_progression, compare_candidate, player_comparison, compare_error, player_edit, edit_error,
+            bulk_pending, custom_bulk_open, custom_bulk_preset, custom_preset_draft, custom_presets_error,
+            best_xi_open, best_xi, squad_injured_count, squad_loaned_out_count, bulk_confirm_borrowed, bulk_outcome,
+            bulk_running, bulk_phase, player_edit_phase, bulk_save, loaded_for, save_preload_source,
+            managed_club_source, managed_club, staff_profile, club_profile, club_profile_tab, manage_active_run_id,
+            manage_param_inputs, manage_struct_inputs, manage_raw_json_params, manage_param_subscriptions,
+            edit_journals, journal_undo_running, journal_undo_outcome, notes_error, note_target,
+            shortlist_sync_running, shortlist_sync_status, palette_open, palette_selected, palette_cache,
+            profile_json_cache, squad_overview_cache, live_poll_ticks, show_ability_filters, show_more_filters,
+            my_club_filter, shortlist_error, shortlist_filter, saved_filters_error, show_saved_filters, filter,
+            filter_error, search_error, name_search, name_request, export, table_fit
+        );
         manage::apply_initial_engine_preferences(&this.display_preferences);
-        this.rebuild_manage_param_inputs(window, cx);
+        this.rebuild_manage_param_inputs(w, cx);
         this.start_snapshots_scan();
         this.start_graphics_scan();
-        this.start_save_scan(roots);
+        this.start_save_scan(r);
         this.start_polling(cx);
-        apply_appearance(&this.display_preferences, window, cx);
+        apply_appearance(&this.display_preferences, w, cx);
         this
     }
-
-    pub(super) fn catalog(&self, view: CatalogView) -> &CatalogSlot {
-        match view {
+    pub(super) fn start_graphics_scan(&self) {
+        let f = self.graphics_folder.clone();
+        self.spawn(move || Worker::Graphics(Graphics::scan(f.as_deref())));
+    }
+    pub(super) fn choose_graphics_folder(&mut self, cx: &mut Cx<'_>) {
+        self.pick_folder("Use this folder", cx, |t, res, _| match res {
+            Ok(Some(p)) => match crate::graphics::save_folder(&p) {
+                Ok(()) => {
+                    (t.graphics_folder, t.graphics_ready) = (Some(p), false);
+                    t.graphics_error = None;
+                    t.start_graphics_scan();
+                }
+                Err(e) => t.graphics_error = Some(format!("Can't save graphics folder: {e}")),
+            },
+            Ok(None) => {}
+            Err(e) => t.graphics_error = Some(format!("Couldn't open folder picker: {e}")),
+        });
+    }
+    pub(super) fn catalog(&self, v: CatalogView) -> &CatalogSlot {
+        match v {
             CatalogView::Clubs => &self.clubs_catalog,
             CatalogView::Staff => &self.staff_catalog,
         }
     }
-
-    pub(super) fn catalog_mut(&mut self, view: CatalogView) -> &mut CatalogSlot {
-        match view {
+    pub(super) fn catalog_mut(&mut self, v: CatalogView) -> &mut CatalogSlot {
+        match v {
             CatalogView::Clubs => &mut self.clubs_catalog,
             CatalogView::Staff => &mut self.staff_catalog,
         }
     }
-
-    /// Toggle an optional column in the Players table, persist display preferences, and rebuild
-    /// the table with the updated column set.
-    pub(super) fn toggle_player_column(&mut self, key: &str, cx: &mut Context<Self>) {
-        let columns = &mut self.display_preferences.player_columns;
-        if let Some(position) = columns.iter().position(|existing| existing == key) {
-            columns.remove(position);
-        } else {
-            columns.push(key.to_owned());
+    pub(super) fn toggle_player_column(&mut self, key: &str, cx: &mut Cx<'_>) {
+        let cols = &mut self.display_preferences.player_columns;
+        match cols.iter().position(|c| c == key) {
+            Some(p) => drop(cols.remove(p)),
+            None => cols.push(key.into()),
         }
-        columns.sort_by_key(|col| {
-            preferences::OPTIONAL_PLAYER_COLUMNS
-                .iter()
-                .position(|&known| known == col.as_str())
-                .unwrap_or(usize::MAX)
-        });
-        columns.dedup();
-        self.display_preferences_error =
-            preferences::save_to(&self.display_preferences_path, &self.display_preferences)
-                .err()
-                .map(|error| format!("Couldn't save these preferences: {error}"));
-        self.table = None;
-        self.player_table_subscription = None;
+        let opt = pr::OPTIONAL_PLAYER_COLUMNS;
+        cols.sort_by_key(|c| opt.iter().position(|&k| k == c).unwrap_or(usize::MAX));
+        cols.dedup();
+        self.save_display_preferences();
+        (self.table, self.player_table_subscription) = (None, None);
         cx.notify();
     }
-
-    fn start_graphics_scan(&self) {
-        let sender = self.sender.clone();
-        let folder = self.graphics_folder.clone();
-        thread::spawn(move || {
-            let graphics = Graphics::scan(folder.as_deref());
-            let _ = sender.send(Worker::Graphics(graphics));
-        });
-    }
-
-    fn choose_graphics_folder(&mut self, cx: &mut Context<Self>) {
-        let selected = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Use this folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            match selected.await {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        let _ = this.update(cx, |this, cx| {
-                            match crate::graphics::save_folder(&path) {
-                                Ok(()) => {
-                                    this.graphics_folder = Some(path);
-                                    this.graphics_ready = false;
-                                    this.graphics_error = None;
-                                    this.start_graphics_scan();
-                                }
-                                Err(error) => {
-                                    this.graphics_error =
-                                        Some(format!("Can't save graphics folder: {error}"));
-                                }
-                            }
-                            cx.notify();
-                        });
-                    }
-                }
-                Ok(Err(error)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.graphics_error = Some(format!("Couldn't open folder picker: {error}"));
-                        cx.notify();
-                    });
-                }
-                _ => {} // Cancelled: leave the current selection in place.
-            }
-        })
-        .detach();
-    }
 }
 
-/// The summary table's column widths: the table's name, then its eight counts.
 const COMPARE_WIDTHS: [f32; 9] = [210., 86., 86., 86., 86., 86., 86., 86., 86.];
 
-/// One cell of the Compare pane's summary table, in its column's width and alignment. The
-/// columns do not shrink: a window too narrow for them scrolls the table sideways. A table name
-/// longer than its column wraps rather than losing its tail.
-fn compare_cell(text: impl Into<SharedString>, column: usize) -> Div {
-    let cell = div()
-        .w(px(COMPARE_WIDTHS[column]))
-        .flex_shrink_0()
-        .child(text.into());
-    if column == 0 {
-        cell
-    } else {
-        cell.truncate().text_right()
-    }
+fn compare_cell(text: impl Into<Sh>, col: usize) -> Div {
+    let c = div().w(px(COMPARE_WIDTHS[col])).flex_shrink_0();
+    c.child(text.into())
+        .when(col != 0, |c| c.truncate().text_right())
 }
-
-/// One section's line for its action: what it is doing, what it refused, or what it did.
-fn action_line(
-    action: &saves_view::Action,
-    running: &'static str,
-    prefix: &str,
-    cx: &Context<FmScoutr>,
-) -> AnyElement {
-    if action.running() {
-        return div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(running)
-            .into_any_element();
+fn action_line(a: &saves_view::Action, run: &'static str, pfx: &str, cx: &Cx<'_>) -> AnyElement {
+    let (th, fg) = (cx.theme(), cx.theme().muted_foreground);
+    ret!(a.running() => div().text_xs().text_color(fg).child(run).into_any_element());
+    let o = some!(a.outcome() => div().into_any_element());
+    let sum = o.failed.then(|| format!("{pfx}: {}", o.summary));
+    let sum = sum.unwrap_or_else(|| o.summary.into());
+    let col = [th.foreground, th.danger][o.failed as usize];
+    let mut b = v_flex().gap_0p5();
+    b = b.child(div().text_xs().text_color(col).child(sum));
+    for d in o.details {
+        b = b.child(div().text_xs().text_color(fg).child(d.clone()));
     }
-    let Some(outcome) = action.outcome() else {
-        return div().into_any_element();
-    };
-    let summary = match outcome.failed {
-        true => format!("{prefix}: {}", outcome.summary),
-        false => String::from(outcome.summary),
-    };
-    let mut block = v_flex().gap_0p5().child(
-        div()
-            .text_xs()
-            .text_color(match outcome.failed {
-                true => cx.theme().danger,
-                false => cx.theme().foreground,
-            })
-            .child(summary),
-    );
-    for detail in outcome.details {
-        block = block.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(detail.clone()),
-        );
-    }
-    block.into_any_element()
+    b.into_any_element()
 }
-
-fn labeled_input(
-    label: &'static str,
-    state: &Entity<InputState>,
-    width: f32,
-    cx: &Context<FmScoutr>,
-) -> AnyElement {
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
-        )
-        .child(gpui_component::input::Input::new(state).w(px(width)))
-        .into_any_element()
+fn labeled_input(label: &'static str, st: &Inp, w: f32, cx: &App) -> AnyElement {
+    let fg = cx.theme().muted_foreground;
+    let hdr = div().text_xs().text_color(fg).child(label);
+    let inp = gpui_component::input::Input::new(st).w(px(w));
+    v_flex().gap_1().child(hdr).child(inp).into_any_element()
 }
 
 impl Render for FmScoutr {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self
+    fn render(&mut self, w: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
+        let pal = self
             .palette_open
-            .then(|| self.render_command_palette(window, cx));
-        div()
-            .relative()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
-                h_flex()
-                    .size_full()
-                    .items_start()
-                    .child(self.render_sidebar(window, cx))
-                    .child(self.render_main(window, cx)),
-            )
-            .children(palette)
+            .then(|| self.render_command_palette(w, cx));
+        let (sb, mn) = (self.render_sidebar(w, cx), self.render_main(w, cx));
+        let main = h_flex().size_full().items_start().child(sb).child(mn);
+        let (bg, fg) = (cx.theme().background, cx.theme().foreground);
+        let root = div().relative().size_full().bg(bg).text_color(fg);
+        root.child(main).children(pal)
     }
 }

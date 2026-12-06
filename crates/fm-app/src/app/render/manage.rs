@@ -1,2155 +1,735 @@
-//! Renders the Manage workspace: live game control bar, domain sub-tabs, curated shortcuts,
-//! interactive inbox, schema-driven action workbench, structured result viewer and session log.
+//! Renders the Manage workspace: live bar, sub-tabs, inbox, action workbench, result and history.
 
 use super::super::*;
-use crate::manage_view::{self, ActionRun, ManageTab};
-use fm_mcp::engine::ParamKind;
+use super::ui::{self, Btn, btn as b, tagged as tg};
+use crate::manage_view::{self, ActionForm, ActionRun, ManageTab};
+use Btn::{CGhost as CG, COutline as CO, Danger as D, Ghost as G, Outline as O, Primary as P};
+use fm_mcp::engine::{ParamKind, ParamSpec};
 use fm_mcp::setup::Status as CheckStatus;
-use gpui::ClipboardItem;
+use gpui::{ClipboardItem, FontWeight as FW};
+use gpui_component::{input::Input, tooltip::Tooltip};
 use serde_json::json;
 
+fn inset_box(cx: &App) -> Div {
+    ui::card(cx).gap_1().p_2().bg(cx.theme().background)
+}
+fn lg_card(sel: &'static str, cx: &App) -> Div {
+    ui::card(cx).rounded_lg().debug_selector(move || sel.into())
+}
+fn warn_banner(sel: &'static str, cx: &App) -> Div {
+    let w = cx.theme().warning;
+    let d = h2().debug_selector(move || sel.into()).p_2();
+    let d = d.rounded_md().bg(w.opacity(0.14)).border_l_2();
+    d.border_color(w).justify_between()
+}
+fn yn<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn hrow(gap2: bool) -> Div {
+    let r = h_flex().items_center().flex_wrap();
+    if gap2 { r.gap_2() } else { r.gap_1() }
+}
+fn h2() -> Div {
+    h_flex().gap_2().items_center()
+}
+fn flex_el(d: Div) -> Div {
+    d.flex_1().min_w(px(0.))
+}
+
 impl FmScoutr {
-    /// Complete career & save management workspace, usable with or without a selected `.fm` file.
-    pub(crate) fn render_manage(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let domain_board = self.render_manage_domain_board(cx);
-        v_flex()
-            .id("manage-pane")
-            .debug_selector(|| String::from("manage-pane"))
-            .flex_1()
-            .min_h(px(0.))
-            .gap_3()
-            .child(self.render_manage_live_bar(cx))
-            .child(self.render_manage_subtabs(cx))
-            .child(self.render_manage_shortcuts(cx))
-            .when(
-                self.manage.tab == ManageTab::Inbox && !self.manage.inbox_messages.is_empty(),
-                |pane| pane.child(self.render_manage_inbox_strip(cx)),
-            )
-            .children(domain_board)
-            .child(self.render_manage_workspace(window, cx))
+    pub(crate) fn render_manage(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let board = self.render_manage_domain_board(cx);
+        let in_ok = self.manage.tab == ManageTab::Inbox && !self.manage.inbox_messages.is_empty();
+        let inbox = in_ok.then(|| self.render_manage_inbox_strip(cx));
+        let a = self.render_manage_live_bar(cx);
+        let b = self.render_manage_subtabs(cx);
+        let c = self.render_manage_shortcuts(cx);
+        let el = v_flex().id("manage-pane").flex_1().min_h(px(0.)).gap_3();
+        let el = el.debug_selector(|| "manage-pane".into());
+        let el = el.children([a, b, c]).children(inbox).children(board);
+        el.child(self.render_manage_workspace(w, cx))
             .into_any_element()
     }
-
     fn render_manage_live_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (status_text, connected) = self.manage.connection_summary();
-        let is_live_match = self
-            .manage
-            .live
-            .as_ref()
-            .and_then(|snap| snap.is_live_match)
-            == Some(true);
-        let busy = self.manage.running_action.is_some();
-        let running_label = self.manage.running_action.clone();
-        let probing = self.manage.probing_live;
-        let fog_on = self.display_preferences.fog_of_war;
-        let auto_poll = self.display_preferences.auto_poll_live;
-        let has_selected_save = self.selected_entry().is_some();
-        let autopoll_label = match (self.display_preferences.language, auto_poll) {
-            (Language::English, true) => "Auto-poll 5s: ON",
-            (Language::English, false) => "Auto-poll 5s: OFF",
-            (_, true) => self.tr("Auto-poll · On"),
-            (_, false) => self.tr("Auto-poll · Off"),
+        let (st_txt, conn) = self.manage.connection_summary();
+        let is_live = self.manage.live.as_ref().and_then(|s| s.is_live_match) == Some(true);
+        let running = self.manage.running_action.clone();
+        let (busy, has_save) = (running.is_some(), self.selected_entry().is_some());
+        let dp = &self.display_preferences;
+        let (probing, fog, poll) = (self.manage.probing_live, dp.fog_of_war, dp.auto_poll_live);
+        let pl_en = yn(poll, "Auto-poll 5s: ON", "Auto-poll 5s: OFF");
+        let pl_tr = self.tr(yn(poll, "Auto-poll · On", "Auto-poll · Off"));
+        let poll_lbl = yn(dp.language == Language::English, pl_en, pl_tr);
+        let p_cb = on!(cx, |t, cx| t.probe_live_game(cx));
+        let p_lbl = self.tr(yn(probing, "Checking…", "Check State"));
+        let probe = b("manage-probe-live", p_lbl, O, p_cb).icon(Glyph::Refresh);
+        let poll_cb = on!(cx, move |t, cx| t.set_auto_poll_live(!poll, cx));
+        let tip = "Automatically poll live game state every 5 seconds";
+        let st = Btn::toggle(poll);
+        let poll_b = b("manage-autopoll-toggle", poll_lbl, st, poll_cb);
+        let mut ctrls = hrow(false).child(probe.disabled(probing || busy));
+        ctrls = ctrls.child(tg("manage-autopoll-toggle", poll_b.tooltip(tip)));
+        if let Some(rn) = &running {
+            let lbl = format!("{} ({rn})", self.tr("Cancel"));
+            let cb = on!(cx, |t, cx| t.cancel_running_manage_action(cx));
+            let btn = b("manage-cancel-action", lbl, D, cb);
+            ctrls = ctrls.child(tg("manage-cancel-action", btn));
+        }
+        for (id, lbl, act) in [
+            ("manage-quick-launch", "Launch", "game_launch"),
+            ("manage-quick-load", "Load Career", "game_load_career"),
+            ("manage-quick-save", "Save", "game_save"),
+            ("manage-quick-continue", "Continue", "game_continue"),
+            ("manage-quick-advance", "Advance", "game_advance"),
+        ] {
+            let cb = on_w!(cx, move |t, w, cx| {
+                t.select_manage_action(act, None, true, w, cx)
+            });
+            let st = Btn::toggle(act == "game_advance");
+            ctrls = ctrls.child(b(id, self.tr(lbl), st, cb).disabled(busy));
+            if id == "manage-quick-load" && has_save {
+                let l = self.tr("Load Selected");
+                let cb = on_w!(cx, |t, w, cx| t.open_load_selected_save_in_game(w, cx));
+                let btn = b("manage-quick-load-selected", l, O, cb);
+                ctrls = ctrls.child(btn.disabled(busy));
+            }
+        }
+        let f_lbl = self.tr(yn(fog, "Fog of War · On", "Fog of War · Off"));
+        let f_cb = on!(cx, move |t, cx| t.set_fog_of_war(!fog, cx));
+        let f_tip = "When On, save queries hide CA/PA and other clubs' private data";
+        let fog_b = b("manage-fog-toggle", f_lbl, G, f_cb).tooltip(f_tip);
+        ctrls = ctrls.child(tg("manage-fog-toggle", fog_b));
+        let st_el = ui::title_sm(st_txt).debug_selector(|| "manage-connection-status".into());
+        let (wb, fg) = (cx.theme().warning.opacity(0.2), cx.theme().foreground);
+        let lp = is_live.then(|| ui::tinted_pill("Live match active", wb, fg));
+        let left = h2().children([ui::status_dot(conn, cx), st_el]);
+        let top = hrow(true).justify_between();
+        let mut bar = lg_card("manage-live-bar", cx);
+        bar = bar.child(top.children([left.children(lp), ctrls]));
+        let Some(st) = &self.manage.live else {
+            return bar.into_any_element();
         };
-
-        let dot_color = if connected {
-            cx.theme().success
+        if st.connected {
+            let blk = st.flow_state.as_deref();
+            let blk = blk.filter(|f| !f.eq_ignore_ascii_case("CanContinue") && !f.is_empty());
+            if st.is_live_match == Some(true) || blk.is_some() {
+                bar = bar.child(self.render_blocker_banner(blk, busy, cx));
+            }
         } else {
-            cx.theme().muted_foreground
-        };
-
-        let mut bar = v_flex()
-            .debug_selector(|| String::from("manage-live-bar"))
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(dot_color))
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("manage-connection-status"))
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(status_text),
-                            )
-                            .when(is_live_match, |row| {
-                                row.child(
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(cx.theme().warning.opacity(0.2))
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child("Live match active"),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                Button::new("manage-probe-live")
-                                    .small()
-                                    .outline()
-                                    .icon(Glyph::Refresh)
-                                    .label(if probing {
-                                        self.tr("Checking…")
-                                    } else {
-                                        self.tr("Check State")
-                                    })
-                                    .disabled(probing || busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.probe_live_game(cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("manage-autopoll-toggle"))
-                                    .child({
-                                        let btn = Button::new("manage-autopoll-toggle").small();
-                                        let btn = if auto_poll {
-                                            btn.primary()
-                                        } else {
-                                            btn.outline()
-                                        };
-                                        btn.label(autopoll_label)
-                                            .tooltip(
-                                                "Automatically poll live game state every 5 seconds",
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    this.set_auto_poll_live(!auto_poll, cx);
-                                                },
-                                            ))
-                                    }),
-                            )
-                            .when(busy, |row| {
-                                let cancel_label = match &running_label {
-                                    Some(name) => format!("{} ({name})", self.tr("Cancel")),
-                                    None => self.tr("Cancel").to_owned(),
-                                };
-                                row.child(
-                                    div()
-                                        .debug_selector(|| String::from("manage-cancel-action"))
-                                        .child(
-                                            Button::new("manage-cancel-action")
-                                                .small()
-                                                .danger()
-                                                .label(cancel_label)
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, _, cx| {
-                                                        this.cancel_running_manage_action(cx);
-                                                    },
-                                                )),
-                                        ),
-                                )
-                            })
-                            .child(
-                                Button::new("manage-quick-launch")
-                                    .small()
-                                    .outline()
-                                    .label(self.tr("Launch"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.select_manage_action(
-                                            "game_launch",
-                                            None,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("manage-quick-load")
-                                    .small()
-                                    .outline()
-                                    .label(self.tr("Load Career"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.select_manage_action(
-                                            "game_load_career",
-                                            None,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .when(has_selected_save, |row| {
-                                row.child(
-                                    Button::new("manage-quick-load-selected")
-                                        .small()
-                                        .outline()
-                                        .label(self.tr("Load Selected"))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.open_load_selected_save_in_game(window, cx);
-                                            },
-                                        )),
-                                )
-                            })
-                            .child(
-                                Button::new("manage-quick-save")
-                                    .small()
-                                    .outline()
-                                    .label(self.tr("Save"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.select_manage_action(
-                                            "game_save",
-                                            None,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("manage-quick-continue")
-                                    .small()
-                                    .outline()
-                                    .label(self.tr("Continue"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.select_manage_action(
-                                            "game_continue",
-                                            None,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("manage-quick-advance")
-                                    .small()
-                                    .primary()
-                                    .label(self.tr("Advance"))
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.select_manage_action(
-                                            "game_advance",
-                                            None,
-                                            true,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("manage-fog-toggle"))
-                                    .child(
-                                        Button::new("manage-fog-toggle")
-                                            .small()
-                                            .ghost()
-                                            .label(if fog_on {
-                                                self.tr("Fog of War · On")
-                                            } else {
-                                                self.tr("Fog of War · Off")
-                                            })
-                                            .tooltip(
-                                                "When On, save queries hide CA/PA and other clubs' private data",
-                                            )
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    this.set_fog_of_war(!fog_on, cx);
-                                                },
-                                            )),
-                                    ),
-                            ),
-                    ),
-            );
-
-        if let Some(status) = &self.manage.live
-            && status.connected
-        {
-            let blocking_flow = status
-                .flow_state
-                .as_deref()
-                .filter(|f| !f.eq_ignore_ascii_case("CanContinue") && !f.is_empty());
-            if status.is_live_match == Some(true) || blocking_flow.is_some() {
-                let headline = if status.is_live_match == Some(true) {
-                    match (&status.match_screen, blocking_flow) {
-                        (Some(screen), Some(flow)) => {
-                            format!("Live Match active ({screen} · {flow})")
-                        }
-                        (Some(screen), None) => format!("Live Match active ({screen})"),
-                        (None, Some(flow)) => format!("Live Match active ({flow})"),
-                        (None, None) => {
-                            String::from("Live Match active — match-day attention required")
-                        }
-                    }
-                } else {
-                    format!(
-                        "Action required before continuing: {}",
-                        blocking_flow.unwrap_or("Blocked")
-                    )
-                };
-                bar = bar.child(
-                    h_flex()
-                        .debug_selector(|| String::from("manage-blocker-banner"))
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.14))
-                        .border_l_2()
-                        .border_color(cx.theme().warning)
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(180.))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(headline),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .flex_wrap()
-                                .child(
-                                    Button::new("blocker-open-inbox")
-                                        .small()
-                                        .outline()
-                                        .label("Open Inbox")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.select_manage_tab(
-                                                    ManageTab::Inbox,
-                                                    window,
-                                                    cx,
-                                                );
-                                                this.run_manage_action(
-                                                    "game_inbox_list",
-                                                    json!({}),
-                                                    false,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    Button::new("blocker-open-tactics")
-                                        .small()
-                                        .outline()
-                                        .label("Open Tactics")
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.select_manage_tab(
-                                                    ManageTab::Tactics,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    Button::new("blocker-open-matchday")
-                                        .small()
-                                        .outline()
-                                        .label("Open Match Day")
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.select_manage_tab(
-                                                    ManageTab::MatchDay,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    Button::new("blocker-continue")
-                                        .small()
-                                        .primary()
-                                        .label(self.tr("Continue"))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.select_manage_action(
-                                                    "game_continue",
-                                                    None,
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                ),
-                        ),
-                );
-            }
+            let (run, addr) = (self.manage.doctor_running, &st.addr);
+            let m =
+                "Start FM with the FmAgent plugin to run live actions, or use Save Tools offline.";
+            let msg = format!("Game bridge offline ({addr}). {m}");
+            let lbl = self.tr(yn(run, "Checking…", "Check Bridge Setup"));
+            let cb = on!(cx, |t, cx| t.start_bridge_doctor(cx));
+            let doc = b("manage-doctor", lbl, G, cb).disabled(run);
+            let note = flex_el(ui::muted_xs(msg, cx));
+            let has_c = !self.manage.doctor_checks.is_empty();
+            let checks = has_c.then(|| self.render_doctor_checks_list(cx));
+            let row = hrow(true).justify_between().child(note).child(doc);
+            bar = bar.child(row).children(checks);
         }
-
-        if let Some(snap) = &self.manage.live
-            && !snap.connected
-        {
-            let doctor_running = self.manage.doctor_running;
-            bar = bar.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Game bridge offline ({}). Start FM with the FmAgent plugin to run live actions, or use Save Tools offline.",
-                                snap.addr
-                            )),
-                    )
-                    .child(
-                        Button::new("manage-doctor")
-                            .small()
-                            .ghost()
-                            .label(if doctor_running {
-                                self.tr("Checking…")
-                            } else {
-                                self.tr("Check Bridge Setup")
-                            })
-                            .disabled(doctor_running)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.start_bridge_doctor(cx);
-                            })),
-                    ),
-            );
-            if !self.manage.doctor_checks.is_empty() {
-                bar = bar.child(self.render_doctor_checks_list(cx));
-            }
-        }
-
         bar.into_any_element()
     }
-
+    fn render_blocker_banner(&self, blk: Option<&str>, busy: bool, cx: &mut Context<Self>) -> Div {
+        let st = self.manage.live.as_ref();
+        let is_live = st.and_then(|s| s.is_live_match) == Some(true);
+        let scr = st.and_then(|s| s.match_screen.as_deref());
+        let hl = if is_live {
+            let ps = [scr, blk];
+            let det = ps.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let fb = "Live Match active — match-day attention required".into();
+            yn(det.is_empty(), fb, format!("Live Match active ({det})"))
+        } else {
+            let bs = blk.unwrap_or("Blocked");
+            format!("Action required before continuing: {bs}")
+        };
+        let cb1 = on_w!(cx, |t, w, cx| {
+            t.select_manage_tab(ManageTab::Inbox, w, cx);
+            t.run_manage_action("game_inbox_list", json!({}), false, cx);
+        });
+        let cb2 = on_w!(cx, |t, w, cx| t.select_manage_tab(
+            ManageTab::Tactics,
+            w,
+            cx
+        ));
+        let cb3 = on_w!(cx, |t, w, cx| t.select_manage_tab(
+            ManageTab::MatchDay,
+            w,
+            cx
+        ));
+        let cb4 = on_w!(cx, |t, w, cx| {
+            t.select_manage_action("game_continue", None, true, w, cx)
+        });
+        let bs = [
+            b("blocker-open-inbox", "Open Inbox", O, cb1).disabled(busy),
+            b("blocker-open-tactics", "Open Tactics", O, cb2),
+            b("blocker-open-matchday", "Open Match Day", O, cb3),
+            b("blocker-continue", self.tr("Continue"), P, cb4).disabled(busy),
+        ];
+        let hl_el = ui::bold_xs(hl).flex_1().min_w(px(180.));
+        let ban = warn_banner("manage-blocker-banner", cx).flex_wrap();
+        ban.children([hl_el, hrow(false).children(bs)])
+    }
     pub(crate) fn render_doctor_checks_list(&self, cx: &Context<Self>) -> AnyElement {
-        let mut list = v_flex()
-            .debug_selector(|| String::from("bridge-doctor-checks"))
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border);
-        for check in &self.manage.doctor_checks {
-            let (badge, color) = match check.status {
-                CheckStatus::Ok => ("OK", cx.theme().success),
-                CheckStatus::Warn => ("WARN", cx.theme().warning),
-                CheckStatus::Fail => ("FAIL", cx.theme().danger),
+        let t = cx.theme();
+        let rows = self.manage.doctor_checks.iter().map(|chk| {
+            let (bg, col) = match chk.status {
+                CheckStatus::Ok => ("OK", t.success),
+                CheckStatus::Warn => ("WARN", t.warning),
+                CheckStatus::Fail => ("FAIL", t.danger),
             };
-            list = list.child(
-                v_flex()
-                    .gap_0p5()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(color)
-                                    .child(format!("[{badge}] {}", check.name)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_xs()
-                                    .truncate()
-                                    .child(check.detail.clone()),
-                            ),
-                    )
-                    .when_some(check.next.clone(), |row, next| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .pl_2()
-                                .child(format!("Fix: {next}")),
-                        )
-                    }),
-            );
-        }
-        list.into_any_element()
+            let b_el = ui::bold_xs(format!("[{bg}] {}", chk.name)).text_color(col);
+            let det = flex_el(ui::text_xs(chk.detail.clone())).truncate();
+            let top = h2().children([b_el, det]);
+            let nxt = chk.next.as_deref();
+            let fix = nxt.map(|n| ui::muted_xs(format!("Fix: {n}"), cx).pl_2());
+            v_flex().gap_0p5().child(top).children(fix)
+        });
+        let el = inset_box(cx).debug_selector(|| "bridge-doctor-checks".into());
+        el.children(rows).into_any_element()
     }
-
     fn render_manage_subtabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = h_flex()
-            .debug_selector(|| String::from("manage-subtabs"))
-            .gap_1()
-            .items_center()
-            .flex_wrap();
-        for (index, tab) in ManageTab::ALL.into_iter().enumerate() {
-            let active = self.manage.tab == tab;
-            let count = if tab == ManageTab::AllActions {
-                self.manage.catalog.len()
-            } else {
-                self.manage
-                    .catalog
-                    .iter()
-                    .filter(|s| Some(s.domain) == tab.domain())
-                    .count()
-            };
-            let button = if active {
-                Button::new(("manage-tab", index))
-                    .small()
-                    .compact()
-                    .primary()
-            } else {
-                Button::new(("manage-tab", index))
-                    .small()
-                    .compact()
-                    .outline()
-            };
-            let tab_title = self.tr(tab.label());
-            row = row.child(
-                div()
-                    .debug_selector(move || format!("manage-tab-{}", tab.slug()))
-                    .child(
-                        button
-                            .label(if tab == ManageTab::AllActions {
-                                format!("{tab_title} ({count})")
-                            } else {
-                                tab_title.to_owned()
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.select_manage_tab(tab, window, cx);
-                            })),
-                    ),
-            );
-        }
-        row.into_any_element()
+        let cat_n = self.manage.catalog.len();
+        let tabs = ManageTab::ALL.into_iter().enumerate().map(|(i, tab)| {
+            let title = self.tr(tab.label());
+            let alt = format!("{title} ({cat_n})");
+            let lbl = yn(tab == ManageTab::AllActions, alt, title.into());
+            let cb = on_w!(cx, move |t, w, cx| t.select_manage_tab(tab, w, cx));
+            let st = Btn::ctoggle(self.manage.tab == tab);
+            let btn = b(("manage-tab", i), lbl, st, cb);
+            let d = div().debug_selector(move || format!("manage-tab-{}", tab.slug()));
+            d.child(btn)
+        });
+        let row = hrow(false).debug_selector(|| "manage-subtabs".into());
+        row.children(tabs).into_any_element()
     }
-
     fn render_manage_shortcuts(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.manage.tab == ManageTab::AllActions {
-            let matching = self.manage.actions_for_tab(ManageTab::AllActions).len();
-            return h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .debug_selector(|| String::from("manage-all-search"))
-                        .w(px(360.))
-                        .child(gpui_component::input::Input::new(&self.manage_search_input)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{matching} matching actions")),
-                )
-                .into_any_element();
+            let n = self.manage.actions_for_tab(ManageTab::AllActions).len();
+            let inp = tg("manage-all-search", Input::new(&self.manage_search_input));
+            let cnt = ui::muted_xs(format!("{n} matching actions"), cx);
+            return h2().children([inp.w(px(360.)), cnt]).into_any_element();
         }
-        let shortcuts = manage_view::shortcuts_for(self.manage.tab);
-        if shortcuts.is_empty() {
+        let scs = manage_view::shortcuts_for(self.manage.tab);
+        if scs.is_empty() {
             return div().into_any_element();
         }
         let busy = self.manage.running_action.is_some();
-        let mut strip = h_flex()
-            .debug_selector(|| String::from("manage-shortcuts"))
-            .gap_1p5()
-            .flex_wrap()
-            .items_center();
-        for (index, shortcut) in shortcuts.into_iter().enumerate() {
-            let action = shortcut.action;
-            let args = shortcut.default_args.clone();
-            let run_now = shortcut.run_immediately;
-            let button = if run_now {
-                Button::new(("manage-shortcut", index))
-                    .small()
-                    .compact()
-                    .outline()
-            } else {
-                Button::new(("manage-shortcut", index))
-                    .small()
-                    .compact()
-                    .ghost()
-            };
-            strip = strip.child(
-                button
-                    .label(shortcut.label)
-                    .disabled(busy && run_now)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_manage_action(action, Some(&args), false, window, cx);
-                        if run_now {
-                            this.run_manage_action(action, args.clone(), false, cx);
-                        }
-                    })),
-            );
-        }
-        strip.into_any_element()
+        let btns = scs.into_iter().enumerate().map(|(i, sc)| {
+            let (act, args, now) = (sc.action, sc.default_args, sc.run_immediately);
+            let cb = on_w!(cx, move |t, w, cx| {
+                t.select_manage_action(act, Some(&args), false, w, cx);
+                if now {
+                    t.run_manage_action(act, args.clone(), false, cx);
+                }
+            });
+            b(("manage-shortcut", i), sc.label, yn(now, CO, CG), cb).disabled(busy && now)
+        });
+        let r = h_flex().gap_1p5().flex_wrap().items_center();
+        let r = r.debug_selector(|| "manage-shortcuts".into());
+        r.children(btns).into_any_element()
     }
-
     fn render_manage_inbox_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let messages = self.manage.inbox_messages.clone();
-        let selected = self.manage.selected_inbox;
-        let options = self.manage.inbox_options.clone();
+        let msgs = self.manage.inbox_messages.clone();
+        let opts = self.manage.inbox_options.clone();
+        let sel = self.manage.selected_inbox;
         let busy = self.manage.running_action.is_some();
-
-        let mut list = v_flex().gap_1();
-        for msg in messages.iter().take(200) {
-            let idx = msg.index;
-            let is_selected = selected == Some(idx);
-            let meta = [msg.sender.clone(), msg.date.clone()]
+        let t = cx.theme();
+        let (la, lh) = (t.list_active, t.list_hover);
+        let (wb, fg) = (t.warning.opacity(0.2), t.foreground);
+        let rows = msgs.iter().take(200).map(|m| {
+            let (idx, on) = (m.index, sel == Some(m.index));
+            let s_d = [m.sender.as_deref(), m.date.as_deref()];
+            let meta = s_d.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let ttl = flex_el(ui::text_xs(format!("#{idx} {}", m.title))).truncate();
+            let ttl = ttl.when(m.unread || on, |t| t.font_weight(FW::SEMIBOLD));
+            let cb = on_w!(cx, move |t, w, cx| t.select_inbox_message(idx, w, cx));
+            let r = h_flex().id(("inbox-row", idx as usize)).gap_2();
+            let r = r.px_2().py_1().rounded_sm().cursor_pointer();
+            let r = r.when(on, |r| r.bg(la)).hover(move |r| r.bg(lh));
+            let m_el = (!meta.is_empty()).then(|| ui::muted_xs(meta, cx));
+            let d_el = m.is_blocker.then(|| ui::tinted_pill("Decision", wb, fg));
+            r.on_click(cb).child(ttl).children(m_el).children(d_el)
+        });
+        let load = sel.map(|idx| {
+            let cb = on!(cx, move |t, cx| t.load_inbox_options(idx, cx));
+            let l = format!("Load Options for #{idx}");
+            b("inbox-load-options", l, O, cb).disabled(busy)
+        });
+        let r_cb = on!(cx, |t, cx| {
+            t.run_manage_action("game_inbox_list", json!({}), false, cx)
+        });
+        let rfr = b("inbox-strip-refresh", "Refresh", G, r_cb).icon(Glyph::Refresh);
+        let hdr = h_flex().gap_1p5().items_center().children(load);
+        let hdr = hdr.child(rfr.disabled(busy)).into_any_element();
+        let list = ui::scroll_box("manage-inbox-scroll", 240., v_flex().gap_1().children(rows));
+        let ttl = format!("Live Inbox ({} messages)", msgs.len());
+        let card = ui::card(cx).p_2();
+        let card = card.debug_selector(|| "manage-inbox-list".into());
+        let mut card = card.child(ui::section_header(ttl, Some(hdr))).child(list);
+        if let Some(mid) = sel.filter(|_| !opts.is_empty()) {
+            let btns: Vec<_> = opts
                 .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-            list = list.child(
-                h_flex()
-                    .id(("inbox-row", idx as usize))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(is_selected, |row| row.bg(cx.theme().list_active))
-                    .hover(|row| row.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_inbox_message(idx, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_xs()
-                            .when(msg.unread || is_selected, |t| {
-                                t.font_weight(gpui::FontWeight::SEMIBOLD)
-                            })
-                            .child(format!("#{idx} {}", msg.title)),
-                    )
-                    .when(!meta.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(meta),
-                        )
-                    })
-                    .when(msg.is_blocker, |row| {
-                        row.child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(cx.theme().warning.opacity(0.2))
-                                .text_xs()
-                                .child("Decision"),
-                        )
-                    }),
-            );
+                .map(|o| {
+                    let c = o.requires_confirmation;
+                    let args =
+                        json!({"index": mid, "option_index": o.index, "accept_confirmation": c});
+                    let (id, a) = (("inbox-opt", o.index as usize), "game_inbox_respond");
+                    self.manage_select_btn(id, o.label, a, args, false, false, cx)
+                })
+                .collect();
+            let r = h_flex().gap_1p5().flex_wrap().items_center();
+            card = card.child(r.child(ui::muted_xs("Reply options:", cx)).children(btns));
         }
-
-        let mut card = v_flex()
-            .debug_selector(|| String::from("manage-inbox-list"))
-            .gap_2()
-            .p_2()
-            .rounded_md()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Live Inbox ({} messages)", messages.len())),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .when_some(selected, |row, idx| {
-                                row.child(
-                                    Button::new("inbox-load-options")
-                                        .small()
-                                        .outline()
-                                        .label(format!("Load Options for #{idx}"))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _, cx| {
-                                                this.load_inbox_options(idx, cx);
-                                            },
-                                        )),
-                                )
-                            })
-                            .child(
-                                Button::new("inbox-strip-refresh")
-                                    .small()
-                                    .ghost()
-                                    .icon(Glyph::Refresh)
-                                    .label("Refresh")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.run_manage_action(
-                                            "game_inbox_list",
-                                            json!({}),
-                                            false,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("manage-inbox-scroll")
-                    .max_h(px(240.))
-                    .overflow_y_scroll()
-                    .child(list),
-            );
-
-        if let Some(msg_idx) = selected
-            && !options.is_empty()
-        {
-            let mut opt_row = h_flex().gap_1p5().flex_wrap().items_center().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Reply options:"),
-            );
-            for opt in options {
-                let opt_idx = opt.index;
-                let accept = opt.requires_confirmation;
-                opt_row = opt_row.child(
-                    Button::new(("inbox-opt", opt_idx as usize))
-                        .small()
-                        .outline()
-                        .label(opt.label.clone())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let prefill = json!({
-                                "index": msg_idx,
-                                "option_index": opt_idx,
-                                "accept_confirmation": accept,
-                            });
-                            this.select_manage_action(
-                                "game_inbox_respond",
-                                Some(&prefill),
-                                false,
-                                window,
-                                cx,
-                            );
-                        })),
-                );
-            }
-            card = card.child(opt_row);
-        }
-
         card.into_any_element()
     }
-
-    fn render_manage_workspace(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let actions: Vec<_> = self
-            .manage
-            .actions_for_tab(self.manage.tab)
-            .into_iter()
-            .cloned()
-            .collect();
-        let selected_name = self.manage.form.as_ref().map(|f| f.spec.name);
-        let narrow = window.viewport_size().width < px(980.);
-
-        let mut action_list = v_flex()
-            .id("manage-action-list")
-            .debug_selector(|| String::from("manage-action-list"))
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .overflow_y_scroll();
-        if narrow {
-            action_list = action_list.w_full().max_h(px(190.));
-        } else {
-            action_list = action_list.w(px(270.)).flex_shrink_0().h_full();
-        }
-
-        action_list = action_list.child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .pb_1()
-                .child(format!(
-                    "{} · {} action(s)",
-                    self.tr(self.manage.tab.label()),
-                    actions.len()
-                )),
-        );
-
-        for (index, spec) in actions.into_iter().enumerate() {
-            let active = selected_name == Some(spec.name);
-            let name = spec.name;
-            let badge = if spec.read_only {
-                "Read"
-            } else if spec.destructive {
-                "Write !"
-            } else {
-                "Write"
-            };
-            let badge_color = if spec.read_only {
-                cx.theme().muted_foreground
-            } else if spec.destructive {
-                cx.theme().warning
-            } else {
-                cx.theme().primary
-            };
-            action_list = action_list.child(
-                v_flex()
-                    .id(("manage-action-item", index))
-                    .debug_selector(move || format!("manage-action-{name}"))
-                    .gap_0p5()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .border_l_2()
-                    .border_color(if active {
-                        cx.theme().primary
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(active, |row| row.bg(cx.theme().list_active))
-                    .hover(|row| row.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_manage_action(name, None, false, window, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(if active {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::MEDIUM
-                                    })
-                                    .child(spec.title),
-                            )
-                            .child(div().text_xs().text_color(badge_color).child(badge)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} · {}",
-                                manage_view::ManageView::backend_label(spec.backend),
-                                spec.name
-                            )),
-                    ),
-            );
-        }
-
-        let detail = v_flex()
-            .id("manage-detail-scroll")
-            .flex_1()
-            .min_w(px(0.))
-            .min_h(px(0.))
-            .h_full()
-            .gap_3()
-            .overflow_y_scroll()
-            .child(self.render_manage_form(cx))
-            .child(self.render_manage_result(cx))
-            .when(!self.manage.history.is_empty(), |col| {
-                col.child(self.render_manage_history(cx))
+    fn render_manage_workspace(&mut self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let raw = self.manage.actions_for_tab(self.manage.tab);
+        let actions: Vec<_> = raw.into_iter().cloned().collect();
+        let sel_name = self.manage.form.as_ref().map(|f| f.spec.name);
+        let narrow = w.viewport_size().width < px(980.);
+        let tl = self.tr(self.manage.tab.label());
+        let hdr = format!("{tl} · {} action(s)", actions.len());
+        let t = cx.theme();
+        let (pr, mf, wn) = (t.primary, t.muted_foreground, t.warning);
+        let (la, lh) = (t.list_active, t.list_hover);
+        let list = ui::card(cx).id("manage-action-list").gap_1().p_2();
+        let list = list.debug_selector(|| "manage-action-list".into());
+        let list = list.overflow_y_scroll().child(ui::muted_xs(hdr, cx).pb_1());
+        let list = list.when(narrow, |d| d.w_full().max_h(px(190.)));
+        let mut list = list.when(!narrow, |d| d.w(px(270.)).flex_shrink_0().h_full());
+        for (i, sp) in actions.into_iter().enumerate() {
+            let (on, name) = (sel_name == Some(sp.name), sp.name);
+            let wb = yn(sp.destructive, ("Write !", wn), ("Write", pr));
+            let (bg, col) = yn(sp.read_only, ("Read", mf), wb);
+            let fw = yn(on, FW::SEMIBOLD, FW::MEDIUM);
+            let ttl = flex_el(ui::text_xs(sp.title)).truncate().font_weight(fw);
+            let top = h_flex().gap_1().justify_between().items_center();
+            let top = top.children([ttl, ui::text_xs(bg).text_color(col)]);
+            let bk = manage_view::ManageView::backend_label(sp.backend);
+            let sub = ui::muted_xs(format!("{bk} · {name}"), cx).truncate();
+            let bc = yn(on, pr, gpui::transparent_black());
+            let cb = on_w!(cx, move |t, w, cx| {
+                t.select_manage_action(name, None, false, w, cx)
             });
-
-        if narrow {
-            v_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .gap_3()
-                .child(action_list)
-                .child(detail)
-                .into_any_element()
-        } else {
-            h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .gap_3()
-                .items_start()
-                .child(action_list)
-                .child(detail)
-                .into_any_element()
+            let r = v_flex().id(("manage-action-item", i)).gap_0p5().px_2();
+            let r = r.py_1p5().rounded_sm().cursor_pointer().border_l_2();
+            let r = r.debug_selector(move || format!("manage-action-{name}"));
+            let r = r.border_color(bc).when(on, |r| r.bg(la));
+            let r = r.hover(move |r| r.bg(lh)).on_click(cb);
+            list = list.child(r.children([top, sub]));
         }
+        let hist = (!self.manage.history.is_empty()).then(|| self.render_manage_history(cx));
+        let detail = v_flex().id("manage-detail-scroll").flex_1().min_w(px(0.));
+        let detail = detail.min_h(px(0.)).h_full().gap_3().overflow_y_scroll();
+        let kids = [self.render_manage_form(cx), self.render_manage_result(cx)];
+        let detail = detail.children(kids).children(hist);
+        let wrap = yn(narrow, v_flex(), h_flex().items_start());
+        let wrap = wrap.flex_1().min_h(px(0.)).gap_3();
+        wrap.children([list, detail]).into_any_element()
     }
-
     fn render_manage_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(form) = self.manage.form.clone() else {
-            return div()
-                .p_3()
-                .rounded_md()
-                .bg(cx.theme().group_box)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Choose an action on the left to inspect its parameters and run it.")
-                .into_any_element();
+            let msg = "Choose an action on the left to inspect its parameters and run it.";
+            let el = div().p_3().rounded_md().bg(cx.theme().group_box);
+            return el.child(ui::muted_sm(msg, cx)).into_any_element();
         };
-        let spec = &form.spec;
-        let busy = self.manage.running_action.is_some();
-        let running_label = self.manage.running_action.clone();
-        let planned_count = self.manage.current_planned_count();
-
-        let mut card = v_flex()
-            .debug_selector(|| String::from("manage-action-form"))
-            .gap_3()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(spec.title),
-                            )
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(cx.theme().secondary)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(manage_view::ManageView::backend_label(spec.backend)),
-                            )
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(if spec.read_only {
-                                        cx.theme().secondary
-                                    } else if spec.destructive {
-                                        cx.theme().warning.opacity(0.2)
-                                    } else {
-                                        cx.theme().primary.opacity(0.16)
-                                    })
-                                    .text_xs()
-                                    .child(if spec.read_only {
-                                        "Read-only"
-                                    } else if spec.destructive {
-                                        "Mutates game · Dry-run guarded"
-                                    } else {
-                                        "Write · Dry-run guarded"
-                                    }),
-                            ),
-                    )
-                    .child({
-                        let full_desc = spec.description.clone();
-                        let summary = concise_action_summary(&full_desc);
-                        let normalized_full =
-                            full_desc.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let truncated = summary != normalized_full;
-                        div()
-                            .id("manage-action-description")
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(summary)
-                            .when(truncated, |el| {
-                                el.tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(full_desc.clone())
-                                        .build(window, cx)
-                                })
-                            })
-                    }),
-            );
-
-        if spec.params.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("This action takes no parameters."),
-            );
+        let sp = &form.spec;
+        let running = self.manage.running_action.clone();
+        let (busy, planned) = (running.is_some(), self.manage.current_planned_count());
+        let full = sp.description.clone();
+        let sum = concise_action_summary(&full);
+        let trunc = sum != full.split_whitespace().collect::<Vec<_>>().join(" ");
+        let t = cx.theme();
+        let m_p = (t.warning.opacity(0.2), "Mutates game · Dry-run guarded");
+        let w_p = (t.primary.opacity(0.16), "Write · Dry-run guarded");
+        let wr = yn(sp.destructive, m_p, w_p);
+        let (m_bg, m_lbl) = yn(sp.read_only, (t.secondary, "Read-only"), wr);
+        let ttl = div().text_base().font_weight(FW::SEMIBOLD).child(sp.title);
+        let bk = ui::pill(manage_view::ManageView::backend_label(sp.backend), cx);
+        let pill = ui::tinted_pill(m_lbl, m_bg, t.foreground);
+        let top = hrow(true).children([ttl, bk.text_color(t.muted_foreground), pill]);
+        let desc = div().id("manage-action-description").text_xs();
+        let desc = desc.text_color(t.muted_foreground).child(sum);
+        let tip = move |w: &mut Window, cx: &mut App| Tooltip::new(full.clone()).build(w, cx);
+        let desc = desc.when(trunc, |el| el.tooltip(tip));
+        let hdr = v_flex().gap_1().child(top).child(desc);
+        let mut card = lg_card("manage-action-form", cx).gap_3().child(hdr);
+        if sp.params.is_empty() {
+            card = card.child(ui::muted_xs("This action takes no parameters.", cx));
         } else {
-            let mut fields = v_flex().gap_2p5();
-            for (idx, param) in spec.params.iter().enumerate() {
-                let param_name = param.name.clone();
-                let label = if param.required {
-                    format!("{} *", labels::label(&param.name))
-                } else {
-                    labels::label(&param.name)
-                };
-                let control: AnyElement = match &param.kind {
-                    ParamKind::Boolean => {
-                        let current = form.bool_values.get(&param.name).copied().flatten();
-                        let name_unset = param_name.clone();
-                        let name_true = param_name.clone();
-                        let name_false = param_name.clone();
-                        h_flex()
-                            .gap_1()
-                            .when(!param.required, |row| {
-                                let btn = if current.is_none() {
-                                    Button::new(("bool-unset", idx)).small().primary()
-                                } else {
-                                    Button::new(("bool-unset", idx)).small().outline()
-                                };
-                                row.child(btn.label("Default").on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        if let Some(form) = this.manage.form.as_mut() {
-                                            form.set_bool(&name_unset, None);
-                                        }
-                                        cx.notify();
-                                    },
-                                )))
-                            })
-                            .child({
-                                let btn = if current == Some(true) {
-                                    Button::new(("bool-true", idx)).small().primary()
-                                } else {
-                                    Button::new(("bool-true", idx)).small().outline()
-                                };
-                                btn.label("Yes (true)").on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        if let Some(form) = this.manage.form.as_mut() {
-                                            form.set_bool(&name_true, Some(true));
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            })
-                            .child({
-                                let btn = if current == Some(false) {
-                                    Button::new(("bool-false", idx)).small().primary()
-                                } else {
-                                    Button::new(("bool-false", idx)).small().outline()
-                                };
-                                btn.label("No (false)").on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        if let Some(form) = this.manage.form.as_mut() {
-                                            form.set_bool(&name_false, Some(false));
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            })
-                            .into_any_element()
-                    }
-                    ParamKind::Enum(choices) => {
-                        let current = form.text_values.get(&param.name).map(String::as_str);
-                        let mut row = h_flex().gap_1().flex_wrap();
-                        if !param.required {
-                            let clear_name = param_name.clone();
-                            let btn = if current.is_none() {
-                                Button::new(("enum-clear", idx)).small().primary()
-                            } else {
-                                Button::new(("enum-clear", idx)).small().outline()
-                            };
-                            row = row.child(btn.label("Default").on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(form) = this.manage.form.as_mut() {
-                                        form.set_text(&clear_name, String::new());
-                                    }
-                                    cx.notify();
-                                },
-                            )));
-                        }
-                        for (c_idx, choice) in choices.iter().enumerate() {
-                            let selected = current == Some(choice.as_str());
-                            let field_name = param_name.clone();
-                            let value = choice.clone();
-                            let btn = if selected {
-                                Button::new(("enum-opt", idx * 100 + c_idx))
-                                    .small()
-                                    .primary()
-                            } else {
-                                Button::new(("enum-opt", idx * 100 + c_idx))
-                                    .small()
-                                    .outline()
-                            };
-                            row = row.child(btn.label(labels::label(choice)).on_click(
-                                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(form) = this.manage.form.as_mut() {
-                                        form.set_text(&field_name, value.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            ));
-                        }
-                        row.into_any_element()
-                    }
-                    ParamKind::String | ParamKind::Integer { .. } | ParamKind::Number => {
-                        if let Some(input) = self.manage_param_inputs.get(&param.name) {
-                            div()
-                                .w_full()
-                                .max_w(px(460.))
-                                .child(gpui_component::input::Input::new(input))
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }
-                    }
-                    ParamKind::Json => {
-                        let pschema =
-                            manage_forms::param_schema(&form.spec.input_schema, &param.name);
-                        let skind =
-                            manage_forms::structured_kind(form.spec.name, &param.name, pschema);
-                        let raw_mode = self.manage_raw_json_params.contains(&param.name);
-                        let current_raw = form
-                            .text_values
-                            .get(&param.name)
-                            .cloned()
-                            .unwrap_or_default();
-
-                        if skind != manage_forms::StructuredKind::RawJson && !raw_mode {
-                            let sel_name = param.name.clone();
-                            let p_toggle = param.name.clone();
-                            let p_add = param.name.clone();
-                            let mode_hint = match skind {
-                                manage_forms::StructuredKind::StringList => {
-                                    String::from("List of items")
-                                }
-                                manage_forms::StructuredKind::IntList => {
-                                    String::from("List of integers")
-                                }
-                                manage_forms::StructuredKind::KeyValueList {
-                                    key_label,
-                                    val_label,
-                                    ..
-                                } => format!("{key_label} / {val_label}"),
-                                manage_forms::StructuredKind::RawJson => String::new(),
-                            };
-
-                            let mut box_el = v_flex()
-                                .debug_selector(move || format!("manage-struct-param-{sel_name}"))
-                                .w_full()
-                                .max_w(px(560.))
-                                .gap_1p5()
-                                .p_2()
-                                .rounded_md()
-                                .bg(cx.theme().background)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(mode_hint),
-                                        )
-                                        .child(
-                                            Button::new(("struct-raw-toggle", idx))
-                                                .small()
-                                                .compact()
-                                                .ghost()
-                                                .label("Raw JSON")
-                                                .on_click(cx.listener(
-                                                    move |this, _: &ClickEvent, _, cx| {
-                                                        this.manage_raw_json_params
-                                                            .insert(p_toggle.clone());
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                        ),
-                                );
-
-                            match skind {
-                                manage_forms::StructuredKind::StringList => {
-                                    let items = manage_forms::parse_string_list(&current_raw);
-                                    if items.is_empty() {
-                                        box_el = box_el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("No items added yet."),
-                                        );
-                                    } else {
-                                        let mut chips = h_flex().gap_1().flex_wrap();
-                                        for (item_idx, item) in items.into_iter().enumerate() {
-                                            let p_rm = param.name.clone();
-                                            chips = chips.child(
-                                                h_flex()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(cx.theme().secondary)
-                                                    .child(div().text_xs().child(item))
-                                                    .child(
-                                                        Button::new((
-                                                            "struct-rm-str",
-                                                            idx * 1000 + item_idx,
-                                                        ))
-                                                        .small()
-                                                        .compact()
-                                                        .ghost()
-                                                        .label("×")
-                                                        .on_click(cx.listener(
-                                                            move |this,
-                                                                  _: &ClickEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                this.remove_structured_param_item(
-                                                                    &p_rm, skind, item_idx, window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    ),
-                                            );
-                                        }
-                                        box_el = box_el.child(chips);
-                                    }
-                                }
-                                manage_forms::StructuredKind::IntList => {
-                                    let items = manage_forms::parse_int_list(&current_raw);
-                                    if items.is_empty() {
-                                        box_el = box_el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("No integers added yet."),
-                                        );
-                                    } else {
-                                        let mut chips = h_flex().gap_1().flex_wrap();
-                                        for (item_idx, item) in items.into_iter().enumerate() {
-                                            let p_rm = param.name.clone();
-                                            chips = chips.child(
-                                                h_flex()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(cx.theme().secondary)
-                                                    .child(div().text_xs().child(item.to_string()))
-                                                    .child(
-                                                        Button::new((
-                                                            "struct-rm-int",
-                                                            idx * 1000 + item_idx,
-                                                        ))
-                                                        .small()
-                                                        .compact()
-                                                        .ghost()
-                                                        .label("×")
-                                                        .on_click(cx.listener(
-                                                            move |this,
-                                                                  _: &ClickEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                this.remove_structured_param_item(
-                                                                    &p_rm, skind, item_idx, window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    ),
-                                            );
-                                        }
-                                        box_el = box_el.child(chips);
-                                    }
-                                }
-                                manage_forms::StructuredKind::KeyValueList { .. } => {
-                                    let entries =
-                                        manage_forms::parse_entries(&current_raw, &param.name);
-                                    if entries.is_empty() {
-                                        box_el = box_el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("No entries added yet."),
-                                        );
-                                    } else {
-                                        let mut rows = v_flex().gap_1();
-                                        for (item_idx, entry) in entries.into_iter().enumerate() {
-                                            let p_rm = param.name.clone();
-                                            rows = rows.child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(cx.theme().secondary)
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w(px(0.))
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                                            .child(entry.key),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w(px(0.))
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .text_color(cx.theme().muted_foreground)
-                                                            .child(if entry.value.is_empty() {
-                                                                String::from("—")
-                                                            } else {
-                                                                entry.value
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        Button::new((
-                                                            "struct-rm-kv",
-                                                            idx * 1000 + item_idx,
-                                                        ))
-                                                        .small()
-                                                        .compact()
-                                                        .ghost()
-                                                        .label("×")
-                                                        .on_click(cx.listener(
-                                                            move |this,
-                                                                  _: &ClickEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                this.remove_structured_param_item(
-                                                                    &p_rm, skind, item_idx, window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    ),
-                                            );
-                                        }
-                                        box_el = box_el.child(rows);
-                                    }
-                                }
-                                manage_forms::StructuredKind::RawJson => {}
-                            }
-
-                            if let Some((key_in, val_in)) =
-                                self.manage_struct_inputs.get(&param.name)
-                            {
-                                let mut add_row = h_flex().gap_1p5().items_center().child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .child(gpui_component::input::Input::new(key_in)),
-                                );
-                                if matches!(
-                                    skind,
-                                    manage_forms::StructuredKind::KeyValueList { .. }
-                                ) {
-                                    add_row = add_row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .child(gpui_component::input::Input::new(val_in)),
-                                    );
-                                }
-                                add_row = add_row.child(
-                                    Button::new(("struct-add", idx))
-                                        .small()
-                                        .outline()
-                                        .label("+ Add")
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, window, cx| {
-                                                this.add_structured_param_item(
-                                                    &p_add, skind, window, cx,
-                                                );
-                                            },
-                                        )),
-                                );
-                                box_el = box_el.child(add_row);
-                            }
-
-                            box_el.into_any_element()
-                        } else if let Some(input) = self.manage_param_inputs.get(&param.name) {
-                            let valid_json = manage_forms::is_valid_json_or_empty(&current_raw);
-                            let p_toggle = param.name.clone();
-                            v_flex()
-                                .w_full()
-                                .max_w(px(560.))
-                                .gap_1()
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .child(gpui_component::input::Input::new(input)),
-                                        )
-                                        .when(
-                                            skind != manage_forms::StructuredKind::RawJson,
-                                            |row| {
-                                                row.child(
-                                                    Button::new(("struct-back-toggle", idx))
-                                                        .small()
-                                                        .compact()
-                                                        .outline()
-                                                        .label("Structured")
-                                                        .on_click(cx.listener(
-                                                            move |this, _: &ClickEvent, _, cx| {
-                                                                this.manage_raw_json_params
-                                                                    .remove(&p_toggle);
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                )
-                                            },
-                                        ),
-                                )
-                                .when(!valid_json, |col| {
-                                    col.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().danger)
-                                            .child("Invalid JSON syntax"),
-                                    )
-                                })
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }
-                    }
-                };
-
-                fields = fields.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(param.name.clone()),
-                                ),
-                        )
-                        .child(control)
-                        .when(!param.description.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(param.description.clone()),
-                            )
-                        }),
-                );
-            }
-            card = card.child(fields);
+            let fields = sp.params.iter().enumerate().map(|(i, p)| {
+                let (pn, l) = (&p.name, labels::label(&p.name));
+                let lbl = yn(p.required, format!("{l} *"), l);
+                let ctrl = self.param_ctrl(i, p, cx);
+                let hdr = h2().children([ui::medium_xs(lbl), ui::muted_xs(pn.clone(), cx)]);
+                let note =
+                    (!p.description.is_empty()).then(|| ui::muted_xs(p.description.clone(), cx));
+                v_flex().gap_1().child(hdr).child(ctrl).children(note)
+            });
+            card = card.child(v_flex().gap_2p5().children(fields));
         }
-
-        if let Some(error) = &form.validation_error {
-            card = card.child(
-                div()
-                    .debug_selector(|| String::from("manage-form-error"))
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
+        let ve = form.validation_error.as_deref();
+        let err = ve
+            .map(|e| ui::danger_xs(e.to_owned(), cx).debug_selector(|| "manage-form-error".into()));
+        let mut btns = hrow(true);
+        let p_cb = on!(cx, |t, cx| t.submit_manage_form(false, cx));
+        let r_t = ("manage-run-action", yn(busy, "Running…", "Run"), P);
+        let p_t = ("manage-preview-action", "Preview (Dry Run)", O);
+        let (id, lbl, st) = yn(sp.read_only, r_t, p_t);
+        btns = btns.child(tg(id, b(id, lbl, st, p_cb).disabled(busy)));
+        if !sp.read_only {
+            let pl = planned.filter(|_| sp.has_expect_guard);
+            let al = pl.map_or_else(|| "Apply Change".into(), |c| format!("Apply ({c} planned)"));
+            let a_cb = on!(cx, |t, cx| t.submit_manage_form(true, cx));
+            let ab = b("manage-apply-action", al, yn(sp.destructive, D, P), a_cb);
+            btns = btns.child(tg("manage-apply-action", ab.disabled(busy)));
         }
-
-        let mut buttons = h_flex().gap_2().items_center().flex_wrap();
-        if spec.read_only {
-            buttons = buttons.child(
-                div()
-                    .debug_selector(|| String::from("manage-run-action"))
-                    .child(
-                        Button::new("manage-run-action")
-                            .small()
-                            .primary()
-                            .label(if busy { "Running…" } else { "Run" })
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.submit_manage_form(false, cx);
-                            })),
-                    ),
-            );
-        } else {
-            let apply_label = match (spec.has_expect_guard, planned_count) {
-                (true, Some(count)) => format!("Apply ({count} planned)"),
-                _ => String::from("Apply Change"),
-            };
-            buttons = buttons
-                .child(
-                    div()
-                        .debug_selector(|| String::from("manage-preview-action"))
-                        .child(
-                            Button::new("manage-preview-action")
-                                .small()
-                                .outline()
-                                .label("Preview (Dry Run)")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.submit_manage_form(false, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| String::from("manage-apply-action"))
-                        .child({
-                            let btn = Button::new("manage-apply-action").small();
-                            let btn = if spec.destructive {
-                                btn.danger()
-                            } else {
-                                btn.primary()
-                            };
-                            btn.label(apply_label).disabled(busy).on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.submit_manage_form(true, cx);
-                                },
-                            ))
-                        }),
-                );
+        if !sp.params.is_empty() {
+            let cb = on_w!(cx, |t, w, cx| {
+                let _ = t.manage.form.as_mut().map(ActionForm::clear);
+                t.rebuild_manage_param_inputs(w, cx);
+                cx.notify();
+            });
+            btns = btns.child(b("manage-clear-form", self.tr("Clear"), G, cb).disabled(busy));
         }
-        if !spec.params.is_empty() {
-            buttons = buttons.child(
-                Button::new("manage-clear-form")
-                    .small()
-                    .ghost()
-                    .label(self.tr("Clear"))
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if let Some(form) = this.manage.form.as_mut() {
-                            form.clear();
-                        }
-                        this.rebuild_manage_param_inputs(window, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-
-        card = card.child(buttons);
-        if let Some(label) = running_label {
-            card = card.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Running {label}…")),
-                    )
-                    .child(
-                        Button::new("manage-form-cancel-action")
-                            .small()
-                            .outline()
-                            .label(self.tr("Cancel"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.cancel_running_manage_action(cx);
-                            })),
-                    ),
-            );
-        }
+        let run_el = running.map(|lbl| {
+            let cb = on!(cx, |t, cx| t.cancel_running_manage_action(cx));
+            let c_b = b("manage-form-cancel-action", self.tr("Cancel"), O, cb);
+            let note = ui::muted_xs(format!("Running {lbl}…"), cx);
+            h2().child(note).child(c_b)
+        });
+        let card = card.children(err).child(btns).children(run_el);
         card.into_any_element()
     }
-
+    fn param_ctrl(&self, i: usize, p: &ParamSpec, cx: &mut Context<Self>) -> AnyElement {
+        let Some(f) = self.manage.form.as_ref() else {
+            return div().into_any_element();
+        };
+        let pn = &p.name;
+        match &p.kind {
+            ParamKind::Boolean => {
+                let cur = f.bool_values.get(pn).copied().flatten();
+                let mut row = h_flex().gap_1();
+                let opts = [
+                    ("bool-unset", "Default", None),
+                    ("bool-true", "Yes (true)", Some(true)),
+                    ("bool-false", "No (false)", Some(false)),
+                ];
+                for &(id, l, v) in &opts[usize::from(p.required)..] {
+                    let n = pn.clone();
+                    let cb = on!(cx, move |t, cx| {
+                        let _ = t.manage.form.as_mut().map(|f| f.set_bool(&n, v));
+                        cx.notify();
+                    });
+                    row = row.child(b((id, i), l, Btn::toggle(cur == v), cb));
+                }
+                row.into_any_element()
+            }
+            ParamKind::Enum(cs) => {
+                let cur = f.text_values.get(pn).map(String::as_str);
+                let mut row = h_flex().gap_1().flex_wrap();
+                let mk = |id: (&'static str, usize), v: Option<&str>| {
+                    let (n, val) = (pn.clone(), v.unwrap_or("").to_owned());
+                    let cb = on!(cx, move |t, cx| {
+                        let _ = t.manage.form.as_mut().map(|f| f.set_text(&n, val.clone()));
+                        cx.notify();
+                    });
+                    let lbl = v.map_or_else(|| "Default".into(), labels::label);
+                    b(id, lbl, Btn::toggle(cur == v), cb)
+                };
+                if !p.required {
+                    row = row.child(mk(("enum-clear", i), None));
+                }
+                for (ci, ch) in cs.iter().enumerate() {
+                    row = row.child(mk(("enum-opt", i * 100 + ci), Some(ch)));
+                }
+                row.into_any_element()
+            }
+            ParamKind::String | ParamKind::Integer { .. } | ParamKind::Number => {
+                let Some(inp) = self.manage_param_inputs.get(pn) else {
+                    return div().into_any_element();
+                };
+                let d = div().w_full().max_w(px(460.)).child(Input::new(inp));
+                d.into_any_element()
+            }
+            ParamKind::Json => self.json_param(i, f, pn, cx),
+        }
+    }
+    fn json_param(&self, i: usize, f: &ActionForm, pn: &str, cx: &mut Context<Self>) -> AnyElement {
+        use manage_forms::StructuredKind as SK;
+        let ps = manage_forms::param_schema(&f.spec.input_schema, pn);
+        let sk = manage_forms::structured_kind(f.spec.name, pn, ps);
+        let raw = f.text_values.get(pn).cloned().unwrap_or_default();
+        if sk == SK::RawJson || self.manage_raw_json_params.contains(pn) {
+            let Some(inp) = self.manage_param_inputs.get(pn) else {
+                return div().into_any_element();
+            };
+            let (ok, pt) = (manage_forms::is_valid_json_or_empty(&raw), pn.to_owned());
+            let back = (sk != SK::RawJson).then(|| {
+                let cb = on!(cx, move |t, cx| {
+                    t.manage_raw_json_params.remove(&pt);
+                    cx.notify();
+                });
+                b(("struct-back-toggle", i), "Structured", CO, cb)
+            });
+            let inp_el = flex_el(div()).child(Input::new(inp));
+            let top = h_flex().gap_1p5().items_center().child(inp_el);
+            let err = (!ok).then(|| ui::danger_xs("Invalid JSON syntax", cx));
+            let el = v_flex().w_full().max_w(px(560.)).gap_1();
+            let el = el.child(top.children(back)).children(err);
+            return el.into_any_element();
+        }
+        let (sel_n, p_tog, p_add) = (pn.to_owned(), pn.to_owned(), pn.to_owned());
+        let hint = match sk {
+            SK::IntList => "List of integers".into(),
+            SK::StringList | SK::RawJson => "List of items".into(),
+            SK::KeyValueList {
+                key_label: k,
+                val_label: v,
+                ..
+            } => format!("{k} / {v}"),
+        };
+        let t_cb = on!(cx, move |t, cx| {
+            t.manage_raw_json_params.insert(p_tog.clone());
+            cx.notify();
+        });
+        let tog = b(("struct-raw-toggle", i), "Raw JSON", CG, t_cb);
+        let hdr = h2().justify_between().child(ui::muted_xs(hint, cx));
+        let el = inset_box(cx).gap_1p5().w_full().max_w(px(560.));
+        let sel = move || format!("manage-struct-param-{sel_n}");
+        let mut el = el.debug_selector(sel).child(hdr.child(tog));
+        let sec_bg = cx.theme().secondary;
+        let is_kv = matches!(sk, SK::KeyValueList { .. });
+        let tag = yn(is_kv, "struct-rm-kv", "struct-rm-item");
+        let rm_btn = |ii: usize, cx: &mut Context<Self>| {
+            let p = pn.to_owned();
+            let cb = on_w!(cx, move |t, w, cx| t
+                .remove_structured_param_item(&p, sk, ii, w, cx));
+            b((tag, i * 1000 + ii), "×", CG, cb)
+        };
+        let mut kids = Vec::new();
+        if is_kv {
+            let es = manage_forms::parse_entries(&raw, pn);
+            for (ii, e) in es.into_iter().enumerate() {
+                let val = yn(e.value.is_empty(), "—".into(), e.value);
+                let k = flex_el(ui::medium_xs(e.key)).truncate();
+                let v = flex_el(ui::muted_xs(val, cx)).truncate();
+                let r = h2().px_2().py_0p5().rounded_sm().bg(sec_bg);
+                kids.push(r.children([k, v]).child(rm_btn(ii, cx)));
+            }
+        } else {
+            let mut items = manage_forms::parse_string_list(&raw);
+            if sk != SK::StringList {
+                let ns = manage_forms::parse_int_list(&raw);
+                items = ns.into_iter().map(|n| n.to_string()).collect();
+            }
+            for (ii, it) in items.into_iter().enumerate() {
+                let c = h_flex().gap_1().items_center().px_1p5().py_0p5();
+                let c = c.rounded_sm().bg(sec_bg).child(ui::text_xs(it));
+                kids.push(c.child(rm_btn(ii, cx)));
+            }
+        }
+        let m = yn(is_kv, "No entries added yet.", "No items added yet.");
+        let empty = kids.is_empty();
+        let l = yn(is_kv, v_flex().gap_1(), h_flex().gap_1().flex_wrap());
+        el = el.child(yn(empty, ui::muted_xs(m, cx), l.children(kids)));
+        if let Some((ki, vi)) = self.manage_struct_inputs.get(pn) {
+            let k_el = flex_el(div()).child(Input::new(ki));
+            let v_el = is_kv.then(|| flex_el(div()).child(Input::new(vi)));
+            let cb = on_w!(cx, move |t, w, cx| t
+                .add_structured_param_item(&p_add, sk, w, cx));
+            let add = b(("struct-add", i), "+ Add", O, cb);
+            let r = h_flex().gap_1p5().items_center().child(k_el);
+            el = el.child(r.children(v_el).child(add));
+        }
+        el.into_any_element()
+    }
     fn render_manage_result(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(run) = self.manage.last_run.clone() else {
-            return div()
-                .debug_selector(|| String::from("manage-result-empty"))
-                .p_3()
-                .rounded_md()
-                .bg(cx.theme().group_box)
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Action results appear here as structured cards and tables.")
-                .into_any_element();
+            let m = "Action results appear here as structured cards and tables.";
+            let el = div().p_3().rounded_md().bg(cx.theme().group_box);
+            let el = el.debug_selector(|| "manage-result-empty".into());
+            return el.child(ui::muted_xs(m, cx)).into_any_element();
         };
-
-        let header = h_flex()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(run.action_title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if run.outcome.is_err() {
-                                cx.theme().danger
-                            } else if run.is_dry_run() {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().success
-                            })
-                            .child(run.summary_line()),
-                    ),
-            );
-
-        match &run.outcome {
-            Err(err) => v_flex()
-                .debug_selector(|| String::from("manage-result"))
-                .gap_2()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().group_box)
-                .border_1()
-                .border_color(cx.theme().danger)
-                .child(header)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(format!("[{}] {}", err.code, err.message)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Next step: {}", err.next_step)),
-                )
-                .into_any_element(),
-            Ok(value) => {
-                let formatted = manage_view::format_result(value);
-                let raw_json = formatted.raw_json.clone();
-                let copied = self.manage.copied_notice;
-                let is_dry = run.is_dry_run();
-                let busy = self.manage.running_action.is_some();
-
-                let mut card = v_flex()
-                    .debug_selector(|| String::from("manage-result"))
-                    .gap_3()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(cx.theme().group_box)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_2()
-                            .child(header)
-                            .child(
-                                Button::new("manage-copy-json")
-                                    .small()
-                                    .ghost()
-                                    .label(if copied { "Copied JSON" } else { "Copy JSON" })
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            raw_json.clone(),
-                                        ));
-                                        this.manage.copied_notice = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-
-                if is_dry {
-                    let apply_args = {
-                        let mut args = run.arguments.clone();
-                        if let Some(map) = args.as_object_mut() {
-                            map.insert(String::from("apply"), json!(true));
-                            if let Some(count) = run.planned_count {
-                                map.entry(String::from("expect"))
-                                    .or_insert_with(|| json!(count));
-                            }
-                        }
-                        args
-                    };
-                    let apply_name = run.action_name.clone();
-                    card = card.child(
-                        h_flex()
-                            .debug_selector(|| String::from("manage-dry-run-banner"))
-                            .gap_2()
-                            .p_2()
-                            .rounded_md()
-                            .bg(cx.theme().warning.opacity(0.14))
-                            .border_l_2()
-                            .border_color(cx.theme().warning)
-                            .items_center()
-                            .justify_between()
-                            .child(div().flex_1().min_w(px(0.)).text_xs().child(
-                                "Dry-run preview — nothing changed yet. Review below, then apply.",
-                            ))
-                            .child(
-                                Button::new("manage-apply-from-preview")
-                                    .small()
-                                    .primary()
-                                    .label("Apply Now")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.run_manage_action(
-                                            &apply_name,
-                                            apply_args.clone(),
-                                            true,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    );
+        let t = cx.theme();
+        let ok_c = yn(run.is_dry_run(), t.warning, t.success);
+        let scol = yn(run.outcome.is_err(), t.danger, ok_c);
+        let sum = ui::text_xs(run.summary_line()).text_color(scol);
+        let hdr = hrow(true).children([ui::title_sm(run.action_title.clone()), sum]);
+        let Ok(value) = &run.outcome else {
+            let err = run.outcome.as_ref().unwrap_err();
+            let s = format!("[{}] {}", err.code, err.message);
+            let msg = div().text_sm().text_color(t.danger).child(s);
+            let next = ui::muted_xs(format!("Next step: {}", err.next_step), cx);
+            let el = lg_card("manage-result", cx).border_color(t.danger);
+            return el.children([hdr, msg, next]).into_any_element();
+        };
+        let fmt = manage_view::format_result(value);
+        let raw = fmt.raw_json.clone();
+        let c_lbl = yn(self.manage.copied_notice, "Copied JSON", "Copy JSON");
+        let c_cb = on!(cx, move |t, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+            t.manage.copied_notice = true;
+            cx.notify();
+        });
+        let copy = b("manage-copy-json", c_lbl, G, c_cb);
+        let top = h2().justify_between().child(hdr).child(copy);
+        let mut card = lg_card("manage-result", cx).gap_3().child(top);
+        if run.is_dry_run() {
+            let mut args = run.arguments.clone();
+            if let Some(m) = args.as_object_mut() {
+                m.insert("apply".into(), json!(true));
+                if let Some(c) = run.planned_count {
+                    m.entry("expect").or_insert_with(|| json!(c));
                 }
-
-                if !formatted.scalars.is_empty() {
-                    let mut chips = h_flex().gap_2().flex_wrap();
-                    for (k, v) in &formatted.scalars {
-                        chips = chips.child(
-                            v_flex()
-                                .gap_0p5()
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .bg(cx.theme().background)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(labels::label(k)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(v.clone()),
-                                ),
-                        );
-                    }
-                    card = card.child(chips);
-                }
-
-                for table in &formatted.tables {
-                    let mut tbl = v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!(
-                                    "{} ({} rows{})",
-                                    labels::label(&table.title),
-                                    table.total_rows,
-                                    if table.total_rows > table.rows.len() {
-                                        format!(", showing {}", table.rows.len())
-                                    } else {
-                                        String::new()
-                                    }
-                                )),
-                        );
-                    let mut hdr = h_flex()
-                        .gap_2()
-                        .pb_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border);
-                    for col in &table.columns {
-                        hdr = hdr.child(
-                            div()
-                                .flex_1()
-                                .min_w(px(70.))
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(labels::label(col)),
-                        );
-                    }
-                    tbl = tbl.child(hdr);
-                    for (r_idx, row_vals) in table.rows.iter().enumerate() {
-                        let mut r = h_flex().gap_2().py_0p5().px_1().rounded_sm();
-                        if r_idx % 2 == 1 {
-                            r = r.bg(cx.theme().secondary.opacity(0.35));
-                        }
-                        for cell in row_vals {
-                            r = r.child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(70.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(cell.clone()),
-                            );
-                        }
-                        tbl = tbl.child(r);
-                    }
-                    card = card.child(tbl);
-                }
-
-                for (title, items) in &formatted.lists {
-                    card = card.child(
-                        v_flex()
-                            .gap_1()
-                            .p_2()
-                            .rounded_md()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(format!("{} ({})", labels::label(title), items.len())),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(items.join(" · ")),
-                            ),
-                    );
-                }
-
-                for (title, pairs) in &formatted.nested {
-                    let mut block = v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(labels::label(title)),
-                        );
-                    for (k, v) in pairs {
-                        block = block.child(
-                            h_flex()
-                                .gap_2()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(labels::label(k)),
-                                )
-                                .child(div().text_xs().child(v.clone())),
-                        );
-                    }
-                    card = card.child(block);
-                }
-
-                card.into_any_element()
             }
+            let name = run.action_name.clone();
+            let busy = self.manage.running_action.is_some();
+            let cb = on!(cx, move |t, cx| {
+                t.run_manage_action(&name, args.clone(), true, cx)
+            });
+            let ap = b("manage-apply-from-preview", "Apply Now", P, cb).disabled(busy);
+            let msg = "Dry-run preview — nothing changed yet. Review below, then apply.";
+            let ban = warn_banner("manage-dry-run-banner", cx);
+            card = card.child(ban.child(flex_el(ui::text_xs(msg))).child(ap));
         }
-    }
-
-    fn render_manage_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let runs: Vec<ActionRun> = self.manage.history.iter().take(12).cloned().collect();
-        let mut card = v_flex()
-            .debug_selector(|| String::from("manage-history"))
-            .gap_1()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Recent Actions ({})", self.manage.history.len())),
-            );
-        for run in runs {
-            let run_clone = run.clone();
-            let action_name = run.action_name.clone();
-            let args = run.arguments.clone();
-            let failed = run.outcome.is_err();
-            card = card.child(
-                h_flex()
-                    .id(("manage-hist", run.id as usize))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|row| row.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.manage.last_run = Some(run_clone.clone());
-                        this.select_manage_action(&action_name, Some(&args), false, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(run.action_title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_xs()
-                            .text_color(if failed {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(run.summary_line()),
-                    ),
-            );
+        if !fmt.scalars.is_empty() {
+            let f = |(k, v): &(String, String)| ui::metric_chip(labels::label(k), v.clone(), cx);
+            let row = h_flex().gap_2().flex_wrap();
+            card = card.child(row.children(fmt.scalars.iter().map(f)));
+        }
+        let (bd, mf) = (cx.theme().border, cx.theme().muted_foreground);
+        let st = cx.theme().secondary.opacity(0.35);
+        let cell = |s: String| ui::text_xs(s).flex_1().min_w(px(70.)).truncate();
+        for tbl in &fmt.tables {
+            let more = tbl.total_rows > tbl.rows.len();
+            let extra = yn(more, format!(", showing {}", tbl.rows.len()), String::new());
+            let (tl, n) = (labels::label(&tbl.title), tbl.total_rows);
+            let ttl = format!("{tl} ({n} rows{extra})");
+            let th_c = |c: &String| cell(labels::label(c)).text_color(mf);
+            let f = |c: &String| th_c(c).font_weight(FW::SEMIBOLD);
+            let cs = tbl.columns.iter().map(f);
+            let th = h_flex().gap_2().pb_1().border_b_1().border_color(bd);
+            let trs = tbl.rows.iter().enumerate().map(|(ri, vals)| {
+                let r = h_flex().gap_2().py_0p5().px_1().rounded_sm();
+                let r = r.when(ri % 2 == 1, |r| r.bg(st));
+                r.children(vals.iter().cloned().map(cell))
+            });
+            let b_el = inset_box(cx).children([ui::bold_xs(ttl), th.children(cs)]);
+            card = card.child(b_el.children(trs));
+        }
+        for (title, items) in &fmt.lists {
+            let ttl = ui::bold_xs(format!("{} ({})", labels::label(title), items.len()));
+            card = card.child(inset_box(cx).children([ttl, ui::muted_xs(items.join(" · "), cx)]));
+        }
+        for (title, pairs) in &fmt.nested {
+            let f = |(k, v): &(String, String)| ui::kv_row(labels::label(k), v.clone(), cx);
+            let b_el = inset_box(cx).child(ui::bold_xs(labels::label(title)));
+            card = card.child(b_el.children(pairs.iter().map(f)));
         }
         card.into_any_element()
+    }
+    fn render_manage_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let runs: Vec<ActionRun> = self.manage.history.iter().take(12).cloned().collect();
+        let t = cx.theme();
+        let (lh, dg, mf) = (t.list_hover, t.danger, t.muted_foreground);
+        let rows = runs.into_iter().map(|run| {
+            let (rc, name, args) = (run.clone(), run.action_name.clone(), run.arguments.clone());
+            let col = yn(run.outcome.is_err(), dg, mf);
+            let sum = flex_el(ui::text_xs(run.summary_line())).truncate();
+            let cb = on_w!(cx, move |t, w, cx| {
+                t.manage.last_run = Some(rc.clone());
+                t.select_manage_action(&name, Some(&args), false, w, cx);
+            });
+            let r = h_flex().id(("manage-hist", run.id as usize)).gap_2();
+            let r = r.px_2().py_1().rounded_sm().cursor_pointer();
+            let r = r.hover(move |r| r.bg(lh)).on_click(cb);
+            r.children([ui::medium_xs(run.action_title.clone()), sum.text_color(col)])
+        });
+        let s = format!("Recent Actions ({})", self.manage.history.len());
+        let ttl = ui::muted_xs(s, cx).font_weight(FW::SEMIBOLD);
+        let c = lg_card("manage-history", cx).gap_1().child(ttl);
+        c.children(rows).into_any_element()
     }
 }
 
 /// Produce a concise 1-sentence desktop UI summary from a verbose MCP tool description.
-///
-/// Strips parenthetical references to internal MCP tool names (e.g.
-/// `(game_inbox_respond, game_trade_offer, ...)`) and keeps only the first concise sentence
-/// capped around 160 characters. Callers attach the full description as a hover tooltip when
-/// this summary differs from the original text.
 fn concise_action_summary(desc: &str) -> String {
-    const MAX_CHARS: usize = 160;
-
-    let normalized = desc.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return String::new();
-    }
-
-    let stripped = strip_internal_tool_parens(&normalized);
-    let sentence = first_sentence(&stripped);
-    if sentence.chars().count() <= MAX_CHARS {
-        return sentence.to_owned();
-    }
-    truncate_concise(sentence, MAX_CHARS)
-}
-
-fn contains_internal_tool_name(text: &str) -> bool {
-    const PREFIXES: &[&str] = &["game_", "save_", "desktop_", "server_", "fm_"];
-    for prefix in PREFIXES {
-        let mut search = text;
-        let mut offset = 0usize;
-        while let Some(pos) = search.find(prefix) {
-            let abs = offset + pos;
-            let before_ok = abs == 0
-                || text[..abs]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_');
-            let after = abs + prefix.len();
-            let after_ok = text[after..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_lowercase());
-            if before_ok && after_ok {
-                return true;
-            }
-            let step = pos + prefix.len();
-            search = &search[step..];
-            offset += step;
-        }
-    }
-    false
-}
-
-fn strip_internal_tool_parens(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'(' {
-            let mut depth = 1usize;
-            let mut j = i + 1;
-            while j < bytes.len() && depth > 0 {
-                match bytes[j] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
+    let norm = desc.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (bs, mut out, mut i) = (norm.as_bytes(), String::with_capacity(norm.len()), 0);
+    let lo_s = |r: &str| r.as_bytes().first().is_some_and(u8::is_ascii_lowercase);
+    let pfx = "game_ save_ desktop_ server_ fm_";
+    let is_t = |w: &str| pfx.split(' ').any(|p| w.strip_prefix(p).is_some_and(lo_s));
+    let sep = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    while i < bs.len() {
+        if bs[i] == b'(' {
+            let (mut d, mut j) = (1usize, i + 1);
+            while j < bs.len() && d > 0 {
+                d = d + usize::from(bs[j] == b'(') - usize::from(bs[j] == b')');
                 j += 1;
             }
-            if depth == 0 && contains_internal_tool_name(&text[i + 1..j - 1]) {
-                if out.ends_with(' ') {
-                    out.pop();
-                }
+            if d == 0 && norm[i + 1..j - 1].split(sep).any(is_t) {
+                out.truncate(out.trim_end_matches(' ').len());
                 i = j;
                 continue;
             }
         }
-        let ch = text[i..].chars().next().unwrap();
+        let ch = norm[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
-    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut cleaned = String::with_capacity(collapsed.len());
-    for ch in collapsed.chars() {
-        if matches!(ch, '.' | ',' | ';' | ':') && cleaned.ends_with(' ') {
-            cleaned.pop();
+    let mut stripped = String::with_capacity(out.len());
+    for w in out.split_whitespace() {
+        if !stripped.is_empty() && !w.starts_with(['.', ',', ';', ':']) {
+            stripped.push(' ');
         }
-        cleaned.push(ch);
+        stripped.push_str(w);
     }
-    cleaned
-}
-
-fn first_sentence(text: &str) -> &str {
-    const ABBREVIATIONS: &[&str] = &["e.g", "i.e", "etc", "vs", "mr", "mrs", "dr", "no"];
-    let mut depth = 0usize;
-    for (idx, ch) in text.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '.' if depth == 0 => {
-                let after = &text[idx + 1..];
-                if let Some(next) = after.chars().next()
-                    && !next.is_whitespace()
-                {
-                    continue;
-                }
-                let before = &text[..idx];
-                if before.ends_with('.') {
-                    continue;
-                }
-                let lower = before.to_ascii_lowercase();
-                let is_abbrev = ABBREVIATIONS.iter().any(|abbr| {
-                    lower.ends_with(abbr)
-                        && lower[..lower.len() - abbr.len()]
-                            .chars()
-                            .next_back()
-                            .is_none_or(|c| !c.is_ascii_alphabetic())
-                });
-                if is_abbrev {
-                    continue;
-                }
-                return &text[..=idx];
-            }
-            _ => {}
-        }
-    }
-    text
-}
-
-fn truncate_concise(text: &str, max_chars: usize) -> String {
-    let end_byte = text
-        .char_indices()
-        .nth(max_chars)
-        .map_or(text.len(), |(idx, _)| idx);
-    let mut slice = &text[..end_byte];
-
-    if let Some(space) = slice.rfind(char::is_whitespace)
-        && space >= 20
-    {
-        slice = &slice[..space];
-    }
-
-    // Avoid leaving an unclosed parenthesis after word-boundary trimming.
-    let mut depth = 0usize;
-    let mut open_pos = None;
-    for (idx, ch) in slice.char_indices() {
-        match ch {
-            '(' => {
-                if depth == 0 {
-                    open_pos = Some(idx);
-                }
-                depth += 1;
-            }
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    open_pos = None;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(pos) = open_pos
-        && pos >= 30
-    {
-        slice = &slice[..pos];
-    }
-
-    fn trim_punct(s: &str) -> &str {
-        s.trim_end_matches(|c: char| {
-            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '—' | '–' | '(')
-        })
-    }
-    let mut trimmed = trim_punct(slice);
-    const TRAILING_WORDS: &[&str] = &[
-        " and", " or", " a", " an", " the", " of", " to", " for", " with", " in", " on",
-    ];
-    loop {
-        let mut changed = false;
-        if trimmed.len() > 40 {
-            for word in TRAILING_WORDS {
-                if let Some(rest) = trimmed.strip_suffix(word) {
-                    trimmed = trim_punct(rest);
-                    changed = true;
-                    break;
-                }
+    let (mut depth, mut sent) = (0usize, stripped.as_str());
+    let no_a = |r: &str| !r.as_bytes().last().is_some_and(u8::is_ascii_alphabetic);
+    for (idx, ch) in stripped.char_indices() {
+        depth = (depth + usize::from(ch == '(')).saturating_sub(usize::from(ch == ')'));
+        if ch == '.' && depth == 0 {
+            let (pre, rest) = (&stripped[..idx], &stripped[idx + 1..]);
+            let sp = rest.is_empty() || rest.starts_with(char::is_whitespace);
+            let lo = pre.to_ascii_lowercase();
+            let is_a = |a| lo.strip_suffix(a).is_some_and(no_a);
+            if sp && !pre.ends_with('.') && !"e.g i.e etc vs mr mrs dr no".split(' ').any(is_a) {
+                sent = &stripped[..=idx];
+                break;
             }
         }
-        if !changed {
-            break;
+    }
+    if sent.chars().count() <= 160 {
+        return sent.to_owned();
+    }
+    let end = sent.char_indices().nth(160).map_or(sent.len(), |x| x.0);
+    let mut sl = &sent[..end];
+    let sp = sl.rfind(char::is_whitespace).filter(|&s| s >= 20);
+    sl = &sl[..sp.unwrap_or(sl.len())];
+    let (mut d, mut open) = (0usize, None);
+    for (i, ch) in sl.char_indices() {
+        if ch == '(' && d == 0 {
+            open = Some(i);
         }
+        d = (d + usize::from(ch == '(')).saturating_sub(usize::from(ch == ')'));
+        open = open.filter(|_| d > 0);
     }
-
-    if trimmed.ends_with('.') || trimmed.ends_with('…') {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}…")
+    sl = &sl[..open.filter(|&p| p >= 30).unwrap_or(sl.len())];
+    fn trim_p(s: &str) -> &str {
+        s.trim_end_matches(|c: char| c.is_whitespace() || ",;:-—–(".contains(c))
     }
+    fn cut(x: &str) -> Option<&str> {
+        const STOP: &str = " and| or| a| an| the| of| to| for| with| in| on";
+        STOP.split('|').find_map(|w| x.strip_suffix(w))
+    }
+    let mut s = trim_p(sl);
+    while let Some(r) = (s.len() > 40).then(|| cut(s)).flatten() {
+        s = trim_p(r);
+    }
+    yn(s.ends_with(['.', '…']), s.to_owned(), format!("{s}…"))
 }
 
 #[cfg(test)]

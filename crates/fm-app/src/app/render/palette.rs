@@ -1,524 +1,214 @@
-//! Renders the global Command Palette (`Ctrl+K`) overlay: live-filtered tabs, Manage actions,
-//! loaded players, and loaded clubs/staff.
+//! Renders the global Command Palette (`Ctrl+K`) overlay.
 
 use super::super::*;
+use super::ui::{Btn::*, *};
 
-const POPULAR_ACTIONS: &[&str] = &[
-    "game_state",
-    "game_advance",
-    "game_inbox_list",
-    "game_tactic_effectiveness_read",
-    "game_team_sheet",
-    "game_opposition_report_read",
-    "game_medical_read",
-    "save_finances_read",
-];
-
+/// Cached command palette search matches keyed by `(query, players_ptr, clubs_ptr, staff_ptr)`.
+#[derive(Default)]
+pub(crate) struct PaletteCache {
+    key: Option<(String, usize, usize, usize)>,
+    players: Vec<(usize, PlayerRow)>,
+    clubs: Vec<CatalogRow>,
+    staff: Vec<CatalogRow>,
+}
+impl PaletteCache {
+    pub(crate) fn query(
+        &mut self,
+        q: &str,
+        ps: &Rc<Vec<PlayerView>>,
+        cs: &Rc<Vec<CatalogRow>>,
+        ss: &Rc<Vec<CatalogRow>>,
+    ) -> (&[(usize, PlayerRow)], &[CatalogRow], &[CatalogRow]) {
+        let ptr = |a: *const ()| a as usize;
+        let k = (
+            q.to_owned(),
+            ptr(Rc::as_ptr(ps).cast()),
+            ptr(Rc::as_ptr(cs).cast()),
+            ptr(Rc::as_ptr(ss).cast()),
+        );
+        if self.key.as_ref() != Some(&k) {
+            let f = crate::filters::fold(q);
+            let p_it = ps.iter().enumerate().filter(|(_, v)| {
+                f.is_empty() || v.name_key.contains(&f) || v.club_key.contains(&f)
+            });
+            self.players = p_it.take(8).map(|(o, v)| (o, v.row.clone())).collect();
+            let cat = |rs: &[CatalogRow]| -> Vec<CatalogRow> {
+                let ok =
+                    |r: &&CatalogRow| q.is_empty() || r.cells.iter().flatten().any(|c| mq(c, q));
+                rs.iter().filter(ok).take(5).cloned().collect()
+            };
+            (self.clubs, self.staff, self.key) = (cat(cs), cat(ss), Some(k));
+        }
+        (&self.players, &self.clubs, &self.staff)
+    }
+}
+const POPULAR: &str = "game_state,game_advance,game_inbox_list,game_tactic_effectiveness_read,game_team_sheet,game_opposition_report_read,game_medical_read,save_finances_read";
+fn hit(
+    id: impl Into<gpui::ElementId>,
+    ls: (SharedString, Option<String>),
+    rhs: Option<(String, bool)>,
+    f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let t = cx.theme();
+    let (hov, gb) = (t.list_hover, t.group_box);
+    let m = div().text_sm().font_weight(gpui::FontWeight::MEDIUM);
+    let mut lhs = v_flex().flex_1().min_w(px(0.)).gap_0p5();
+    lhs = lhs.child(m.truncate().child(ls.0));
+    lhs = lhs.children(ls.1.map(|s| muted_xs(s, cx).truncate()));
+    let r = rhs.map(|(txt, p)| {
+        let d = muted_xs(txt, cx).flex_shrink_0();
+        d.when(p, |d| d.px_1p5().py_0p5().rounded_sm().bg(gb))
+    });
+    let row = h_flex().id(id).w_full().gap_2().px_2().py_1p5();
+    let row = row.rounded_md().items_center().justify_between();
+    let row = row.cursor_pointer().hover(move |s| s.bg(hov));
+    row.on_click(f).child(lhs).children(r).into_any_element()
+}
 impl FmScoutr {
-    /// Global Command Palette overlay toggled by `Ctrl+K` or the sidebar quick-search button.
+    fn pal_go(&mut self, v: View, cx: &mut Context<Self>) {
+        (self.palette_open, self.show_settings) = (false, false);
+        self.set_view(v, cx);
+    }
+    fn pal_close(&mut self, settings: bool, cx: &mut Context<Self>) {
+        (self.palette_open, self.show_settings) = (false, self.show_settings || settings);
+        cx.notify();
+    }
     pub(crate) fn render_command_palette(
         &mut self,
-        _window: &mut Window,
+        _w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let query = self.palette_input.read(cx).value().trim().to_lowercase();
-
-        // 1. Tabs & Views (+ Settings)
-        let mut tab_items: Vec<AnyElement> = Vec::new();
-        for (idx, view) in View::ALL.into_iter().enumerate() {
-            let label = self.tr(view.label());
-            let hint = view.shortcut_hint();
-            if query.is_empty()
-                || matches_query(view.label(), &query)
-                || matches_query(label, &query)
-                || matches_query(view.slug(), &query)
-                || matches_query(hint, &query)
-            {
-                tab_items.push(
-                    h_flex()
-                        .id(("palette-tab", idx))
-                        .w_full()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(cx.theme().list_hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.palette_open = false;
-                            this.set_view(view, cx);
-                        }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(hint),
-                        )
-                        .into_any_element(),
-                );
+        let q = self.palette_input.read(cx).value().trim().to_lowercase();
+        let mut tabs = Vec::new();
+        for (i, v) in View::ALL.into_iter().enumerate() {
+            let (lbl, hint) = (self.tr(v.label()), v.shortcut_hint());
+            let hay = [v.label(), lbl, v.slug(), hint];
+            if q.is_empty() || hay.iter().any(|s| mq(s, &q)) {
+                let f = on!(cx, move |t, cx| (t.palette_open = false, t.set_view(v, cx)));
+                let r = Some((hint.into(), false));
+                tabs.push(hit(("palette-tab", i), (lbl.into(), None), r, f, cx));
             }
         }
-        let settings_label = self.tr("Settings");
-        if query.is_empty()
-            || matches_query("Settings", &query)
-            || matches_query(settings_label, &query)
-        {
-            tab_items.push(
-                h_flex()
-                    .id("palette-settings")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.palette_open = false;
-                        this.show_settings = true;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(settings_label),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Preferences"),
-                    )
-                    .into_any_element(),
-            );
+        let sl = self.tr("Settings");
+        if q.is_empty() || mq("Settings", &q) || mq(sl, &q) {
+            let f = on!(cx, |t, cx| t.pal_close(true, cx));
+            let r = Some(("Preferences".into(), false));
+            tabs.push(hit("palette-settings", (sl.into(), None), r, f, cx));
         }
-
-        // 2. Manage Actions (up to 15 matching, or top 8 popular when empty)
-        let action_specs: Vec<(&'static str, &'static str, &'static str)> = if query.is_empty() {
-            let mut popular: Vec<_> = POPULAR_ACTIONS
-                .iter()
-                .filter_map(|&name| {
-                    self.manage
-                        .catalog
-                        .iter()
-                        .find(|spec| spec.name == name)
-                        .map(|spec| (spec.name, spec.title, spec.domain.label()))
-                })
-                .collect();
-            if popular.is_empty() {
-                popular = self
-                    .manage
-                    .catalog
-                    .iter()
-                    .take(8)
-                    .map(|spec| (spec.name, spec.title, spec.domain.label()))
-                    .collect();
+        let cat = &self.manage.catalog;
+        let ms = |s: &fm_mcp::engine::ActionSpec| (s.name, s.title, s.domain.label());
+        let specs: Vec<_> = if q.is_empty() {
+            let find = |n| cat.iter().find(|s| s.name == n).map(ms);
+            let pop: Vec<_> = POPULAR.split(',').filter_map(find).collect();
+            match pop.is_empty() {
+                true => cat.iter().take(8).map(ms).collect(),
+                false => pop,
             }
-            popular
         } else {
-            self.manage
-                .catalog
-                .iter()
-                .filter(|spec| {
-                    matches_query(spec.name, &query)
-                        || matches_query(spec.title, &query)
-                        || matches_query(&spec.description, &query)
-                        || matches_query(spec.domain.label(), &query)
-                })
-                .take(15)
-                .map(|spec| (spec.name, spec.title, spec.domain.label()))
-                .collect()
+            let ok = |s: &&fm_mcp::engine::ActionSpec| {
+                let xs = [s.name, s.title, &s.description, s.domain.label()];
+                xs.iter().any(|x| mq(x, &q))
+            };
+            cat.iter().filter(ok).take(15).map(ms).collect()
         };
-
-        let mut action_items: Vec<AnyElement> = Vec::with_capacity(action_specs.len());
-        for (idx, (name, title, domain_label)) in action_specs.into_iter().enumerate() {
-            action_items.push(
-                h_flex()
-                    .id(("palette-action", idx))
-                    .w_full()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.palette_open = false;
-                        this.show_settings = false;
-                        this.set_view(View::Manage, cx);
-                        this.select_manage_action(name, None, true, window, cx);
-                    }))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(name),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().group_box)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .flex_shrink_0()
-                            .child(domain_label),
-                    )
-                    .into_any_element(),
-            );
+        let mut acts = Vec::new();
+        for (i, (nm, ttl, dom)) in specs.into_iter().enumerate() {
+            let f = on_w!(cx, move |t, w, cx| {
+                t.pal_go(View::Manage, cx);
+                t.select_manage_action(nm, None, true, w, cx);
+            });
+            let (ls, r) = ((ttl.into(), Some(nm.into())), Some((dom.into(), true)));
+            acts.push(hit(("palette-action", i), ls, r, f, cx));
         }
-
-        // 3. Loaded Players (up to 8 matching)
-        let mut player_items: Vec<AnyElement> = Vec::new();
-        if !self.players.is_empty() {
-            let matching_players: Vec<(usize, PlayerRow)> = self
-                .players
-                .iter()
-                .enumerate()
-                .filter(|(_, pv)| {
-                    query.is_empty()
-                        || matches_query(&pv.row.name, &query)
-                        || pv
-                            .row
-                            .club
-                            .as_deref()
-                            .is_some_and(|club| matches_query(club, &query))
-                })
-                .take(8)
-                .map(|(ordinal, pv)| (ordinal, pv.row.clone()))
-                .collect();
-
-            for (idx, (ordinal, row)) in matching_players.into_iter().enumerate() {
-                let subtitle = match (row.club.as_deref(), row.position()) {
-                    (Some(club), pos) if !pos.is_empty() => format!("{club} · {pos}"),
-                    (Some(club), _) => club.to_owned(),
-                    (None, pos) if !pos.is_empty() => format!("Free agent · {pos}"),
-                    (None, _) => String::from("Free agent"),
-                };
-                let ca_label = format!("CA {}", row.current_ability);
-                let name = row.name.clone();
-                player_items.push(
-                    h_flex()
-                        .id(("palette-player", idx))
-                        .w_full()
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(cx.theme().list_hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.palette_open = false;
-                            this.show_settings = false;
-                            this.set_view(View::Players, cx);
-                            this.open_player_profile(ordinal, row.clone(), cx);
-                        }))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .truncate()
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(cx.theme().group_box)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .flex_shrink_0()
-                                .child(ca_label),
-                        )
-                        .into_any_element(),
-                );
+        let (p, c) = (self.players.clone(), self.clubs_catalog.rows.clone());
+        let s = self.staff_catalog.rows.clone();
+        let (ps, cs, ss) = {
+            let (p, c, s) = self.palette_cache.query(&q, &p, &c, &s);
+            (p.to_vec(), c.to_vec(), s.to_vec())
+        };
+        let mut p_items = Vec::new();
+        for (i, (ord, row)) in ps.into_iter().enumerate() {
+            let (base, pos) = (row.club.as_deref().unwrap_or("Free agent"), row.position());
+            let sub = match pos.is_empty() {
+                true => base.to_owned(),
+                false => format!("{base} · {pos}"),
+            };
+            let (nm, ca) = (row.name.clone(), format!("CA {}", row.current_ability));
+            let f = on!(cx, move |t, cx| {
+                t.pal_go(View::Players, cx);
+                t.open_player_profile(ord, row.clone(), cx);
+            });
+            let (ls, r) = ((nm.into(), Some(sub)), Some((ca, true)));
+            p_items.push(hit(("palette-player", i), ls, r, f, cx));
+        }
+        let mut secs = vec![(self.tr("Jump to tab"), tabs)];
+        secs.extend([(self.tr("Actions"), acts), (self.tr("Players"), p_items)]);
+        let c1 = (CatalogView::Clubs, cs, "palette-club", "Clubs");
+        let c2 = (CatalogView::Staff, ss, "palette-staff", "Staff");
+        for (cv, rows, pre, hk) in [c1, c2] {
+            let mut items = Vec::new();
+            for (i, row) in rows.into_iter().enumerate() {
+                let c0 = row.cells.first().and_then(|c| c.clone());
+                let pri = c0.unwrap_or_else(|| format!("#{}", row.uid));
+                let sec = row.cells.get(1).and_then(|c| c.clone()).unwrap_or_default();
+                let f = on!(cx, move |t, cx| {
+                    t.pal_go(View::Catalog(cv), cx);
+                    match cv {
+                        CatalogView::Clubs => t.open_club_profile(row.clone(), cx),
+                        CatalogView::Staff => t.open_staff_profile(row.clone(), cx),
+                    }
+                });
+                let r = (!sec.is_empty()).then_some((sec, false));
+                items.push(hit((pre, i), (pri.into(), None), r, f, cx));
+            }
+            secs.push((self.tr(hk), items));
+        }
+        let mut res = v_flex().id("command-palette-results").flex_1();
+        res = res.min_h(px(0.)).overflow_y_scroll().gap_3().p_3();
+        let t = cx.theme();
+        let (mf, bg_c, bdr, ov) = (t.muted_foreground, t.background, t.border, t.overlay);
+        if secs.iter().all(|(_, xs)| xs.is_empty()) {
+            let m = muted_sm(self.tr("No matching commands"), cx);
+            res = res.child(div().p_4().child(m));
+        }
+        for (h, items) in secs {
+            if !items.is_empty() {
+                let hd = bold_xs(h.to_uppercase()).px_2().text_color(mf);
+                res = res.child(v_flex().gap_1().child(hd).children(items));
             }
         }
-
-        // 4. Loaded Clubs and Staff (up to 5 matching per catalog view)
-        let mut catalog_sections: Vec<(&'static str, Vec<AnyElement>)> = Vec::new();
-        for catalog_view in [CatalogView::Clubs, CatalogView::Staff] {
-            let slot = self.catalog(catalog_view);
-            if slot.rows.is_empty() {
-                continue;
-            }
-            let matching_rows: Vec<CatalogRow> = slot
-                .rows
-                .iter()
-                .filter(|row| {
-                    query.is_empty()
-                        || row
-                            .cells
-                            .iter()
-                            .flatten()
-                            .any(|cell| matches_query(cell, &query))
-                })
-                .take(5)
-                .cloned()
-                .collect();
-
-            if !matching_rows.is_empty() {
-                let id_prefix = match catalog_view {
-                    CatalogView::Clubs => "palette-club",
-                    CatalogView::Staff => "palette-staff",
-                };
-                let mut items = Vec::with_capacity(matching_rows.len());
-                for (idx, row) in matching_rows.into_iter().enumerate() {
-                    let primary = row
-                        .cells
-                        .first()
-                        .and_then(|c| c.clone())
-                        .unwrap_or_else(|| format!("#{}", row.uid));
-                    let secondary = row.cells.get(1).and_then(|c| c.clone()).unwrap_or_default();
-                    items.push(
-                        h_flex()
-                            .id((id_prefix, idx))
-                            .w_full()
-                            .gap_2()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(cx.theme().list_hover))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.palette_open = false;
-                                this.show_settings = false;
-                                this.set_view(View::Catalog(catalog_view), cx);
-                                match catalog_view {
-                                    CatalogView::Clubs => {
-                                        this.open_club_profile(row.clone(), cx);
-                                    }
-                                    CatalogView::Staff => {
-                                        this.open_staff_profile(row.clone(), cx);
-                                    }
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(primary),
-                            )
-                            .when(!secondary.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .flex_shrink_0()
-                                        .child(secondary),
-                                )
-                            })
-                            .into_any_element(),
-                    );
-                }
-                let heading = match catalog_view {
-                    CatalogView::Clubs => self.tr("Clubs"),
-                    CatalogView::Staff => self.tr("Staff"),
-                };
-                catalog_sections.push((heading, items));
-            }
-        }
-
-        let has_any = !tab_items.is_empty()
-            || !action_items.is_empty()
-            || !player_items.is_empty()
-            || !catalog_sections.is_empty();
-
-        let mut results = v_flex()
-            .id("command-palette-results")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .gap_3()
-            .p_3();
-
-        if !has_any {
-            results = results.child(
-                div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.tr("No matching commands")),
-            );
-        } else {
-            if !tab_items.is_empty() {
-                results = results.child(palette_section(self.tr("Jump to tab"), tab_items, cx));
-            }
-            if !action_items.is_empty() {
-                results = results.child(palette_section(self.tr("Actions"), action_items, cx));
-            }
-            if !player_items.is_empty() {
-                results = results.child(palette_section(self.tr("Players"), player_items, cx));
-            }
-            for (heading, items) in catalog_sections {
-                results = results.child(palette_section(heading, items, cx));
-            }
-        }
-
-        let panel = v_flex()
-            .debug_selector(|| String::from("command-palette-panel"))
-            .relative()
-            .occlude()
-            .w(px(640.))
-            .max_w(relative(0.92))
-            .max_h(relative(0.8))
-            .rounded_lg()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.tr("Command Palette").to_uppercase()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Esc"),
-                            )
-                            .child(
-                                Button::new("palette-close")
-                                    .small()
-                                    .compact()
-                                    .ghost()
-                                    .label(self.tr("Close"))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.palette_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(gpui_component::input::Input::new(&self.palette_input)),
-            )
-            .child(results);
-
-        div()
-            .debug_selector(|| String::from("command-palette-overlay"))
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(64.))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(cx.theme().overlay)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.palette_open = false;
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(panel)
-            .into_any_element()
+        let fc = on!(cx, |t, cx| t.pal_close(false, cx));
+        let close = btn("palette-close", self.tr("Close"), CGhost, fc);
+        let right = h_flex().gap_2().items_center().child(muted_xs("Esc", cx));
+        let title = bold_xs(self.tr("Command Palette").to_uppercase()).text_color(mf);
+        let top = h_flex().w_full().gap_2().px_3().pt_3().pb_2();
+        let top = top.items_center().justify_between();
+        let top = top.children([title, right.child(close)]);
+        let inp = div().px_3().pb_3().border_b_1().border_color(bdr);
+        let inp = inp.child(gpui_component::input::Input::new(&self.palette_input));
+        let p = v_flex().debug_selector(|| String::from("command-palette-panel"));
+        let p = p.relative().occlude().w(px(640.)).max_w(relative(0.92));
+        let p = p.max_h(relative(0.8)).rounded_lg().bg(bg_c).border_1();
+        let stop = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
+        let p = p.border_color(bdr).children([top, inp]).child(res);
+        let p = p.on_mouse_down(gpui::MouseButton::Left, stop);
+        let cbg = cx.listener(|t, _, _, cx| t.pal_close(false, cx));
+        let bg = div().absolute().inset_0().occlude().bg(ov);
+        let bg = bg.on_mouse_down(gpui::MouseButton::Left, cbg);
+        let root = div().debug_selector(|| String::from("command-palette-overlay"));
+        let root = root.absolute().inset_0().flex().items_start();
+        let root = root.justify_center().pt(px(64.)).children([bg, p]);
+        root.into_any_element()
     }
 }
-
-fn palette_section(title: &str, items: Vec<AnyElement>, cx: &Context<FmScoutr>) -> AnyElement {
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .px_2()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .child(title.to_uppercase()),
-        )
-        .children(items)
-        .into_any_element()
-}
-
-/// Fast case-insensitive substring check without allocating for ASCII strings.
-fn matches_query(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
+fn mq(h: &str, nl: &str) -> bool {
+    if nl.is_empty() {
         return true;
     }
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let h = haystack.as_bytes();
-        let n = needle_lower.as_bytes();
-        if n.len() > h.len() {
-            return false;
-        }
-        return h
-            .windows(n.len())
-            .any(|window| window.eq_ignore_ascii_case(n));
+    if h.is_ascii() && nl.is_ascii() {
+        let (hb, nb) = (h.as_bytes(), nl.as_bytes());
+        return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
     }
-    haystack.to_lowercase().contains(needle_lower)
+    h.to_lowercase().contains(nl)
 }

@@ -1,125 +1,67 @@
-//! The virtualized table the club and staff views share.
-//!
-//! One delegate serves both because both views list strings: the store hands over a header row
-//! and one cell list per row, and nothing here needs a table's own types. `gpui-component`'s
-//! table asks for a cell only when it is on screen, so 34,246 clubs cost a scroll-sized slice of
-//! work, exactly as the players table does.
-//!
-//! A cell the row has no value for reads as a muted dash rather than a blank, so an empty
-//! reputation is told apart from a zero.
-//!
-//! A click on a column header orders the rows by that column, the way the players table does:
-//! the store's own name order is what the view starts in, and a click on the header of the
-//! column already sorted gives it back.
+//! Virtualized table shared by the Clubs and Staff catalog views.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use fm_store::CatalogRow;
-use gpui::{App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, IntoElement, SharedString, Window, div, prelude::*, px,
+};
 use gpui_component::ActiveTheme as _;
 use gpui_component::table::{Column, TableDelegate, TableState};
 
 use crate::graphics::{self, Graphics};
-use crate::labels;
-use crate::panes::Sort;
+use crate::panes::{Sort, sort};
+#[cfg(test)]
 use crate::table_width;
+use crate::{labels, table_width as tw};
 
-/// A row's height in rems: 40 px at the default scale, matching `Table::large()`.
 const ROW_HEIGHT: gpui::Rems = gpui::Rems(2.5);
+const ROW_ART: f32 = 30.;
+const CREST_SZ: f32 = 26.;
 
-/// Crisp portrait and club crest size inside a 40 px table row.
-const ROW_ARTWORK_SIZE: f32 = 30.;
-
-/// Compact club crest size beside a staff member's club name.
-const STAFF_CLUB_CREST_SIZE: f32 = 26.;
-
-/// Display heading for a catalog column: `"Nation id"` reads cleanly as `"Nation"`.
-fn column_heading(header: &str) -> String {
-    match header {
-        "Nation id" => String::from("Nation"),
-        _ => labels::label(header),
+/// `(decoration, min, max, numeric)` for one store column header.
+fn col_spec(h: &str, avail: f32) -> (f32, f32, f32, bool) {
+    let nmax = if avail.is_finite() {
+        (avail - 150.).clamp(160., 240.)
+    } else {
+        160.
+    };
+    match h {
+        "Name" => (ROW_ART + 8., 160., nmax, false),
+        "Short name" | "Short Name" => (0., 120., 160., false),
+        "Club" => (CREST_SZ + 8., 140., 200., false),
+        "Job" => (0., 110., 170., false),
+        "Nation" | "Nation id" => (0., 110., 140., false),
+        "Reputation" | "Age" | "CA" | "PA" => (0., 72., 165., true),
+        _ => (0., 110., 200., false),
     }
 }
-
-/// How wide one column is, and whether its values line up on the right. The match is on the
-/// store's own header rather than the one the table writes, so a header that gains its capital
-/// from [`labels::label`] keeps its width.
-/// A column's width and whether its values are numbers.
-///
-/// Initial widths come from the text already loaded for the visible rows. The pinned Name is
-/// bounded by the viewport so it cannot crowd out every scrollable column; other text columns
-/// can expand and scroll, and number columns keep a stable compact width.
-fn column_width(header: &str, observed: f32, available: f32) -> (f32, bool) {
-    match header {
-        "Name" => (
-            table_width::fit(
-                observed,
-                "Name",
-                ROW_ARTWORK_SIZE + 8.,
-                160.,
-                (available - 150.).clamp(160., 240.),
-            ),
-            false,
-        ),
-        "Short name" | "Short Name" => (table_width::fit(observed, header, 0., 120., 160.), false),
-        "Club" => (
-            table_width::fit(observed, header, STAFF_CLUB_CREST_SIZE + 8., 140., 200.),
-            false,
-        ),
-        "Job" => (table_width::fit(observed, header, 0., 110., 170.), false),
-        "Nation" | "Nation id" => (table_width::fit(observed, "Nation", 0., 110., 140.), false),
-        "Reputation" | "Age" | "CA" | "PA" => {
-            (table_width::fit(observed, header, 0., 72., 165.), true)
-        }
-        _ => (table_width::fit(observed, header, 0., 110., 200.), false),
-    }
-}
-
-/// The label rules a column's values need, for the columns the store writes as machine codes.
-/// A job arrives as the save's own label — `assistant_manager` — and reads as words.
-fn coded_field(header: &str) -> Option<&'static str> {
-    match header {
-        "Job" => Some("job"),
-        _ => None,
-    }
-}
-
-/// Format a raw cell string for display and sorting. Unresolved staff jobs (`"unknown"`) read as
-/// `"Other"` rather than exposing raw fallback jargon.
-fn display_cell(header: &str, raw: &str) -> String {
-    if header == "Job" && raw.trim().eq_ignore_ascii_case("unknown") {
-        return String::from("Other");
-    }
-    match coded_field(header) {
-        Some(field) => labels::value(field, raw),
-        None => raw.to_owned(),
+fn display_cell<'a>(h: &str, raw: &'a str) -> Cow<'a, str> {
+    if h != "Job" {
+        Cow::Borrowed(raw)
+    } else if raw.trim().eq_ignore_ascii_case("unknown") {
+        Cow::Borrowed("Other")
+    } else {
+        Cow::Owned(labels::value("job", raw))
     }
 }
 
 pub struct CatalogTableDelegate {
     headers: &'static [&'static str],
     rows: Rc<Vec<CatalogRow>>,
-    /// The rows the search keeps, in the store's own order: what a sort is applied to.
     filtered: Rc<Vec<u32>>,
-    /// The same rows in the order the table shows them.
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
     columns: Vec<Column>,
-    /// The widths the content asks for, before the leftover room is handed out.
     natural: Vec<f32>,
-    /// The column that takes the leftover room: the widest text column that is not pinned, so
-    /// numbers stay beside each other and the table still ends at its right edge.
     grow: usize,
-    /// The width the columns were last fitted to, and whether the reader has dragged one since:
-    /// a width chosen by hand is not taken back on the next resize.
     fitted_to: f32,
     resized: bool,
-    /// What one row is called in the empty message: "club", "staff", "staff member".
     noun: &'static str,
     sort: Sort,
-    /// The clicked record's uid, followed across reorders instead of a stale visual row index.
     selected_uid: Option<i64>,
-    /// Whether the table's own highlight was cleared by a reorder, so the delegate paints it.
     draws_selection: bool,
 }
 
@@ -132,57 +74,59 @@ impl CatalogTableDelegate {
         noun: &'static str,
         available: f32,
     ) -> Self {
-        // Scanning the already-decoded visible strings once is cheaper than measuring thousands
-        // of GPUI elements and avoids clipping clubs with long names or staff job titles.
-        let mut observed = vec![0_f32; headers.len()];
-        for &row_ix in visible.iter() {
-            let Some(row) = rows.get(row_ix as usize) else {
+        let lbl = |h: &'static str| if h == "Nation id" { "Nation" } else { h };
+        let specs: Vec<_> = headers.iter().map(|&h| col_spec(h, available)).collect();
+        let n = headers.len();
+        let (mut obs, mut rem) = (Vec::with_capacity(n), 0usize);
+        for (&h, &s) in headers.iter().zip(&specs) {
+            let o = ((tw::text_width(lbl(h)) + 38.).max(s.1) - s.0 - 24.).max(0.);
+            rem += usize::from(o < s.2 - s.0 - 24.);
+            obs.push(o);
+        }
+        for &rix in visible.iter() {
+            if rem == 0 {
+                break;
+            }
+            let Some(row) = rows.get(rix as usize) else {
                 continue;
             };
-            for (ix, &header) in headers.iter().enumerate() {
-                let Some(Some(value)) = row.cells.get(ix) else {
-                    continue;
-                };
-                let width = table_width::text_width(&display_cell(header, value));
-                observed[ix] = observed[ix].max(width);
+            for (ix, &h) in headers.iter().enumerate() {
+                let cap = specs[ix].2 - specs[ix].0 - 24.;
+                if obs[ix] < cap
+                    && let Some(Some(v)) = row.cells.get(ix)
+                    && (h == "Job" || (v.len() as f32) * 12. > obs[ix])
+                {
+                    let w = tw::text_width(&display_cell(h, v));
+                    if w > obs[ix] {
+                        obs[ix] = w;
+                        rem -= usize::from(w >= cap);
+                    }
+                }
             }
         }
-        let sized: Vec<(f32, bool)> = headers
-            .iter()
-            .enumerate()
-            .map(|(ix, &header)| column_width(header, observed[ix], available))
-            .collect();
-        let natural: Vec<f32> = sized.iter().map(|(width, _)| *width).collect();
-        let grow = headers
-            .iter()
-            .enumerate()
-            .filter(|(ix, header)| **header != "Name" && !sized[*ix].1)
-            .max_by(|(a, _), (b, _)| natural[*a].total_cmp(&natural[*b]))
-            .map_or(headers.len().saturating_sub(1), |(ix, _)| ix);
-        let widths = table_width::fill(&natural, grow, available);
-        let columns = headers
-            .iter()
-            .enumerate()
-            .map(|(ix, &header)| {
-                // The name is pinned: in a window too narrow for every column, the table
-                // scrolls sideways and the name stays where a reader reads from.
-                let pinned = header == "Name";
-                let column = Column::new(SharedString::from(header), column_heading(header))
-                    .width(px(widths[ix]));
-                let column = if pinned { column.fixed_left() } else { column };
-                if sized[ix].1 {
-                    column.text_right()
-                } else {
-                    column
-                }
-            })
-            .collect();
-        // No column has been picked, so the rows the search keeps are already the rows the
-        // table shows: a fresh table opens in the store's own order.
+        let fit = |i: usize| tw::fit(obs[i], lbl(headers[i]), specs[i].0, specs[i].1, specs[i].2);
+        let natural: Vec<f32> = (0..n).map(fit).collect();
+        let grow = (0..n)
+            .filter(|&i| headers[i] != "Name" && !specs[i].3)
+            .max_by(|&a, &b| natural[a].total_cmp(&natural[b]))
+            .unwrap_or(n.saturating_sub(1));
+        let ws = tw::fill(&natural, grow, available);
+        let mk = |(i, &h): (usize, &&'static str)| {
+            let t = if h == "Nation id" {
+                "Nation".into()
+            } else {
+                labels::label(h)
+            };
+            let c = Column::new(SharedString::from(h), t).width(px(ws[i]));
+            let c = if h == "Name" { c.fixed_left() } else { c };
+            if specs[i].3 { c.text_right() } else { c }
+        };
+        let columns = headers.iter().enumerate().map(mk).collect();
+        let filtered = visible.clone();
         Self {
             headers,
             rows,
-            filtered: visible.clone(),
+            filtered,
             visible,
             graphics,
             columns,
@@ -196,416 +140,231 @@ impl CatalogTableDelegate {
             draws_selection: false,
         }
     }
-
-    fn is_club(&self) -> bool {
-        self.noun == "club"
-    }
-
-    fn is_staff(&self) -> bool {
-        matches!(self.noun, "staff" | "staff member")
-    }
-
-    /// Current visible row indices in the active sorted order (used by CSV export).
     #[allow(dead_code)]
     pub fn visible_order(&self) -> &[u32] {
         &self.visible
     }
-
-    /// Remember the clicked record; the table's own highlight stays on its row until a reorder.
     pub fn select_uid(&mut self, uid: i64) {
-        self.selected_uid = Some(uid);
-        self.draws_selection = false;
+        (self.selected_uid, self.draws_selection) = (Some(uid), false);
     }
-
-    fn is_selected(&self, row: usize) -> bool {
-        self.draws_selection
-            && self.selected_uid.is_some_and(|uid| {
-                self.visible
-                    .get(row)
-                    .and_then(|&index| self.rows.get(index as usize))
-                    .is_some_and(|record| record.uid == uid)
-            })
-    }
-
-    /// Fit the columns to a new table width, unless the reader has sized one by hand. Returns
-    /// whether the widths changed, in which case the table state needs a refresh.
-    pub fn fit_to(&mut self, available: f32) -> bool {
-        if self.resized || (available - self.fitted_to).abs() < 1. {
+    pub fn fit_to(&mut self, avail: f32) -> bool {
+        if self.resized || (avail - self.fitted_to).abs() < 1. {
             return false;
         }
-        self.fitted_to = available;
-        let widths = table_width::fill(&self.natural, self.grow, available);
-        for (column, width) in self.columns.iter_mut().zip(widths) {
-            column.width = px(width);
-        }
+        self.fitted_to = avail;
+        let ws = tw::fill(&self.natural, self.grow, avail);
+        self.columns
+            .iter_mut()
+            .zip(ws)
+            .for_each(|(c, w)| c.width = px(w));
         true
     }
-
-    /// A column was dragged: its widths are the reader's from now on.
     pub fn resized_by_hand(&mut self) {
         self.resized = true;
     }
-
     #[cfg(test)]
     pub fn widths(&self) -> Vec<f32> {
-        self.columns
-            .iter()
-            .map(|column| f32::from(column.width))
-            .collect()
+        self.columns.iter().map(|c| f32::from(c.width)).collect()
     }
-
-    /// The rows a search keeps, in the order the current sort asks for. Every filter change
-    /// comes through here, which is why the order outlives it.
     pub fn show(&mut self, visible: Rc<Vec<u32>>) {
-        let changed = self.filtered != visible;
+        let chg = self.filtered != visible;
         self.filtered = visible;
         self.visible = self.sorted();
-        if changed {
+        if chg {
             self.draws_selection = self.selected_uid.is_some();
         }
     }
-
-    /// The row a table line shows, by the line's place in the current order: what a click on
-    /// that line is about.
     pub fn row_at(&self, line: usize) -> Option<&CatalogRow> {
         self.rows.get(*self.visible.get(line)? as usize)
     }
-
     pub fn set_graphics(&mut self, graphics: Rc<Graphics>) {
         self.graphics = graphics;
     }
-
-    pub fn overflows(&self, available: f32) -> bool {
-        self.columns
-            .iter()
-            .map(|column| f32::from(column.width))
-            .sum::<f32>()
-            > available - table_width::TRAILING_GUTTER + 0.5
+    pub fn overflows(&self, avail: f32) -> bool {
+        let tot: f32 = self.columns.iter().map(|c| f32::from(c.width)).sum();
+        tot > avail - tw::TRAILING_GUTTER + 0.5
     }
-
-    /// Order the rows by one column, as a click on its header asks: the same column again
-    /// reverses the order, and a third click gives the store's own order back.
-    fn sort_by(&mut self, column: usize) {
-        self.sort = self.sort.cycle(column);
+    fn sort_by(&mut self, col: usize) {
+        self.sort = self.sort.cycle(col);
         self.visible = self.sorted();
     }
-
-    /// The filtered rows in the order the sort asks for, always computed from the search's own
-    /// list so that a sort is never applied to its own result.
     fn sorted(&self) -> Rc<Vec<u32>> {
-        let keys: Vec<Option<String>> = match self.sort.column() {
-            Some(column) => self
-                .filtered
-                .iter()
-                .map(|index| self.value(*index, column))
-                .collect(),
-            None => Vec::new(),
+        let Some(col) = self.sort.column() else {
+            return self.filtered.clone();
         };
-        Rc::new(self.sort.order(self.filtered.as_slice(), &keys))
-    }
-
-    /// The value one column holds for one row, `None` where the row has none: what a sort
-    /// reads, written the way the cell writes it, so the order follows what a reader sees.
-    fn value(&self, index: u32, column: usize) -> Option<String> {
-        let cell = self
-            .rows
-            .get(index as usize)?
-            .cells
-            .get(column)?
-            .as_deref()?
-            .trim();
-        if cell.is_empty() {
-            return None;
+        let (f, s) = (self.filtered.as_slice(), self.sort);
+        if self.headers.get(col).is_some_and(|&h| col_spec(h, 0.).3) {
+            let fb = Cell::new(false);
+            let ord = sort::order_by_i64(f, s, |ix| {
+                let t = self.rows.get(ix)?.cells.get(col)?.as_deref()?.trim();
+                if t.is_empty() || t == "—" {
+                    return None;
+                }
+                t.parse().ok().or_else(|| (fb.set(true), None).1)
+            });
+            if !fb.get() {
+                return Rc::new(ord);
+            }
         }
-        Some(display_cell(self.headers.get(column)?, cell))
+        let ord = sort::order_by_cells(f, s, |i, c| self.value_cow(i as u32, c));
+        Rc::new(ord)
     }
+    fn value_cow(&self, ix: u32, col: usize) -> Option<Cow<'_, str>> {
+        let raw = self.rows.get(ix as usize)?.cells.get(col)?;
+        let s = raw.as_deref()?.trim();
+        let h = *self.headers.get(col)?;
+        (!s.is_empty()).then(|| display_cell(h, s))
+    }
+    fn cell(&self, row: usize, col: usize) -> (SharedString, bool) {
+        let v = self.visible.get(row).and_then(|&i| self.value_cow(i, col));
+        v.map_or_else(|| ("—".into(), true), |s| (s.into_owned().into(), false))
+    }
+}
 
-    fn cell(&self, row: usize, column: usize) -> (SharedString, bool) {
-        match self
-            .visible
-            .get(row)
-            .and_then(|index| self.value(*index, column))
-        {
-            Some(value) => (SharedString::from(value), false),
-            _ => (SharedString::from("—"), true),
-        }
-    }
+type Cx<'a> = Context<'a, CatalogTableState>;
+
+fn artwork_cell(tok: AnyElement, text: SharedString, muted: bool, cx: &Cx<'_>) -> AnyElement {
+    let fg = cx.theme().muted_foreground;
+    let lbl = div().flex_1().min_w(px(0.)).truncate();
+    let lbl = lbl.when(muted, |c| c.text_color(fg)).child(text);
+    let row = div().w_full().min_w(px(0.)).flex().items_center();
+    row.gap_2().child(tok).child(lbl).into_any_element()
 }
 
 impl TableDelegate for CatalogTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
         self.headers.len()
     }
-
     fn rows_count(&self, _: &App) -> usize {
         self.visible.len()
     }
-
-    fn column(&self, column: usize, _: &App) -> &Column {
-        &self.columns[column]
+    fn column(&self, col: usize, _: &App) -> &Column {
+        &self.columns[col]
     }
-
-    /// Every other row tinted, the rows the table holds and no more.
     fn render_tr(
         &mut self,
-        row: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        r: usize,
+        _: &mut Window,
+        cx: &mut Cx<'_>,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(("row", row))
-            .relative()
-            .h(ROW_HEIGHT)
-            .cursor_pointer()
-            .when(row % 2 == 1, |line| line.bg(cx.theme().table_even))
-            .when(self.is_selected(row), |line| {
-                line.bg(cx.theme().table_active)
-            })
+        let uid = self.row_at(r).map(|x| x.uid);
+        let sel = self.draws_selection && self.selected_uid.is_some() && self.selected_uid == uid;
+        let (ev, act) = (cx.theme().table_even, cx.theme().table_active);
+        let el = div().id(("row", r)).relative().h(ROW_HEIGHT);
+        let el = el.cursor_pointer().when(r % 2 == 1, |l| l.bg(ev));
+        el.when(sel, |l| l.bg(act))
     }
-
-    fn render_header(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn render_header(&mut self, _: &mut Window, _: &mut Cx<'_>) -> gpui::Stateful<gpui::Div> {
         div().id("header").h(ROW_HEIGHT)
     }
-
-    /// The column's name and the arrow saying where it stands, as one click target: the header
-    /// is the only place the sort can be asked for, so the whole cell takes the click.
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let heading = self.sort.heading(col_ix, &self.columns[col_ix].name);
-        let key = self.columns[col_ix].key.clone();
-        let note = crate::nations::column_note(&self.columns[col_ix].key);
-        div()
-            .id(("catalog-sort", col_ix))
-            .when_some(note, |cell, note| {
-                cell.tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(note).build(window, cx)
-                })
-            })
-            .debug_selector(move || format!("sort-{key}"))
-            .size_full()
-            .truncate()
-            .cursor_pointer()
-            .on_click(cx.listener(move |state, _: &ClickEvent, _window, cx| {
-                state.delegate_mut().sort_by(col_ix);
-                reordered(state, cx);
-                // The header cell would otherwise take the click as a column selection.
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .child(heading)
+    fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
+        let heading = self.sort.heading(col, &self.columns[col].name);
+        let key = self.columns[col].key.clone();
+        let note = crate::nations::column_note(&key);
+        let el = div().id(("catalog-sort", col)).size_full().truncate();
+        let el = el.cursor_pointer();
+        let el = el.debug_selector(move || format!("sort-{key}"));
+        let el = el.when_some(note, |c, n| {
+            c.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(n).build(w, cx))
+        });
+        let on_clk = cx.listener(move |st, _: &ClickEvent, _, cx| {
+            st.delegate_mut().sort_by(col);
+            reordered(st, cx);
+            cx.stop_propagation();
+            cx.notify();
+        });
+        el.on_click(on_clk).child(heading)
     }
-
     fn render_td(
         &mut self,
-        row: usize,
-        column: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        r: usize,
+        col: usize,
+        _: &mut Window,
+        cx: &mut Cx<'_>,
     ) -> impl IntoElement {
-        let (text, muted) = self.cell(row, column);
-        let record = self
-            .visible
-            .get(row)
-            .and_then(|&index| self.rows.get(index as usize));
-        if column == 0
-            && let Some(record) = record
-        {
-            let label = record
-                .cells
-                .first()
-                .and_then(|s| s.as_deref())
-                .unwrap_or("?");
-            let token = if self.is_club() {
-                graphics::crest(
-                    self.graphics.club_icon(record.uid),
-                    label,
-                    ROW_ARTWORK_SIZE,
-                    cx.theme().muted,
-                    cx.theme().muted_foreground,
-                )
-            } else if self.is_staff() {
-                graphics::picture(
-                    record.unique_id.and_then(|id| self.graphics.face(id)),
-                    label,
-                    ROW_ARTWORK_SIZE,
-                    cx.theme().muted,
-                    cx.theme().muted_foreground,
-                )
-            } else {
-                graphics::picture(
-                    None,
-                    label,
-                    ROW_ARTWORK_SIZE,
-                    cx.theme().muted,
-                    cx.theme().muted_foreground,
-                )
-            };
-            return div()
-                .w_full()
-                .min_w(px(0.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(token)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
-                        .child(text),
-                )
-                .into_any_element();
+        let (text, muted) = self.cell(r, col);
+        let (bg, fg) = (cx.theme().muted, cx.theme().muted_foreground);
+        let staff = matches!(self.noun, "staff" | "staff member");
+        if let Some(rec) = self.row_at(r) {
+            if col == 0 {
+                let lbl = rec.cells.first().and_then(|s| s.as_deref()).unwrap_or("?");
+                let tok = if self.noun == "club" {
+                    graphics::crest(self.graphics.club_icon(rec.uid), lbl, ROW_ART, bg, fg)
+                } else {
+                    let uid = rec.unique_id.filter(|_| staff);
+                    let face = uid.and_then(|id| self.graphics.face(id));
+                    graphics::picture(face, lbl, ROW_ART, bg, fg)
+                };
+                return artwork_cell(tok, text, muted, cx);
+            }
+            if col == 1 && staff && !muted {
+                let club = rec.cells.get(1).and_then(|s| s.as_deref()).unwrap_or("");
+                let icon = rec.club_uid.and_then(|id| self.graphics.club_icon(id));
+                let tok = graphics::crest(icon, club, CREST_SZ, bg, fg);
+                return artwork_cell(tok, text, false, cx);
+            }
         }
-        if column == 1
-            && self.is_staff()
-            && !muted
-            && let Some(record) = record
-        {
-            let club_name = record
-                .cells
-                .get(column)
-                .and_then(|s| s.as_deref())
-                .unwrap_or_default();
-            let crest = graphics::crest(
-                record.club_uid.and_then(|id| self.graphics.club_icon(id)),
-                club_name,
-                STAFF_CLUB_CREST_SIZE,
-                cx.theme().muted,
-                cx.theme().muted_foreground,
-            );
-            return div()
-                .w_full()
-                .min_w(px(0.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(crest)
-                .child(div().flex_1().min_w(px(0.)).truncate().child(text))
-                .into_any_element();
-        }
-        div()
-            .truncate()
-            .when(muted, |cell| cell.text_color(cx.theme().muted_foreground))
-            .child(text)
-            .into_any_element()
+        let el = div().truncate().when(muted, |c| c.text_color(fg));
+        el.child(text).into_any_element()
     }
-
-    fn render_empty(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let message = if self.rows.is_empty() {
-            format!("The snapshot holds no {0} rows.", self.noun)
-        } else {
-            format!("No {0} rows match the search.", self.noun)
-        };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(message)
-            .into_any_element()
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Cx<'_>) -> impl IntoElement {
+        const M: [(&str, &str); 2] = [("No", " match the search"), ("The snapshot holds no", "")];
+        let (a, b) = M[self.rows.is_empty() as usize];
+        let m = format!("{a} {} rows{b}.", self.noun);
+        let fg = cx.theme().muted_foreground;
+        let el = div().size_full().flex().items_center().justify_center();
+        el.text_sm().text_color(fg).child(m).into_any_element()
     }
 }
 
-/// The table state for a fresh row set, in the store's own order.
-///
-/// `gpui-component`'s own sorting stays off for the same reason the players table leaves it
-/// off: it reports the click but orders nothing itself, and only the delegate knows which rows
-/// the search kept. Its arrow would also compete with the one the delegate writes.
 pub fn state(
     headers: &'static [&'static str],
     rows: Rc<Vec<CatalogRow>>,
     visible: Rc<Vec<u32>>,
     graphics: Rc<Graphics>,
     noun: &'static str,
-    sidebar_collapsed: bool,
-    window: &mut Window,
-    cx: &mut Context<TableState<CatalogTableDelegate>>,
-) -> TableState<CatalogTableDelegate> {
-    let available = crate::app::table_available_width(window, sidebar_collapsed);
-    TableState::new(
-        CatalogTableDelegate::new(headers, rows, visible, graphics, noun, available),
-        window,
-        cx,
-    )
-    .sortable(false)
-    .col_movable(false)
+    collapsed: bool,
+    w: &mut Window,
+    cx: &mut Cx<'_>,
+) -> CatalogTableState {
+    let av = crate::app::table_available_width(w, collapsed);
+    let d = CatalogTableDelegate::new(headers, rows, visible, graphics, noun, av);
+    TableState::new(d, w, cx).sortable(false).col_movable(false)
 }
-
-/// Show the rows a search keeps; when the list changes, jump back to row 0 and keep any
-/// selection attached to its record uid instead of a stale visual position.
 #[allow(dead_code)]
-pub fn show_rows(
-    state: &mut CatalogTableState,
-    visible: Rc<Vec<u32>>,
-    cx: &mut Context<CatalogTableState>,
-) {
-    let unchanged = state.delegate().filtered == visible;
-    state.delegate_mut().show(visible);
-    if !unchanged {
-        reordered(state, cx);
-    }
+pub fn show_rows(st: &mut CatalogTableState, vis: Rc<Vec<u32>>, cx: &mut Cx<'_>) {
+    let same = st.delegate().filtered == vis;
+    st.delegate_mut().show(vis);
+    let _ = (!same).then(|| reordered(st, cx));
     cx.notify();
 }
-
-/// After a sort or new search: drop the component's position-based selection so the delegate
-/// highlights the selected record's new row, and return the viewport to row 0.
-fn reordered(state: &mut CatalogTableState, cx: &mut Context<CatalogTableState>) {
-    if state.selected_row().is_some() {
-        state.clear_selection(cx);
-    }
-    let delegate = state.delegate_mut();
-    delegate.draws_selection = delegate.selected_uid.is_some();
-    state.scroll_to_row(0, cx);
+fn reordered(st: &mut CatalogTableState, cx: &mut Cx<'_>) {
+    let _ = st.selected_row().is_some().then(|| st.clear_selection(cx));
+    let d = st.delegate_mut();
+    d.draws_selection = d.selected_uid.is_some();
+    st.scroll_to_row(0, cx);
 }
-
-/// One CSV record for a row set, quoted only where a field needs it.
-pub fn csv_line(headers: &[&str], row: &CatalogRow) -> String {
-    let mut fields = Vec::with_capacity(headers.len() + 1);
-    fields.push(crate::filters::csv_field(&row.uid.to_string()));
-    for cell in &row.cells {
-        fields.push(crate::filters::csv_field(cell.as_deref().unwrap_or("")));
-    }
-    fields.join(",")
+fn csv_join<'a>(first: String, rest: impl Iterator<Item = &'a str>) -> String {
+    rest.fold(first, |mut out, s| {
+        out.push(',');
+        out.push_str(&crate::filters::csv_field(s));
+        out
+    })
 }
-
-/// The header line that matches [`csv_line`], with the uid the table does not show.
+pub fn csv_line(_headers: &[&str], row: &CatalogRow) -> String {
+    let f = crate::filters::csv_field(&row.uid.to_string());
+    csv_join(f, row.cells.iter().map(|c| c.as_deref().unwrap_or("")))
+}
 pub fn csv_header(headers: &[&str]) -> String {
-    let mut fields = Vec::with_capacity(headers.len() + 1);
-    fields.push(String::from("uid"));
-    fields.extend(
-        headers
-            .iter()
-            .map(|header| crate::filters::csv_field(header)),
-    );
-    fields.join(",")
+    csv_join(String::from("uid"), headers.iter().copied())
+}
+pub fn count_label(vis: usize, tot: usize, noun: &str) -> String {
+    let pre = (vis != tot)
+        .then(|| format!("{vis} of "))
+        .unwrap_or_default();
+    format!("{pre}{tot} {noun}")
 }
 
-/// A row count for a section header, in the view's own noun.
-pub fn count_label(visible: usize, total: usize, noun: &str) -> String {
-    if visible == total {
-        format!("{total} {noun}")
-    } else {
-        format!("{visible} of {total} {noun}")
-    }
-}
-
-/// The table's element type appears in `AnyElement` positions; the alias keeps the window code
-/// from naming the component's generics.
 pub type CatalogTableState = TableState<CatalogTableDelegate>;
 
 #[cfg(test)]

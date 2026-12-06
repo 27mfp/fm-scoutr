@@ -1,431 +1,161 @@
 //! The staged edit panel inside the player profile.
-//!
-//! The arrows change only the local `PlayerEdit`; nothing is written until Apply, and Apply
-//! writes a new save copy plus a journal through `fm_core::patch::apply`.
 
 use super::super::*;
-use crate::player_edit::{EditStatus, PlayerEdit};
+use super::ui::{Btn::*, *};
+use crate::player_edit::{EditField, EditStatus as ES, PlayerEdit};
+use Glyph as G;
+
+fn pick<T>(c: bool, a: T, b: T) -> T {
+    if c { a } else { b }
+}
+fn dsel(s: String, c: impl IntoElement) -> Div {
+    div().debug_selector(move || s.clone()).child(c)
+}
 
 impl FmScoutr {
+    fn edit_mut(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PlayerEdit)) {
+        self.player_edit.as_mut().map(f);
+        cx.notify();
+    }
+
     pub(crate) fn render_player_edit(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(edit) = self.player_edit.clone() else {
             return div().into_any_element();
         };
-        let preferences = self.display_preferences.clone();
-        let borrowed = self
-            .selected_entry()
-            .and_then(|entry| entry.info.as_ref())
-            .is_some_and(|info| !info.known_build);
-        let busy = matches!(edit.status, EditStatus::Applying | EditStatus::Undoing);
-        let changed = edit.changed_count();
-
+        let prefs = self.display_preferences.clone();
+        let t = cx.theme();
+        let (warn, ok, mf, bg) = (t.warning, t.success, t.muted_foreground, t.group_box);
+        let info = self.selected_entry().and_then(|e| e.info.as_ref());
+        let borrowed = matches!(info, Some(i) if !i.known_build);
+        let busy = matches!(edit.status, ES::Applying | ES::Undoing);
+        let done = matches!(edit.status, ES::Applied { .. } | ES::Undone { .. });
+        let chg = edit.changed_count();
         let mut groups: Vec<&'static str> = Vec::new();
-        for field in &edit.fields {
-            if !groups.contains(&field.group) {
-                groups.push(field.group);
-            }
+        for f in &edit.fields {
+            (!groups.contains(&f.group)).then(|| groups.push(f.group));
         }
-        let mut body = v_flex().gap_3().pb_3().child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Editing fixed-width values only. Apply writes a new save copy and a journal; \
-                     names, contracts and transfers remain read-only.",
-                ),
-        );
-        for group in groups {
-            let mut card = v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(group),
-                );
-            for (index, field) in edit.fields.iter().enumerate() {
-                if field.group != group {
-                    continue;
+        let intro = "Editing fixed-width values only. Apply writes a new save copy and a journal; names, contracts and transfers remain read-only.";
+        let mut body = v_flex().gap_3().pb_3().child(muted_xs(intro, cx));
+        for grp in groups {
+            let mut c = border_card(cx).gap_1().child(title_sm(grp));
+            for (i, f) in edit.fields.iter().enumerate() {
+                if f.group == grp {
+                    c = c.child(self.edit_field(!busy, i, f, cx));
                 }
-                card = card.child(self.render_edit_field(&edit, index, field, &preferences, cx));
             }
-            body = body.child(card);
+            body = body.child(c);
         }
-
         if edit.preview {
-            let mut preview = v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().warning)
-                .bg(cx.theme().group_box)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Preview · {changed} change(s)")),
-                );
-            for field in edit.changed_fields() {
-                preview = preview.child(div().text_xs().child(format!(
-                    "{}: {} → {}",
-                    field.label,
-                    field.display(field.original, &preferences),
-                    field.display(field.staged, &preferences),
-                )));
-            }
-            body = body.child(preview);
+            let ls = edit.changed_fields().into_iter().map(|f| {
+                let (o, s) = (f.display(f.original, &prefs), f.display(f.staged, &prefs));
+                text_xs(format!("{}: {o} → {s}", f.label))
+            });
+            let c = border_card(cx).gap_1().border_color(warn).bg(bg);
+            let h = title_sm(format!("Preview · {chg} change(s)"));
+            body = body.child(c.child(h).children(ls));
         }
-
-        let status: AnyElement = match &edit.status {
-            EditStatus::Editing => div().into_any_element(),
-            EditStatus::Applying => div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    self.player_edit_phase_line()
-                        .unwrap_or_else(|| "Writing a verified copy and its journal…".into()),
-                )
-                .into_any_element(),
-            EditStatus::Applied {
-                output,
-                journal,
-                edits,
-            } => {
-                let load_output = output.clone();
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().success)
-                            .child(format!("Wrote {edits} edit(s) to {}", output.display())),
-                    )
-                    .when_some(journal.as_ref(), |status, journal| {
-                        status.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("Journal: {}", journal.display())),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("player-edit-undo"))
-                                    .child(
-                                        Button::new("undo-player-edit")
-                                            .small()
-                                            .outline()
-                                            .label("Undo this edit")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _, cx| {
-                                                    this.start_player_edit_undo(cx);
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| String::from("player-edit-load-live"))
-                                    .child(
-                                        Button::new("load-player-edit-live")
-                                            .small()
-                                            .outline()
-                                            .label("Load edited copy in Live Game")
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, window, cx| {
-                                                    this.open_load_path_in_game(
-                                                        &load_output,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
+        let status = match &edit.status {
+            ES::Editing => div(),
+            ES::Applying => {
+                let d = "Writing a verified copy and its journal…";
+                let m = self.player_edit_phase_line().unwrap_or_else(|| d.into());
+                muted_xs(m, cx)
             }
-            EditStatus::Undoing => div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Reversing the edit through its journal…")
-                .into_any_element(),
-            EditStatus::Undone { output } => div()
-                .text_xs()
-                .text_color(cx.theme().success)
-                .child(format!("Restored values into {}", output.display()))
-                .into_any_element(),
-            EditStatus::Failed(error) => div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element(),
+            ES::Applied {
+                output: o,
+                journal: j,
+                edits: n,
+            } => {
+                let out = o.clone();
+                let fu = on!(cx, |t, cx| t.start_player_edit_undo(cx));
+                let fl = on_w!(cx, move |t, w, cx| t.open_load_path_in_game(&out, w, cx));
+                let ub = btn("undo-player-edit", "Undo this edit", Outline, fu);
+                let l_txt = "Load edited copy in Live Game";
+                let lb = btn("load-player-edit-live", l_txt, Outline, fl);
+                let u = tagged("player-edit-undo", ub);
+                let l = tagged("player-edit-load-live", lb);
+                let m = text_xs(format!("Wrote {n} edit(s) to {}", o.display())).text_color(ok);
+                let jl = j
+                    .as_ref()
+                    .map(|p| muted_xs(format!("Journal: {}", p.display()), cx));
+                let row = h_flex().gap_2().flex_wrap().children([u, l]);
+                v_flex().gap_1().child(m).children(jl).child(row)
+            }
+            ES::Undoing => muted_xs("Reversing the edit through its journal…", cx),
+            ES::Undone { output: o } => {
+                text_xs(format!("Restored values into {}", o.display())).text_color(ok)
+            }
+            ES::Failed(err) => danger_xs(err.clone(), cx),
         };
-
-        let borrowed_warning: AnyElement = if borrowed
-            && !matches!(
-                edit.status,
-                EditStatus::Applied { .. } | EditStatus::Undone { .. }
-            ) {
-            v_flex()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().warning)
-                .bg(cx.theme().group_box)
-                .child(div().text_xs().text_color(cx.theme().warning).child(
-                    "This build has no registered layout. The save would be written with a \
-                             borrowed layout; confirm you have a backup before applying.",
-                ))
-                .child(
-                    div()
-                        .debug_selector(|| String::from("player-edit-borrowed-confirm"))
-                        .child({
-                            let button = Button::new("confirm-borrowed-layout").small().label(
-                                if edit.confirm_borrowed {
-                                    "Borrowed layout confirmed"
-                                } else {
-                                    "I understand"
-                                },
-                            );
-                            let button = if edit.confirm_borrowed {
-                                button.primary()
-                            } else {
-                                button.outline()
-                            };
-                            button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(edit) = this.player_edit.as_mut() {
-                                    edit.confirm_borrowed = true;
-                                }
-                                cx.notify();
-                            }))
-                        }),
-                )
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-
-        let apply_disabled = changed == 0
-            || busy
-            || (borrowed && !edit.confirm_borrowed)
-            || matches!(
-                edit.status,
-                EditStatus::Applied { .. } | EditStatus::Undone { .. }
-            );
-        let controls = h_flex()
-            .gap_2()
-            .items_center()
-            .flex_wrap()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(if changed > 0 {
-                        cx.theme().warning
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(format!("{changed} change(s) staged")),
-            )
-            .child(
-                div()
-                    .debug_selector(|| String::from("player-edit-preview"))
-                    .child(
-                        Button::new("toggle-edit-preview")
-                            .small()
-                            .outline()
-                            .label(if edit.preview {
-                                "Hide preview"
-                            } else {
-                                "Preview"
-                            })
-                            .disabled(changed == 0)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(edit) = this.player_edit.as_mut() {
-                                    edit.preview = !edit.preview;
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| String::from("player-edit-apply"))
-                    .child(
-                        Button::new("apply-player-edit")
-                            .small()
-                            .primary()
-                            .icon(Glyph::Shield)
-                            .label("Apply to a copy")
-                            .disabled(apply_disabled)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.start_player_edit_apply(cx);
-                            })),
-                    ),
-            )
-            .child(
-                Button::new("discard-player-edit")
-                    .small()
-                    .ghost()
-                    .label("Discard")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.player_edit = None;
-                        this.edit_error = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("reset-all-player-edit")
-                    .small()
-                    .ghost()
-                    .label("Reset all")
-                    .disabled(changed == 0 || busy)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(edit) = this.player_edit.as_mut() {
-                            edit.reset_all();
-                        }
-                        cx.notify();
-                    })),
-            );
-
-        v_flex()
-            .debug_selector(|| String::from("player-edit-panel"))
-            .flex_1()
-            .min_h(px(0.))
-            .gap_2()
-            .child(
-                div()
-                    .id("player-edit-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .child(borrowed_warning)
-            .child(status)
-            .child(controls)
-            .into_any_element()
+        let b_warn = (borrowed && !done).then(|| {
+            let cf = edit.confirm_borrowed;
+            let lbl = pick(cf, "Borrowed layout confirmed", "I understand");
+            let f = on!(cx, |t, cx| t.edit_mut(cx, |e| e.confirm_borrowed = true));
+            let cb = btn("confirm-borrowed-layout", lbl, Btn::toggle(cf), f);
+            let msg = "This build has no registered layout. The save would be written with a borrowed layout; confirm you have a backup before applying.";
+            let t = tagged("player-edit-borrowed-confirm", cb);
+            card(cx).border_color(warn).children([text_xs(msg).text_color(warn), t])
+        });
+        let fp = on!(cx, |t, cx| t.edit_mut(cx, |e| e.preview = !e.preview));
+        let pl = pick(edit.preview, "Hide preview", "Preview");
+        let pb = btn("toggle-edit-preview", pl, Outline, fp).disabled(chg == 0);
+        let fa = on!(cx, |t, cx| t.start_player_edit_apply(cx));
+        let no_a = chg == 0 || busy || (borrowed && !edit.confirm_borrowed) || done;
+        let al = "Apply to a copy";
+        let ab = ibtn("apply-player-edit", G::Shield, al, Primary, fa).disabled(no_a);
+        let fd = on!(cx, |t, cx| {
+            (t.player_edit, t.edit_error) = (None, None);
+            cx.notify();
+        });
+        let db = btn("discard-player-edit", "Discard", Ghost, fd).disabled(busy);
+        let fr = on!(cx, |t, cx| t.edit_mut(cx, PlayerEdit::reset_all));
+        let rb = btn("reset-all-player-edit", "Reset all", Ghost, fr);
+        let col = pick(chg > 0, warn, mf);
+        let cnt = text_xs(format!("{chg} change(s) staged")).text_color(col);
+        let pt = tagged("player-edit-preview", pb);
+        let at = tagged("player-edit-apply", ab);
+        let rb = rb.disabled(chg == 0 || busy);
+        let ctrls = h_flex().gap_2().items_center().flex_wrap();
+        let ctrls = ctrls.children([cnt, pt, at]).children([db, rb]);
+        let sc = div().id("player-edit-scroll").flex_1().min_h(px(0.));
+        let sc = sc.overflow_y_scroll().child(body);
+        let root = v_flex().debug_selector(|| String::from("player-edit-panel"));
+        let root = root.flex_1().min_h(px(0.)).gap_2().child(sc);
+        let root = root.children(b_warn).children([status, ctrls]);
+        root.into_any_element()
     }
 
-    fn render_edit_field(
-        &mut self,
-        edit: &PlayerEdit,
-        index: usize,
-        field: &crate::player_edit::EditField,
-        preferences: &crate::preferences::Preferences,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let changed = field.changed();
-        let decrement = i64::from(-1);
-        let increment = 1_i64;
-        h_flex()
-            .debug_selector(move || format!("edit-field-{index}"))
-            .gap_2()
-            .items_center()
-            .py_1()
-            .px_1()
-            .rounded_sm()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(changed, |row| row.bg(cx.theme().group_box))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_xs()
-                    .truncate()
-                    .text_color(if changed {
-                        cx.theme().warning
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(field.label.clone()),
-            )
-            .when(changed, |row| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "was {}",
-                            field.display(field.original, preferences)
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .w(px(104.))
-                    .text_right()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(field.display(field.staged, preferences)),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("edit-dec-{index}"))
-                    .child(
-                        Button::new(("edit-dec", index))
-                            .small()
-                            .ghost()
-                            .label("−")
-                            .disabled(!busy_free(edit))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(edit) = this.player_edit.as_mut() {
-                                    edit.nudge(index, decrement);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("edit-inc-{index}"))
-                    .child(
-                        Button::new(("edit-inc", index))
-                            .small()
-                            .ghost()
-                            .label("+")
-                            .disabled(!busy_free(edit))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(edit) = this.player_edit.as_mut() {
-                                    edit.nudge(index, increment);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("edit-reset-{index}"))
-                    .child(
-                        Button::new(("edit-reset", index))
-                            .small()
-                            .ghost()
-                            .label("Reset")
-                            .disabled(!changed || !busy_free(edit))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(edit) = this.player_edit.as_mut() {
-                                    edit.reset(index);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
+    fn edit_field(&mut self, ed: bool, ix: usize, f: &EditField, cx: &mut Context<Self>) -> Div {
+        let chg = f.changed();
+        let prefs = &self.display_preferences;
+        let t = cx.theme();
+        let (lcol, bg, bdr) = (
+            pick(chg, t.warning, t.muted_foreground),
+            t.group_box,
+            t.border,
+        );
+        let lbl = text_xs(f.label.clone()).flex_1().min_w(px(0.));
+        let was_s = format!("was {}", f.display(f.original, prefs));
+        let was = chg.then(|| muted_xs(was_s, cx));
+        let val = title_sm(f.display(f.staged, prefs)).w(px(104.));
+        let mut row = h_flex().debug_selector(move || format!("edit-field-{ix}"));
+        row = row.gap_2().items_center().py_1().px_1().rounded_sm();
+        row = row.border_b_1().border_color(bdr).when(chg, |r| r.bg(bg));
+        let lbl = lbl.truncate().text_color(lcol);
+        row = row.child(lbl).children(was).child(val.text_right());
+        let acts = [
+            ("edit-dec", "−", !ed, Some(-1)),
+            ("edit-inc", "+", !ed, Some(1)),
+            ("edit-reset", "Reset", !chg || !ed, None),
+        ];
+        for (key, lbl, off, d) in acts {
+            let fn_c = on!(cx, move |t, cx| t.edit_mut(cx, |e| match d {
+                Some(v) => e.nudge(ix, v),
+                None => e.reset(ix),
+            }));
+            let b = btn((key, ix), lbl, Ghost, fn_c).disabled(off);
+            row = row.child(dsel(format!("{key}-{ix}"), b));
+        }
+        row
     }
-}
-
-fn busy_free(edit: &PlayerEdit) -> bool {
-    !matches!(edit.status, EditStatus::Applying | EditStatus::Undoing)
 }

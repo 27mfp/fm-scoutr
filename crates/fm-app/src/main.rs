@@ -14,9 +14,13 @@ mod names;
 mod nations;
 mod notes;
 mod panes;
+#[cfg(test)]
+mod perf_bench;
 mod player_compare;
 mod player_edit;
 mod preferences;
+#[cfg(test)]
+mod property_tests;
 mod saved_filters;
 mod saves;
 mod shortlist;

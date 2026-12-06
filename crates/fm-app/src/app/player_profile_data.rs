@@ -1,10 +1,8 @@
-//! The Football Manager player-profile taxonomy. Keep these names explicit: attributes that
-//! happen to be adjacent in the save's byte layout do not belong to the same UI category.
-//! The five hidden ratings are intentionally not counted as visible Mental/Physical ratings.
+//! Football Manager player-profile taxonomy, field formatting, valuation, and season history.
 
 use std::collections::HashSet;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProfileSection {
@@ -16,35 +14,21 @@ pub(crate) enum ProfileSection {
     History,
 }
 
+type S = ProfileSection;
+
 impl ProfileSection {
-    pub const ALL: [Self; 5] = [
-        Self::Attributes,
-        Self::Info,
-        Self::Traits,
-        Self::Contract,
-        Self::History,
-    ];
-
+    pub const ALL: [S; 5] = [S::Attributes, S::Info, S::Traits, S::Contract, S::History];
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Attributes => "Attributes",
-            Self::Info => "Info",
-            Self::Traits => "Traits",
-            Self::Contract => "Contract",
-            Self::History => "History",
-        }
+        ["Attributes", "Info", "Traits", "Contract", "History"][self as usize]
     }
-
     pub fn scroller_id(self, raw: bool) -> &'static str {
-        if raw {
-            return "player-profile-raw";
-        }
-        match self {
-            Self::Attributes => "player-profile-attributes-scroll",
-            Self::Info => "player-profile-info-scroll",
-            Self::Traits => "player-profile-traits-scroll",
-            Self::Contract => "player-profile-contract-scroll",
-            Self::History => "player-profile-history-scroll",
+        match (raw, self) {
+            (true, _) => "player-profile-raw",
+            (_, Self::Attributes) => "player-profile-attributes-scroll",
+            (_, Self::Info) => "player-profile-info-scroll",
+            (_, Self::Traits) => "player-profile-traits-scroll",
+            (_, Self::Contract) => "player-profile-contract-scroll",
+            (_, Self::History) => "player-profile-history-scroll",
         }
     }
 }
@@ -54,81 +38,17 @@ pub(crate) struct AttributeGroup {
     pub keys: &'static [&'static str],
 }
 
-pub(crate) const ATTRIBUTE_GROUPS: [AttributeGroup; 5] = [
-    AttributeGroup {
-        label: "Technical",
-        keys: &[
-            "crossing",
-            "dribbling",
-            "finishing",
-            "first_touch",
-            "heading",
-            "long_shots",
-            "marking",
-            "passing",
-            "tackling",
-            "technique",
-        ],
-    },
-    AttributeGroup {
-        label: "Mental",
-        keys: &[
-            "aggression",
-            "anticipation",
-            "bravery",
-            "composure",
-            "concentration",
-            "decisions",
-            "determination",
-            "flair",
-            "leadership",
-            "off_the_ball",
-            "positioning",
-            "teamwork",
-            "vision",
-            "work_rate",
-        ],
-    },
-    AttributeGroup {
-        label: "Physical",
-        keys: &[
-            "acceleration",
-            "agility",
-            "balance",
-            "jumping_reach",
-            "natural_fitness",
-            "pace",
-            "stamina",
-            "strength",
-        ],
-    },
-    AttributeGroup {
-        label: "Goalkeeping",
-        keys: &[
-            "aerial_reach",
-            "command_of_area",
-            "communication",
-            "eccentricity",
-            "handling",
-            "kicking",
-            "one_on_ones",
-            "punching",
-            "reflexes",
-            "rushing_out",
-            "throwing",
-        ],
-    },
-    AttributeGroup {
-        label: "Set Pieces",
-        keys: &[
-            "corners",
-            "free_kick_taking",
-            "long_throws",
-            "penalty_taking",
-        ],
-    },
-];
+macro_rules! grp {
+    ($l:literal => $($k:literal),+) => { AttributeGroup { label: $l, keys: &[$($k),+] } };
+}
 
+pub(crate) const ATTRIBUTE_GROUPS: [AttributeGroup; 5] = [
+    grp!("Technical" => "crossing", "dribbling", "finishing", "first_touch", "heading", "long_shots", "marking", "passing", "tackling", "technique"),
+    grp!("Mental" => "aggression", "anticipation", "bravery", "composure", "concentration", "decisions", "determination", "flair", "leadership", "off_the_ball", "positioning", "teamwork", "vision", "work_rate"),
+    grp!("Physical" => "acceleration", "agility", "balance", "jumping_reach", "natural_fitness", "pace", "stamina", "strength"),
+    grp!("Goalkeeping" => "aerial_reach", "command_of_area", "communication", "eccentricity", "handling", "kicking", "one_on_ones", "punching", "reflexes", "rushing_out", "throwing"),
+    grp!("Set Pieces" => "corners", "free_kick_taking", "long_throws", "penalty_taking"),
+];
 pub(crate) const HIDDEN_ATTRIBUTES: [&str; 5] = [
     "consistency",
     "dirtiness",
@@ -137,8 +57,6 @@ pub(crate) const HIDDEN_ATTRIBUTES: [&str; 5] = [
     "versatility",
 ];
 
-/// FM uses 'Long Shots' and 'Penalty Taking' in its archive; present these as named in the
-/// game's newer attribute groups, without changing the stored identifiers.
 pub(crate) fn attribute_label(key: &str) -> String {
     match key {
         "long_shots" => "Long Shots".into(),
@@ -149,17 +67,12 @@ pub(crate) fn attribute_label(key: &str) -> String {
     }
 }
 
-/// One line of the drawer's **All fields** view: a key written as words, at its nesting depth,
-/// and its value as text. A group heading (a nested object, or a list of them) has no value; a
-/// key the record holds as `null` has `None` and is drawn dimmed, so every archived key is still
-/// listed without the word "null".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProfileField {
     pub depth: usize,
     pub label: String,
     pub value: FieldValue,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FieldValue {
     Heading,
@@ -167,464 +80,258 @@ pub(crate) enum FieldValue {
     Missing,
 }
 
-/// Every key of an archived record, in the record's order, for the All fields view.
-pub(crate) fn profile_fields(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Vec<ProfileField> {
+pub(crate) fn profile_fields(object: &Map<String, Value>) -> Vec<ProfileField> {
     let mut out = Vec::new();
     push_fields(object, 0, &mut out);
     out
 }
-
-const PROFILE_CODED_FIELDS: &[&str] = &[
-    "squad_status",
-    "transfer_value_state",
-    "end_source",
-    "traits",
-];
-
-fn push_fields(
-    object: &serde_json::Map<String, serde_json::Value>,
-    depth: usize,
-    out: &mut Vec<ProfileField>,
-) {
-    let mut deferred_internals: Option<&serde_json::Map<String, serde_json::Value>> = None;
+macro_rules! pf {
+    ($d:expr, $l:expr, $v:expr) => {
+        ProfileField {
+            depth: $d,
+            label: $l,
+            value: $v,
+        }
+    };
+}
+fn push_fields(object: &Map<String, Value>, d: usize, out: &mut Vec<ProfileField>) {
+    let mut deferred = None;
     for (key, value) in object {
         if key == "unknown"
-            && let Value::Object(nested) = value
+            && let Value::Object(n) = value
         {
-            if !nested.is_empty() {
-                deferred_internals = Some(nested);
+            if !n.is_empty() {
+                deferred = Some(n);
             }
             continue;
         }
-        let label = crate::labels::label(key);
+        let lbl = crate::labels::label(key);
         match value {
-            Value::Object(nested) if !nested.is_empty() => {
-                out.push(ProfileField {
-                    depth,
-                    label,
-                    value: FieldValue::Heading,
-                });
-                push_fields(nested, depth + 1, out);
+            Value::Object(n) if !n.is_empty() => {
+                out.push(pf!(d, lbl, FieldValue::Heading));
+                push_fields(n, d + 1, out);
             }
             Value::Array(items) if items.iter().any(Value::is_object) => {
-                out.push(ProfileField {
-                    depth,
-                    label: format!("{label} · {}", items.len()),
-                    value: FieldValue::Heading,
-                });
-                for (index, item) in items.iter().enumerate() {
-                    match item {
-                        Value::Object(nested) => {
-                            out.push(ProfileField {
-                                depth: depth + 1,
-                                label: format!("#{}", index + 1),
-                                value: FieldValue::Heading,
-                            });
-                            push_fields(nested, depth + 2, out);
-                        }
-                        other => out.push(ProfileField {
-                            depth: depth + 1,
-                            label: format!("#{}", index + 1),
-                            value: field_text(key, other),
-                        }),
+                out.push(pf!(
+                    d,
+                    format!("{lbl} · {}", items.len()),
+                    FieldValue::Heading
+                ));
+                for (i, it) in items.iter().enumerate() {
+                    let tag = format!("#{}", i + 1);
+                    if let Value::Object(n) = it {
+                        out.push(pf!(d + 1, tag, FieldValue::Heading));
+                        push_fields(n, d + 2, out);
+                    } else {
+                        out.push(pf!(d + 1, tag, field_text(key, it)));
                     }
                 }
             }
-            other => out.push(ProfileField {
-                depth,
-                label,
-                value: field_text(key, other),
-            }),
+            other => out.push(pf!(d, lbl, field_text(key, other))),
         }
     }
-    if let Some(internals) = deferred_internals {
-        out.push(ProfileField {
-            depth,
-            label: String::from("Decoder internals"),
-            value: FieldValue::Heading,
-        });
-        push_fields(internals, depth + 1, out);
+    if let Some(n) = deferred {
+        out.push(pf!(d, "Decoder internals".into(), FieldValue::Heading));
+        push_fields(n, d + 1, out);
     }
 }
-
-fn format_field_string(key: &str, text: &str) -> String {
-    if PROFILE_CODED_FIELDS.contains(&key) {
+fn fmt_str(key: &str, text: &str) -> String {
+    const L: [&str; 4] = [
+        "squad_status",
+        "transfer_value_state",
+        "end_source",
+        "traits",
+    ];
+    if L.contains(&key) {
         crate::labels::label(text)
     } else {
         crate::labels::value(key, text)
     }
 }
-
-fn field_text(key: &str, value: &serde_json::Value) -> FieldValue {
+fn field_text(key: &str, value: &Value) -> FieldValue {
+    let one = |it: &Value| match it {
+        Value::String(s) => fmt_str(key, s),
+        Value::Null => "—".into(),
+        o => o.to_string(),
+    };
     let text = match value {
-        Value::Null => return FieldValue::Missing,
-        Value::Bool(true) => String::from("Yes"),
-        Value::Bool(false) => String::from("No"),
-        Value::String(text) if text.trim().is_empty() => return FieldValue::Missing,
-        Value::String(text) => format_field_string(key, text),
-        Value::Number(number) => number.to_string(),
+        Value::Null | Value::Object(_) => return FieldValue::Missing,
+        Value::Bool(b) => ["No", "Yes"][*b as usize].into(),
+        Value::String(s) if s.trim().is_empty() => return FieldValue::Missing,
+        Value::String(s) => fmt_str(key, s),
+        Value::Number(n) => n.to_string(),
         Value::Array(items) if items.is_empty() => return FieldValue::Missing,
-        Value::Array(items) if key == "traits" => {
-            let (named, unmapped) = clean_trait_items(items);
-            match (named.is_empty(), unmapped) {
-                (true, 0) => return FieldValue::Missing,
-                (true, count) => format!("{count} unmapped"),
-                (false, 0) => named.join(", "),
-                (false, count) => format!("{} (+{count} unmapped)", named.join(", ")),
-            }
-        }
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => format_field_string(key, text),
-                Value::Null => String::from("—"),
-                other => other.to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(_) => return FieldValue::Missing,
+        Value::Array(items) if key == "traits" => match clean_trait_items(items) {
+            (n, 0) if n.is_empty() => return FieldValue::Missing,
+            (n, c) if n.is_empty() => format!("{c} unmapped"),
+            (n, 0) => n.join(", "),
+            (n, c) => format!("{} (+{c} unmapped)", n.join(", ")),
+        },
+        Value::Array(items) => items.iter().map(one).collect::<Vec<_>>().join(", "),
     };
     FieldValue::Text(text)
 }
 
-/// Deterministic, FM-realistic estimated market value range `(low, high)` in base currency units
-/// (matching FM's `transfer_value` scale).
-///
-/// Accounts for current ability (CA), potential headroom for youth (`age <= 23`), age decay
-/// (`age >= 30`), remaining contract duration (`contract_end` vs `save_year`), and weekly wage
-/// signal when available. Returns `None` when `ca` is missing or non-positive.
-#[allow(dead_code)]
-pub fn estimate_market_value(
-    age: Option<i64>,
-    ca: Option<i64>,
-    pa: Option<i64>,
-    wage: Option<i64>,
-    contract_end: Option<&str>,
-    save_year: Option<i32>,
-) -> Option<(i64, i64)> {
-    let ca = ca?;
-    if ca <= 0 {
-        return None;
-    }
-    let ca_clamped = ca.clamp(1, 200) as f64;
+type I = Option<i64>;
+type Y = Option<i32>;
+type Str<'a> = Option<&'a str>;
 
-    let youth_weight = match age {
+#[allow(dead_code)]
+pub fn estimate_market_value(age: I, ca: I, pa: I, w: I, e: Str<'_>, sy: Y) -> Option<(i64, i64)> {
+    const DECAY: [f64; 8] = [0.78, 0.62, 0.48, 0.35, 0.24, 0.16, 0.11, 0.07];
+    const CF: [f64; 6] = [0.25, 0.55, 0.85, 1.00, 1.10, 1.18];
+    const STEPS: [(f64, i64); 4] = [(1e7, 500_000), (1e6, 100_000), (1e5, 10_000), (1e4, 1_000)];
+    let ca = ca.filter(|&c| c > 0)?.clamp(0, 200);
+    let yw = match age {
         Some(a) if a <= 18 => 0.45,
         Some(19..=20) => 0.35,
         Some(21..=22) => 0.25,
         Some(23) => 0.15,
         _ => 0.0,
     };
-    let headroom = match pa {
-        Some(pa_val) if pa_val > ca && youth_weight > 0.0 => (pa_val.clamp(ca, 200) - ca) as f64,
-        _ => 0.0,
-    };
-    let effective_ability = (ca_clamped + headroom * youth_weight).min(200.0);
-
-    // Calibrated against FM transfer values: CA 100 ≈ 2.7M, CA 135 ≈ 17.5M,
-    // CA 150 ≈ 33.6M, CA 165 ≈ 60.8M, CA 180 ≈ 104M, CA 200 ≈ 200M.
-    let base_value = (effective_ability / 200.0).powf(6.2) * 200_000_000.0;
-
-    let age_factor = match age {
+    let head = pa.filter(|&p| p > ca && yw > 0.0);
+    let head = head.map_or(0.0, |p| (p.clamp(ca, 200) - ca) as f64);
+    let base = ((ca as f64 + head * yw).min(200.0) / 200.0).powf(6.2) * 200_000_000.0;
+    let age_f = match age {
+        None => 1.0,
         Some(a) if a <= 20 => 0.92,
         Some(21..=23) => 1.04,
         Some(24..=27) => 1.08,
         Some(28..=29) => 0.94,
-        Some(30) => 0.78,
-        Some(31) => 0.62,
-        Some(32) => 0.48,
-        Some(33) => 0.35,
-        Some(34) => 0.24,
-        Some(35) => 0.16,
-        Some(36) => 0.11,
-        Some(_) => 0.07,
-        None => 1.0,
+        Some(a) => DECAY[((a - 30) as usize).min(7)],
     };
-
-    let contract_factor = match (contract_end.and_then(parse_iso_year), save_year) {
-        (Some(end_year), Some(current_year)) => match end_year - current_year {
-            ..=0 => 0.25,
-            1 => 0.55,
-            2 => 0.85,
-            3 => 1.00,
-            4 => 1.10,
-            _ => 1.18,
-        },
+    let cf = match (e.and_then(parse_iso_year), sy) {
+        (Some(end), Some(cur)) => CF[end.saturating_sub(cur).clamp(0, 5) as usize],
         _ => 1.0,
     };
-
-    let ability_estimate = base_value * age_factor * contract_factor;
-
-    let central = match wage {
-        Some(weekly) if weekly > 0 => {
-            let annual = weekly as f64 * 52.0;
-            let wage_implied = (annual * 4.5 * age_factor.clamp(0.25, 1.1) * contract_factor)
-                .clamp(ability_estimate * 0.25, ability_estimate * 2.5);
-            ability_estimate * 0.75 + wage_implied * 0.25
-        }
-        _ => ability_estimate,
+    let est = base * age_f * cf;
+    let mid = w.filter(|&w| w > 0).map_or(est, |w| {
+        let imp = (w as f64 * 234.0 * age_f.clamp(0.25, 1.1) * cf).clamp(est * 0.25, est * 2.5);
+        est * 0.75 + imp * 0.25
+    });
+    let sp = if head >= 20.0 { 0.22 } else { 0.18 };
+    let rlo = (mid * (1.0 - sp)).max(1_000.0);
+    let rhi = (mid * (1.0 + sp)).max(rlo + 1_000.0);
+    let step = |v: f64| {
+        STEPS
+            .iter()
+            .find(|&&(t, _)| v >= t)
+            .map_or(500, |&(_, s)| s)
     };
-
-    let spread = if headroom >= 20.0 { 0.22 } else { 0.18 };
-    let raw_low = (central * (1.0 - spread)).max(1_000.0);
-    let raw_high = (central * (1.0 + spread)).max(raw_low + 1_000.0);
-
-    let low = round_fm_value(raw_low).max(1_000);
-    let step = fm_value_step(raw_high);
-    let high = round_fm_value(raw_high).max(low + step);
-    Some((low, high))
+    let rnd = |v: f64| ((v / step(v) as f64).round() * step(v) as f64) as i64;
+    let lo = rnd(rlo).max(1_000);
+    Some((lo, rnd(rhi).max(lo + step(rhi))))
 }
-
-/// Numeric midpoint of [`estimate_market_value`] for sorting in the Players table.
 #[allow(dead_code)]
-pub fn estimate_market_value_midpoint(
-    age: Option<i64>,
-    ca: Option<i64>,
-    pa: Option<i64>,
-    wage: Option<i64>,
-    contract_end: Option<&str>,
-    save_year: Option<i32>,
-) -> Option<i64> {
-    estimate_market_value(age, ca, pa, wage, contract_end, save_year)
-        .map(|(low, high)| low + (high - low) / 2)
+pub fn estimate_market_value_midpoint(a: I, c: I, p: I, w: I, e: Str<'_>, y: Y) -> I {
+    let (l, h) = estimate_market_value(a, c, p, w, e, y)?;
+    Some(l + (h - l) / 2)
 }
-
 fn parse_iso_year(date: &str) -> Option<i32> {
-    let trimmed = date.trim();
-    if trimmed.len() < 4 {
-        return None;
-    }
-    trimmed.get(0..4)?.parse::<i32>().ok()
+    let b = date.trim().as_bytes();
+    let ok = b.len() >= 4 && b[..4].iter().all(u8::is_ascii_digit);
+    ok.then(|| std::str::from_utf8(&b[..4]).ok()?.parse().ok())?
 }
-
-fn fm_value_step(value: f64) -> i64 {
-    if value >= 10_000_000.0 {
-        500_000
-    } else if value >= 1_000_000.0 {
-        100_000
-    } else if value >= 100_000.0 {
-        10_000
-    } else if value >= 10_000.0 {
-        1_000
-    } else {
-        500
-    }
-}
-
-fn round_fm_value(value: f64) -> i64 {
-    let step = fm_value_step(value) as f64;
-    ((value / step).round() * step) as i64
-}
-
-/// Human-readable label for a dynamic negative potential code in `ability.potential_range_code`.
 #[allow(dead_code)]
 pub fn potential_range_label(json: &Value) -> Option<String> {
-    let code = json
-        .get("ability")
-        .and_then(Value::as_object)
-        .and_then(|ability| ability.get("potential_range_code"))
-        .and_then(Value::as_i64)?;
-    if code >= 0 {
-        return None;
+    let c = json.get("ability")?.get("potential_range_code")?.as_i64()?;
+    match c {
+        0.. => None,
+        -10..=-1 => Some(format!("{c} ({}–{})", (-c * 20 - 30).max(0), -c * 20)),
+        -95..=-15 if (-c) % 10 == 5 => {
+            let n = (-c) / 10;
+            Some(format!("-{n}.5 ({}–{})", n * 20 - 20, n * 20 + 10))
+        }
+        _ => Some(c.to_string()),
     }
-    let label = match code {
-        -10 => "-10 (170–200)",
-        -95 => "-9.5 (160–190)",
-        -9 => "-9 (150–180)",
-        -85 => "-8.5 (140–170)",
-        -8 => "-8 (130–160)",
-        -75 => "-7.5 (120–150)",
-        -7 => "-7 (110–140)",
-        -65 => "-6.5 (100–130)",
-        -6 => "-6 (90–120)",
-        -55 => "-5.5 (80–110)",
-        -5 => "-5 (70–100)",
-        -45 => "-4.5 (60–90)",
-        -4 => "-4 (50–80)",
-        -35 => "-3.5 (40–70)",
-        -3 => "-3 (30–60)",
-        -25 => "-2.5 (20–50)",
-        -2 => "-2 (10–40)",
-        -15 => "-1.5 (0–30)",
-        -1 => "-1 (0–20)",
-        other => return Some(other.to_string()),
-    };
-    Some(String::from(label))
 }
-
-fn raw_ten_thousand_percent(json: &Value, key: &str) -> Option<u8> {
-    let raw = json.get(key).and_then(Value::as_i64)?;
-    if raw < 0 {
-        return None;
-    }
-    let clamped = (raw as u64).min(10_000);
-    Some(((clamped + 50) / 100) as u8)
+fn raw_pct(json: &Value, key: &str) -> Option<u8> {
+    let r = json.get(key)?.as_i64()?;
+    (r >= 0).then(|| (((r as u64).min(10_000) + 50) / 100) as u8)
 }
-
-/// Convert `raw_condition` (`0..=10000`) to `0..=100` percent.
 #[allow(dead_code)]
 pub fn condition_percent(json: &Value) -> Option<u8> {
-    raw_ten_thousand_percent(json, "raw_condition")
+    raw_pct(json, "raw_condition")
 }
-
-/// Convert `raw_match_sharpness` (`0..=10000`) to `0..=100` percent.
 #[allow(dead_code)]
 pub fn sharpness_percent(json: &Value) -> Option<u8> {
-    raw_ten_thousand_percent(json, "raw_match_sharpness")
+    raw_pct(json, "raw_match_sharpness")
 }
-
-/// Extract `(label, value)` reputation entries for `current`, `home`, and `world`.
 #[allow(dead_code)]
 pub fn reputation_summary(json: &Value) -> Vec<(&'static str, i64)> {
-    let Some(reputation) = json.get("reputation").and_then(Value::as_object) else {
+    let Some(rep) = json.get("reputation").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let mut out = Vec::with_capacity(3);
-    for (key, label) in [("current", "Current"), ("home", "Home"), ("world", "World")] {
-        if let Some(value) = reputation.get(key).and_then(Value::as_i64) {
-            out.push((label, value));
-        }
-    }
-    out
+    let ks = [("current", "Current"), ("home", "Home"), ("world", "World")];
+    ks.into_iter()
+        .filter_map(|(k, l)| Some((l, rep.get(k)?.as_i64()?)))
+        .collect()
 }
-
-/// Extract position familiarity ratings (`>= 10`), sorted descending, formatted as uppercase FM
-/// position codes (`ST`, `AMC`, `AML`, `MC`, `DC`, `GK`, etc.).
 #[allow(dead_code)]
 pub fn position_familiarity(json: &Value) -> Vec<(String, u8)> {
-    let Some(positions) = json.get("positions").and_then(Value::as_object) else {
+    let Some(pos) = json.get("positions").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let mut out: Vec<(String, u8)> = positions
-        .iter()
-        .filter_map(|(key, value)| {
-            let rating = value.as_u64().and_then(|v| u8::try_from(v).ok())?;
-            if rating < 10 {
-                return None;
-            }
-            let code = if key.eq_ignore_ascii_case("stc") {
-                String::from("ST")
-            } else {
-                key.to_ascii_uppercase()
-            };
-            Some((code, rating))
-        })
-        .collect();
+    let one = |(k, v): (&String, &Value)| {
+        let r = u8::try_from(v.as_u64()?).ok().filter(|&r| r >= 10)?;
+        let n = k.eq_ignore_ascii_case("stc").then(|| "ST".into());
+        Some((n.unwrap_or_else(|| k.to_ascii_uppercase()), r))
+    };
+    let mut out: Vec<_> = pos.iter().filter_map(one).collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
 }
-
-/// Whether a contract clause's numeric value represents a monetary amount rather than a
-/// percentage, duration in years, or unmapped raw parameter.
 #[allow(dead_code)]
 pub fn clause_is_monetary(kind: &str) -> bool {
-    let normalized = kind.trim().to_ascii_lowercase();
-    if normalized.is_empty() || normalized == "unknown" {
-        return false;
-    }
-    for non_monetary in [
-        "percentage",
-        "percent",
-        "sell_on",
-        "profit",
-        "salary_drop",
-        "wage_drop",
-        "wage_rise",
-        "salary_rise",
-        "extension",
-        "years",
-        "match_highest_earner",
-    ] {
-        if normalized.contains(non_monetary) {
-            return false;
-        }
-    }
-    normalized.contains("release")
-        || normalized.ends_with("_fee")
-        || normalized.ends_with("_bonus")
-        || normalized.contains("seasonal_landmark")
+    const EXCL: &str = "percentage,percent,sell_on,profit,salary_drop,wage_drop,wage_rise,salary_rise,extension,years,match_highest_earner";
+    let n = kind.trim().to_ascii_lowercase();
+    let end = n.ends_with("_fee") || n.ends_with("_bonus");
+    let keep = end || n.contains("release") || n.contains("seasonal_landmark");
+    !n.is_empty() && n != "unknown" && keep && !EXCL.split(',').any(|s| n.contains(s))
 }
-
-/// Clean human-readable label for a contract clause. Never returns literal `"Unknown"`.
 #[allow(dead_code)]
-pub fn clause_display_label(kind: &str, kind_code: Option<u64>) -> String {
-    let trimmed = kind.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
-        return match kind_code {
-            Some(code) => format!("Special Clause (#{code})"),
-            None => String::from("Contract Clause"),
-        };
+pub fn clause_display_label(kind: &str, code: Option<u64>) -> String {
+    const MAP: &str = "minimum_fee_release=Minimum Fee Release Clause|release_clause=Minimum Fee Release Clause|minimum_fee_release_foreign=Foreign Club Release Clause|foreign_club_release=Foreign Club Release Clause|minimum_fee_release_domestic=Domestic Club Release Clause|minimum_fee_release_domestic_higher_division=Higher Division Release Clause|relegation_release=Relegation Release Clause|non_promotion_release=Non-Promotion Release Clause|top_division_relegation_salary_drop=Relegation Wage Drop|optional_extension_by_club=Optional Club Extension|appearance_fee=Appearance Fee|shutout_bonus=Clean Sheet Bonus|clean_sheet_bonus=Clean Sheet Bonus|international_cap_bonus=International Cap Bonus|unused_substitute_fee=Unused Substitute Fee|seasonal_landmark_combined_goals_and_assists=Goals & Assists Landmark Bonus";
+    let fb = || {
+        code.map_or_else(
+            || "Contract Clause".into(),
+            |c| format!("Special Clause (#{c})"),
+        )
+    };
+    let t = kind.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("unknown") {
+        return fb();
     }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "minimum_fee_release" | "release_clause" => String::from("Minimum Fee Release Clause"),
-        "minimum_fee_release_foreign" | "foreign_club_release" => {
-            String::from("Foreign Club Release Clause")
-        }
-        "minimum_fee_release_domestic" => String::from("Domestic Club Release Clause"),
-        "minimum_fee_release_domestic_higher_division" => {
-            String::from("Higher Division Release Clause")
-        }
-        "relegation_release" => String::from("Relegation Release Clause"),
-        "non_promotion_release" => String::from("Non-Promotion Release Clause"),
-        "top_division_relegation_salary_drop" => String::from("Relegation Wage Drop"),
-        "optional_extension_by_club" => String::from("Optional Club Extension"),
-        "appearance_fee" => String::from("Appearance Fee"),
-        "shutout_bonus" | "clean_sheet_bonus" => String::from("Clean Sheet Bonus"),
-        "international_cap_bonus" => String::from("International Cap Bonus"),
-        "unused_substitute_fee" => String::from("Unused Substitute Fee"),
-        "seasonal_landmark_combined_goals_and_assists" => {
-            String::from("Goals & Assists Landmark Bonus")
-        }
-        _ => {
-            let formatted = crate::labels::label(trimmed);
-            if formatted.is_empty() || formatted.eq_ignore_ascii_case("unknown") {
-                match kind_code {
-                    Some(code) => format!("Special Clause (#{code})"),
-                    None => String::from("Contract Clause"),
-                }
-            } else {
-                formatted
-            }
-        }
+    let low = t.to_ascii_lowercase();
+    let mut it = MAP.split('|').filter_map(|p| p.split_once('='));
+    if let Some((_, lbl)) = it.find(|&(k, _)| k == low) {
+        return lbl.into();
+    }
+    match crate::labels::label(t) {
+        f if f.is_empty() || f.eq_ignore_ascii_case("unknown") => fb(),
+        f => f,
     }
 }
-
 fn clean_trait_items(items: &[Value]) -> (Vec<String>, usize) {
-    let mut named = Vec::new();
-    let mut seen = HashSet::new();
-    let mut unmapped = 0;
-    for item in items {
-        let Some(raw) = item.as_str() else {
-            continue;
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.eq_ignore_ascii_case("unknown") {
+    let (mut named, mut seen, mut unmapped) = (Vec::new(), HashSet::new(), 0);
+    for raw in items.iter().filter_map(Value::as_str).map(str::trim) {
+        if raw.eq_ignore_ascii_case("unknown") {
             unmapped += 1;
-            continue;
-        }
-        let formatted = crate::labels::label(trimmed);
-        if !formatted.is_empty() && seen.insert(formatted.to_ascii_lowercase()) {
-            named.push(formatted);
+        } else if !raw.is_empty() {
+            let f = crate::labels::label(raw);
+            if !f.is_empty() && seen.insert(f.to_ascii_lowercase()) {
+                named.push(f);
+            }
         }
     }
     (named, unmapped)
 }
-
-/// Extract cleaned, deduplicated player traits along with the count of unmapped `"unknown"` bits.
 #[allow(dead_code)]
 pub fn clean_traits(json: &Value) -> (Vec<String>, usize) {
-    json.get("traits")
-        .and_then(Value::as_array)
-        .map(|items| clean_trait_items(items))
-        .unwrap_or_default()
+    let arr = json.get("traits").and_then(Value::as_array);
+    arr.map_or_default(|i| clean_trait_items(i))
 }
 
-/// One line of a player's season history: a season, a club and a kind of competition.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SeasonLine {
     pub season: Option<i64>,
@@ -635,72 +342,46 @@ pub(crate) struct SeasonLine {
     pub assists: Option<i64>,
     pub rating: Option<f64>,
 }
-
-/// The kinds of competition the reader writes, in the order a season lists them, with the word
-/// the drawer shows for each.
-const SEASON_KINDS: [(&str, &str); 5] = [
-    ("league", "League"),
-    ("cup", "Cup"),
-    ("continental", "Continental"),
-    ("international", "International"),
-    ("non_competitive", "Friendly"),
-];
-
-/// Read the archived history rows: newest season first and, inside a season, league before
-/// cups, continental and international games and friendlies. A row that is not a JSON object
-/// is skipped; a field it does not carry is `None`, never zero.
+fn parse_season(ix: usize, row: &str) -> Option<(usize, usize, SeasonLine)> {
+    const KINDS: [&str; 5] = [
+        "league",
+        "cup",
+        "continental",
+        "international",
+        "non_competitive",
+    ];
+    const LBLS: [&str; 5] = ["League", "Cup", "Continental", "International", "Friendly"];
+    let Value::Object(o) = serde_json::from_str(row).ok()? else {
+        return None;
+    };
+    let num = |k| o.get(k)?.as_i64();
+    let txt = |k| {
+        let s = o.get(k)?.as_str()?;
+        (!s.trim().is_empty()).then(|| s.to_owned())
+    };
+    let k = o.get("kind").and_then(Value::as_str).unwrap_or("");
+    let rank = KINDS.iter().position(|&x| x == k).unwrap_or(5);
+    let appearances = match (num("starts"), num("substitute_appearances")) {
+        (None, None) => None,
+        (s, sub) => Some(s.unwrap_or(0) + sub.unwrap_or(0)),
+    };
+    let line = SeasonLine {
+        season: num("season_year"),
+        club: txt("club_short_name").or_else(|| txt("club_name")),
+        kind: LBLS.get(rank).copied().unwrap_or("Other"),
+        appearances,
+        goals: num("goals"),
+        assists: num("assists"),
+        rating: o.get("average_rating").and_then(Value::as_f64),
+    };
+    Some((rank, ix, line))
+}
 pub(crate) fn season_lines(rows: &[String]) -> Vec<SeasonLine> {
-    let mut lines: Vec<(usize, usize, SeasonLine)> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| {
-            let serde_json::Value::Object(object) = serde_json::from_str(row).ok()? else {
-                return None;
-            };
-            let number = |key: &str| object.get(key).and_then(serde_json::Value::as_i64);
-            let kind = object
-                .get("kind")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let rank = SEASON_KINDS
-                .iter()
-                .position(|(key, _)| *key == kind)
-                .unwrap_or(SEASON_KINDS.len());
-            let text = |key: &str| {
-                object
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|text| !text.trim().is_empty())
-                    .map(str::to_owned)
-            };
-            let appearances = match (number("starts"), number("substitute_appearances")) {
-                (None, None) => None,
-                (starts, subs) => Some(starts.unwrap_or(0) + subs.unwrap_or(0)),
-            };
-            Some((
-                rank,
-                index,
-                SeasonLine {
-                    season: number("season_year"),
-                    club: text("club_short_name").or_else(|| text("club_name")),
-                    kind: SEASON_KINDS.get(rank).map_or("Other", |(_, label)| label),
-                    appearances,
-                    goals: number("goals"),
-                    assists: number("assists"),
-                    rating: object
-                        .get("average_rating")
-                        .and_then(serde_json::Value::as_f64),
-                },
-            ))
-        })
-        .collect();
-    lines.sort_by(|a, b| {
-        b.2.season
-            .cmp(&a.2.season)
-            .then(a.0.cmp(&b.0))
-            .then(a.1.cmp(&b.1))
-    });
-    lines.into_iter().map(|(_, _, line)| line).collect()
+    let it = rows.iter().enumerate();
+    let mut ls: Vec<_> = it.filter_map(|(i, r)| parse_season(i, r)).collect();
+    let key = |a: &(usize, usize, SeasonLine)| (std::cmp::Reverse(a.2.season), a.0, a.1);
+    ls.sort_by_key(key);
+    ls.into_iter().map(|(_, _, l)| l).collect()
 }
 
 #[cfg(test)]
