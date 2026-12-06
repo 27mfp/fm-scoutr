@@ -47,18 +47,20 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Career and navigation | 10% | 15 | 14 | 93% |
 | Tactics | 20% | 18 | 16 | 89% |
 | Recruitment | 15% | 25 | 21 | 84% |
-| Squad | 15% | 22 | 20.5 | 93% |
+| Squad | 15% | 23 | 21 | 91% |
 | Match day | 15% | 11 | 11 | 100% |
 | Club | 10% | 8 | 8 | 100% |
 | Staff | 5% | 6 | 6 | 100% |
-| Training | 10% | 9 | 8 | 89% |
-| **Total (weighted)** | 100% | 114 | 104.5 | **93%** |
+| Training | 10% | 11 | 9 | 82% |
+| **Total (weighted)** | 100% | 117 | 106 | **92%** |
 
-> **Honest scoring note:** 6 of the 19 `partial` rows (3.0 points: Advanced career setup, Change or
+> **Honest scoring note:** 9 of the 22 `partial` rows (4.5 points: Advanced career setup, Change or
 > cancel a friendly, Delete a recruitment focus, Set international participation restrictions,
-> Change the code of conduct or apply a sanction, and Manage full training schedules) are
+> Change the code of conduct or apply a sanction, Medical and rest decisions, Manage full training
+> schedules, Assign training coaches, and New position / player traits / rest / courses) are
 > implemented and unit-tested over scripted mock bridges, pending live FM 27 verification in the
-> isolated session — they are scored `partial` (½), never `done`, until proven live.
+> isolated session — they are scored `partial` (½), never `done`, until proven live. Live
+> match-engine UI controls beyond instant result are explicitly deferred ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)).
 
 ## Career and navigation
 
@@ -76,7 +78,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Manager career, job security and contract | done | `game_job_market_read` reads `JobMarketReport` and `game_career_manage` reads `MyCareerMyContractCard`. Both open via `SelectSubtabEvent` with the manager ID from the Portal tab list ([#50](https://github.com/27mfp/fm-scoutr/issues/50)). Career actions `apply_all`, `resign`, and `retire` support `confirm: false` (proven live 2026-12-02). The buttons are found by their container (`apply-for-all-jobs`) and their slot in `action-buttons`, not their words; the cancel path was proven in English and Portuguese on 2026-12-04 |
 | Arrange friendlies | done | `game_friendly_arrange` opens `ArrangeFriendlyCard` (`PortalScreen` → `Calendário` → `Agenda` → `Marcar Amigável`), sets optional `venue`, expands opponent categories via `ChildDropdown`, selects `opponent`, confirms the proposal, and reads back `CalendarToolFixturesTab` (`arranged: true` / `status: "confirmed"` only when the fixture is listed, otherwise `proposed: true`, `arranged: false`, `status: "pending"`). `CalendarToolFixturesTab` opens by `SelectSubtabEvent`; proven live in Portuguese and English on 2026-12-05 |
 | Apply for one manager job | done | `game_job_apply` selects one club's row on the job market, checks the advert names the club, and presses "Apply For Job" or, with `action: declare_interest`, "Declare Interest In Job"; without `confirm` it only reports which button is enabled. It reads back until the button greys out and, for an application, the header's count drops. Proven live in English on 2026-12-04: previews, an application (Ukraine: "Applied", 26 → 25 jobs), a declaration of interest (France), both refused when repeated, a disabled Apply refused (Fulham) and a club not in the table refused. Gaps: the table builds only about fifteen rows, so a club further down is refused; the game offers no withdrawal; not run in a Portuguese client. `game_job_market_read` now reads each row in its own container. |
-| Advanced career setup | partial | `game_new_career_advanced` drives Advanced Career Setup from `GameCreationStartJourneyScreen` (selecting/deselecting playable nations, database size, start date, advanced options; `apply: false` inspects without creating the world); implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
+| Advanced career setup | partial | `game_new_career_advanced` drives Advanced Career Setup from `GameCreationStartJourneyScreen` (selecting `game_mode` — Original / Real World / Your World, `database_version`, `database_size` with bilingual `small` ↔ `Pequena` / `medium` ↔ `Média` / `large` ↔ `Grande` matching, playable `nations` / `deselect_nations`, `start_date`, and advanced `options`; use `database_size: "small"` for fast test/dogfooding saves; `apply: false` inspects without creating the world); implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
 | Choose a friendly date | done | `game_friendly_arrange` accepts a date and verifies the calendar read-back. Verified in the isolated game on 31 March 2026 without booking a fixture. |
 | Change or cancel a friendly | partial | `game_friendly_cancel` cancels a scheduled friendly on `CalendarToolFixturesTab` (`EventFmxCancelFriendly` + modal + read-back; refuses competitive fixtures; to change a friendly, cancel and call `game_friendly_arrange`); implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
 
@@ -150,6 +152,7 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Squad planner | done | `save_squad_planner_read` reads the 3-season planner from the save; `game_squad_planner_read` opens `RecruitmentSquadPlannerReport` by `SelectSubtabEvent`, switches season tabs (`current`/`next`/`following`) structurally via the 3 `SIButton`s under `TabButtons`/`Left` ([#50](https://github.com/27mfp/fm-scoutr/issues/50), proven live in Portuguese and English 2026-12-05), reads all 11 pitch positions and ranked players; `game_squad_planner_edit` reorders (`move_up`/`move_down`) or removes players per position/season (proven live 2026-12-02). |
 | Captains | done | `game_captains_manage` opens `SquadCaptainsCard` (`SquadScreen` → `Equipa Principal` → `Capitães`), reads captain, vice-captain and top leadership candidates, and changes captain/vice-captain or quick-picks stand-ins (proven live 2026-12-02); the pickers are found by their `ChangeCaptain` and `ChangeViceCaptain` buttons (proven in both languages on 2026-12-04) `SquadCaptainsCard` opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Medical centre and injuries | done | `game_medical_read` opens `MedicalCentreCurrentInjuriesReport` (a `SquadScreen` secondary tab) and reads current injuries, injury risk list, monitored players, and season injury summary (proven live 2026-12-02) The panel opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
+| Medical and rest decisions | partial | `game_medical_manage` inspects and runs player medical/rest actions on `PlayerReport` (`injury_risk_update` via `PersonRequestInjuryRiskUpdate`, `talk_injury` via `TalkToPlayerAboutInjury`, `rest_conversation` via `RestPlayerConversation`, `rest_training` / `cancel_rest` via `PersonRestTrainingSchedule` / `PersonCancelRestTrainingSchedule`, `mls_injury_list` via `PersonPlaceMlsPlayerOnInjuryList`); specialist and injection decisions arrive as inbox decisions handled by `game_inbox_respond`; implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
 | Manager promises | done | `game_promises_read` opens `SquadPromisesCard` (a `SquadScreen` secondary tab) and reads active manager promises (proven live 2026-12-02) The panel opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | International call-ups | done | `game_internationals_read` opens `SquadInternationalsTool` (a `SquadScreen` secondary tab) and reads called-up internationals with nation, squad level, caps, goals, expectations and happiness (proven live 2026-12-02) The panel opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
 | Discipline and code of conduct | done | `game_discipline_read` opens `DisciplineTool` (a `SquadScreen` secondary tab), switches between `bans`, `code_of_conduct` and `history`, and reads active/potential bans or the code of conduct fine schedule (proven live 2026-12-02) The panel opens by `SelectSubtabEvent` ([#50](https://github.com/27mfp/fm-scoutr/issues/50)), proven in Portuguese and English on 2026-12-03. |
@@ -213,13 +216,13 @@ A "done" row holds in any language once its labels have ids (`tools/lang/README.
 | Create an empty mentoring group | done | `game_mentoring_manage` with `create_empty_group`, confirmed by a second read in the isolated game. |
 | Delete a named mentoring group | done | `game_mentoring_manage` with `delete_group`, confirmed absent in the isolated game. |
 | Edit mentoring membership manually | partial | `game_mentoring_group_set` makes one group's players exactly the named ones through its editor; with `apply: false` it reads them and cancels. Now scrolls the virtualised player table (`scan_list` + `bind_mentoring_row`) instead of stopping at the ~16 visible rows (mock-bridge tested, pending live FM 27 proof). Proven live in English on 2026-12-04 on a group made for the test and deleted after: preview, a player not listed refused, three players set, two swapped, two players refused (the game greys Confirm out) and four refused (capped at three), each refusal cancelled. Gaps: moving a player between two groups was not run; virtualised scrolling is pending live FM 27 proof; not run in a Portuguese client. |
+| Assign training coaches | partial | `game_training_coaches_manage` opens `TrainingScreen`'s Coaches view to read assignments/ratings/workloads (`read`) or run `assistant_assign` (`EventFmxAssistantAssignCoaches`), `clear` (`EventFmxClearCoaches`), and `assign`/`unassign` (`EventFmxAssignCoach` / `EventFmxUnassignCoach`); implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
+| New position, player traits, rest and courses | partial | `game_player_training_manage` opens `PlayerReport` and drives `new_position` (`PersonTrainingNewPosition`), `new_trait` (`PersonTrainingNewPreferredMove`), `ask_staff_trait` (`PlayerAskStaffToSuggestPlayerTraitTraining`), `footedness` (`PlayerFootednessTraitTraining`), `rest` / `cancel_rest` (`PersonRestTrainingSchedule` / `PersonTrainingIntensityRest` / `PersonCancelRestTrainingSchedule`), and `coaching_course` (`PersonCoachingCourse`) via `ui::subtab_action_label` with bilingual fallback; implemented and unit-tested over scripted mock bridges (pending live FM 27 proof). |
 
 ## Further live inventory
 
-Inspect the match controls (pause, speed, highlights, tactical controls), medical decisions,
-coach assignments, new positions and traits, national teams, secondary teams and multiple
-managers, and additional promises, board and career actions. Add separately testable rows for
-supported actions once observed.
+- **Deferred by design ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** further live match-engine UI controls (pause, speed, highlights mode, in-match team/player/opposition instruction tweaks, individual touchline shouts). Standard careers simulate matches via `game_match_play` (instant result); live match UI work is explicitly paused until requested.
+- **Not yet inventoried:** national teams, secondary/reserve/youth team management, multiple simultaneous managers, and additional promises, board and career actions. Add separately testable rows for supported actions once observed.
 
 ## Outside the score: offline MCP
 

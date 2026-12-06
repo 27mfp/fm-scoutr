@@ -149,14 +149,20 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       `game_set_piece_takers_manage`, and clean `precondition_failed` refusals for disabled
       buttons.
 
-23. **In flight — Closing the remaining capability gaps (163 MCP tools: `127 game_*`, `29 save_*`,
-    `5 desktop_*`, `2 server_*`).** Implemented and unit-tested over scripted mock bridges
-    (pending live FM 27 verification in the isolated session; tracked honestly as `partial` in
-    [`progress.md`](progress.md)):
+23. **In flight — Closing the remaining non-match capability gaps (166 MCP tools: `130 game_*`,
+    `29 save_*`, `5 desktop_*`, `2 server_*`).** Implemented and unit-tested over scripted mock
+    bridges (pending live FM 27 verification in the isolated session; tracked honestly as `partial`
+    in [`progress.md`](progress.md)):
     - **Six previously missing capabilities:** `game_scouting_focus_manage` `action: "delete"`,
       `game_friendly_cancel`, `game_internationals_manage`, `game_discipline_manage`
       (`code_of_conduct` and `sanction`), `game_training_schedule_manage` (full weekly schedule
-      management), and `game_new_career_advanced` (Advanced Career Setup).
+      management), and `game_new_career_advanced` (Advanced Career Setup with `game_mode`,
+      `database_version`, bilingual `database_size` `small` ↔ `Pequena`, playable nations, start
+      date and options).
+    - **Training & medical depth:** `game_training_coaches_manage` (coach assignments, assistant
+      assign, clear, ratings/workloads), `game_player_training_manage` (new position, player traits,
+      footedness, rest, coaching courses), and `game_medical_manage` (injury risk updates,
+      injury/rest conversations, training rest, MLS injury list).
     - **Partial-gap upgrades:** virtualised table scrolling (`scan_list`) in
       `game_mentoring_group_set`; optional `list_player` and `explore_offers` checkboxes in
       `game_player_offer_to_clubs`; `EventToPluginContext` (`event_id`/`event_name`) in
@@ -164,3 +170,6 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       across residual player actions (`game_player_release`, `game_transfer_offer_withdraw`,
       `game_loan_recall`, `game_clause_activate`, `game_player_offer_to_clubs`,
       `game_contract_negotiate`).
+    - **Scope decision ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** matches
+      are simulated via `game_match_play` (instant result), and further live match-engine UI
+      controls are intentionally deferred until explicitly requested.

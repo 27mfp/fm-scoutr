@@ -889,17 +889,21 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_new_career_advanced",
-            "Start a new career through Advanced Setup (choosing playable nations/leagues, database \
-             size, start date and advanced start options) from the main menu, profiles screen, or \
-             an already-open Advanced Setup screen. With apply: false (default) inspects the \
-             screen's available nations, database sizes, start dates and options without creating \
-             the world; with apply: true applies the requested selections and starts game creation \
-             (next: game_new_career_begin).",
+            "Start a new career through Advanced Setup (choosing game mode, database type/version, \
+             playable nations/leagues, database size, start date and advanced start options) from \
+             the main menu, profiles screen, or an already-open Advanced Setup screen. Prefer \
+             database_size \"small\" (matches \"Small\" / \"Pequena\" bilingually) for fast test \
+             and dogfooding saves. With apply: false (default) inspects the screen's available \
+             game mode, database version, database size, nations, start date and options without \
+             creating the world; with apply: true applies the requested selections and starts game \
+             creation (next: game_new_career_begin).",
             json!({
                 "profile": {"type": "string", "description": "Optional manager profile first name, as on game_new_career."},
+                "game_mode": {"type": "string", "description": "Optional career start mode (e.g. Original, Real World / Mundo Real, Your World / O Teu Mundo; matched bilingually)."},
+                "database_version": {"type": "string", "description": "Optional database type/version option label (e.g. Football Manager 27.1 or a custom editor database)."},
                 "nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to select as playable leagues."},
                 "deselect_nations": {"type": "array", "items": {"type": "string"}, "description": "Optional nation names to deselect."},
-                "database_size": {"type": "string", "description": "Optional database size option label (e.g. Small, Medium, Large / Pequena, Média, Grande)."},
+                "database_size": {"type": "string", "description": "Optional database size option label (Small/Medium/Large/Custom or Pequena/Média/Grande/Personalizada; matched bilingually; use \"small\" for fast test saves)."},
                 "start_date": {"type": "string", "description": "Optional game start date dropdown option label."},
                 "options": {"type": "array", "items": {"type": "string"}, "description": "Optional advanced setup option/checkbox labels to toggle."}
             }),
@@ -2147,6 +2151,23 @@ pub fn list() -> Vec<Value> {
              and season injury summary. Read-only.",
             json!({}),
         ),
+        tool_requiring(
+            "game_medical_manage",
+            "Open a squad player's PlayerReport and inspect or run medical and rest actions \
+             (injury_risk_update via PersonRequestInjuryRiskUpdate, talk_injury via \
+             TalkToPlayerAboutInjury, rest_conversation via RestPlayerConversation, rest_training \
+             via PersonRestTrainingSchedule, cancel_rest via PersonCancelRestTrainingSchedule, or \
+             mls_injury_list via PersonPlaceMlsPlayerOnInjuryList). Fresh-injury specialist and \
+             injection decisions arrive as inbox decisions handled by game_inbox_respond. Omit \
+             action / pass action: read or apply: false to preview available actions and submenu \
+             options without mutating; pass apply: true to execute and confirm.",
+            json!({
+                "player": {"type": "string", "description": "Squad player name as listed by save_squad_list or game_medical_read."},
+                "action": {"type": "string", "enum": ["read", "injury_risk_update", "talk_injury", "rest_conversation", "rest_training", "cancel_rest", "mls_injury_list"], "default": "read", "description": "Medical or rest action to inspect or execute."},
+                "choice": {"type": ["string", "integer"], "description": "Optional submenu option label/substring or 0-based index (e.g. rest duration such as \"1 Week\" / \"1 Semana\")."}
+            }),
+            json!(["player"]),
+        ),
         tool(
             "game_standings_read",
             "Open CompetitionSite (PortalScreen -> Competições) for the requested competition \
@@ -2442,6 +2463,38 @@ pub fn list() -> Vec<Value> {
                 }
             }),
             json!(["player", "value"]),
+        ),
+        tool(
+            "game_training_coaches_manage",
+            "Open TrainingScreen's Coaches view to read coach assignments, category ratings and \
+             workloads (action: read), ask the assistant to assign coaches (assistant_assign via \
+             EventFmxAssistantAssignCoaches), clear all assignments (clear via \
+             EventFmxClearCoaches), or assign/unassign a specific coach to a training category \
+             (assign / unassign via EventFmxAssignCoach / EventFmxUnassignCoach). Default apply: \
+             false previews without mutating; apply: true executes and reads back.",
+            json!({
+                "action": {"type": "string", "enum": ["read", "assistant_assign", "clear", "assign", "unassign"], "default": "read", "description": "Coach assignment action to read or execute."},
+                "coach": {"type": "string", "description": "Coach name (required for assign / unassign, case-insensitive)."},
+                "category": {"type": ["string", "integer"], "description": "Training category label/substring or 0-based index (required for assign / unassign)."}
+            }),
+        ),
+        tool_requiring(
+            "game_player_training_manage",
+            "Open a squad player's PlayerReport and inspect or run development/training actions \
+             beyond basic role/focus dropdowns: new_position (PersonTrainingNewPosition), \
+             new_trait (PersonTrainingNewPreferredMove), ask_staff_trait \
+             (PlayerAskStaffToSuggestPlayerTraitTraining), footedness \
+             (PlayerFootednessTraitTraining), rest (PersonRestTrainingSchedule / \
+             PersonTrainingIntensityRest), cancel_rest (PersonCancelRestTrainingSchedule), or \
+             coaching_course (PersonCoachingCourse). Default action: read or apply: false lists \
+             available actions and submenu options without mutating; apply: true executes and \
+             handles confirmation dialogs or quick chats.",
+            json!({
+                "player": {"type": "string", "description": "Squad player name as listed by save_squad_list."},
+                "action": {"type": "string", "enum": ["read", "new_position", "new_trait", "ask_staff_trait", "footedness", "rest", "cancel_rest", "coaching_course"], "default": "read", "description": "Player training/development action to inspect or run."},
+                "choice": {"type": ["string", "integer"], "description": "Optional submenu option label, \"Category / Label\", or 0-based index (e.g. target position, trait, or rest duration)."}
+            }),
+            json!(["player"]),
         ),
         tool(
             "save_finances_read",
@@ -3237,6 +3290,12 @@ pub fn output(name: &str) -> Value {
             "monitoring": {"type": "object"},
             "season_summary": {"type": "object"}
         }),
+        "game_medical_manage" => json!({
+            "player": {"type": "string"},
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"}
+        }),
         "game_standings_read" => json!({
             "competition": {"type": "string"},
             "tables_count": {"type": "integer"},
@@ -3524,6 +3583,17 @@ pub fn output(name: &str) -> Value {
             "field": {"type": "string"},
             "before": {"type": "string"},
             "after": {"type": "string"}
+        }),
+        "game_training_coaches_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"}
+        }),
+        "game_player_training_manage" => json!({
+            "player": {"type": "string"},
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "changed": {"type": "boolean"}
         }),
         "game_inbox_list" => json!({
             "messages": {"type": "array", "items": {"type": "object"}},
