@@ -422,6 +422,138 @@ pub fn list() -> Vec<Value> {
             }),
         ),
         tool(
+            "game_transferroom_read",
+            "Read TransferRoom Out (TransferRoomOutTool: outgoing transfer/loan opportunities and \
+             activity from interested clubs) or TransferRoom In (TransferRoomInTool: incoming \
+             requirements and responses). Supports optional position/division filtering and \
+             virtualised table scrolling. Fog-of-war safe and read-only.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["out", "in"],
+                    "default": "out",
+                    "description": "TransferRoom direction: out (Saídas TransferRoom: club demands for your players) or in (Entradas TransferRoom: your club's requirements and responses)."
+                },
+                "tab": {
+                    "type": "string",
+                    "enum": ["opportunities", "activity", "requirements", "responses"],
+                    "description": "Optional top tab: opportunities (default) or activity for section out; requirements (default) or responses for section in."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["transfer", "loan"],
+                    "default": "transfer",
+                    "description": "Sub-tab: transfer (default) or loan."
+                },
+                "position": {
+                    "type": "string",
+                    "description": "Optional position/role filter for section out (e.g. \"GK\", \"DC\", \"FB\", \"DM\", \"MC\", \"AM\", \"ST\", or a localized substring)."
+                },
+                "division": {
+                    "type": "string",
+                    "description": "Optional division substring filter for section out (e.g. \"Liga Portugal\")."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum number of rows to return (1..=100, default 50)."
+                }
+            }),
+        ),
+        tool(
+            "game_scout_reports_read",
+            "Open RecruitmentPlayerRecommendationsCard (Relatórios de olheiros / Scout \
+             Recommendations), scroll its virtualised recommendations table, and return fog-of-war \
+             safe scouted player recommendations (name, age, nationality, club, division, position, \
+             role, estimated_value, recommendation 1..20, recommendation_label, status) with optional \
+             filters. Read-only.",
+            json!({
+                "min_recommendation": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "Optional minimum scout recommendation grade (1..=20)."
+                },
+                "position": {
+                    "type": "string",
+                    "description": "Optional position or role filter (e.g. \"GK\", \"DC\", \"FB\", \"DM\", \"MC\", \"AM\", \"ST\", or a localized substring)."
+                },
+                "min_age": {
+                    "type": "integer",
+                    "minimum": 14,
+                    "maximum": 60,
+                    "description": "Optional minimum player age (inclusive)."
+                },
+                "max_age": {
+                    "type": "integer",
+                    "minimum": 14,
+                    "maximum": 60,
+                    "description": "Optional maximum player age (inclusive)."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Optional case-insensitive player name substring filter."
+                },
+                "club": {
+                    "type": "string",
+                    "description": "Optional case-insensitive club name substring filter."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 30,
+                    "description": "Maximum number of recommended players to return (1..=100, default 30)."
+                }
+            }),
+        ),
+        tool(
+            "game_loans_read",
+            "Open SquadLoansCard (PLANTEL -> Empréstimos / Squad -> Loans) and read either the \
+             loaned-out players table (section: \"loans\", default: player, club, status, progress, \
+             loan_end, happiness, appearances, assists, goals, form, average_rating) or loan \
+             suggestions (section: \"suggestions\"). Fog-of-war safe and read-only.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["loans", "suggestions"],
+                    "default": "loans",
+                    "description": "Tab to read: loans (default, Jogadores emprestados) or suggestions (Sugestões)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum number of loaned players to return (1..=100, default 50)."
+                }
+            }),
+        ),
+        tool(
+            "game_feedback_read",
+            "Open FeedbackCard (Club / Tactics -> Feedback) and read Board or Supporters feedback \
+             across any of the 5 sections: overall (Desempenho Global: grade, summary, area \
+             breakdown, highlights & criticisms), recruitment (signings feedback), match (recent \
+             match reactions), tactics (formation, build-up, entertainment, attacking, defending), \
+             or squad (manager support & dressing room atmosphere). Fog-of-war safe and read-only.",
+            json!({
+                "section": {
+                    "type": "string",
+                    "enum": ["overall", "recruitment", "match", "tactics", "squad"],
+                    "default": "overall",
+                    "description": "Feedback tab to read: overall (default), recruitment, match, tactics or squad."
+                },
+                "audience": {
+                    "type": "string",
+                    "enum": ["board", "supporters"],
+                    "default": "board",
+                    "description": "Audience toggle: board (default, Membros da Direcção) or supporters (Adeptos)."
+                }
+            }),
+        ),
+        tool(
             "game_player_search",
             "Open PlayerSearchReport (RecruitmentScreen -> Player Database / Base de dados de \
              Jogadores), optionally clear active filters and apply a built-in Quick Filter \
@@ -3966,6 +4098,54 @@ pub fn output(name: &str) -> Value {
             "effectiveness": {"type": "object"},
             "slots_count": {"type": "integer"},
             "slots": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_transferroom_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "section": {"type": "string"},
+            "tab": {"type": "string"},
+            "kind": {"type": "string"},
+            "opportunities_count": {"type": ["integer", "null"]},
+            "activity_count": {"type": ["integer", "null"]},
+            "requirements_count": {"type": ["integer", "null"]},
+            "responses_count": {"type": ["integer", "null"]},
+            "transfers_count": {"type": ["integer", "null"]},
+            "loans_count": {"type": ["integer", "null"]},
+            "can_create_requirement": {"type": "boolean"},
+            "empty_message": {"type": ["string", "null"]},
+            "scanned": {"type": "integer"},
+            "count": {"type": "integer"},
+            "opportunities": {"type": "array", "items": {"type": "object"}},
+            "items": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_scout_reports_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "scouting_range": {"type": ["string", "null"]},
+            "scouted_count": {"type": ["integer", "null"]},
+            "recommended_total": {"type": ["integer", "null"]},
+            "scanned": {"type": "integer"},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_loans_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "section": {"type": "string"},
+            "header": {"type": ["string", "null"]},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}},
+            "texts": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_feedback_read" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "section": {"type": "string"},
+            "audience": {"type": "string"},
+            "grade": {"type": ["integer", "null"]},
+            "summary": {"type": ["string", "null"]},
+            "breakdown": {"type": "array", "items": {"type": "object"}},
+            "highlights": {"type": "array", "items": {"type": "string"}},
+            "criticisms": {"type": "array", "items": {"type": "string"}},
+            "signings": {"type": "array", "items": {"type": "object"}},
+            "categories": {"type": "array", "items": {"type": "object"}},
+            "items": {"type": "array", "items": {"type": "string"}}
         }),
         _ => json!({}),
     }

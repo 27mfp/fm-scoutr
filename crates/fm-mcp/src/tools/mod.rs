@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::game::advice;
 use crate::game::career;
 use crate::game::club as game_club;
+use crate::game::feedback;
 use crate::game::lineup;
 use crate::game::match_day;
 use crate::game::opposition;
@@ -27,6 +28,7 @@ use crate::game::tactic_effectiveness;
 use crate::game::tactics;
 use crate::game::team_sheet;
 use crate::game::training;
+use crate::game::transferroom;
 use crate::game::youth;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
@@ -249,6 +251,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: scouting::player_search,
+    },
+    Tool {
+        name: "game_transferroom_read",
+        title: "Read TransferRoom opportunities and requirements",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: transferroom::transferroom_read,
+    },
+    Tool {
+        name: "game_scout_reports_read",
+        title: "Read scout player recommendations",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: transferroom::scout_reports_read,
+    },
+    Tool {
+        name: "game_loans_read",
+        title: "Read squad loans and loan suggestions",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: feedback::loans_read,
+    },
+    Tool {
+        name: "game_feedback_read",
+        title: "Read board and supporters feedback",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: feedback::feedback_read,
     },
     Tool {
         name: "game_squad_planner_read",
