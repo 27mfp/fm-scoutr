@@ -158,7 +158,8 @@ pub fn is_read_only_call(name: &str, arguments: &Value) -> bool {
         "game_training_schedule_manage"
         | "game_training_coaches_manage"
         | "game_player_training_manage"
-        | "game_medical_manage" => {
+        | "game_medical_manage"
+        | "game_club_vision_negotiate" => {
             matches!(str_arg(arguments, "action"), None | Some("read"))
         }
         "game_internationals_manage" => !has_non_null(arguments, "instruction"),
@@ -238,6 +239,9 @@ fn native_flag(name: &str, arguments: &Value) -> NativeFlag {
         | "game_training_coaches_manage"
         | "game_player_training_manage"
         | "game_medical_manage"
+        | "game_club_vision_negotiate"
+        | "game_season_expectations_set"
+        | "game_squad_bonuses_set"
         | "game_new_career_advanced" => NativeFlag::ConfirmDryRun,
         "game_holiday_go" | "game_friendly_arrange" | "game_inbox_respond" => {
             NativeFlag::ConfirmApplyOnly
