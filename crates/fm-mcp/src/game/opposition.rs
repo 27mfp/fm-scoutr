@@ -103,6 +103,22 @@ fn open_data_hub() -> Result<String, ToolError> {
             Ok(pick_data_hub_tab(&tabs).cloned())
         })?;
         press(&tab)?;
+        // On narrow/tiled windows, slot 5 is the `Mais`/`More` overflow dropdown rather than
+        // Data Hub itself: if a `FloatingElement` menu opens instead of `Data Hub`, pick the
+        // Data Hub entry inside it.
+        if !panel_open(DATA_HUB)?
+            && let Some(menu) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 4 }))?
+                    .into_iter()
+                    .find(|el| el.shown)
+                    .map(|el| el.path))
+            })?
+            && let Some(entry) = shown(json!({ "type": "SIText", "under": menu, "limit": 30 }))?
+                .into_iter()
+                .find(|el| plain(el).is_some_and(|t| labels::is_label(&t, &DATA_HUB_KEY)))
+        {
+            press(&entry)?;
+        }
         wait_for_panel(STEP, DATA_HUB)?;
     }
     find(json!({ "name": DATA_HUB, "limit": 3 }))?
