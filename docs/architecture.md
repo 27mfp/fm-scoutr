@@ -56,7 +56,7 @@ places them.
    yet, not an alternative path to the same action. A click depends on window position, layout and
    focus, and it produces no structured answer; a bridge call does.
 
-Tool names carry the backend as prefix across 166 registered tools: `game_*` (130 tools) goes
+Tool names carry the backend as prefix across 169 registered tools: `game_*` (133 tools) goes
 through the game bridge, `save_*` (29 tools) reads the save, `desktop_*` (5 tools) is the desktop
 fallback, and `server_*` (2 tools: `server_status` and `server_fog_of_war_set`) spans them.
 

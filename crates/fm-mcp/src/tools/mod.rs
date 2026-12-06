@@ -227,6 +227,22 @@ pub const TOOLS: &[Tool] = &[
         run: scouting::shortlist_manage,
     },
     Tool {
+        name: "game_agent_offers_read",
+        title: "Read live agent and intermediary offers",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::agent_offers_read,
+    },
+    Tool {
+        name: "game_agent_offers_manage",
+        title: "Dismiss one or all agent offers",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: scouting::agent_offers_manage,
+    },
+    Tool {
         name: "game_squad_planner_read",
         title: "Read live squad planner",
         backend: Backend::GameBridge,
@@ -649,6 +665,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: game_club::club_vision_read,
+    },
+    Tool {
+        name: "game_finances_read",
+        title: "Read live club finances",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::finances_read,
     },
     Tool {
         name: "game_club_facilities_read",

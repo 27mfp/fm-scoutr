@@ -386,6 +386,36 @@ pub fn list() -> Vec<Value> {
              position, role, interest, estimated value, scout recommendation). Read-only.",
             json!({}),
         ),
+        tool(
+            "game_agent_offers_read",
+            "Open RecruitmentAgentOffersCard (RecruitmentScreen -> TransferRoom -> Agent Offers / \
+             Ofertas de agentes) and list all live agent/intermediary player offers (player, \
+             position, club, rating, estimated value, estimated wage, status, scouting knowledge). \
+             Read-only and fog-of-war safe.",
+            json!({}),
+        ),
+        tool(
+            "game_agent_offers_manage",
+            "Dismiss one agent/intermediary offer (by player name or 0-based index from \
+             game_agent_offers_read) or dismiss_all on RecruitmentAgentOffersCard. Dry-run by \
+             default (apply: false previews without mutating).",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["dismiss", "dismiss_all"],
+                    "description": "dismiss: discard one offer by player or index (default); dismiss_all: press Discard All."
+                },
+                "player": {
+                    "type": "string",
+                    "description": "Player name to dismiss (case-insensitive substring match)."
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "0-based offer index from game_agent_offers_read."
+                }
+            }),
+        ),
         tool_requiring(
             "game_shortlist_manage",
             "Add or remove a player from the club's shortlist via PlayerReport -> Transferência -> \
@@ -1818,6 +1848,13 @@ pub fn list() -> Vec<Value> {
             "Open ClubVisionCard (ClubScreen -> Visão do Clube) and read the board's overall \
              grade, board and supporters mood, club culture, current season objectives (with \
              importance and progress) and recent board highlights/criticisms. Read-only.",
+            json!({}),
+        ),
+        tool(
+            "game_finances_read",
+            "Open ClubFinancesCard (ClubScreen -> Finanças / Finances) and read live overall \
+             balance, season profit/loss projection, transfer/wage/scouting budgets, and monthly \
+             income and expenditure breakdowns. Read-only and fog-of-war safe (no save file needed).",
             json!({}),
         ),
         tool(
@@ -3419,6 +3456,16 @@ pub fn output(name: &str) -> Value {
             "action": {"type": "string"},
             "player": {"type": "string"}
         }),
+        "game_agent_offers_read" => json!({
+            "count": {"type": "integer"},
+            "discard_all_enabled": {"type": "boolean"},
+            "offers": {"type": "array", "items": {"type": "object"}}
+        }),
+        "game_agent_offers_manage" => json!({
+            "action": {"type": "string"},
+            "confirmed": {"type": "boolean"},
+            "dismissed": {"type": "boolean"}
+        }),
         "game_club_vision_read" => json!({
             "board_grade": {},
             "board_mood": {},
@@ -3426,6 +3473,17 @@ pub fn output(name: &str) -> Value {
             "culture": {"type": "array", "items": {"type": "string"}},
             "objectives": {"type": "array", "items": {"type": "object"}},
             "highlights": {"type": "array", "items": {"type": "string"}}
+        }),
+        "game_finances_read" => json!({
+            "overall_balance": {},
+            "season_projection": {},
+            "transfer_budget": {},
+            "wage_budget": {},
+            "scouting_budget": {},
+            "monthly_income_total": {},
+            "monthly_expenditure_total": {},
+            "income_breakdown": {"type": "array", "items": {"type": "object"}},
+            "expenditure_breakdown": {"type": "array", "items": {"type": "object"}}
         }),
         "game_board_request_make" => json!({
             "submitted": {"type": "boolean"}
