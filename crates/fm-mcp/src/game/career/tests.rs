@@ -2342,3 +2342,109 @@ fn advance_moves_on_when_opening_inbox_clears_messages_state() {
             .any(|entry| entry["action"] == json!("all_read_already"))
     );
 }
+
+#[test]
+fn club_vision_negotiation_is_not_routed_to_team_meeting() {
+    let panels = vec!["ClubVisionNegotiationCard".to_string()];
+    assert_eq!(
+        tool_for(
+            &panels,
+            &["Reunião de visão e expectativas do clube", "Negociar"]
+        ),
+        None
+    );
+    assert_eq!(
+        tool_for(&[], &["Reunião de visão e expectativas do clube"]),
+        None
+    );
+}
+
+#[test]
+fn action_titles_includes_generic_dropdown_in_action_bar() {
+    let elements = vec![
+        Element::parse(&json!({
+            "path": "0/inbox/bar/btn",
+            "name": "Title",
+            "type": "SIText",
+            "text": "Manter dimensão actual do campo",
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["ActionBar", "PortalMessagesToolActionBar"]
+        })),
+        Element::parse(&json!({
+            "path": "0/inbox/bar/dd/label",
+            "name": null,
+            "type": "SIText",
+            "text": "Escolher dimensões do campo",
+            "shown": true,
+            "enabled": true,
+            "ancestors": ["SelectionField", "GenericDropdown", "ActionBar", "PortalMessagesToolActionBar"]
+        })),
+    ];
+    let titles = action_titles(&elements);
+    assert_eq!(
+        action_labels(&titles),
+        vec![
+            "Manter dimensão actual do campo".to_string(),
+            "Escolher dimensões do campo".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn meeting_options_collapse_promise_badge_inside_same_button() {
+    let badge = Element::parse(&json!({
+        "path": "0/m/0/2/0/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Promessa",
+        "shown": true,
+        "ancestors": ["badge", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let label = Element::parse(&json!({
+        "path": "0/m/0/2/1/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Prometo melhorar o plantel na baliza.",
+        "shown": true,
+        "ancestors": ["label", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let other = Element::parse(&json!({
+        "path": "0/m/0/3/1/0",
+        "name": "text",
+        "type": "SIText",
+        "text": "Não quero fazer promessas.",
+        "shown": true,
+        "ancestors": ["label", "StandardButton", "NewsResponseOptionalButtons"]
+    }));
+    let deduped = dedup_meeting_options(vec![
+        (
+            option_button_key(&badge),
+            badge.path.clone(),
+            badge.text.clone().unwrap(),
+        ),
+        (
+            option_button_key(&label),
+            label.path.clone(),
+            label.text.clone().unwrap(),
+        ),
+        (
+            option_button_key(&other),
+            other.path.clone(),
+            other.text.clone().unwrap(),
+        ),
+    ]);
+    assert_eq!(
+        deduped,
+        vec![
+            (
+                "0/m/0/2/1/0".to_string(),
+                "Prometo melhorar o plantel na baliza.".to_string()
+            ),
+            (
+                "0/m/0/3/1/0".to_string(),
+                "Não quero fazer promessas.".to_string()
+            ),
+        ]
+    );
+}
