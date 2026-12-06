@@ -836,6 +836,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::medical_read,
     },
     Tool {
+        name: "game_medical_manage",
+        title: "Manage player medical and rest actions",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::medical_manage,
+    },
+    Tool {
         name: "game_standings_read",
         title: "Read league standings",
         backend: Backend::GameBridge,
@@ -1026,6 +1034,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::individual_training_set,
+    },
+    Tool {
+        name: "game_training_coaches_manage",
+        title: "Manage training coach assignments",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_coaches_manage,
+    },
+    Tool {
+        name: "game_player_training_manage",
+        title: "Manage player position, traits, rest and courses",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::player_training_manage,
     },
     Tool {
         name: "game_event_log",
