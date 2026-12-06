@@ -3145,6 +3145,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         let mut categories_out: Vec<Value> = Vec::new();
         let mut flat_topics: Vec<Value> = Vec::new();
         let mut best_match: Option<(u8, Option<String>, String, Option<Element>, Element)> = None;
+        let mut last_opened_cat: Option<(String, String)> = None;
 
         for (cat_label, cat_el, cat_dd) in cat_rows {
             if let Some(cf) = want_category {
@@ -3171,6 +3172,7 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
                         }
                     },
                 )?;
+                last_opened_cat = Some((cat_label.clone(), topic_menu.clone()));
                 let topic_rows = dropdown_rows_under(&topic_menu)?;
                 let mut topic_names = Vec::new();
                 for (topic_label, topic_el, _) in topic_rows {
@@ -3240,29 +3242,44 @@ pub fn player_talk(arguments: &Value) -> ToolResult {
         matched_topic_name = Some(m_topic.clone());
 
         let target_el = if let Some(dd) = reopen_dd {
-            press(&dd)?;
-            let topic_menu = wait_for(
-                PLAYER_REPORT,
-                "Interacção topic submenu reopening",
-                || {
-                    let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
-                        .into_iter()
-                        .find(|el| el.shown)
-                    else {
-                        return Ok(None);
-                    };
-                    if m.children >= 3 {
-                        Ok(Some(format!("{}/{}", m.path, m.children - 1)))
-                    } else {
+            // If the matched category is already the last opened submenu (e.g. when `category`
+            // filtered the loop to one item, or the match was in the final category), pressing
+            // `dd` again would toggle it closed (#135). Reuse the already-open submenu directly.
+            let already_open = last_opened_cat
+                .as_ref()
+                .filter(|(label, _)| matched_cat_name.as_deref() == Some(label.as_str()))
+                .map(|(_, path)| path.clone());
+            if let Some(topic_menu) = already_open {
+                dropdown_rows_under(&topic_menu)?
+                    .into_iter()
+                    .find(|(label, _, _)| label == &m_topic)
+                    .map(|(_, el, _)| el)
+                    .unwrap_or(m_el)
+            } else {
+                press(&dd)?;
+                wait_for(
+                    PLAYER_REPORT,
+                    "Interacção topic submenu reopening",
+                    || {
+                        let Some(m) = find(json!({ "name": MENU, "limit": 3 }))?
+                            .into_iter()
+                            .find(|el| el.shown)
+                        else {
+                            return Ok(None);
+                        };
+                        if m.children >= 3 {
+                            let topic_menu = format!("{}/{}", m.path, m.children - 1);
+                            if let Some((_, el, _)) = dropdown_rows_under(&topic_menu)?
+                                .into_iter()
+                                .find(|(label, _, _)| label == &m_topic)
+                            {
+                                return Ok(Some(el));
+                            }
+                        }
                         Ok(None)
-                    }
-                },
-            )?;
-            dropdown_rows_under(&topic_menu)?
-                .into_iter()
-                .find(|(label, _, _)| label == &m_topic)
-                .map(|(_, el, _)| el)
-                .unwrap_or(m_el)
+                    },
+                )?
+            }
         } else {
             m_el
         };
