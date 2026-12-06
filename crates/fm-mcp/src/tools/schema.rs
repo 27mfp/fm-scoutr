@@ -416,6 +416,30 @@ pub fn list() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "game_player_search",
+            "Open PlayerSearchReport (RecruitmentScreen -> Player Database / Base de dados de \
+             Jogadores), optionally clear active filters and apply a built-in Quick Filter \
+             (free_agents/expired_contract, loan_listed, transfer_listed, expiring_contract, \
+             unhappy, goalkeepers, defenders, midfielders, forwards, all), and return the visible \
+             fog-of-war-safe player rows. Read-only.",
+            json!({
+                "quick_filter": {
+                    "type": "string",
+                    "description": "Optional built-in Quick Filter: transfer_listed, loan_listed, free_agents (expired_contract), expiring_contract, no_work_permit, homegrown, eu, non_eu, unhappy, two_footed, goalkeepers, defenders, midfielders, forwards, all."
+                },
+                "clear": {
+                    "type": "boolean",
+                    "description": "Clear active filters first (defaults to true when quick_filter is provided, false otherwise)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Maximum player rows to return (default 25)."
+                }
+            }),
+        ),
         tool_requiring(
             "game_shortlist_manage",
             "Add or remove a player from the club's shortlist via PlayerReport -> Transferência -> \
@@ -1883,10 +1907,16 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "game_budget_adjust",
-            "Open ClubBudgetAdjustmentDialog (ClubScreen -> Orçamento para transferências/salários) \
-             to read the club's transfer and wage budgets, optionally adjust the split via ratio \
-             (0.0 to 1.0 on the slider), and confirm (apply: true) or cancel (apply: false, default).",
+            "Open ClubBudgetAdjustmentDialog to read or adjust transfer/wage budgets \
+             (kind: \"transfer_wage\", default) or scouting/transfer budgets \
+             (kind: \"scouting\", via ClubFinancesCard -> Adjust Scouting Budget) via slider ratio \
+             (0.0 to 1.0), and confirm (apply: true) or cancel (apply: false, default).",
             json!({
+                "kind": {
+                    "type": "string",
+                    "enum": ["transfer_wage", "scouting"],
+                    "description": "Which budget slider to open: transfer_wage (default) or scouting (Scouting <-> Transfer budget)."
+                },
                 "ratio": {
                     "type": "number", "minimum": 0.0, "maximum": 1.0,
                     "description": "Optional slider position from 0.0 to 1.0; omit to read current budgets only."
@@ -3465,6 +3495,13 @@ pub fn output(name: &str) -> Value {
             "action": {"type": "string"},
             "confirmed": {"type": "boolean"},
             "dismissed": {"type": "boolean"}
+        }),
+        "game_player_search" => json!({
+            "fog_of_war_safe": {"type": "boolean"},
+            "quick_filter": {},
+            "quick_filter_label": {},
+            "count": {"type": "integer"},
+            "players": {"type": "array", "items": {"type": "object"}}
         }),
         "game_club_vision_read" => json!({
             "board_grade": {},

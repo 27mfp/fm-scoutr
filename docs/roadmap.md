@@ -149,11 +149,12 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       `game_set_piece_takers_manage`, and clean `precondition_failed` refusals for disabled
       buttons.
 
-23. **Live-verified — Non-match capability gaps & live career dogfooding (169 MCP tools:
-    `133 game_*`, `29 save_*`, `5 desktop_*`, `2 server_*`).**
+23. **Live-verified — Non-match capability gaps & live career dogfooding (170 MCP tools:
+    `134 game_*`, `29 save_*`, `5 desktop_*`, `2 server_*`).**
     - **Six previously missing capabilities:** `game_scouting_focus_manage` `action: "delete"`,
       `game_friendly_cancel`, `game_internationals_manage`, `game_discipline_manage`
-      (`code_of_conduct` and `sanction`), `game_training_schedule_manage` (full weekly schedule
+      (`code_of_conduct` and `sanction`; sanction live-proven on `Mamadu Queta` via
+      `PersonDisciplinePlayer`), `game_training_schedule_manage` (full weekly schedule
       management), and `game_new_career_advanced` (Advanced Career Setup with `game_mode`,
       `database_version`, bilingual `database_size` `small` ↔ `Pequena`, playable nations, start
       date and options).
@@ -161,15 +162,19 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       assign, clear, ratings/workloads), `game_player_training_manage` (new position, player traits,
       footedness, rest, coaching courses), and `game_medical_manage` (injury risk updates,
       injury/rest conversations, training rest, MLS injury list).
-    - **Dogfooding discoveries (PR #117 + follow-up, live on `scoutr-dogfood-small` through Liga
-      Portugal Matchday 1):** `game_finances_read` (`ClubFinancesCard` balances, season projection,
-      transfer/wage/scouting budgets and monthly income/expenditure tables), `game_agent_offers_read`
-      and `game_agent_offers_manage` (`RecruitmentAgentOffersCard` listing and single/`dismiss_all`
-      dismissal), plus 4 live-caught fixes: `PortalScreen` `ResultContainer` score read-back beyond
-      the 12-ancestor cap (`game_match_play`), narrow-window `create-focus-small-res-button`
-      (`game_scouting_focus_manage`), virtualised `playertable` scroll in `open_squad_player_report`
-      (fixes off-screen squad rows), and `game_advance` post-match `Messages` → `CanContinue`
-      re-check on `all_read_already`.
+    - **Dogfooding discoveries (PR #117, #118 + full-season Liga Portugal career on
+      `scoutr-dogfood-small`):** `game_finances_read` (`ClubFinancesCard` balances, season
+      projection, transfer/wage/scouting budgets across small and 1920×1080 medium layouts, and
+      monthly income/expenditure tables), `game_agent_offers_read` and `game_agent_offers_manage`
+      (`RecruitmentAgentOffersCard` listing and single/`dismiss_all` dismissal),
+      `game_player_search` (fog-of-war-safe live `PlayerSearchReport` with all 15 quick-filter
+      slots), `game_budget_adjust` `kind: "scouting"` (scouting/transfer slider with clamped max
+      probing), 1920×1080 fullscreen isolated-session rule (`tools/live/isolated-session.sh`), and
+      8 live-caught fixes (`PortalScreen` `ResultContainer` score read-back beyond 12 ancestors and
+      stale-path skip during post-match UI rebind, `create-focus-small-res-button`, virtualised
+      `playertable` scroll in `open_squad_player_report`, `game_advance` `all_read_already`
+      re-check and `open_inbox_with_button` fallback, `game_data_hub_read` narrow-window `Mais`
+      overflow, and `game_finances_read` 1920×1080 medium-tile disambiguation).
     - **Partial-gap upgrades:** virtualised table scrolling (`scan_list`) in
       `game_mentoring_group_set`; optional `list_player` and `explore_offers` checkboxes in
       `game_player_offer_to_clubs`; `EventToPluginContext` (`event_id`/`event_name`) in

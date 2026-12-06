@@ -131,6 +131,7 @@ fn the_tool_catalog_lists_every_tool_with_a_schema() {
             "game_shortlist_manage",
             "game_agent_offers_read",
             "game_agent_offers_manage",
+            "game_player_search",
             "game_squad_planner_read",
             "game_squad_planner_edit",
             "game_player_read",
