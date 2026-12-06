@@ -172,6 +172,945 @@ pub fn club_vision_read(_arguments: &Value) -> ToolResult {
     Ok(parse_club_vision(&texts))
 }
 
+const CLUB_VISION_NEGOTIATION_CARD: &str = "ClubVisionNegotiationCard";
+
+/// One parsed objective row on `ClubVisionNegotiationCard` with its optional remove button path.
+#[derive(Debug, Clone)]
+pub(crate) struct VisionNegotiationRow {
+    pub index: usize,
+    pub name: String,
+    pub importance: Option<String>,
+    pub remove_path: Option<String>,
+}
+
+/// One competition row on Stage 2 (`ClubVisionNegotiationExpectations`) of
+/// `ClubVisionNegotiationCard`.
+#[derive(Debug, Clone)]
+pub(crate) struct VisionExpectationRow {
+    pub competition: String,
+    pub importance: Option<String>,
+    pub options: Vec<(String, String)>,
+}
+
+/// Parse Stage 2 (`ClubVisionNegotiationExpectations`) of `ClubVisionNegotiationCard`:
+/// per-competition expectation buttons and the live transfer/wage budget preview.
+pub(crate) fn parse_vision_expectations(
+    texts: &[Element],
+    buttons: &[Element],
+) -> (Vec<VisionExpectationRow>, Value) {
+    // Competition headers live under `Values` with a `<link=` tag; option buttons sit as sibling
+    // unnamed `SIButton`s under the same competition item container (`/3/0/...`).
+    let comp_els: Vec<(&Element, String)> = texts
+        .iter()
+        .filter(|el| {
+            el.shown
+                && (el.under("Values") || el.under("values"))
+                && !el.under("RightAlignedValues")
+                && el.text.as_deref().is_some_and(|t| t.contains("<link="))
+        })
+        .filter_map(|el| Some((el, plain(el)?)))
+        .collect();
+
+    let importances: Vec<(&Element, String)> = texts
+        .iter()
+        .filter(|el| el.shown && el.name.as_deref() == Some("ImportanceText"))
+        .filter_map(|el| Some((el, plain(el)?)))
+        .collect();
+
+    let opt_btns: Vec<&Element> = buttons
+        .iter()
+        .filter(|b| {
+            b.shown
+                && b.enabled
+                && b.name.is_none()
+                && !b.under("Tab-Buttons")
+                && !b.under("RemoveVisible")
+                && !b.under("FrameRemove")
+                && b.under("View")
+        })
+        .collect();
+
+    let mut rows = Vec::new();
+    for (comp_el, competition) in comp_els {
+        // Competition container sits two levels above `Values` (drop `.../2/0/1` -> `...`).
+        let item_prefix = parent(&parent(&parent(&comp_el.path)));
+        let prefix_slash = format!("{item_prefix}/");
+        let importance = importances
+            .iter()
+            .find(|(imp, _)| imp.path.starts_with(&prefix_slash))
+            .map(|(_, s)| s.clone());
+        let mut options = Vec::new();
+        for btn in opt_btns
+            .iter()
+            .filter(|b| b.path.starts_with(&prefix_slash))
+        {
+            let btn_prefix = format!("{}/", btn.path);
+            if let Some(label) = texts
+                .iter()
+                .find(|t| t.shown && t.path.starts_with(&btn_prefix))
+                .and_then(plain)
+            {
+                options.push((label, btn.path.clone()));
+            }
+        }
+        rows.push(VisionExpectationRow {
+            competition,
+            importance,
+            options,
+        });
+    }
+
+    let mut transfer_budget: Option<String> = None;
+    let mut wage_budget: Option<String> = None;
+    for el in texts
+        .iter()
+        .filter(|e| e.shown && e.name.as_deref() == Some("AvailableValueText"))
+    {
+        let Some(val) = plain(el) else { continue };
+        let lower = val.to_lowercase();
+        if el.under("tile-states-wage-budget-medium")
+            || el.under("tile-states-wage-budget-small")
+            || lower.contains("p/s")
+            || lower.contains("p/w")
+            || lower.contains("p/m")
+        {
+            if wage_budget.is_none() {
+                wage_budget = Some(val);
+            }
+        } else if transfer_budget.is_none() {
+            transfer_budget = Some(val);
+        }
+    }
+    let budgets = json!({
+        "transfer_budget": transfer_budget,
+        "wage_budget": wage_budget,
+    });
+    (rows, budgets)
+}
+
+/// Parse the live `ClubVisionNegotiationCard` snapshot: board dialogue bubbles, objectives (each
+/// paired with its `ImportanceText` and optional `RemoveVisible` button), five-year-plan season
+/// tabs, and action-button enable states.
+pub(crate) fn parse_club_vision_negotiation(
+    texts: &[Element],
+    buttons: &[Element],
+) -> (Vec<String>, Vec<VisionNegotiationRow>, Vec<String>, Value) {
+    let board_messages: Vec<String> = texts
+        .iter()
+        .filter(|el| el.shown && el.under("BubbleBackground"))
+        .filter_map(plain)
+        .collect();
+
+    let seasons: Vec<String> = texts
+        .iter()
+        .filter(|el| el.shown && el.under("Season-Selection"))
+        .filter_map(plain)
+        .collect();
+
+    let importances: Vec<(&Element, String)> = texts
+        .iter()
+        .filter(|el| el.shown && el.name.as_deref() == Some("ImportanceText"))
+        .filter_map(|el| Some((el, plain(el)?)))
+        .collect();
+
+    let remove_btns: Vec<&Element> = buttons
+        .iter()
+        .filter(|el| {
+            el.shown && el.enabled && (el.under("RemoveVisible") || el.under("FrameRemove"))
+        })
+        .collect();
+
+    let name_els: Vec<(&Element, String)> = texts
+        .iter()
+        .filter(|el| el.shown && el.name.as_deref() == Some("ClubVisionName"))
+        .filter_map(|el| Some((el, plain(el)?)))
+        .collect();
+
+    // Assign each `RemoveVisible` button to the unique `ClubVisionName` sharing the deepest
+    // common row container prefix with it (prevents a neighbour's remove button from binding to
+    // a non-removable sibling row).
+    let mut assigned_remove: Vec<Option<String>> = vec![None; name_els.len()];
+    for btn in &remove_btns {
+        let mut best_idx: Option<usize> = None;
+        let mut best_shared: usize = 0;
+        let mut tie = false;
+        for (idx, (name_el, _)) in name_els.iter().enumerate() {
+            let shared = shared_segments(&name_el.path, &btn.path);
+            if shared > best_shared {
+                best_shared = shared;
+                best_idx = Some(idx);
+                tie = false;
+            } else if shared == best_shared && shared > 0 {
+                tie = true;
+            }
+        }
+        if let Some(idx) = best_idx
+            && !tie
+            && best_shared > 0
+            && assigned_remove[idx].is_none()
+        {
+            assigned_remove[idx] = Some(btn.path.clone());
+        }
+    }
+
+    let mut rows = Vec::new();
+    for (index, (name_el, name)) in name_els.into_iter().enumerate() {
+        let row_prefix = parent(&name_el.path);
+        let importance = importances
+            .iter()
+            .find(|(imp_el, _)| imp_el.path.starts_with(&format!("{row_prefix}/")))
+            .map(|(_, s)| s.clone());
+        rows.push(VisionNegotiationRow {
+            index,
+            name,
+            importance,
+            remove_path: assigned_remove[index].clone(),
+        });
+    }
+
+    let btn_enabled = |pred: fn(&Element) -> bool| -> bool {
+        buttons.iter().any(|b| b.shown && b.enabled && pred(b))
+    };
+    let next_label = texts
+        .iter()
+        .find(|el| {
+            el.shown
+                && (el.under("GoToSeasonExpectationsButton")
+                    || el.under("EndExpectationsMeetingButton"))
+        })
+        .and_then(plain);
+
+    let button_state = json!({
+        "confirm_enabled": btn_enabled(|b| b.under("SIEnabledConfirmButton")),
+        "suggest_enabled": btn_enabled(|b| b.under("SIEnabledSuggestButton")),
+        "undo_enabled": btn_enabled(|b| b.name.as_deref() == Some("undo") || b.under("UndoEnabled")),
+        "reset_enabled": btn_enabled(|b| b.name.as_deref() == Some("reset") || b.under("ResetEnabled")),
+        "next_enabled": btn_enabled(|b| b.name.as_deref() == Some("GoToSeasonExpectationsButton")),
+        "finish_enabled": btn_enabled(|b| b.name.as_deref() == Some("EndExpectationsMeetingButton")),
+        "next_label": next_label,
+    });
+
+    (board_messages, rows, seasons, button_state)
+}
+
+/// The `game_club_vision_negotiate` tool: read and drive `ClubVisionNegotiationCard` (opened from
+/// the offseason "Reunião de visão e expectativas do clube" inbox message via `Negociar`).
+/// Covers Stage 1 (Visão do Clube / Plano para 5 anos: `read`, `remove`, `suggest`, `confirm`,
+/// `undo`, `reset`, `next`) and Stage 2 (Expectativas da Direcção: `select_expectation`, `finish`).
+pub fn club_vision_negotiate(arguments: &Value) -> ToolResult {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "read".into());
+    if !matches!(
+        action.as_str(),
+        "read"
+            | "remove"
+            | "suggest"
+            | "confirm"
+            | "select_expectation"
+            | "next"
+            | "finish"
+            | "undo"
+            | "reset"
+    ) {
+        return Err(ToolError::invalid(
+            format!("unknown action {action:?}"),
+            "Pass action: read, remove, suggest, confirm, select_expectation, next, finish, undo, or reset.",
+        ));
+    }
+    let want_tab = arguments
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref t) = want_tab
+        && !matches!(t.as_str(), "vision" | "five_year_plan")
+    {
+        return Err(ToolError::invalid(
+            format!("unknown tab {t:?}"),
+            "Pass tab: \"vision\" or \"five_year_plan\".",
+        ));
+    }
+    let confirm = arguments
+        .get("confirm")
+        .or_else(|| arguments.get("apply"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if !panel_open(CLUB_VISION_NEGOTIATION_CARD)? {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "ClubVisionNegotiationCard is not open",
+            "Open the board vision negotiation via game_inbox_open_action with action \"Negociar\" (or \"Negotiate\") first.",
+        ));
+    }
+    let root = wait_for(
+        CLUB_VISION_NEGOTIATION_CARD,
+        "ClubVisionNegotiationCard root",
+        || {
+            Ok(
+                find(json!({"name": CLUB_VISION_NEGOTIATION_CARD, "limit": 3}))?
+                    .into_iter()
+                    .find(|el| el.shown)
+                    .map(|el| el.path),
+            )
+        },
+    )?;
+
+    if let Some(ref tab) = want_tab {
+        let tab_btns: Vec<Element> =
+            shown(json!({"type": "SIButton", "under": root, "limit": 40}))?
+                .into_iter()
+                .filter(|b| b.under("Tab-Buttons"))
+                .collect();
+        let target = if tab == "five_year_plan" {
+            tab_btns
+                .iter()
+                .find(|b| b.name.as_deref() == Some("Board-Vision-Button"))
+                .or_else(|| tab_btns.get(1))
+        } else {
+            tab_btns.first()
+        };
+        if let Some(btn) = target {
+            press(btn)?;
+            pause();
+        }
+    }
+
+    type CardSnap = (
+        Vec<String>,
+        Vec<VisionNegotiationRow>,
+        Vec<String>,
+        Vec<VisionExpectationRow>,
+        Value,
+        Value,
+        Vec<Element>,
+    );
+    let read_card = |root: &str| -> Result<CardSnap, ToolError> {
+        let texts = shown(json!({"type": "SIText", "under": root, "limit": 160}))?;
+        let buttons = shown(json!({"type": "SIButton", "under": root, "limit": 80}))?;
+        let (msgs, rows, seasons, btn_state) = parse_club_vision_negotiation(&texts, &buttons);
+        let (expectations, budgets) = parse_vision_expectations(&texts, &buttons);
+        Ok((
+            msgs,
+            rows,
+            seasons,
+            expectations,
+            budgets,
+            btn_state,
+            buttons,
+        ))
+    };
+
+    let (board_messages, rows, seasons, expectations, budgets, buttons_state, buttons) =
+        read_card(&root)?;
+    let rows_json = |rows: &[VisionNegotiationRow]| -> Vec<Value> {
+        rows.iter()
+            .map(|r| {
+                json!({
+                    "index": r.index,
+                    "name": r.name,
+                    "importance": r.importance,
+                    "removable": r.remove_path.is_some(),
+                })
+            })
+            .collect()
+    };
+    let exps_json = |exps: &[VisionExpectationRow]| -> Vec<Value> {
+        exps.iter()
+            .map(|e| {
+                json!({
+                    "competition": e.competition,
+                    "importance": e.importance,
+                    "options": e.options.iter().map(|(lbl, _)| lbl).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    };
+
+    if action == "read" || !confirm {
+        return Ok(json!({
+            "panel": CLUB_VISION_NEGOTIATION_CARD,
+            "action": action,
+            "applied": false,
+            "dry_run": action != "read",
+            "board_messages": board_messages,
+            "objectives": rows_json(&rows),
+            "seasons": seasons,
+            "expectations": exps_json(&expectations),
+            "budgets": budgets,
+            "buttons": buttons_state,
+            "closed": false,
+            "next_step": if action == "read" {
+                "Call game_club_vision_negotiate with action confirm/suggest/remove/select_expectation/next/finish and apply: true."
+            } else {
+                "Dry run: pass apply: true to execute this action on ClubVisionNegotiationCard."
+            },
+        }));
+    }
+
+    let target_btn: Element = match action.as_str() {
+        "remove" => {
+            let want = arguments.get("objective").ok_or_else(|| {
+                ToolError::invalid(
+                    "objective is required for action \"remove\"",
+                    "Pass objective as a 0-based index or substring of an objective name from objectives.",
+                )
+            })?;
+            let matched = if let Some(idx) = want.as_u64() {
+                rows.get(idx as usize)
+            } else if let Some(q) = want.as_str() {
+                let ql = q.trim().to_lowercase();
+                rows.iter().find(|r| r.name.to_lowercase().contains(&ql))
+            } else {
+                None
+            };
+            let Some(row) = matched else {
+                return Err(ToolError::invalid(
+                    format!("no objective matching {want}"),
+                    "Pass an index or substring from objectives.",
+                ));
+            };
+            let Some(ref path) = row.remove_path else {
+                return Err(ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    format!("objective {:?} is not removable on this card", row.name),
+                    "Only objectives with removable: true can be removed.",
+                ));
+            };
+            buttons
+                .iter()
+                .find(|b| b.path == *path)
+                .cloned()
+                .ok_or_else(|| not_confirmed(CLUB_VISION_NEGOTIATION_CARD, "remove button vanished"))?
+        }
+        "select_expectation" => {
+            let want_comp = arguments
+                .get("competition")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty());
+            let comp_row = if let Some(ref cq) = want_comp {
+                expectations
+                    .iter()
+                    .find(|e| e.competition.to_lowercase().contains(cq))
+            } else {
+                expectations.first()
+            }
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    format!("no expectation row matching competition {want_comp:?}"),
+                    "Pass competition from expectations[].competition.",
+                )
+            })?;
+            let want_opt = arguments.get("expectation").ok_or_else(|| {
+                ToolError::invalid(
+                    "expectation is required for action \"select_expectation\"",
+                    "Pass expectation as a 0-based index or substring from expectations[].options.",
+                )
+            })?;
+            let opt = if let Some(idx) = want_opt.as_u64() {
+                comp_row.options.get(idx as usize)
+            } else if let Some(q) = want_opt.as_str() {
+                let ql = q.trim().to_lowercase();
+                comp_row
+                    .options
+                    .iter()
+                    .find(|(lbl, _)| lbl.to_lowercase().contains(&ql))
+            } else {
+                None
+            };
+            let Some((_, path)) = opt else {
+                return Err(ToolError::invalid(
+                    format!(
+                        "no expectation option matching {want_opt} for {}",
+                        comp_row.competition
+                    ),
+                    "Pass an index or substring from expectations[].options.",
+                ));
+            };
+            buttons
+                .iter()
+                .find(|b| b.path == *path)
+                .cloned()
+                .ok_or_else(|| {
+                    not_confirmed(CLUB_VISION_NEGOTIATION_CARD, "expectation button vanished")
+                })?
+        }
+        "confirm" => buttons
+            .iter()
+            .find(|b| b.enabled && b.under("SIEnabledConfirmButton"))
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "Confirm button is not enabled on ClubVisionNegotiationCard",
+                    "Check buttons.confirm_enabled / buttons.next_enabled / buttons.finish_enabled.",
+                )
+            })?,
+        "suggest" => buttons
+            .iter()
+            .find(|b| b.enabled && b.under("SIEnabledSuggestButton"))
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "Suggest button is not enabled on ClubVisionNegotiationCard",
+                    "Remove or modify an objective before calling suggest.",
+                )
+            })?,
+        "undo" => buttons
+            .iter()
+            .find(|b| b.enabled && (b.name.as_deref() == Some("undo") || b.under("UndoEnabled")))
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "Undo button is not enabled on ClubVisionNegotiationCard",
+                    "No pending vision edits to undo.",
+                )
+            })?,
+        "reset" => buttons
+            .iter()
+            .find(|b| b.enabled && (b.name.as_deref() == Some("reset") || b.under("ResetEnabled")))
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "Reset button is not enabled on ClubVisionNegotiationCard",
+                    "No pending vision edits to reset.",
+                )
+            })?,
+        "next" | "finish" => buttons
+            .iter()
+            .find(|b| {
+                b.enabled
+                    && matches!(
+                        b.name.as_deref(),
+                        Some("EndExpectationsMeetingButton" | "GoToSeasonExpectationsButton")
+                    )
+            })
+            .cloned()
+            .ok_or_else(|| {
+                ToolError::new(
+                    Code::PreconditionFailed,
+                    Backend::GameBridge,
+                    "Next / Finish button is not enabled on ClubVisionNegotiationCard",
+                    "Call action \"confirm\" first so the Next/Finish button enables.",
+                )
+            })?,
+        _ => unreachable!(),
+    };
+
+    press(&target_btn)?;
+    pause();
+    pause();
+
+    let closed = !panel_open(CLUB_VISION_NEGOTIATION_CARD)?;
+    if closed {
+        return Ok(json!({
+            "panel": CLUB_VISION_NEGOTIATION_CARD,
+            "action": action,
+            "applied": true,
+            "closed": true,
+            "open_panels": crate::game::ui::open_panels()?,
+            "next_step": "The board vision negotiation closed. Call game_advance or inspect the next screen.",
+        }));
+    }
+
+    let (msgs_after, rows_after, seasons_after, exps_after, budgets_after, buttons_after, _) =
+        read_card(&root)?;
+    Ok(json!({
+        "panel": CLUB_VISION_NEGOTIATION_CARD,
+        "action": action,
+        "applied": true,
+        "closed": false,
+        "board_messages": msgs_after,
+        "objectives": rows_json(&rows_after),
+        "seasons": seasons_after,
+        "expectations": exps_json(&exps_after),
+        "budgets": budgets_after,
+        "buttons": buttons_after,
+        "next_step": "Check buttons.next_enabled / buttons.finish_enabled to proceed or finish the meeting.",
+    }))
+}
+
+/// The `game_season_expectations_set` tool: open an inbox "Expectativas da Época" / "Season
+/// Expectations" message (`MessageAttachments`), read per-competition expectations and live
+/// transfer/wage budget preview, optionally select one or more competition expectations, and
+/// confirm the inbox decision when `apply: true` and `submit_decision` (default true) is set.
+pub fn season_expectations_set(arguments: &Value) -> ToolResult {
+    let index = arguments.get("index").and_then(Value::as_i64);
+    let selections: Vec<(Option<String>, Value)> = arguments
+        .get("selections")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let comp = obj
+                        .get("competition")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let exp = obj.get("expectation")?.clone();
+                    Some((comp, exp))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let apply = arguments
+        .get("confirm")
+        .or_else(|| arguments.get("apply"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let submit_decision = arguments
+        .get("submit_decision")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let (message, actions) = crate::game::career::open_message(index)?;
+    let att_root = wait_for("season_expectations", "MessageAttachments binding", || {
+        Ok(find(json!({"name": "MessageAttachments", "limit": 5}))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+
+    let read_att =
+        |root: &str| -> Result<(Vec<VisionExpectationRow>, Value, Vec<Element>), ToolError> {
+            let texts = shown(json!({"type": "SIText", "under": root, "limit": 160}))?;
+            let buttons = shown(json!({"type": "SIButton", "under": root, "limit": 80}))?;
+            let (exps, budgets) = parse_vision_expectations(&texts, &buttons);
+            Ok((exps, budgets, buttons))
+        };
+
+    let (expectations, budgets, buttons) = read_att(&att_root)?;
+    let exps_json = |exps: &[VisionExpectationRow]| -> Vec<Value> {
+        exps.iter()
+            .map(|e| {
+                json!({
+                    "competition": e.competition,
+                    "importance": e.importance,
+                    "options": e.options.iter().map(|(lbl, _)| lbl).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    };
+
+    // Validate all requested selections upfront before pressing anything.
+    let mut planned: Vec<(String, String, String)> = Vec::new();
+    for (comp_opt, want_exp) in &selections {
+        let comp_row = if let Some(cq) = comp_opt {
+            let cql = cq.to_lowercase();
+            expectations
+                .iter()
+                .find(|e| e.competition.to_lowercase().contains(&cql))
+        } else {
+            expectations.first()
+        }
+        .ok_or_else(|| {
+            ToolError::invalid(
+                format!("no competition matching {comp_opt:?} on this expectations message"),
+                "Pass competition from expectations[].competition.",
+            )
+        })?;
+        let opt = if let Some(i) = want_exp.as_u64() {
+            comp_row.options.get(i as usize)
+        } else if let Some(q) = want_exp.as_str() {
+            let ql = q.trim().to_lowercase();
+            comp_row
+                .options
+                .iter()
+                .find(|(lbl, _)| lbl.to_lowercase().contains(&ql))
+        } else {
+            None
+        };
+        let Some((label, path)) = opt else {
+            return Err(ToolError::invalid(
+                format!(
+                    "no expectation option matching {want_exp} for {}",
+                    comp_row.competition
+                ),
+                "Pass an index or substring from expectations[].options.",
+            ));
+        };
+        planned.push((comp_row.competition.clone(), label.clone(), path.clone()));
+    }
+
+    if !apply {
+        return Ok(json!({
+            "message": { "index": message.index, "title": message.title },
+            "actions": actions.iter().filter_map(plain).collect::<Vec<_>>(),
+            "applied": false,
+            "dry_run": true,
+            "expectations": exps_json(&expectations),
+            "budgets": budgets,
+            "planned": planned.iter().map(|(c, l, _)| json!({"competition": c, "expectation": l})).collect::<Vec<_>>(),
+            "next_step": "Dry run: call game_season_expectations_set with selections and apply: true to select and confirm.",
+        }));
+    }
+
+    let mut applied_list = Vec::new();
+    for (comp, label, path) in &planned {
+        let btn = buttons
+            .iter()
+            .find(|b| b.path == *path)
+            .cloned()
+            .ok_or_else(|| not_confirmed("season_expectations", "expectation button vanished"))?;
+        press(&btn)?;
+        pause();
+        applied_list.push(json!({"competition": comp, "expectation": label}));
+    }
+
+    let (exps_after, budgets_after, _) = read_att(&att_root)?;
+
+    let confirmed_reply = if submit_decision {
+        Some(bridge::inbox_respond(message.index, 0, true, true)?)
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "message": { "index": message.index, "title": message.title },
+        "applied": true,
+        "selected": applied_list,
+        "expectations": exps_json(&exps_after),
+        "budgets_before": budgets,
+        "budgets_after": budgets_after,
+        "confirmed": confirmed_reply,
+        "next_step": if submit_decision {
+            "Season expectations confirmed: continue with game_advance."
+        } else {
+            "Selections applied without confirming: call again with apply: true (submit_decision: true) to confirm."
+        },
+    }))
+}
+
+/// One competition's collective win-bonus section on `CollectiveWinBonusBlocks`.
+#[derive(Debug, Clone)]
+pub(crate) struct BonusSection {
+    pub key: &'static str,
+    pub title: Option<String>,
+    pub low: Option<(String, String)>,
+    pub normal: Option<(String, String)>,
+    pub high: Option<(String, String)>,
+}
+
+/// Parse `CollectiveWinBonusBlocks` (`LeagueData`, `CupsData`, `ContinentalData`) from an open
+/// inbox "Prémios colectivos a serem decididos" / "Squad Bonuses" message.
+pub(crate) fn parse_squad_bonuses(texts: &[Element], buttons: &[Element]) -> Vec<BonusSection> {
+    const SECTIONS: [(&str, &str); 3] = [
+        ("league", "LeagueData"),
+        ("cups", "CupsData"),
+        ("continental", "ContinentalData"),
+    ];
+    let mut out = Vec::new();
+    for (key, anchor) in SECTIONS {
+        let find_btn = |btn_name: &str| -> Option<(String, String)> {
+            let btn = buttons.iter().find(|b| {
+                b.shown && b.enabled && b.name.as_deref() == Some(btn_name) && b.under(anchor)
+            })?;
+            let prefix = format!("{}/", btn.path);
+            let label = texts
+                .iter()
+                .find(|t| t.shown && t.path.starts_with(&prefix))
+                .and_then(plain)
+                .unwrap_or_else(|| btn_name.to_string());
+            Some((label, btn.path.clone()))
+        };
+        let low = find_btn("low-button");
+        let normal = find_btn("middle-button");
+        let high = find_btn("trailing-button");
+        if low.is_none() && normal.is_none() && high.is_none() {
+            continue;
+        }
+        let title = texts
+            .iter()
+            .find(|t| {
+                t.shown
+                    && t.under(anchor)
+                    && !t.under("low-button")
+                    && !t.under("middle-button")
+                    && !t.under("trailing-button")
+            })
+            .and_then(plain);
+        out.push(BonusSection {
+            key,
+            title,
+            low,
+            normal,
+            high,
+        });
+    }
+    out
+}
+
+fn parse_bonus_tier(arguments: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    let Some(raw) = arguments.get(key) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(s) = raw.as_str() else {
+        return Err(ToolError::invalid(
+            format!("{key} must be \"low\", \"normal\", or \"high\""),
+            "Pass low, normal, or high (or PT aliases fraco/normal/alto).",
+        ));
+    };
+    let norm = match s.trim().to_lowercase().as_str() {
+        "low" | "fraco" | "baixo" => "low",
+        "normal" | "médio" | "medio" | "middle" => "normal",
+        "high" | "alto" => "high",
+        other => {
+            return Err(ToolError::invalid(
+                format!("unknown {key} tier {other:?}"),
+                "Pass low (fraco), normal, or high (alto).",
+            ));
+        }
+    };
+    Ok(Some(norm.to_string()))
+}
+
+/// The `game_squad_bonuses_set` tool: read and set per-competition squad collective win bonuses
+/// (`league`, `cups`, `continental`: `low` / `normal` / `high`) on the inbox
+/// "Prémios colectivos a serem decididos" / "Squad Bonuses" message (`CollectiveWinBonusBlocks`),
+/// and confirm when `apply: true` and `submit_decision` (default true) is set.
+pub fn squad_bonuses_set(arguments: &Value) -> ToolResult {
+    let index = arguments.get("index").and_then(Value::as_i64);
+    let want_league = parse_bonus_tier(arguments, "league")?;
+    let want_cups = parse_bonus_tier(arguments, "cups")?;
+    let want_continental = parse_bonus_tier(arguments, "continental")?;
+    let apply = arguments
+        .get("confirm")
+        .or_else(|| arguments.get("apply"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let submit_decision = arguments
+        .get("submit_decision")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let (message, actions) = crate::game::career::open_message(index)?;
+    let att_root = wait_for("squad_bonuses", "MessageAttachments binding", || {
+        Ok(find(json!({"name": "MessageAttachments", "limit": 5}))?
+            .into_iter()
+            .find(|el| el.shown)
+            .map(|el| el.path))
+    })?;
+
+    let texts = shown(json!({"type": "SIText", "under": att_root, "limit": 120}))?;
+    let buttons = shown(json!({"type": "SIButton", "under": att_root, "limit": 40}))?;
+    let sections = parse_squad_bonuses(&texts, &buttons);
+    if sections.is_empty() {
+        return Err(ToolError::new(
+            Code::PreconditionFailed,
+            Backend::GameBridge,
+            "the open inbox message has no CollectiveWinBonusBlocks bonus controls",
+            "Pass index of the \"Prémios colectivos a serem decididos\" / \"Squad Bonuses\" message.",
+        ));
+    }
+
+    let sections_json = |secs: &[BonusSection]| -> Vec<Value> {
+        secs.iter()
+            .map(|s| {
+                json!({
+                    "competition": s.key,
+                    "title": s.title,
+                    "options": {
+                        "low": s.low.as_ref().map(|(l, _)| l),
+                        "normal": s.normal.as_ref().map(|(l, _)| l),
+                        "high": s.high.as_ref().map(|(l, _)| l),
+                    },
+                })
+            })
+            .collect()
+    };
+
+    let mut planned: Vec<(&'static str, String, String, String)> = Vec::new();
+    for (key, want) in [
+        ("league", want_league),
+        ("cups", want_cups),
+        ("continental", want_continental),
+    ] {
+        let Some(tier) = want else { continue };
+        let Some(sec) = sections.iter().find(|s| s.key == key) else {
+            return Err(ToolError::invalid(
+                format!("no {key} bonus section on this message"),
+                "Only pass tiers for competition sections listed in sections[].competition.",
+            ));
+        };
+        let picked = match tier.as_str() {
+            "low" => sec.low.as_ref(),
+            "normal" => sec.normal.as_ref(),
+            "high" => sec.high.as_ref(),
+            _ => None,
+        };
+        let Some((label, path)) = picked else {
+            return Err(ToolError::new(
+                Code::PreconditionFailed,
+                Backend::GameBridge,
+                format!("bonus tier {tier:?} is not available for {key}"),
+                "Choose an available tier listed under sections[].options.",
+            ));
+        };
+        planned.push((key, tier, label.clone(), path.clone()));
+    }
+
+    if !apply {
+        return Ok(json!({
+            "message": { "index": message.index, "title": message.title },
+            "actions": actions.iter().filter_map(plain).collect::<Vec<_>>(),
+            "applied": false,
+            "dry_run": true,
+            "sections": sections_json(&sections),
+            "planned": planned.iter().map(|(k, t, l, _)| json!({"competition": k, "tier": t, "label": l})).collect::<Vec<_>>(),
+            "next_step": "Dry run: call game_squad_bonuses_set with league/cups/continental tiers and apply: true.",
+        }));
+    }
+
+    let mut applied_list = Vec::new();
+    for (key, tier, label, path) in &planned {
+        let btn = buttons
+            .iter()
+            .find(|b| b.path == *path)
+            .cloned()
+            .ok_or_else(|| not_confirmed("squad_bonuses", "bonus button vanished"))?;
+        press(&btn)?;
+        pause();
+        applied_list.push(json!({"competition": key, "tier": tier, "label": label}));
+    }
+
+    let confirmed_reply = if submit_decision {
+        Some(bridge::inbox_respond(message.index, 0, true, true)?)
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "message": { "index": message.index, "title": message.title },
+        "applied": true,
+        "selected": applied_list,
+        "sections": sections_json(&sections),
+        "confirmed": confirmed_reply,
+        "next_step": if submit_decision {
+            "Squad bonuses confirmed: continue with game_advance."
+        } else {
+            "Bonus tiers clicked without confirming: call again with apply: true (submit_decision: true) to confirm."
+        },
+    }))
+}
+
 /// Ensure `SquadAtmosphereCard` is open via `SquadScreen` -> "Dinâmica" -> "Visão Geral".
 fn open_squad_dynamics() -> Result<String, ToolError> {
     if !panel_open(SQUAD_ATMOSPHERE_CARD)? && !open_by_event(SQUAD_SCREEN, SQUAD_ATMOSPHERE_CARD)? {
@@ -3529,19 +4468,52 @@ pub(crate) fn parse_standings_tables(
         }
         if el.name.as_deref() == Some("Position") {
             let pos = plain(el).unwrap_or_default();
-            if let Some(team_el) = texts.get(i + 1)
-                && team_el.name.as_deref() == Some("primary-text")
-                && team_el.under("ClubLink")
-            {
+            // Look ahead past optional `Inf` qualification/relegation badges
+            // (`LeagueFateShortText` like "C"/"PI"/"D", or `LeagueFateCompetitionShortText`
+            // like "UCL"/"UEL"/"UECL") sitting between `Position` and `ClubLink/primary-text`.
+            let mut team_idx: Option<usize> = None;
+            let mut qualification: Option<String> = None;
+            for k in (i + 1)..texts.len().min(i + 5) {
+                let cand = &texts[k];
+                if cand.name.as_deref() == Some("Position")
+                    || cand.name.as_deref() == Some("GroupNameLabel")
+                    || is_standings_header(cand)
+                {
+                    break;
+                }
+                if cand.name.as_deref() == Some("primary-text") && cand.under("ClubLink") {
+                    team_idx = Some(k);
+                    break;
+                }
+                if matches!(
+                    cand.name.as_deref(),
+                    Some("LeagueFateShortText" | "LeagueFateCompetitionShortText")
+                ) && qualification.is_none()
+                {
+                    qualification = plain(cand);
+                }
+            }
+            if let Some(k) = team_idx {
+                let team_el = &texts[k];
                 saw_row_since_header = true;
                 let team = plain(team_el).unwrap_or_default();
                 let row_depth = shared_segments(&el.path, &team_el.path);
                 let pos_slot = path_segment_usize(&el.path, row_depth);
                 let team_slot = path_segment_usize(&team_el.path, row_depth);
                 let first_hdr_slot = current_headers.first().map(|(c, _)| *c).unwrap_or(0);
+                let fallback_stat_start = current_headers
+                    .iter()
+                    .position(|(_, h)| {
+                        matches!(
+                            h.trim().to_lowercase().as_str(),
+                            "team" | "equipa" | "club" | "clube"
+                        )
+                    })
+                    .map(|idx| idx + 1)
+                    .unwrap_or(2);
 
                 let mut raw_cells: Vec<(Option<usize>, String)> = Vec::new();
-                let mut j = i + 2;
+                let mut j = k + 1;
                 while j < texts.len() {
                     let cell = &texts[j];
                     if cell.name.as_deref() == Some("Position")
@@ -3582,13 +4554,21 @@ pub(crate) fn parse_standings_tables(
                                     .find(|(c, _)| *c == target)
                                     .map(|(_, s)| s.as_str())
                             }
-                            _ => current_headers.get(2 + offset).map(|(_, s)| s.as_str()),
+                            _ => current_headers
+                                .get(fallback_stat_start + offset)
+                                .map(|(_, s)| s.as_str()),
                         };
                         (hdr, val)
                     })
                     .collect();
 
-                current_rows.push(build_standings_row(pos, team, &aligned));
+                let mut row_val = build_standings_row(pos, team, &aligned);
+                if let Some(qual) = qualification
+                    && let Some(obj) = row_val.as_object_mut()
+                {
+                    obj.insert("qualification".into(), json!(qual));
+                }
+                current_rows.push(row_val);
                 i = j;
                 continue;
             }
@@ -8533,6 +9513,97 @@ mod tests {
     }
 
     #[test]
+    fn standings_parser_keeps_rows_with_qualification_and_relegation_badges() {
+        let el = |path: &str, name: Option<&str>, text: &str, anc: &[&str]| super::Element {
+            path: path.into(),
+            name: name.map(str::to_string),
+            text: Some(text.into()),
+            value: None,
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: anc.iter().map(|s| s.to_string()).collect(),
+            classes: vec![],
+        };
+        let hdr = &["column-headers"];
+        let texts = vec![
+            el("0/tbl/1/0/0", Some("text"), "Pos", hdr),
+            el("0/tbl/1/1/0", Some("text"), "Inf", hdr),
+            el("0/tbl/1/2/0", Some("text"), "Equipa", hdr),
+            el("0/tbl/1/3/0", Some("text"), "J", hdr),
+            el("0/tbl/1/4/0", Some("text"), "V", hdr),
+            el("0/tbl/1/5/0", Some("text"), "E", hdr),
+            el("0/tbl/1/6/0", Some("text"), "D", hdr),
+            el("0/tbl/1/7/0", Some("text"), "DG", hdr),
+            el("0/tbl/1/8/0", Some("text"), "Pts", hdr),
+            // Row 1: Champion badge ("C") between Position and ClubLink
+            el("0/tbl/2/0/0/1/0", Some("Position"), "1", &[]),
+            el("0/tbl/2/0/1/1/0", Some("LeagueFateShortText"), "C", &[]),
+            el(
+                "0/tbl/2/0/2/1/0",
+                Some("primary-text"),
+                "Sporting CP",
+                &["ClubLink"],
+            ),
+            el("0/tbl/2/0/3/0/0", None, "34", &[]),
+            el("0/tbl/2/0/4/0/0", None, "27", &[]),
+            el("0/tbl/2/0/5/0/0", None, "5", &[]),
+            el("0/tbl/2/0/6/0/0", None, "2", &[]),
+            el("0/tbl/2/0/7/0/0", None, "55", &[]),
+            el("0/tbl/2/0/8/0/0", None, "86", &[]),
+            // Row 6: Conference League badge ("UECL")
+            el("0/tbl/2/5/0/1/0", Some("Position"), "6", &[]),
+            el(
+                "0/tbl/2/5/1/1/0",
+                Some("LeagueFateCompetitionShortText"),
+                "UECL",
+                &[],
+            ),
+            el(
+                "0/tbl/2/5/2/1/0",
+                Some("primary-text"),
+                "Académico de Viseu",
+                &["ClubLink"],
+            ),
+            el("0/tbl/2/5/3/0/0", None, "34", &[]),
+            el("0/tbl/2/5/4/0/0", None, "17", &[]),
+            el("0/tbl/2/5/5/0/0", None, "3", &[]),
+            el("0/tbl/2/5/6/0/0", None, "14", &[]),
+            el("0/tbl/2/5/7/0/0", None, "18", &[]),
+            el("0/tbl/2/5/8/0/0", None, "54", &[]),
+            // Row 7: No badge
+            el("0/tbl/2/6/0/1/0", Some("Position"), "7", &[]),
+            el(
+                "0/tbl/2/6/2/1/0",
+                Some("primary-text"),
+                "Famalicão",
+                &["ClubLink"],
+            ),
+            el("0/tbl/2/6/3/0/0", None, "34", &[]),
+            el("0/tbl/2/6/4/0/0", None, "14", &[]),
+            el("0/tbl/2/6/5/0/0", None, "11", &[]),
+            el("0/tbl/2/6/6/0/0", None, "9", &[]),
+            el("0/tbl/2/6/7/0/0", None, "10", &[]),
+            el("0/tbl/2/6/8/0/0", None, "53", &[]),
+        ];
+        let tables = super::parse_standings_tables(&texts);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].2.len(), 3);
+        assert_eq!(tables[0].2[0]["team"], serde_json::json!("Sporting CP"));
+        assert_eq!(tables[0].2[0]["qualification"], serde_json::json!("C"));
+        assert_eq!(tables[0].2[0]["points"], serde_json::json!("86"));
+        assert_eq!(
+            tables[0].2[1]["team"],
+            serde_json::json!("Académico de Viseu")
+        );
+        assert_eq!(tables[0].2[1]["qualification"], serde_json::json!("UECL"));
+        assert_eq!(tables[0].2[1]["goal_difference"], serde_json::json!("18"));
+        assert_eq!(tables[0].2[1]["points"], serde_json::json!("54"));
+        assert_eq!(tables[0].2[2]["team"], serde_json::json!("Famalicão"));
+        assert!(tables[0].2[2].get("qualification").is_none());
+    }
+
+    #[test]
     fn clause_row_matches_its_own_expanded_toggle_and_parses_multiple_selected_clauses() {
         let base = "0/card/list/0/0";
         let texts = vec![
@@ -10387,5 +11458,305 @@ mod tests {
         assert_eq!(out["after"]["transfer_budget"], json!("112m €"));
         assert_eq!(out["slider"]["value"], json!(15.0));
         assert!(confirmed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn club_vision_negotiation_parses_both_stages() {
+        let mk_txt = |path: &str, name: Option<&str>, text: &str, anc: &[&str]| super::Element {
+            path: path.into(),
+            name: name.map(str::to_string),
+            text: Some(text.into()),
+            value: None,
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: anc.iter().map(|s| s.to_string()).collect(),
+            classes: vec![],
+        };
+        let mk_btn = |path: &str, name: Option<&str>, enabled: bool, anc: &[&str]| super::Element {
+            path: path.into(),
+            name: name.map(str::to_string),
+            text: None,
+            value: None,
+            enabled,
+            shown: true,
+            children: 0,
+            ancestors: anc.iter().map(|s| s.to_string()).collect(),
+            classes: vec![],
+        };
+
+        // Stage 1: Vision objectives + remove button + Confirm enabled
+        let texts = vec![
+            mk_txt(
+                "0/5/0/m/0",
+                Some("text"),
+                "Veja a estratégia.",
+                &["BubbleBackground"],
+            ),
+            mk_txt(
+                "0/5/0/list/0/0/0/3",
+                Some("ClubVisionName"),
+                "Trabalhar no orçamento",
+                &["View"],
+            ),
+            mk_txt(
+                "0/5/0/list/0/0/0/4/0",
+                Some("ImportanceText"),
+                "Exigido",
+                &["ImportanceWidget"],
+            ),
+            mk_txt(
+                "0/5/0/list/1/0/0/3",
+                Some("ClubVisionName"),
+                "Contratar Sub-20",
+                &["View"],
+            ),
+            mk_txt(
+                "0/5/0/list/1/0/0/4/0",
+                Some("ImportanceText"),
+                "Pretendido",
+                &["ImportanceWidget"],
+            ),
+            mk_txt(
+                "0/5/0/hdr/next/0",
+                Some("text"),
+                "Seguinte",
+                &["GoToSeasonExpectationsButton"],
+            ),
+        ];
+        let buttons = vec![
+            mk_btn(
+                "0/5/0/list/1/0/1/0",
+                None,
+                true,
+                &["RemoveVisible", "FrameRemove"],
+            ),
+            mk_btn(
+                "0/5/0/btns/confirm",
+                Some("buttons-button-primary-default"),
+                true,
+                &["SIEnabledConfirmButton"],
+            ),
+            mk_btn(
+                "0/5/0/btns/suggest",
+                Some("buttons-button-primary-default"),
+                false,
+                &["SIEnabledSuggestButton"],
+            ),
+            mk_btn(
+                "0/5/0/hdr/next",
+                Some("GoToSeasonExpectationsButton"),
+                false,
+                &["NextEnabled"],
+            ),
+        ];
+        let (msgs, rows, _, btn_state) = super::parse_club_vision_negotiation(&texts, &buttons);
+        assert_eq!(msgs, vec!["Veja a estratégia."]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Trabalhar no orçamento");
+        assert_eq!(rows[0].importance.as_deref(), Some("Exigido"));
+        assert!(rows[0].remove_path.is_none());
+        assert_eq!(rows[1].name, "Contratar Sub-20");
+        assert!(rows[1].remove_path.is_some());
+        assert_eq!(btn_state["confirm_enabled"], json!(true));
+        assert_eq!(btn_state["suggest_enabled"], json!(false));
+
+        // Stage 2: Season expectations + budgets + EndExpectationsMeetingButton
+        let s2_texts = vec![
+            mk_txt(
+                "0/5/0/exp/0/2/0/1",
+                None,
+                "<link=\"0\">Liga Portugal</link>",
+                &["Values", "View"],
+            ),
+            mk_txt(
+                "0/5/0/exp/0/2/1/0",
+                Some("ImportanceText"),
+                "Exigido",
+                &["RightAlignedValues"],
+            ),
+            mk_txt(
+                "0/5/0/exp/0/3/0/0/0",
+                None,
+                "Evitar luta pela manutenção",
+                &["View"],
+            ),
+            mk_txt(
+                "0/5/0/exp/0/3/0/1/0",
+                None,
+                "Terminar no meio da tabela",
+                &["View"],
+            ),
+            mk_txt(
+                "0/5/0/b/0/0",
+                Some("AvailableValueText"),
+                "257m €",
+                &["tile-states-transfer-budget-medium"],
+            ),
+            mk_txt(
+                "0/5/0/b/1/0",
+                Some("AvailableValueText"),
+                "38,5m € p/s",
+                &["tile-states-wage-budget-medium"],
+            ),
+        ];
+        let s2_btns = vec![
+            mk_btn("0/5/0/exp/0/3/0/0", None, true, &["View"]),
+            mk_btn("0/5/0/exp/0/3/0/1", None, true, &["View"]),
+            mk_btn(
+                "0/5/0/hdr/end",
+                Some("EndExpectationsMeetingButton"),
+                true,
+                &["MeetingStepSwitch"],
+            ),
+        ];
+        let (exps, budgets) = super::parse_vision_expectations(&s2_texts, &s2_btns);
+        assert_eq!(exps.len(), 1);
+        assert_eq!(exps[0].competition, "Liga Portugal");
+        assert_eq!(exps[0].options.len(), 2);
+        assert_eq!(exps[0].options[1].0, "Terminar no meio da tabela");
+        assert_eq!(budgets["transfer_budget"], json!("257m €"));
+        assert_eq!(budgets["wage_budget"], json!("38,5m € p/s"));
+
+        // Inbox MessageAttachments layout uses lowercase `"values"` container (#126).
+        let inbox_texts = vec![
+            mk_txt(
+                "0/att/1/0/0/2/0/1",
+                None,
+                "<link=\"0\">UEFA Conference League</link>",
+                &["values", "View"],
+            ),
+            mk_txt(
+                "0/att/1/0/0/2/1/0",
+                Some("ImportanceText"),
+                "Exigido",
+                &["values"],
+            ),
+            mk_txt(
+                "0/att/1/0/0/3/0/0/0",
+                None,
+                "Alcançar Play-off (Mínimo)",
+                &["View"],
+            ),
+            mk_txt(
+                "0/att/1/0/0/3/0/1/0",
+                None,
+                "Alcançar Fase de Liga (Mínimo)",
+                &["View"],
+            ),
+            mk_txt(
+                "0/att/1/1/0",
+                Some("AvailableValueText"),
+                "371m €",
+                &["AvailableValueFrame"],
+            ),
+            mk_txt(
+                "0/att/1/4/0",
+                Some("AvailableValueText"),
+                "44m € p/s",
+                &["tile-states-wage-budget-small"],
+            ),
+        ];
+        let inbox_btns = vec![
+            mk_btn("0/att/1/0/0/3/0/0", None, true, &["View"]),
+            mk_btn("0/att/1/0/0/3/0/1", None, true, &["View"]),
+        ];
+        let (in_exps, in_budgets) = super::parse_vision_expectations(&inbox_texts, &inbox_btns);
+        assert_eq!(in_exps.len(), 1);
+        assert_eq!(in_exps[0].competition, "UEFA Conference League");
+        assert_eq!(in_exps[0].options.len(), 2);
+        assert_eq!(in_exps[0].options[1].0, "Alcançar Fase de Liga (Mínimo)");
+        assert_eq!(in_budgets["transfer_budget"], json!("371m €"));
+        assert_eq!(in_budgets["wage_budget"], json!("44m € p/s"));
+    }
+
+    #[test]
+    fn squad_bonuses_parser_reads_league_cups_and_continental_tiers() {
+        let mk_txt = |path: &str, text: &str, anc: &[&str]| super::Element {
+            path: path.into(),
+            name: Some("text".into()),
+            text: Some(text.into()),
+            value: None,
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: anc.iter().map(|s| s.to_string()).collect(),
+            classes: vec![],
+        };
+        let mk_btn = |path: &str, name: &str, anc: &[&str]| super::Element {
+            path: path.into(),
+            name: Some(name.into()),
+            text: None,
+            value: None,
+            enabled: true,
+            shown: true,
+            children: 0,
+            ancestors: anc.iter().map(|s| s.to_string()).collect(),
+            classes: vec![],
+        };
+        let texts = vec![
+            mk_txt(
+                "0/a/0/title",
+                "Liga Portugal Betclic",
+                &["TitleContent", "LeagueData"],
+            ),
+            mk_txt(
+                "0/a/0/lo/0",
+                "Fraco (14,5m €)",
+                &["low-button", "LeagueData"],
+            ),
+            mk_txt(
+                "0/a/0/mid/0",
+                "Normal (24m €)",
+                &["middle-button", "LeagueData"],
+            ),
+            mk_txt(
+                "0/a/0/hi/0",
+                "Alto (33,5m €)",
+                &["trailing-button", "LeagueData"],
+            ),
+            mk_txt(
+                "0/a/1/title",
+                "Taças Nacionais",
+                &["cups-title", "CupsData"],
+            ),
+            mk_txt("0/a/1/lo/0", "Fraco (120m €)", &["low-button", "CupsData"]),
+            mk_txt(
+                "0/a/1/mid/0",
+                "Normal (200m €)",
+                &["middle-button", "CupsData"],
+            ),
+            mk_txt(
+                "0/a/2/title",
+                "Competição Internacional",
+                &["ContinentalData"],
+            ),
+            mk_txt(
+                "0/a/2/hi/0",
+                "Alto (1M €)",
+                &["trailing-button", "ContinentalData"],
+            ),
+        ];
+        let buttons = vec![
+            mk_btn("0/a/0/lo", "low-button", &["can-edit", "LeagueData"]),
+            mk_btn("0/a/0/mid", "middle-button", &["can-edit", "LeagueData"]),
+            mk_btn("0/a/0/hi", "trailing-button", &["can-edit", "LeagueData"]),
+            mk_btn("0/a/1/lo", "low-button", &["can-edit", "CupsData"]),
+            mk_btn("0/a/1/mid", "middle-button", &["can-edit", "CupsData"]),
+            mk_btn(
+                "0/a/2/hi",
+                "trailing-button",
+                &["can-edit", "ContinentalData"],
+            ),
+        ];
+        let secs = super::parse_squad_bonuses(&texts, &buttons);
+        assert_eq!(secs.len(), 3);
+        assert_eq!(secs[0].key, "league");
+        assert_eq!(secs[0].title.as_deref(), Some("Liga Portugal Betclic"));
+        assert_eq!(secs[0].high.as_ref().unwrap().0, "Alto (33,5m €)");
+        assert_eq!(secs[1].key, "cups");
+        assert!(secs[1].high.is_none());
+        assert_eq!(secs[2].key, "continental");
+        assert_eq!(secs[2].high.as_ref().unwrap().0, "Alto (1M €)");
     }
 }
