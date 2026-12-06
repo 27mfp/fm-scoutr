@@ -266,6 +266,15 @@ impl SavesView {
         }
     }
 
+    /// Take an asynchronous backup folder listing for `save`, ignoring stale listings from a
+    /// save the reader has already moved on from.
+    pub fn folder_for(&mut self, save: &Path, listing: Result<Vec<Backup>, String>, root: &Path) {
+        if self.save.as_deref() != Some(save) {
+            return;
+        }
+        self.folder(listing, root);
+    }
+
     /// Take what a prune would delete, oldest first.
     pub fn take_prunable(&mut self, listing: Result<Vec<Snapshot>, String>) {
         match listing {
@@ -1082,5 +1091,21 @@ mod tests {
                 .outcome()
                 .is_some_and(|outcome| outcome.failed)
         );
+    }
+
+    #[test]
+    fn stale_async_folder_listings_for_another_save_are_ignored() {
+        let mut pane = pane();
+        let stale = copy("stale", Some(date(2033, 1, 1)), 1);
+        pane.folder_for(
+            Path::new("/saves/Other.fm"),
+            Ok(vec![stale]),
+            Path::new("/backups"),
+        );
+        assert!(pane.backups().is_empty());
+
+        let current = copy("current", Some(date(2034, 6, 30)), 2);
+        pane.folder_for(save(), Ok(vec![current.clone()]), Path::new("/backups"));
+        assert_eq!(pane.backups(), &[current]);
     }
 }

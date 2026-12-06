@@ -35,9 +35,12 @@ caller-supplied catalog. The `save_backup_*` tools reuse the reader's backup and
 
 Saves are searched under `Sports Interactive/Football Manager <n>` in the local `games/` folder and
 in the Steam cloud folder `cloud/games/`. A Proton install keeps both inside its prefix, one per
-Steam app id, so the search also walks `compatdata/*/pfx/drive_c/users/*/Documents` and the
-`AppData/Local` cloud location. The game defaults to cloud saves, so `cloud/games` is usually the
-one that is current.
+Steam app id across the primary Steam root and any secondary libraries declared in
+`steamapps/libraryfolders.vdf`, so the search walks `compatdata/*/pfx/drive_c/users/*/Documents`
+and the `AppData/Local` cloud location. Native Linux (`~/Documents` and `~/.local/share`), macOS
+(`~/Documents` and `~/Library/Application Support`), and Windows (`$USERPROFILE/Documents`,
+`OneDrive/Documents`, and `$USERPROFILE/AppData/Local/.../cloud/games`) are probed the same way.
+The game defaults to cloud saves, so `cloud/games` is usually the one that is current.
 
 `FM_SCOUTR_SAVES` replaces the search with a list of directories, separated the way the platform
 separates `PATH` entries:
@@ -955,7 +958,7 @@ Keyboard input uses `wtype` on the nested session's Wayland socket.
 
 - `API-MAP.md` — the managed API of the build, resolved by name from the IL2CPP metadata.
 - `INBOX-PLAN.md` — how the inbox is reachable in-process, and what is native-only.
-- `injection-spike.md` — the retired DLL injection, VM image tooling, UnityFS reader and OCR probe
+- `injection-spike.md` — the retired DLL injection, UnityFS reader and OCR probe
   (the code is in git history before this move).
 
 ## Licence

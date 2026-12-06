@@ -128,10 +128,16 @@ impl FmScoutr {
         // Which of the list's children is the selected save, for keeping it in view.
         let mut selected_block = None;
         for (position, group) in groups.iter().enumerate() {
-            let open = !self.collapsed.contains(&group.name);
-            blocks.push(self.render_group_header(position, group, open, cx));
+            let open = self.expanded_careers.contains(&group.name);
+            blocks.push(self.render_group_header(position, group, open, position == 0, cx));
             if open {
-                for index in &group.saves {
+                let list_expanded = self.expanded_save_lists.contains(&group.name);
+                let limit = if list_expanded {
+                    group.saves.len()
+                } else {
+                    saves_list::DEFAULT_VISIBLE_SAVES
+                };
+                for (save_pos, index) in group.saves.iter().take(limit).enumerate() {
                     if selected == Some(*index) {
                         selected_block = Some(blocks.len());
                     }
@@ -141,8 +147,43 @@ impl FmScoutr {
                         entry,
                         &group.name,
                         selected == Some(*index),
+                        save_pos == 0,
                         cx,
                     ));
+                }
+                if group.saves.len() > saves_list::DEFAULT_VISIBLE_SAVES {
+                    let hidden = group.saves.len() - saves_list::DEFAULT_VISIBLE_SAVES;
+                    let toggle_name = group.name.clone();
+                    let label = if list_expanded {
+                        String::from("Show fewer")
+                    } else {
+                        format!("Show {}…", saves_view::count_of(hidden, "older save"))
+                    };
+                    blocks.push(
+                        div()
+                            .id(("career-more-saves", position))
+                            .debug_selector(move || format!("career-more-saves-{position}"))
+                            .px_2()
+                            .py_1()
+                            .pl(px(22.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .hover(|style| {
+                                style
+                                    .bg(cx.theme().list_hover)
+                                    .text_color(cx.theme().foreground)
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if !this.expanded_save_lists.remove(&toggle_name) {
+                                    this.expanded_save_lists.insert(toggle_name.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(label)
+                            .into_any_element(),
+                    );
                 }
             }
         }
@@ -259,7 +300,8 @@ impl FmScoutr {
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("Football Manager saves"),
+                                                .whitespace_nowrap()
+                                                .child("FM saves"),
                                         )
                                     }),
                             ),
@@ -268,6 +310,23 @@ impl FmScoutr {
                         h_flex()
                             .gap_1()
                             .items_center()
+                            .child(
+                                div()
+                                    .debug_selector(|| String::from("sidebar-palette-button"))
+                                    .child(
+                                        Button::new("sidebar-palette-button")
+                                            .ghost()
+                                            .icon(Glyph::Search)
+                                            .tooltip("Command Palette (Ctrl+K)")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _, cx| {
+                                                    this.palette_open = true;
+                                                    this.palette_selected = 0;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| String::from("refresh-saves"))
@@ -345,7 +404,34 @@ impl FmScoutr {
                     .track_scroll(&self.sidebar_scroll)
                     .children(list),
             )
+            .child(self.render_manage_access(cx))
             .child(self.render_settings_access(cx))
+            .into_any_element()
+    }
+
+    /// Quick sidebar jump into the Manage workspace (also works when no save is selected yet).
+    fn render_manage_access(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let active = !self.show_settings && self.view == View::Manage;
+        let connected = self.manage.live.as_ref().is_some_and(|snap| snap.connected);
+        let button = Button::new("manage-sidebar-toggle")
+            .small()
+            .icon(Glyph::Shield)
+            .label(if connected {
+                "Manage · Live"
+            } else {
+                "Manage Game"
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_manage_view(cx);
+            }));
+        let button = if active {
+            button.outline()
+        } else {
+            button.ghost()
+        };
+        div()
+            .debug_selector(|| String::from("manage-navigation"))
+            .child(button)
             .into_any_element()
     }
 
@@ -395,6 +481,20 @@ impl FmScoutr {
             .child(div().flex_1())
             .child(
                 div()
+                    .debug_selector(|| String::from("manage-navigation"))
+                    .child(
+                        Button::new("sidebar-rail-manage")
+                            .ghost()
+                            .selected(!self.show_settings && self.view == View::Manage)
+                            .icon(Glyph::Shield)
+                            .tooltip("Manage Game (Alt+8)")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_manage_view(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
                     .debug_selector(|| String::from("settings-navigation"))
                     .child(
                         Button::new("sidebar-rail-settings")
@@ -411,17 +511,28 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// A career's heading: its name, what its saves are, and a click that folds them away.
+    /// A career's heading: its name, what its saves are, and a click that expands or folds them.
     pub(crate) fn render_group_header(
         &self,
         position: usize,
         group: &Group,
         open: bool,
+        last_played: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = group.name.clone();
         let heading =
             saves_list::group_heading_parts(group, &self.saves, &self.display_preferences);
+        let mut primary_parts = Vec::new();
+        let mut saved_line = None;
+        for part in heading {
+            if let Some(rest) = part.strip_prefix("saved ") {
+                saved_line = Some(format!("Saved {rest}"));
+            } else {
+                primary_parts.push(part);
+            }
+        }
+        let primary_line = primary_parts.join(" · ");
         let marker = if open {
             Glyph::ChevronDown
         } else {
@@ -440,17 +551,19 @@ impl FmScoutr {
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().list_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                if !this.collapsed.remove(&toggled) {
-                    this.collapsed.insert(toggled.clone());
+                if !this.expanded_careers.remove(&toggled) {
+                    this.expanded_careers.insert(toggled.clone());
                 }
                 cx.notify();
             }))
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .child(
                         Icon::new(marker)
                             .with_size(gpui_component::Size::Small)
+                            .flex_shrink_0()
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(
@@ -463,11 +576,53 @@ impl FmScoutr {
                     ),
             )
             .child(
-                whole_units(heading)
-                    .text_xs()
+                h_flex()
                     .pl(px(16.))
-                    .text_color(cx.theme().muted_foreground),
+                    .gap_x_2()
+                    .gap_y_0p5()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_nowrap()
+                            .child(primary_line),
+                    )
+                    .when(last_played, |row| {
+                        row.child(
+                            h_flex()
+                                .debug_selector(|| String::from("career-last-played-badge"))
+                                .gap_1()
+                                .items_center()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(cx.theme().primary)
+                                .child(
+                                    Icon::new(Glyph::Clock)
+                                        .with_size(gpui_component::Size::Small)
+                                        .text_color(cx.theme().primary),
+                                )
+                                .child("Last played"),
+                        )
+                    }),
             )
+            .when_some(saved_line, |col, saved| {
+                col.child(
+                    div()
+                        .pl(px(16.))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_nowrap()
+                        .child(saved),
+                )
+            })
             .into_any_element()
     }
 
@@ -477,6 +632,7 @@ impl FmScoutr {
         entry: &SaveEntry,
         career: &str,
         selected: bool,
+        is_latest: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut row = v_flex()
@@ -526,6 +682,28 @@ impl FmScoutr {
                                 gpui_component::tooltip::Tooltip::new(file.clone())
                                     .build(window, cx)
                             })
+                    })
+                    .when(is_latest, |row| {
+                        row.child(
+                            h_flex()
+                                .debug_selector(move || format!("save-latest-badge-{index}"))
+                                .gap_1()
+                                .items_center()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(cx.theme().primary)
+                                .child(
+                                    Icon::new(Glyph::FileCheck)
+                                        .with_size(gpui_component::Size::Small)
+                                        .text_color(cx.theme().primary),
+                                )
+                                .child("Latest"),
+                        )
                     }),
             )
             .child(
@@ -565,6 +743,9 @@ impl FmScoutr {
                 let entry = entry.clone();
                 self.render_selected(entry, window, cx)
             }
+            // Manage and Home work standalone even when no save file has been selected yet.
+            None if self.view == View::Manage => self.render_manage(window, cx),
+            None if self.view == View::Home => self.render_home(window, cx),
             // The local feature: with no saves at all, offer a folder to search this session.
             None if !self.scanning && self.saves.is_empty() => self.render_empty_saves(cx),
             None => v_flex()
@@ -785,6 +966,9 @@ impl FmScoutr {
             View::Saves => self.render_saves(cx),
             View::Tables => self.render_tables(window, cx),
             View::Squad => self.render_squad(window, cx),
+            View::Manage => self.render_manage(window, cx),
+            View::Home => self.render_home(window, cx),
+            View::Fixtures => self.render_fixtures(window, cx),
         };
         content
             .child(self.render_view_switcher(cx))
@@ -981,9 +1165,9 @@ impl FmScoutr {
             .into_any_element()
     }
 
-    /// Seven views with their original keyboard shortcuts. The active view is visually distinct.
+    /// All top-level views with their keyboard shortcuts. The active view is visually distinct.
     pub(crate) fn render_view_switcher(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // Seven tabs do not fit one line in a narrow window, and a clipped tab is a tab a
+        // Ten tabs do not fit one line in a narrow window, and a clipped tab is a tab a
         // reader cannot click, so the row wraps instead.
         let mut row = h_flex()
             .gap_1()
@@ -992,7 +1176,7 @@ impl FmScoutr {
             .pb_2()
             .border_b_1()
             .border_color(cx.theme().border);
-        for (index, view) in View::ALL.into_iter().enumerate() {
+        for view in View::ALL {
             let active = self.view == view;
             let icon = match view {
                 View::Players => Glyph::Players,
@@ -1002,7 +1186,11 @@ impl FmScoutr {
                 View::Saves => Glyph::Archive,
                 View::Tables => Glyph::Table,
                 View::Squad => Glyph::Squad,
+                View::Manage => Glyph::Shield,
+                View::Home => Glyph::Trophy,
+                View::Fixtures => Glyph::CalendarClock,
             };
+            let label = self.tr(view.label());
             // The showing table is filled, the others ghosted, which is the pair this
             // component styles as selected and unselected tabs.
             let button = if active {
@@ -1016,8 +1204,8 @@ impl FmScoutr {
                     .child(
                         button
                             .icon(icon)
-                            .label(view.label())
-                            .tooltip(format!("{} (Alt+{})", view.label(), index + 1))
+                            .label(label)
+                            .tooltip(format!("{} ({})", label, view.shortcut_hint()))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 this.set_view(view, cx);
                             })),

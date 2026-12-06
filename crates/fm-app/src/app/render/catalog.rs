@@ -10,16 +10,32 @@ impl FmScoutr {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let noun = self.view.noun();
-        // Each catalog tab has its own search box, so a query typed in Clubs stays in Clubs.
-        let search_input = match self.view {
-            View::Catalog(view) => self.inputs.catalog_search(view).clone(),
-            _ => self.inputs.clubs_search.clone(),
+        let catalog_view = match self.view {
+            View::Catalog(view) => view,
+            _ => CatalogView::Clubs,
         };
-        let total = self.catalog_rows.len();
-        let visible = self.catalog_visible.len();
-        let summary = match &self.catalog_state {
-            LoadState::Ready => catalog_table::count_label(visible, total, noun),
-            _ => String::new(),
+        // Each catalog tab has its own search box, so a query typed in Clubs stays in Clubs.
+        let search_input = self.inputs.catalog_search(catalog_view).clone();
+        enum SlotLoad {
+            Empty,
+            Loading,
+            Ready,
+            Failed(String),
+        }
+        let (total, visible, slot_load) = {
+            let slot = self.catalog(catalog_view);
+            let load = match &slot.state {
+                LoadState::Empty => SlotLoad::Empty,
+                LoadState::Loading => SlotLoad::Loading,
+                LoadState::Ready => SlotLoad::Ready,
+                LoadState::Failed(error) => SlotLoad::Failed(error.clone()),
+            };
+            (slot.rows.len(), slot.visible.len(), load)
+        };
+        let summary = if matches!(slot_load, SlotLoad::Ready) {
+            catalog_table::count_label(visible, total, noun)
+        } else {
+            String::new()
         };
         let status: AnyElement = if let Some(error) = &self.search_error {
             div()
@@ -45,8 +61,8 @@ impl FmScoutr {
         } else {
             div().into_any_element()
         };
-        let body: AnyElement = match &self.catalog_state {
-            LoadState::Empty => {
+        let body: AnyElement = match slot_load {
+            SlotLoad::Empty => {
                 let message = if self.selected_snapshot_id().is_some() {
                     "Reading the imported rows…"
                 } else {
@@ -59,26 +75,32 @@ impl FmScoutr {
                     .child(message)
                     .into_any_element()
             }
-            LoadState::Loading => div()
+            SlotLoad::Loading => div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Loading records…")
                 .into_any_element(),
-            LoadState::Failed(error) => div()
+            SlotLoad::Failed(error) => div()
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read the rows: {error}"))
                 .into_any_element(),
-            LoadState::Ready => self.render_catalog_table(window, cx),
+            SlotLoad::Ready => self.render_catalog_table(window, cx),
         };
-        let scroll_hint = self.catalog_table.as_ref().is_some_and(|table| {
-            table
-                .read(cx)
-                .delegate()
-                .overflows(table_available_width(window, self.sidebar_collapsed))
-        });
+        let (scroll_hint, visible_empty, export_disabled) = {
+            let slot = self.catalog(catalog_view);
+            let scroll_hint = slot.table.as_ref().is_some_and(|table| {
+                table
+                    .read(cx)
+                    .delegate()
+                    .overflows(table_available_width(window, self.sidebar_collapsed))
+            });
+            let visible_empty = slot.visible.is_empty();
+            let export_disabled = !matches!(slot.state, LoadState::Ready) || visible_empty;
+            (scroll_hint, visible_empty, export_disabled)
+        };
         let summary = if scroll_hint {
             format!("{summary} · Scroll sideways for more columns")
         } else {
@@ -89,12 +111,11 @@ impl FmScoutr {
             View::Catalog(fm_store::View::Staff) => "Click a row for the profile",
             _ => "",
         };
-        let summary =
-            if summary.is_empty() || click_hint.is_empty() || self.catalog_visible.is_empty() {
-                summary
-            } else {
-                format!("{summary} · {click_hint}")
-            };
+        let summary = if summary.is_empty() || click_hint.is_empty() || visible_empty {
+            summary
+        } else {
+            format!("{summary} · {click_hint}")
+        };
         let staff_popup = (self.view == View::Catalog(fm_store::View::Staff)
             && self
                 .staff_profile
@@ -111,6 +132,9 @@ impl FmScoutr {
             .relative()
             .flex_1()
             .min_h(px(0.))
+            // Profile drawers cover this pane; rows the table lays out below it would otherwise
+            // paint beneath or alongside the overlay.
+            .overflow_hidden()
             .gap_2()
             .child(
                 h_flex()
@@ -141,10 +165,7 @@ impl FmScoutr {
                             .outline()
                             .small()
                             .label("Export CSV")
-                            .disabled(
-                                !matches!(self.catalog_state, LoadState::Ready)
-                                    || self.catalog_visible.is_empty(),
-                            )
+                            .disabled(export_disabled)
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 this.export_csv(cx);
                             })),
@@ -183,11 +204,23 @@ impl FmScoutr {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let catalog_view = match self.view {
+            View::Catalog(view) => view,
+            _ => CatalogView::Clubs,
+        };
+        let (rows_empty, visible_empty, table_missing) = {
+            let slot = self.catalog(catalog_view);
+            (
+                slot.rows.is_empty(),
+                slot.visible.is_empty(),
+                slot.table.is_none(),
+            )
+        };
         let mut body: AnyElement = div()
             .p_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(if self.catalog_rows.is_empty() {
+            .child(if rows_empty {
                 "This snapshot contains no records."
             } else if self.search_error.is_some() {
                 "Check the search or filter error above."
@@ -195,11 +228,12 @@ impl FmScoutr {
                 "No records match this name. Try a different name or clear the search."
             })
             .into_any_element();
-        if !self.catalog_visible.is_empty() {
-            if self.catalog_table.is_none() {
-                let headers = self.catalog_headers;
-                let rows = self.catalog_rows.clone();
-                let visible = self.catalog_visible.clone();
+        if !visible_empty {
+            if table_missing {
+                let (headers, rows, visible) = {
+                    let slot = self.catalog(catalog_view);
+                    (slot.headers, slot.rows.clone(), slot.visible.clone())
+                };
                 let graphics = self.graphics.clone();
                 let noun = self.view.row_noun();
                 let sidebar_collapsed = self.sidebar_collapsed;
@@ -215,24 +249,29 @@ impl FmScoutr {
                         cx,
                     )
                 });
-                self.catalog_table_subscription =
-                    Some(cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
-                        if let TableEvent::ColumnWidthsChanged(_) = event {
-                            table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
-                            return;
-                        }
-                        let TableEvent::SelectRow(line) = event else {
-                            return;
-                        };
-                        let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
-                            return;
-                        };
-                        this.catalog_row_clicked(row, cx);
-                    }));
-                self.catalog_table = Some(table);
+                let subscription = cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                    if let TableEvent::ColumnWidthsChanged(_) = event {
+                        table.update(cx, |state, _| state.delegate_mut().resized_by_hand());
+                        return;
+                    }
+                    let TableEvent::SelectRow(line) = event else {
+                        return;
+                    };
+                    let Some(row) = table.read(cx).delegate().row_at(*line).cloned() else {
+                        return;
+                    };
+                    table.update(cx, |state, _| {
+                        state.delegate_mut().select_uid(row.uid);
+                    });
+                    this.catalog_row_clicked(row, cx);
+                });
+                let slot = self.catalog_mut(catalog_view);
+                slot.table_subscription = Some(subscription);
+                slot.table = Some(table);
             }
             let table = self
-                .catalog_table
+                .catalog(catalog_view)
+                .table
                 .clone()
                 .expect("the catalog table state was just created");
             // The last text column takes the room the others leave, at any window width, so the
@@ -244,6 +283,9 @@ impl FmScoutr {
                 }
             });
             let height = self.data_table_height(window, false);
+            // The table's scrollbars paint on a layer of their own, above overlays drawn over
+            // the table; while a Club or Staff profile drawer covers it, they are not drawn.
+            let covered = self.club_profile.is_some() || self.staff_profile.is_some();
             body = v_flex()
                 .flex_1()
                 .min_h(px(0.))
@@ -253,9 +295,10 @@ impl FmScoutr {
                         // The delegate stripes its own rows: the component's stripe also draws
                         // blank filler rows under a short result, which read as data.
                         Table::new(&table)
+                            .large()
                             .stripe(false)
                             .bordered(false)
-                            .scrollbar_visible(true, true),
+                            .scrollbar_visible(!covered, !covered),
                     ),
                 )
                 .into_any_element();

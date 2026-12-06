@@ -332,8 +332,99 @@ impl FmScoutr {
         cx.notify();
     }
 
+    /// Open the staged editor for a squad player directly from the Squad tab's decoded JSON.
+    pub(super) fn start_squad_player_edit(
+        &mut self,
+        uid: u32,
+        name: String,
+        json: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_error = None;
+        let Some(entry) = self.selected_entry() else {
+            self.edit_error = Some(String::from(NO_SAVE_SELECTED));
+            cx.notify();
+            return;
+        };
+        if self.written_since_snapshot(entry) {
+            self.edit_error = Some(String::from(WRITTEN_BEFORE_EDITING));
+            cx.notify();
+            return;
+        }
+        match PlayerEdit::from_profile(uid, entry.path.clone(), name, json) {
+            Ok(edit) => {
+                self.player_edit = Some(edit);
+            }
+            Err(error) => self.edit_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Stage a user-defined custom bulk preset for confirmation in the Squad tab.
+    pub(super) fn stage_custom_bulk_preset(&mut self, cx: &mut Context<Self>) {
+        self.bulk_outcome = None;
+        let raw = self.custom_bulk_value.read(cx).value().trim().to_owned();
+        let Some(field) = fm_core::patch::Field::named(self.custom_bulk_field) else {
+            self.bulk_outcome = Some(Err(format!("Unknown field {:?}.", self.custom_bulk_field)));
+            cx.notify();
+            return;
+        };
+        let op = match self.custom_bulk_op {
+            fm_core::patch::PresetOp::Set(_) => match raw.parse::<u32>() {
+                Ok(v) => fm_core::patch::PresetOp::Set(v),
+                Err(_) => {
+                    self.bulk_outcome =
+                        Some(Err(String::from("Enter a non-negative whole number.")));
+                    cx.notify();
+                    return;
+                }
+            },
+            fm_core::patch::PresetOp::AtLeast(_) => match raw.parse::<u32>() {
+                Ok(v) => fm_core::patch::PresetOp::AtLeast(v),
+                Err(_) => {
+                    self.bulk_outcome =
+                        Some(Err(String::from("Enter a non-negative whole number.")));
+                    cx.notify();
+                    return;
+                }
+            },
+            fm_core::patch::PresetOp::Add(_) => match raw.parse::<i32>() {
+                Ok(v) => fm_core::patch::PresetOp::Add(v),
+                Err(_) => {
+                    self.bulk_outcome = Some(Err(String::from(
+                        "Enter a whole number delta (e.g. 1 or -1).",
+                    )));
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        let op_label = match op {
+            fm_core::patch::PresetOp::Set(v) => format!("= {v}"),
+            fm_core::patch::PresetOp::AtLeast(v) => format!(">= {v}"),
+            fm_core::patch::PresetOp::Add(v) => {
+                if v >= 0 {
+                    format!("+{v}")
+                } else {
+                    format!("{v}")
+                }
+            }
+        };
+        let name = format!(
+            "Custom: {} {op_label}",
+            labels::label(self.custom_bulk_field)
+        );
+        self.custom_bulk_preset = Some(fm_core::patch::Preset {
+            name: name.clone(),
+            fields: vec![fm_core::patch::PresetField { field, op }],
+        });
+        self.bulk_pending = Some(name);
+        cx.notify();
+    }
+
     /// Stage the confirmation of one built-in squad preset.
     pub(super) fn ask_bulk_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.custom_bulk_preset = None;
         self.bulk_pending = Some(name);
         self.bulk_outcome = None;
         cx.notify();
@@ -370,10 +461,17 @@ impl FmScoutr {
             cx.notify();
             return;
         }
-        let Some(preset) = fm_core::patch::builtin_presets()
-            .into_iter()
-            .find(|preset| preset.name == name)
-        else {
+        let preset = self
+            .custom_bulk_preset
+            .as_ref()
+            .filter(|preset| preset.name == name)
+            .cloned()
+            .or_else(|| {
+                fm_core::patch::builtin_presets()
+                    .into_iter()
+                    .find(|preset| preset.name == name)
+            });
+        let Some(preset) = preset else {
             self.bulk_outcome = Some(Err(format!("Unknown preset {name:?}.")));
             cx.notify();
             return;

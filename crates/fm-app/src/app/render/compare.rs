@@ -59,12 +59,7 @@ impl FmScoutr {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Compare"),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(summary),
-            );
+            .child(render_compare_summary(summary, cx));
         if !counts.is_empty() {
             heading = heading.child(
                 div()
@@ -141,9 +136,10 @@ impl FmScoutr {
                             })),
                     )
                     .child(
-                        // Wrapped rather than cut: the snapshot id at the end is what tells two
-                        // imports of one save apart.
-                        div().text_sm().flex_1().min_w(px(0.)).child(value),
+                        // Wrapped between semantic units rather than inside a date, so the
+                        // snapshot id stays visible and dates like `02/12/2029` never split
+                        // across two lines.
+                        render_picker_value(value, cx),
                     )
                     .child(
                         Button::new(newer)
@@ -491,6 +487,78 @@ impl FmScoutr {
             )
             .into_any_element()
     }
+}
+
+/// Render a Compare snapshot picker label without ever breaking a date like `02/12/2029`
+/// across two lines. `picker_label` formats snapshots as `"{save}  ·  {date}  ·  snapshot {id}"`.
+fn render_picker_value(value: String, cx: &Context<FmScoutr>) -> AnyElement {
+    let parts: Vec<&str> = value.split("  ·  ").collect();
+    if parts.len() <= 1 {
+        return div()
+            .text_sm()
+            .flex_1()
+            .min_w(px(0.))
+            .whitespace_nowrap()
+            .child(value)
+            .into_any_element();
+    }
+    let mut meta = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_1p5()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground);
+    for (idx, part) in parts[1..].iter().enumerate() {
+        if idx > 0 {
+            meta = meta.child(div().whitespace_nowrap().child("·"));
+        }
+        meta = meta.child(div().whitespace_nowrap().child((*part).to_owned()));
+    }
+    h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .gap_y_0p5()
+        .child(
+            div()
+                .min_w(px(0.))
+                .text_sm()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(parts[0].to_owned()),
+        )
+        .child(meta)
+        .into_any_element()
+}
+
+/// Render the Compare pair summary line so individual dates stay whole on one line.
+fn render_compare_summary(summary: String, cx: &Context<FmScoutr>) -> AnyElement {
+    if !summary.contains("  ·  ") && !summary.contains("  →  ") {
+        return div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(summary)
+            .into_any_element();
+    }
+    let mut row = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_1p5()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground);
+    for (side_idx, side) in summary.split("  →  ").enumerate() {
+        if side_idx > 0 {
+            row = row.child(div().whitespace_nowrap().child("→"));
+        }
+        for (part_idx, part) in side.split("  ·  ").enumerate() {
+            if part_idx > 0 {
+                row = row.child(div().whitespace_nowrap().child("·"));
+            }
+            row = row.child(div().whitespace_nowrap().child(part.to_owned()));
+        }
+    }
+    row.into_any_element()
 }
 
 /// The counts' full width: their eight columns and the gaps between them, so a narrow window

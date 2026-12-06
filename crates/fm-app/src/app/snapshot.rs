@@ -27,12 +27,15 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let event = match fm_store::Catalog::open_read_only(&path)
-                .and_then(|catalog| catalog.players(save_id))
-            {
-                Ok(rows) => Worker::Players {
+            let event = match fm_store::Catalog::open_read_only(&path).and_then(|catalog| {
+                let rows = catalog.players(save_id)?;
+                let nations = crate::nations::for_snapshot(&catalog, save_id).unwrap_or_default();
+                Ok((rows, nations))
+            }) {
+                Ok((rows, nations)) => Worker::Players {
                     save_id,
                     rows,
+                    nations,
                     ms: started.elapsed().as_secs_f64() * 1000.0,
                 },
                 Err(error) => Worker::PlayersFailed {
@@ -46,6 +49,7 @@ impl FmScoutr {
 
     pub(super) fn clear_players(&mut self) {
         self.players = Rc::new(Vec::new());
+        self.nations_map = Rc::new(HashMap::new());
         self.person_uids.clear();
         self.visible = Rc::new(Vec::new());
         self.table = None;
@@ -66,63 +70,85 @@ impl FmScoutr {
 
     /// Drop the browsable rows, so a view can never show another save's clubs or staff.
     pub(super) fn clear_catalog(&mut self) {
-        self.catalog_rows = Rc::new(Vec::new());
-        self.catalog_visible = Rc::new(Vec::new());
-        self.catalog_table = None;
-        self.catalog_state = LoadState::Empty;
-        self.catalog_headers = &[];
-        self.catalog_loaded = None;
+        self.clubs_catalog.clear();
+        self.staff_catalog.clear();
     }
 
-    /// Read the selected save's clubs or staff off the UI thread, once per save and view.
+    /// Read both Clubs and Staff for the selected snapshot off the UI thread on one SQLite
+    /// connection, prioritizing whichever catalog tab is currently visible and skipping any slot
+    /// already loaded for this snapshot.
     pub(super) fn load_catalog_rows(&mut self) {
-        let View::Catalog(view) = self.view else {
-            return;
-        };
         let Some(save_id) = self.selected_snapshot_id() else {
             self.clear_catalog();
             return;
         };
-        if self.catalog_loaded == Some((save_id, view)) {
+        let order = match self.view {
+            View::Catalog(CatalogView::Staff) => [CatalogView::Staff, CatalogView::Clubs],
+            _ => [CatalogView::Clubs, CatalogView::Staff],
+        };
+        let mut pending = Vec::new();
+        for view in order {
+            let slot = self.catalog_mut(view);
+            if slot.loaded_for == Some(save_id) {
+                continue;
+            }
+            slot.clear();
+            slot.loaded_for = Some(save_id);
+            slot.state = LoadState::Loading;
+            pending.push(view);
+        }
+        if pending.is_empty() {
             return;
         }
-        self.clear_catalog();
-        self.catalog_loaded = Some((save_id, view));
-        self.catalog_state = LoadState::Loading;
         let path = self.catalog_path.clone();
         let sender = self.sender.clone();
         thread::spawn(move || {
-            let started = Instant::now();
-            let event = match fm_store::Catalog::open_read_only(&path).and_then(|catalog| {
-                let mut table = view.read(&catalog, save_id)?;
-                if view == CatalogView::Clubs {
-                    let names = crate::nations::for_snapshot(&catalog, save_id)?;
-                    for row in &mut table.rows {
-                        if let Some(cell) = row.cells.get_mut(2)
-                            && let Some(name) = cell
-                                .as_ref()
-                                .and_then(|id| id.parse::<i64>().ok())
-                                .and_then(|id| names.get(&id))
-                        {
-                            *cell = Some(name.clone());
+            let catalog = match fm_store::Catalog::open_read_only(&path) {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    let msg = error.to_string();
+                    for view in pending {
+                        let _ = sender.send(Worker::CatalogRowsFailed {
+                            view,
+                            save_id,
+                            error: msg.clone(),
+                        });
+                    }
+                    return;
+                }
+            };
+            for view in pending {
+                let started = Instant::now();
+                let event = match view.read(&catalog, save_id).and_then(|mut table| {
+                    if view == CatalogView::Clubs {
+                        let names = crate::nations::for_snapshot(&catalog, save_id)?;
+                        for row in &mut table.rows {
+                            if let Some(cell) = row.cells.get_mut(2)
+                                && let Some(name) = cell
+                                    .as_ref()
+                                    .and_then(|id| id.parse::<i64>().ok())
+                                    .and_then(|id| names.get(&id))
+                            {
+                                *cell = Some(name.clone());
+                            }
                         }
                     }
-                }
-                Ok(table)
-            }) {
-                Ok(table) => Worker::CatalogRows {
-                    view,
-                    save_id,
-                    table,
-                    ms: started.elapsed().as_secs_f64() * 1000.0,
-                },
-                Err(error) => Worker::CatalogRowsFailed {
-                    view,
-                    save_id,
-                    error: error.to_string(),
-                },
-            };
-            let _ = sender.send(event);
+                    Ok(table)
+                }) {
+                    Ok(table) => Worker::CatalogRows {
+                        view,
+                        save_id,
+                        table,
+                        ms: started.elapsed().as_secs_f64() * 1000.0,
+                    },
+                    Err(error) => Worker::CatalogRowsFailed {
+                        view,
+                        save_id,
+                        error: error.to_string(),
+                    },
+                };
+                let _ = sender.send(event);
+            }
         });
     }
 
@@ -159,7 +185,11 @@ impl FmScoutr {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = fm_store::Catalog::open_read_only(&path)
-                .and_then(|catalog| catalog.player_profile(save_id, ordinal, uid))
+                .and_then(|catalog| {
+                    let json = catalog.player_profile(save_id, ordinal, uid)?;
+                    let names = crate::nations::for_snapshot(&catalog, save_id)?;
+                    Ok(json.map(|json| crate::nations::profile_json(json, &names)))
+                })
                 .map_err(|error| error.to_string());
             let _ = sender.send(Worker::PlayerProfile {
                 save_id,
@@ -262,6 +292,9 @@ impl FmScoutr {
             View::Saves => {}
             View::Tables => {}
             View::Squad => {}
+            View::Manage => {}
+            View::Home => {}
+            View::Fixtures => {}
         }
     }
 
@@ -337,23 +370,29 @@ impl FmScoutr {
             .to_string();
         let search = search.trim();
         self.queue_name_query(view.table(), search, cx);
-        let visible: Vec<u32> = if search.is_empty() {
-            (0..self.catalog_rows.len() as u32).collect()
-        } else {
-            match self.name_matches() {
-                Some(uids) => self
-                    .catalog_rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| uids.contains(&row.uid))
-                    .map(|(index, _)| index as u32)
-                    .collect(),
-                None => Vec::new(),
+        let visible: Vec<u32> = {
+            let rows = &self.catalog(view).rows;
+            if search.is_empty() {
+                (0..rows.len() as u32).collect()
+            } else {
+                match self.name_matches() {
+                    Some(uids) => rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| uids.contains(&row.uid))
+                        .map(|(index, _)| index as u32)
+                        .collect(),
+                    None => Vec::new(),
+                }
             }
         };
-        self.catalog_visible = Rc::new(visible);
-        if let Some(table) = self.catalog_table.clone() {
-            let visible = self.catalog_visible.clone();
+        let visible = Rc::new(visible);
+        let table = {
+            let slot = self.catalog_mut(view);
+            slot.visible = visible.clone();
+            slot.table.clone()
+        };
+        if let Some(table) = table {
             table.update(cx, |state, cx| {
                 // The delegate keeps the sort it holds: a search reorders what it keeps.
                 state.delegate_mut().show(visible);
@@ -443,7 +482,7 @@ impl FmScoutr {
 
     /// Write the visible rows to a CSV beside the catalog, with the same columns as the table.
     pub(super) fn export_csv(&mut self, cx: &mut Context<Self>) {
-        let result = self.write_csv();
+        let result = self.write_csv(cx);
         match &result {
             Ok(message) => println!("fm-scoutr: {message}"),
             Err(error) => println!("fm-scoutr: CSV export failed: {error}"),
@@ -452,7 +491,7 @@ impl FmScoutr {
         cx.notify();
     }
 
-    pub(super) fn write_csv(&self) -> Result<String, String> {
+    pub(super) fn write_csv(&self, cx: &Context<Self>) -> Result<String, String> {
         let directory = self
             .catalog_path
             .parent()
@@ -466,30 +505,44 @@ impl FmScoutr {
             .unwrap_or_default();
         let path = directory.join(format!("{}-{}.csv", slug(&name), self.view.slug()));
         let (header, lines) = match self.view {
-            View::Players => (
-                String::from(CSV_HEADER),
-                self.visible
-                    .iter()
-                    .filter_map(|&index| self.players.get(index as usize))
-                    .map(|player| csv_line(&player.row))
-                    .collect::<Vec<_>>(),
-            ),
-            View::Catalog(_) => (
-                catalog_table::csv_header(self.catalog_headers),
-                self.catalog_visible
-                    .iter()
-                    .filter_map(|&index| self.catalog_rows.get(index as usize))
-                    .map(|row| catalog_table::csv_line(self.catalog_headers, row))
-                    .collect::<Vec<_>>(),
-            ),
+            View::Players => {
+                let order: &[u32] = match self.table.as_ref() {
+                    Some(table) => table.read(cx).delegate().visible_order(),
+                    None => self.visible.as_slice(),
+                };
+                (
+                    String::from(CSV_HEADER),
+                    order
+                        .iter()
+                        .filter_map(|&index| self.players.get(index as usize))
+                        .map(|player| csv_line(&player.row))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            View::Catalog(view) => {
+                let slot = self.catalog(view);
+                let order: &[u32] = match slot.table.as_ref() {
+                    Some(table) => table.read(cx).delegate().visible_order(),
+                    None => slot.visible.as_slice(),
+                };
+                (
+                    catalog_table::csv_header(slot.headers),
+                    order
+                        .iter()
+                        .filter_map(|&index| slot.rows.get(index as usize))
+                        .map(|row| catalog_table::csv_line(slot.headers, row))
+                        .collect::<Vec<_>>(),
+                )
+            }
             // The Compare pane lists differences rather than rows of its own, and only the two
             // table views offer an export; the arm keeps the match exhaustive.
             View::Compare | View::Squad => (String::new(), Vec::new()),
             // The Saves pane lists copies rather than rows, and offers no export either.
             View::Saves => (String::new(), Vec::new()),
-            // The Tables pane reads the save file rather than the catalog, so it has no
-            // catalog rows to write; it offers no export.
-            View::Tables => (String::new(), Vec::new()),
+            // The Tables, Manage, Home and Fixtures panes do not export catalog rows.
+            View::Tables | View::Manage | View::Home | View::Fixtures => {
+                (String::new(), Vec::new())
+            }
         };
         let mut csv = String::with_capacity(lines.len() * 48 + header.len());
         csv.push_str(&header);

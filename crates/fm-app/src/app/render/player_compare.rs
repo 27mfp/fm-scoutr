@@ -363,14 +363,140 @@ fn display_rating(value: Option<u64>) -> String {
     value.map_or_else(|| "—".into(), |value| value.to_string())
 }
 
+fn parse_comparable_number(raw: &str) -> Option<f64> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // Strip optional wage period suffix (`/wk`, `/mo`, `/yr`).
+    for period in ["/wk", "/mo", "/yr"] {
+        if let Some(stripped) = s.strip_suffix(period) {
+            s = stripped.trim_end();
+            break;
+        }
+    }
+
+    // Strip optional unit or currency code suffix (`%`, `cm`, `kg`, `raw`, or 2-4 letter ISO code).
+    if let Some(stripped) = s.strip_suffix('%') {
+        s = stripped.trim_end();
+    } else if let Some(stripped) = s.strip_suffix("cm") {
+        s = stripped.trim_end();
+    } else if let Some(stripped) = s.strip_suffix("kg") {
+        s = stripped.trim_end();
+    } else if let Some(stripped) = s.strip_suffix(" raw") {
+        s = stripped.trim_end();
+    } else if let Some((head, tail)) = s.rsplit_once(' ')
+        && (2..=4).contains(&tail.len())
+        && tail.bytes().all(|byte| byte.is_ascii_uppercase())
+    {
+        s = head.trim_end();
+    }
+
+    // Strip optional leading currency symbol (`€`, `£`, `$`, `¥`, etc.) or short prefix (`R$`, `US$`).
+    for prefix in ["US$", "A$", "C$", "R$"] {
+        if let Some(stripped) = s.strip_prefix(prefix) {
+            s = stripped.trim_start();
+            break;
+        }
+    }
+    if let Some(first) = s.chars().next()
+        && is_currency_symbol(first)
+    {
+        s = s[first.len_utf8()..].trim_start();
+    }
+
+    // Optional compact magnitude suffix (`K`, `M`, `B`) immediately following a digit.
+    let mut multiplier = 1.0_f64;
+    if let Some(last) = s.chars().last()
+        && matches!(last, 'K' | 'k' | 'M' | 'm' | 'B' | 'b')
+        && s.len() > 1
+    {
+        let prefix = &s[..s.len() - 1];
+        if prefix.chars().last().is_some_and(|ch| ch.is_ascii_digit()) {
+            multiplier = match last {
+                'K' | 'k' => 1_000.0,
+                'M' | 'm' => 1_000_000.0,
+                'B' | 'b' => 1_000_000_000.0,
+                _ => 1.0,
+            };
+            s = prefix;
+        }
+    }
+
+    if s.is_empty() {
+        return None;
+    }
+
+    let mut chars = s.chars().peekable();
+    let mut cleaned = String::with_capacity(s.len());
+    if let Some(&sign) = chars.peek()
+        && (sign == '+' || sign == '-')
+    {
+        cleaned.push(sign);
+        chars.next();
+    }
+    let mut has_digit = false;
+    let mut has_dot = false;
+    for ch in chars {
+        match ch {
+            '0'..='9' => {
+                has_digit = true;
+                cleaned.push(ch);
+            }
+            ',' => {}
+            '.' if !has_dot => {
+                has_dot = true;
+                cleaned.push('.');
+            }
+            _ => return None,
+        }
+    }
+    if !has_digit {
+        return None;
+    }
+    let parsed = cleaned.parse::<f64>().ok()? * multiplier;
+    parsed.is_finite().then_some(parsed)
+}
+
+fn is_currency_symbol(ch: char) -> bool {
+    matches!(
+        ch,
+        '€' | '£'
+            | '$'
+            | '¥'
+            | '₹'
+            | '₩'
+            | '₽'
+            | '₺'
+            | '₴'
+            | '₫'
+            | '₪'
+            | '₱'
+            | '₡'
+            | '฿'
+            | '₦'
+            | '₲'
+            | '₵'
+            | '₸'
+            | '₼'
+            | '₾'
+            | '¤'
+            | '¢'
+    )
+}
+
 fn higher_text(left: &str, right: &str) -> Higher {
-    match (left.parse::<f64>(), right.parse::<f64>()) {
-        (Ok(left), Ok(right)) if left > right => Higher::Left,
-        (Ok(left), Ok(right)) if right > left => Higher::Right,
-        (Ok(_), Ok(_)) => Higher::Equal,
-        (Ok(_), Err(_)) => Higher::Left,
-        (Err(_), Ok(_)) => Higher::Right,
-        _ => Higher::Neither,
+    match (
+        parse_comparable_number(left),
+        parse_comparable_number(right),
+    ) {
+        (Some(left), Some(right)) if left > right => Higher::Left,
+        (Some(left), Some(right)) if right > left => Higher::Right,
+        (Some(_), Some(_)) => Higher::Equal,
+        (Some(_), None) => Higher::Left,
+        (None, Some(_)) => Higher::Right,
+        (None, None) => Higher::Neither,
     }
 }
 
@@ -417,4 +543,42 @@ fn value_row(label: &str, left: &str, right: &str, higher: Higher, cx: &App) -> 
                 .child(format!("{} {}", marker(higher, Higher::Right), right)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn higher_text_compares_currency_wages_heights_percentages_and_raw_numbers() {
+        assert_eq!(higher_text("€1,234,000", "€950,000"), Higher::Left);
+        assert_eq!(higher_text("£95,000/wk", "£120,000/wk"), Higher::Right);
+        assert_eq!(higher_text("1,234,567 EUR", "1,234,567 EUR"), Higher::Equal);
+        assert_eq!(higher_text("12,345 raw", "9,999 raw"), Higher::Left);
+        assert_eq!(higher_text("52,000 raw/yr", "60,000 raw/yr"), Higher::Right);
+        assert_eq!(higher_text("€1.5M", "€900K"), Higher::Left);
+
+        assert_eq!(higher_text("185 cm", "178 cm"), Higher::Left);
+        assert_eq!(higher_text("178 cm", "178 cm"), Higher::Equal);
+
+        assert_eq!(higher_text("92%", "88%"), Higher::Left);
+        assert_eq!(higher_text("88.5%", "91.2%"), Higher::Right);
+
+        assert_eq!(higher_text("155", "142"), Higher::Left);
+    }
+
+    #[test]
+    fn higher_text_handles_missing_placeholders_and_non_numeric_fields() {
+        assert_eq!(higher_text("€1,234,000", "—"), Higher::Left);
+        assert_eq!(higher_text("—", "185 cm"), Higher::Right);
+        assert_eq!(higher_text("—", "—"), Higher::Neither);
+        assert_eq!(higher_text("unavailable", "£50,000/wk"), Higher::Right);
+
+        // Dates, positions, and preferred foot must never be misparsed as numbers.
+        assert_eq!(higher_text("30/06/2029", "30/06/2028"), Higher::Neither);
+        assert_eq!(higher_text("2029-06-30", "2028-06-30"), Higher::Neither);
+        assert_eq!(higher_text("30 Jun 2029", "30 Jun 2028"), Higher::Neither);
+        assert_eq!(higher_text("DC, DM", "ST"), Higher::Neither);
+        assert_eq!(higher_text("Left", "Right"), Higher::Neither);
+    }
 }

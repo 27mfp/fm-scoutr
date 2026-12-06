@@ -17,13 +17,14 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_VERSIONS: [&str; 1] = ["2025-06-18"];
 
 mod desktop;
-mod fog;
+pub mod engine;
+pub mod fog;
 pub mod game;
 pub mod instructions;
-mod reply;
+pub mod reply;
 mod save;
 pub mod setup;
-mod tools;
+pub mod tools;
 mod validate;
 pub mod write_guard;
 

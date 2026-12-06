@@ -18,6 +18,10 @@ const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3_600;
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// How many saves each career shows by default before collapsing older backups.
+#[allow(dead_code)]
+pub const DEFAULT_VISIBLE_SAVES: usize = 3;
+
 /// One career in the sidebar: the name its containers carry, and its saves newest file first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
@@ -57,6 +61,14 @@ pub fn group_saves(entries: &[SaveEntry]) -> Vec<Group> {
             .then_with(|| a.name.cmp(&b.name))
     });
     groups
+}
+
+/// Index into `entries` of the most recently saved file of the most recently played career.
+#[allow(dead_code)]
+pub fn latest_save_index(entries: &[SaveEntry]) -> Option<usize> {
+    group_saves(entries)
+        .first()
+        .and_then(|group| group.saves.first().copied())
 }
 
 /// The newest file time of a group, or `None` when none of its files reports one.
@@ -628,5 +640,28 @@ mod tests {
             "Data imported 21/11/2026 18:04"
         );
         assert!(save_line(&machine()[0], &prefs).starts_with("25/07/2028  ·  saved "));
+    }
+
+    #[test]
+    fn latest_save_index_picks_the_newest_save_of_the_most_recently_played_career() {
+        assert_eq!(DEFAULT_VISIBLE_SAVES, 3);
+        assert_eq!(latest_save_index(&[]), None);
+
+        let entries = machine();
+        assert_eq!(latest_save_index(&entries), Some(0));
+
+        // Even when the newest career appears later in discovery order, its newest save wins.
+        let scrambled = vec![
+            save(
+                "Chelsea",
+                "chelsea-old.fm",
+                date(2026, 7, 10),
+                1_700_000_000,
+            ),
+            save("Benfica", "benfica-old.fm", date(2027, 1, 1), 1_750_000_000),
+            save("Benfica", "benfica-new.fm", date(2028, 5, 1), 1_795_000_000),
+            save("Chelsea", "chelsea-new.fm", date(2026, 8, 1), 1_780_000_000),
+        ];
+        assert_eq!(latest_save_index(&scrambled), Some(2));
     }
 }

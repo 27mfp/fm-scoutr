@@ -22,16 +22,18 @@ impl FmScoutr {
         self.start_squad(cx);
         self.start_saves(cx);
         self.start_tables(cx);
+        self.start_dashboard(cx);
+        self.start_fixtures(cx);
+        if matches!(self.view, View::Manage | View::Home) && self.manage.live.is_none() {
+            self.probe_live_game(cx);
+        }
         self.refilter(cx);
         cx.notify();
     }
 
-    /// Read the pair the Compare tab shows off the UI thread, once per pair. Only that tab
-    /// reads comparisons, so a caller never has to look at the view first.
+    /// Read the pair the Compare tab shows off the UI thread, once per pair. Preloads in the
+    /// background as soon as snapshots are available so switching to Compare is instant.
     pub(super) fn start_compare(&mut self, cx: &mut Context<Self>) {
-        if self.view != View::Compare {
-            return;
-        }
         let Some((old, new)) = self.compare.pending(&self.snapshots) else {
             cx.notify();
             return;
@@ -109,12 +111,10 @@ impl FmScoutr {
         }
     }
 
-    /// Point the Saves pane at the selected save. Leaving the tab and coming back keeps what was
-    /// read; selecting another save re-reads it.
+    /// Point the Saves pane at the selected save and preload its backups, prunable count and
+    /// edit journals off the UI thread. Leaving the tab and coming back keeps what was read;
+    /// selecting another save re-reads it.
     pub(super) fn start_saves(&mut self, cx: &mut Context<Self>) {
-        if self.view != View::Saves {
-            return;
-        }
         let Some(entry) = self.selected_entry() else {
             return;
         };
@@ -124,22 +124,40 @@ impl FmScoutr {
             return;
         }
         self.read_backup_folder(cx);
-        let listing = self.prunable();
-        self.saves_pane.take_prunable(listing);
+        self.start_prunable_scan();
+        self.start_journals_scan();
         cx.notify();
     }
 
-    /// Read the selected save's backup folder. A directory read of a handful of files, so it
-    /// runs here; the copy that fills the folder takes a worker thread.
+    /// Read the selected save's backup folder off the UI thread.
     pub(super) fn read_backup_folder(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry() else {
             return;
         };
         let save = entry.path.clone();
-        let root = backup::root();
-        let listing = backup::list_save(&save, &root).map_err(|error| error.to_string());
-        self.saves_pane.folder(listing, &root);
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let root = backup::root();
+            let listing = backup::list_save(&save, &root).map_err(|error| error.to_string());
+            let _ = sender.send(Worker::BackupFolder {
+                save,
+                root,
+                listing,
+            });
+        });
         cx.notify();
+    }
+
+    /// Count snapshots a prune would delete off the UI thread.
+    pub(super) fn start_prunable_scan(&self) {
+        let path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let listing = fm_store::Catalog::open_read_only(&path)
+                .and_then(|catalog| catalog.prunable(saves_view::PRUNE_KEEP, None))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::Prunable(listing));
+        });
     }
 
     /// The snapshots a prune would delete, counted by the store. The catalog is opened read-only
@@ -459,6 +477,53 @@ impl FmScoutr {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 let rows = squad_view::rows(&json);
                 let summary = squad_view::summary(rows.len(), &club_name, club_uid, ms);
+                // Also compute active typed injuries and loaned-out counts for the managed club.
+                if chosen.is_none() {
+                    let mut squad_uids = std::collections::HashSet::new();
+                    let mut player_names = std::collections::HashMap::new();
+                    for row in &rows {
+                        squad_uids.insert(row.uid);
+                        player_names.insert(row.uid, row.name.clone());
+                    }
+                    let injured = opened
+                        .table_limited("injuries", 50_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| {
+                            dashboard_view::parse_club_injuries(&t.rows, &squad_uids, &player_names)
+                                .len()
+                        })
+                        .unwrap_or(0);
+                    let loaned_out = opened
+                        .table_limited("players", 150_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| {
+                            t.rows
+                                .iter()
+                                .filter(|line| {
+                                    serde_json::from_str::<serde_json::Value>(line)
+                                        .ok()
+                                        .is_some_and(|v| {
+                                            v.get("on_loan").and_then(serde_json::Value::as_bool)
+                                                == Some(true)
+                                                && v.get("loan_parent_club_uid")
+                                                    .and_then(serde_json::Value::as_u64)
+                                                    == Some(u64::from(club_uid))
+                                                && v.get("club_uid")
+                                                    .and_then(serde_json::Value::as_u64)
+                                                    != Some(u64::from(club_uid))
+                                        })
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let _ = sender.send(Worker::SquadExtraCounts {
+                        save: save.clone(),
+                        injured,
+                        loaned_out,
+                    });
+                }
                 Ok((Some(club_name), rows, summary))
             });
             let event = match read {
@@ -520,6 +585,7 @@ impl FmScoutr {
             .cloned()
             .flatten()
             .unwrap_or_else(|| format!("Club {uid}"));
+        self.club_profile_tab = 0;
         self.club_profile = Some(ClubProfile::opening(save_id, uid, name));
         cx.notify();
         let path = self.catalog_path.clone();
@@ -589,4 +655,599 @@ impl FmScoutr {
         self.squad.choose(None);
         self.start_squad(cx);
     }
+
+    /// Open the selected `.fm` save ONCE on a background thread and progressively preload the
+    /// human manager's club identity, Squad, Fixtures, extra injury/loan counts, and Manager Home
+    /// Dashboard. Synthetic non-existent paths (such as headless test fixtures) skip disk I/O
+    /// automatically.
+    pub(super) fn preload_save_tabs(&mut self, cx: &mut Context<Self>) {
+        let source = self
+            .selected_entry()
+            .map(|entry| (entry.path.clone(), entry.modified));
+        if self.save_preload_source == source {
+            return;
+        }
+        let same_path_updated = self
+            .save_preload_source
+            .as_ref()
+            .zip(source.as_ref())
+            .is_some_and(|((old_path, _), (new_path, _))| old_path == new_path);
+        self.save_preload_source = source.clone();
+        self.managed_club_source = source.clone();
+        self.managed_club = None;
+        self.squad_injured_count = 0;
+        self.squad_loaned_out_count = 0;
+        self.update_my_club_highlight(cx);
+
+        let Some(entry) = self.selected_entry() else {
+            self.dashboard.reset();
+            self.fixtures = fixtures_view::FixturesView::new();
+            self.squad = squad_view::SquadView::new();
+            return;
+        };
+        let save = entry.path.clone();
+        let modified = entry.modified;
+        let save_date = entry
+            .info
+            .as_ref()
+            .and_then(|i| i.game_date)
+            .map(|d| d.to_string());
+        if !save.is_file() || entry.info.is_none() {
+            self.dashboard.reset();
+            self.fixtures = fixtures_view::FixturesView::new();
+            if self.squad.chosen_uid().is_some() && self.squad.chosen_for(&save).is_none() {
+                self.squad.choose(None);
+            }
+            return;
+        }
+
+        if same_path_updated {
+            self.dashboard.reset();
+            self.fixtures = fixtures_view::FixturesView::new();
+            if self.squad.chosen_for(&save).is_none() {
+                self.squad = squad_view::SquadView::new();
+            }
+        }
+        if self.squad.chosen_uid().is_some() && self.squad.chosen_for(&save).is_none() {
+            self.squad.choose(None);
+        }
+
+        let load_squad = self.squad.chosen_for(&save).is_none() && self.squad.begin(&save);
+        let load_dashboard = self.dashboard.begin(&save);
+        let load_fixtures = self.fixtures.begin(&save);
+        let catalog_path = self.catalog_path.clone();
+        let snapshot_id = self.selected_snapshot_id();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let opened = match fm_core::SaveFile::open(&save) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    let msg = error.to_string();
+                    let _ = sender.send(Worker::ManagedClub {
+                        save: save.clone(),
+                        modified,
+                        result: Err(msg.clone()),
+                    });
+                    if load_squad {
+                        let _ = sender.send(Worker::SquadFailed {
+                            save: save.clone(),
+                            chosen: None,
+                            error: msg.clone(),
+                        });
+                    }
+                    if load_fixtures {
+                        let _ = sender.send(Worker::FixturesLoaded {
+                            save: save.clone(),
+                            club_name: None,
+                            upcoming: Vec::new(),
+                            played: Vec::new(),
+                            error: Some(msg.clone()),
+                        });
+                    }
+                    if load_dashboard {
+                        let _ = sender.send(Worker::DashboardLoaded {
+                            save: save.clone(),
+                            result: Err(msg),
+                        });
+                    }
+                    return;
+                }
+            };
+
+            // 1. Managed club identity (fast: 1 row).
+            let managed_result = opened
+                .table_limited("managed-clubs", 1)
+                .map(|table| {
+                    table
+                        .as_ref()
+                        .and_then(|read| read.rows.first())
+                        .and_then(|row| squad_view::club(row))
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Worker::ManagedClub {
+                save: save.clone(),
+                modified,
+                result: managed_result.clone(),
+            });
+
+            let (club_uid, club_name) = match managed_result {
+                Ok(Some(club)) => club,
+                Ok(None) => {
+                    if load_squad {
+                        let _ = sender.send(Worker::Squad {
+                            save: save.clone(),
+                            chosen: None,
+                            club: None,
+                            rows: Vec::new(),
+                            summary: String::new(),
+                            ms: started.elapsed().as_secs_f64() * 1000.0,
+                        });
+                    }
+                    let no_club = String::from("No human-managed club found in this save.");
+                    if load_fixtures {
+                        let _ = sender.send(Worker::FixturesLoaded {
+                            save: save.clone(),
+                            club_name: None,
+                            upcoming: Vec::new(),
+                            played: Vec::new(),
+                            error: Some(no_club.clone()),
+                        });
+                    }
+                    if load_dashboard {
+                        let _ = sender.send(Worker::DashboardLoaded {
+                            save: save.clone(),
+                            result: Err(no_club),
+                        });
+                    }
+                    return;
+                }
+                Err(msg) => {
+                    if load_squad {
+                        let _ = sender.send(Worker::SquadFailed {
+                            save: save.clone(),
+                            chosen: None,
+                            error: msg.clone(),
+                        });
+                    }
+                    if load_fixtures {
+                        let _ = sender.send(Worker::FixturesLoaded {
+                            save: save.clone(),
+                            club_name: None,
+                            upcoming: Vec::new(),
+                            played: Vec::new(),
+                            error: Some(msg.clone()),
+                        });
+                    }
+                    if load_dashboard {
+                        let _ = sender.send(Worker::DashboardLoaded {
+                            save: save.clone(),
+                            result: Err(msg),
+                        });
+                    }
+                    return;
+                }
+            };
+
+            // 2. Managed club squad (reused for extra counts and Dashboard).
+            let mut player_jsons: Option<Vec<String>> = None;
+            let mut squad_uids = HashSet::new();
+            let mut player_names = HashMap::new();
+            if load_squad || load_dashboard {
+                let squad_started = Instant::now();
+                match fm_core::players::read_club(opened.container(), opened.info(), club_uid) {
+                    Ok(json) => {
+                        let squad_ms = squad_started.elapsed().as_secs_f64() * 1000.0;
+                        let rows = squad_view::rows(&json);
+                        for row in &rows {
+                            squad_uids.insert(row.uid);
+                            player_names.insert(row.uid, row.name.clone());
+                        }
+                        if load_squad {
+                            let summary =
+                                squad_view::summary(rows.len(), &club_name, club_uid, squad_ms);
+                            let _ = sender.send(Worker::Squad {
+                                save: save.clone(),
+                                chosen: None,
+                                club: Some(club_name.clone()),
+                                rows,
+                                summary,
+                                ms: started.elapsed().as_secs_f64() * 1000.0,
+                            });
+                        }
+                        player_jsons = Some(json);
+                    }
+                    Err(error) => {
+                        let msg = error.to_string();
+                        if load_squad {
+                            let _ = sender.send(Worker::SquadFailed {
+                                save: save.clone(),
+                                chosen: None,
+                                error: msg.clone(),
+                            });
+                        }
+                        if load_dashboard {
+                            let _ = sender.send(Worker::DashboardLoaded {
+                                save: save.clone(),
+                                result: Err(msg),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 3. Fixtures calendar + competition names (reused for Dashboard).
+            let competition_names = if load_fixtures || load_dashboard {
+                load_competition_names(&opened, &catalog_path, snapshot_id)
+            } else {
+                HashMap::new()
+            };
+            let mut fixture_jsons: Vec<String> = Vec::new();
+            if load_fixtures || load_dashboard {
+                match opened.table_limited("fixtures", 100_000) {
+                    Ok(table) => {
+                        let rows = table.map(|t| t.rows).unwrap_or_default();
+                        if load_fixtures {
+                            let (upcoming, played) =
+                                fixtures_view::parse_club_fixtures_with_competitions(
+                                    &rows,
+                                    club_uid,
+                                    &club_name,
+                                    save_date.as_deref(),
+                                    &competition_names,
+                                );
+                            let _ = sender.send(Worker::FixturesLoaded {
+                                save: save.clone(),
+                                club_name: Some(club_name.clone()),
+                                upcoming,
+                                played,
+                                error: None,
+                            });
+                        }
+                        fixture_jsons = rows;
+                    }
+                    Err(error) => {
+                        if load_fixtures {
+                            let _ = sender.send(Worker::FixturesLoaded {
+                                save: save.clone(),
+                                club_name: None,
+                                upcoming: Vec::new(),
+                                played: Vec::new(),
+                                error: Some(error.to_string()),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 4. Extra Squad counts + Dashboard summary (reusing already-decoded players & fixtures).
+            if let Some(player_jsons) = player_jsons {
+                let injury_jsons = opened
+                    .table_limited("injuries", 50_000)
+                    .ok()
+                    .flatten()
+                    .map(|t| t.rows)
+                    .unwrap_or_default();
+                let loaned_out = opened
+                    .table_limited("players", 150_000)
+                    .ok()
+                    .flatten()
+                    .map(|all_players| {
+                        all_players
+                            .rows
+                            .iter()
+                            .filter(|line| {
+                                serde_json::from_str::<serde_json::Value>(line)
+                                    .ok()
+                                    .is_some_and(|v| {
+                                        v.get("on_loan").and_then(serde_json::Value::as_bool)
+                                            == Some(true)
+                                            && v.get("loan_parent_club_uid")
+                                                .and_then(serde_json::Value::as_u64)
+                                                == Some(u64::from(club_uid))
+                                            && v.get("club_uid").and_then(serde_json::Value::as_u64)
+                                                != Some(u64::from(club_uid))
+                                    })
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let injured =
+                    dashboard_view::parse_club_injuries(&injury_jsons, &squad_uids, &player_names)
+                        .len();
+                let _ = sender.send(Worker::SquadExtraCounts {
+                    save: save.clone(),
+                    injured,
+                    loaned_out,
+                });
+
+                if load_dashboard {
+                    let finance_jsons = opened
+                        .table_limited("finances", 50_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.rows)
+                        .unwrap_or_default();
+                    let data = dashboard_view::build_dashboard_data_with_competitions(
+                        Some(club_uid),
+                        Some(club_name),
+                        save_date,
+                        &player_jsons,
+                        &fixture_jsons,
+                        &finance_jsons,
+                        &injury_jsons,
+                        loaned_out,
+                        &competition_names,
+                    );
+                    let _ = sender.send(Worker::DashboardLoaded {
+                        save,
+                        result: Ok(data),
+                    });
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Load the Manager Home Dashboard from the selected save on a worker thread.
+    pub(super) fn start_dashboard(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Home {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        let save_date = entry
+            .info
+            .as_ref()
+            .and_then(|i| i.game_date)
+            .map(|d| d.to_string());
+        if !self.dashboard.begin(&save) {
+            return;
+        }
+        let catalog_path = self.catalog_path.clone();
+        let snapshot_id = self.selected_snapshot_id();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_core::SaveFile::open(&save)
+                .map_err(|e| e.to_string())
+                .and_then(|opened| {
+                    let managed = opened
+                        .table_limited("managed-clubs", 1)
+                        .map_err(|e| e.to_string())?
+                        .and_then(|r| r.rows.first().and_then(|row| squad_view::club(row)));
+                    let Some((club_uid, club_name)) = managed else {
+                        return Err(String::from("No human-managed club found in this save."));
+                    };
+                    let player_jsons =
+                        fm_core::players::read_club(opened.container(), opened.info(), club_uid)
+                            .map_err(|e| e.to_string())?;
+                    let competition_names =
+                        load_competition_names(&opened, &catalog_path, snapshot_id);
+                    let fixture_jsons = opened
+                        .table_limited("fixtures", 100_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.rows)
+                        .unwrap_or_default();
+                    let finance_jsons = opened
+                        .table_limited("finances", 50_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.rows)
+                        .unwrap_or_default();
+                    let injury_jsons = opened
+                        .table_limited("injuries", 50_000)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.rows)
+                        .unwrap_or_default();
+                    let loaned_out = opened
+                        .table_limited("players", 150_000)
+                        .ok()
+                        .flatten()
+                        .map(|all_players| {
+                            all_players
+                                .rows
+                                .iter()
+                                .filter(|line| {
+                                    serde_json::from_str::<serde_json::Value>(line)
+                                        .ok()
+                                        .is_some_and(|v| {
+                                            v.get("on_loan").and_then(serde_json::Value::as_bool)
+                                                == Some(true)
+                                                && v.get("loan_parent_club_uid")
+                                                    .and_then(serde_json::Value::as_u64)
+                                                    == Some(u64::from(club_uid))
+                                                && v.get("club_uid")
+                                                    .and_then(serde_json::Value::as_u64)
+                                                    != Some(u64::from(club_uid))
+                                        })
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let data = dashboard_view::build_dashboard_data_with_competitions(
+                        Some(club_uid),
+                        Some(club_name),
+                        save_date,
+                        &player_jsons,
+                        &fixture_jsons,
+                        &finance_jsons,
+                        &injury_jsons,
+                        loaned_out,
+                        &competition_names,
+                    );
+                    Ok(data)
+                });
+            let _ = sender.send(Worker::DashboardLoaded { save, result });
+        });
+        cx.notify();
+    }
+
+    /// Load the managed club's fixture calendar from the selected save on a worker thread.
+    pub(super) fn start_fixtures(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Fixtures {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let save = entry.path.clone();
+        let save_date = entry
+            .info
+            .as_ref()
+            .and_then(|i| i.game_date)
+            .map(|d| d.to_string());
+        if !self.fixtures.begin(&save) {
+            return;
+        }
+        let catalog_path = self.catalog_path.clone();
+        let snapshot_id = self.selected_snapshot_id();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let outcome = fm_core::SaveFile::open(&save)
+                .map_err(|e| e.to_string())
+                .and_then(|opened| {
+                    let managed = opened
+                        .table_limited("managed-clubs", 1)
+                        .map_err(|e| e.to_string())?
+                        .and_then(|r| r.rows.first().and_then(|row| squad_view::club(row)));
+                    let Some((club_uid, club_name)) = managed else {
+                        return Err(String::from("No human-managed club found in this save."));
+                    };
+                    let competition_names =
+                        load_competition_names(&opened, &catalog_path, snapshot_id);
+                    let fixtures = opened
+                        .table_limited("fixtures", 100_000)
+                        .map_err(|e| e.to_string())?
+                        .map(|t| t.rows)
+                        .unwrap_or_default();
+                    let (upcoming, played) = fixtures_view::parse_club_fixtures_with_competitions(
+                        &fixtures,
+                        club_uid,
+                        &club_name,
+                        save_date.as_deref(),
+                        &competition_names,
+                    );
+                    Ok((club_name, upcoming, played))
+                });
+            let event = match outcome {
+                Ok((club_name, upcoming, played)) => Worker::FixturesLoaded {
+                    save,
+                    club_name: Some(club_name),
+                    upcoming,
+                    played,
+                    error: None,
+                },
+                Err(error) => Worker::FixturesLoaded {
+                    save,
+                    club_name: None,
+                    upcoming: Vec::new(),
+                    played: Vec::new(),
+                    error: Some(error),
+                },
+            };
+            let _ = sender.send(event);
+        });
+        cx.notify();
+    }
+
+    /// Select a fixture row and decode per-player match depth stats for played matches.
+    pub(super) fn select_fixture_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.fixtures.select(Some(index));
+        let Some(row) = self.fixtures.selected_row().cloned() else {
+            cx.notify();
+            return;
+        };
+        if !row.played {
+            cx.notify();
+            return;
+        }
+        let Some(save) = self.fixtures.save.clone() else {
+            cx.notify();
+            return;
+        };
+        let date = row.date.clone();
+        let opponent = row.opponent.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let stats = fm_core::SaveFile::open(&save)
+                .ok()
+                .and_then(|opened| opened.table_limited("player-match-stats", 200_000).ok())
+                .flatten()
+                .map(|t| {
+                    fixtures_view::parse_match_player_stats(&t.rows, &date, Some(&opponent), None)
+                })
+                .unwrap_or_default();
+            let _ = sender.send(Worker::FixtureMatchDepth { save, date, stats });
+        });
+        cx.notify();
+    }
+
+    /// Load multi-snapshot progression for the currently open player across all career snapshots.
+    pub(super) fn start_player_progression(&mut self, uid: i64, cx: &mut Context<Self>) {
+        let Some(career) = self.selected_entry().map(|e| e.name.clone()) else {
+            return;
+        };
+        if self
+            .player_progression
+            .as_ref()
+            .is_some_and(|p| p.career == career && p.uid == uid)
+        {
+            return;
+        }
+        self.player_progression = Some(PlayerProgression {
+            career: career.clone(),
+            uid,
+            load: ProgressionLoad::Loading,
+        });
+        let catalog_path = self.catalog_path.clone();
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            let result = fm_store::Catalog::open_read_only(&catalog_path)
+                .and_then(|catalog| catalog.player_progression(&career, uid))
+                .map_err(|e| e.to_string());
+            let _ = sender.send(Worker::PlayerProgressionLoaded {
+                career,
+                uid,
+                result,
+            });
+        });
+        cx.notify();
+    }
+}
+
+/// Resolve `competition_id -> name` for fixtures from the configured competition names CSV
+/// (`crate::names::load()`) via `fm_core`'s `competitions` table, falling back to any named
+/// `competitions` rows already imported into the catalog snapshot.
+fn load_competition_names(
+    opened: &fm_core::SaveFile,
+    catalog_path: &Path,
+    snapshot_id: Option<i64>,
+) -> HashMap<u64, String> {
+    if let Ok(Some(external)) = crate::names::load()
+        && let Ok(Some(table)) = fm_core::tables::read_with(
+            opened.container(),
+            opened.info(),
+            "competitions",
+            Some(&external),
+        )
+    {
+        let resolved = fixtures_view::parse_competition_names(&table.rows);
+        if !resolved.is_empty() {
+            return resolved;
+        }
+    }
+    if let Some(save_id) = snapshot_id
+        && let Ok(catalog) = fm_store::Catalog::open_read_only(catalog_path)
+        && let Ok(rows) = catalog.table_rows(save_id, "competitions", 0, 20_000)
+    {
+        let resolved = fixtures_view::parse_competition_names(&rows);
+        if !resolved.is_empty() {
+            return resolved;
+        }
+    }
+    HashMap::new()
 }

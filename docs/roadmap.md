@@ -130,3 +130,47 @@ policy above rather than by disk luck: the three snapshots the comparison was me
 22. **Expand MCP coverage by action.** The updated [checklist](progress.md) records unimplemented
     live actions separately. Offline MCP tools now also expose native tables, catalog snapshots
     and comparison, backups, verified patches, presets and undo.
+
+23. **Done — Standalone desktop career & save management (`fm-app` + `fm_mcp::engine`).** The
+    desktop window (`fm-scoutr`) embeds the live-game and save-management engine directly
+    in-process without requiring an MCP client or stdio transport. The eighth tab (**Manage**,
+    `Alt+8`, plus sidebar **Manage Game**) exposes all 158 registered live and save actions across
+    12 domain sub-tabs (Career, Inbox, Tactics, Match Day, Squad, Recruitment, Club & Board, Staff,
+    Training, Save Tools, Diagnostics and searchable All Actions), a live bridge lifecycle bar with
+    opt-in **Auto-poll (5s)**, **Blocker Alert Banner** and **Cancel** for waiting actions, a 2D
+    tactical pitch view, interactive domain boards (Inbox, Tactics, Team/Opposition Instructions,
+    Set Pieces, Match Day & Team Sheet, Squad, Recruitment/Transfers/Clauses/Scouting, Club Vision
+    & Standings, Data Hub, Opposition Report, Staff & Responsibilities, Training & Intensity),
+    schema-driven typed forms with structured array/object JSON editors (**Raw JSON** toggle) and
+    two-step **Preview (Dry Run)** → **Apply** with `expect` batch guards, structured result
+    tables, cross-tab live shortcuts, persistent **Edit History & Undo** in **Saves**, and
+    **Settings → Live Game Bridge** (custom address, Fog of War, Auto-poll 5s, Steam launch
+    helper, Bridge Doctor and BepInEx plugin preview/install).
+
+24. **Done — Desktop Wave 2 (dashboard, fixtures, tactical solver, notes & workflow polish).**
+    Expanded `fm-app` to ten tabs (`Alt+1`–`Alt+0`) plus a window-wide **Command Palette**
+    (`Ctrl+K`) and English / Português UI localization:
+    - **Home (`Alt+9`):** manager dashboard with next match, recent results, squad health
+      (including offline active typed injuries and loaned-out counts), latest monthly finances,
+      live bridge status with **Blocker Alert Banner**, and quick navigation.
+    - **Fixtures (`Alt+0`):** managed club schedule with `All` / `Upcoming` / `Played` filters and
+      clickable per-player match depth stats (`player-match-stats`).
+    - **Players & Clubs:** bidirectional live **shortlist** sync (**Sync from Live Game**), player
+      **profile drawer** FM **Role Suitability** badges (19 roles), multi-snapshot **Progression**
+      across imported career snapshots, and per-career **Manager Notes** / **Club Notes**
+      (`notes.json`).
+    - **Squad & Editing:** offline **Injured** and **Loaned-out** counts, collapsible **Best XI &
+      Roles** solver (19 roles across 6 formations with a 2D pitch and live lineup jump), full
+      63-field multi-field **Custom Edit** drafts with atomic saved custom **presets**
+      (`custom-presets.json`), direct player stat edit, and post-edit **Load edited copy in Live
+      Game** (plus **Load in Live Game** in **Saves**).
+
+25. **Still open:**
+    - **Remaining live game actions (6 `missing` rows in [`progress.md`](progress.md)):**
+      advanced career setup, changing or cancelling an existing friendly, deleting a recruitment
+      focus, setting international participation restrictions, editing the code of conduct /
+      applying sanctions, and managing full training schedules — each still needs verified UI
+      **locators** captured in the isolated live FM27 session.
+    - **Variable-length `.fm` binary writes (`fm-core`):** names, contracts and transfers between
+      clubs remain out of scope for the save **patch** writer, which writes only **fixed-width
+      edits** into verified copies.

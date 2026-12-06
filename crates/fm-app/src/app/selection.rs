@@ -215,7 +215,7 @@ impl FmScoutr {
         self.bulk_first_team_only = true;
         self.bulk_save = None;
         self.refresh_save_time();
-        self.start_managed_club(cx);
+        self.preload_save_tabs(cx);
         if let Some(entry) = self.saves.get(index) {
             // The identity read's cost, which the identity area no longer shows.
             println!(
@@ -232,54 +232,11 @@ impl FmScoutr {
         self.start_tables(cx);
         self.start_compare(cx);
         self.start_squad(cx);
+        self.start_dashboard(cx);
+        self.start_fixtures(cx);
         self.refilter(cx);
         self.maybe_auto_import(cx);
         cx.notify();
-    }
-
-    /// Read only the human manager's club identity from the selected save. Never infer
-    /// membership from display names: two clubs can have similar names, and a single club
-    /// contains its senior and youth teams under the same stable club UID.
-    pub(super) fn start_managed_club(&mut self, cx: &mut Context<Self>) {
-        let source = self
-            .selected_entry()
-            .map(|entry| (entry.path.clone(), entry.modified));
-        if self.managed_club_source == source {
-            return;
-        }
-        self.managed_club_source = source.clone();
-        self.managed_club = None;
-        self.update_my_club_highlight(cx);
-        let Some((save, modified)) = source else {
-            return;
-        };
-        // Headless GPUI tests fabricate saves and inject worker results. Do not open the
-        // reader's real FM files from a headless test that happens to scan this machine.
-        #[cfg(test)]
-        {
-            let _ = (save, modified);
-            return;
-        }
-        #[cfg(not(test))]
-        {
-            let sender = self.sender.clone();
-            thread::spawn(move || {
-                let result = (|| {
-                    let opened = fm_core::SaveFile::open(&save)?;
-                    let table = opened.table_limited("managed-clubs", 1)?;
-                    Ok(table
-                        .as_ref()
-                        .and_then(|read| read.rows.first())
-                        .and_then(|row| squad_view::club(row)))
-                })()
-                .map_err(|error: fm_core::Error| error.to_string());
-                let _ = sender.send(Worker::ManagedClub {
-                    save,
-                    modified,
-                    result,
-                });
-            });
-        }
     }
 
     /// The managed club's gender (`0` = men's, `1` = women's), read from its players' rows in the

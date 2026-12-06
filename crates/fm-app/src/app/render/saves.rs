@@ -144,17 +144,29 @@ impl FmScoutr {
         let backups_section = v_flex()
             .gap_2()
             .p_3()
-            .rounded_md()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
             .bg(cx.theme().group_box)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Backups"),
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                Icon::new(Glyph::Archive)
+                                    .with_size(gpui_component::Size::Small)
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Backups"),
+                            ),
                     )
                     .child(
                         div()
@@ -246,17 +258,29 @@ impl FmScoutr {
         let prune_section = v_flex()
             .gap_2()
             .p_3()
-            .rounded_md()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
             .bg(cx.theme().group_box)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Prune catalog"),
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                Icon::new(Glyph::Database)
+                                    .with_size(gpui_component::Size::Small)
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Prune catalog"),
+                            ),
                     )
                     .child(
                         div()
@@ -321,6 +345,8 @@ impl FmScoutr {
                 )
             });
 
+        let journals_section = self.render_edit_journals(cx);
+
         v_flex()
             .id("saves-pane")
             .debug_selector(|| String::from("saves-pane"))
@@ -332,21 +358,220 @@ impl FmScoutr {
                 h_flex()
                     .gap_3()
                     .items_center()
+                    .justify_between()
+                    .flex_wrap()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Saves"),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Icon::new(Glyph::Archive)
+                                    .with_size(gpui_component::Size::Small)
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Saves"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("copies of the selected save, catalog retention and edit undo history"),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("copies of the selected save, and the catalog's retention"),
+                            .debug_selector(|| String::from("saves-load-live"))
+                            .child(
+                                Button::new("saves-load-live")
+                                    .small()
+                                    .outline()
+                                    .icon(Glyph::Sparkles)
+                                    .label("Load in Live Game")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.open_load_selected_save_in_game(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .child(backups_section)
             .child(prune_section)
+            .child(journals_section)
+            .into_any_element()
+    }
+
+    /// Persisted JSONL edit journals under `<catalog_dir>/edits/`, so any past save patch can be
+    /// undone even across app restarts.
+    fn render_edit_journals(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let journals = self.edit_journals.clone();
+        let undoing = self.journal_undo_running.clone();
+        let outcome = self.journal_undo_outcome.as_ref().map(|(path, res)| {
+            (
+                path.clone(),
+                match res {
+                    Ok(report) => Ok(format!(
+                        "Restored {} field(s) into {} in {:.0} ms",
+                        report.edits,
+                        report.output.display(),
+                        report.ms
+                    )),
+                    Err(err) => Err(err.clone()),
+                },
+            )
+        });
+
+        let mut rows = v_flex().gap_1();
+        for (idx, item) in journals.iter().enumerate() {
+            let j_path = item.path.clone();
+            let out_path = item.output_path.clone();
+            let is_running = undoing.as_ref() == Some(&item.path);
+            let fields = if item.sample_fields.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", item.sample_fields.join(", "))
+            };
+            rows = rows.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(format!(
+                                        "{} ({} edit(s){fields})",
+                                        item.output_name, item.edit_count
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(format!(
+                                        "From {} · {} · {}",
+                                        item.source_name,
+                                        item.timestamp,
+                                        if item.output_exists {
+                                            "copy on disk"
+                                        } else {
+                                            "edited copy missing"
+                                        }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("journal-undo-{idx}"))
+                            .child(
+                                Button::new(("journal-undo", idx))
+                                    .small()
+                                    .outline()
+                                    .label(if is_running { "Undoing…" } else { "Undo" })
+                                    .disabled(undoing.is_some() || !item.output_exists)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.start_journal_undo(
+                                            j_path.clone(),
+                                            out_path.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        let body: AnyElement = if journals.is_empty() {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("No edit journals yet. Player edits and squad presets record journals here for undo.")
+                .into_any_element()
+        } else {
+            div()
+                .id("edit-journals-scroll")
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .child(rows)
+                .into_any_element()
+        };
+
+        v_flex()
+            .debug_selector(|| String::from("saves-edit-journals"))
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().group_box)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Icon::new(Glyph::Clock)
+                                    .with_size(gpui_component::Size::Small)
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Edit history & undo"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} journal(s)", journals.len())),
+                            ),
+                    )
+                    .child(
+                        Button::new("refresh-journals")
+                            .small()
+                            .ghost()
+                            .icon(Glyph::Refresh)
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.start_journals_scan();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(outcome, |section, (_, res)| {
+                section.child(
+                    div()
+                        .text_xs()
+                        .text_color(if res.is_ok() {
+                            cx.theme().success
+                        } else {
+                            cx.theme().danger
+                        })
+                        .child(match res {
+                            Ok(msg) | Err(msg) => msg,
+                        }),
+                )
+            })
+            .child(body)
             .into_any_element()
     }
 }

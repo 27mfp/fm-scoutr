@@ -4,12 +4,15 @@
 //! snapshots. Decoding a save and writing the catalog stay in `fm-core` and `fm-store`.
 
 mod app;
+mod custom_presets;
 mod filters;
 mod graphics;
+mod i18n;
 mod icons;
 mod labels;
 mod names;
 mod nations;
+mod notes;
 mod panes;
 mod player_compare;
 mod player_edit;
@@ -20,7 +23,8 @@ mod shortlist;
 mod widgets;
 
 use panes::{
-    club_profile, compare_view, saves_list, saves_view, squad_view, staff_profile, tables_view,
+    club_profile, compare_view, dashboard_view, fixtures_view, manage_boards, manage_forms,
+    manage_view, saves_list, saves_view, squad_view, staff_profile, tables_view, tactical_ai,
 };
 use widgets::{catalog_table, players_table, table_width};
 

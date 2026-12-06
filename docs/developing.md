@@ -14,8 +14,7 @@ corresponding `FM_SCOUTR_` name.
 
 | Variable | What it changes | Default |
 |---|---|---|
-| `FM27_SCOUT` | the scout folder: test saves and the `fmsave` venv | `~/Games/FM27-test/scout` |
-| `FM27_SCOUT_VENV` | that venv's Python | `$FM27_SCOUT/.venv/bin/python` |
+| `FM27_SCOUT_VENV` | Python executable for the `fmsave` virtualenv (used by the differential harnesses and layout generator) | — |
 | `FM_SCOUTR_CATALOG` | the app's catalog | `$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3` |
 | `FM_SCOUTR_SAVES` | replace the save search with a `PATH`-separated list of directories | the probed roots below |
 | `FM_SCOUTR_GRAPHICS` | graphics folders, separated by `:` | the game's and the user's graphics folders |
@@ -34,10 +33,16 @@ corresponding `FM_SCOUTR_` name.
 
 ## Save roots
 
-The app and both harnesses share one search order (`tools/harness/save_search.py`): the folder holding the
-**live save** (`<scout>/state/current.fm`), `<scout>/../saves`, and the Proton prefix's `games`
-folder, four folders deep. The game defaults to Steam Cloud, so a save may be under `cloud/games`
-inside the prefix rather than under `Documents/`.
+The app, MCP server, and both differential harnesses share one search order (`crates/fm-core/src/saves.rs`
+and `tools/harness/save_search.py`): Proton prefixes across the primary Steam roots and any secondary
+libraries in `steamapps/libraryfolders.vdf` (`Documents/Sports Interactive/<version>/{games, cloud/games}`
+and `AppData/Local/Sports Interactive/<version>/cloud/games`), plain Wine prefixes (`~/.wine`),
+native Linux (`~/Documents/Sports Interactive` and `~/.local/share/Sports Interactive`), macOS
+(`~/Library/Application Support/Sports Interactive`), and Windows (`$USERPROFILE/Documents`,
+`OneDrive/Documents`, and `$USERPROFILE/AppData/Local/Sports Interactive/<version>/cloud/games`),
+walked four folders deep. The game defaults to Steam Cloud, so a save is often under `cloud/games`
+inside `AppData/Local` rather than under `Documents/`. Set `FM_SCOUTR_SAVES` to replace discovery
+with an explicit `PATH`-separated list of directories.
 
 ## Build, test and lint
 
@@ -112,6 +117,6 @@ Host state, not part of the build and not expected to be true elsewhere:
 - Player data, graphics and editor data:
   `~/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/`
 - Saves: the careers in the Proton prefix's Steam Cloud folder
-  (`AppData/Local/Sports Interactive/Football Manager 27/cloud/games`), test copies in
-  `~/Games/FM27-test/saves/`, the live save at `~/Games/FM27-test/scout/state/current.fm`, and the game's own
-  `last save overwrite backup.fm`.
+  (`AppData/Local/Sports Interactive/Football Manager 27/cloud/games`), local saves under
+  `Documents/Sports Interactive/Football Manager 27/games/`, and the game's own
+  `last save overwrite backup.fm`. Use `FM_SCOUTR_SAVES` to point at any extra save folders.

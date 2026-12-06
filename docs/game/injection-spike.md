@@ -11,10 +11,7 @@ runtime does not own hangs or breaks save loads, and a BepInEx 6 C# plugin now h
 inside the game's own managed runtime. `winmm.c` and `winmm.def` were the proxy that put a payload
 in the `winmm.dll` slot; they are retired because the shipped `winmm.dll` is the crack's loader,
 and replacing it removes the bypass, so injection moved to (`version.def`, the forwarder list for
-the `version.dll` slot) and then to BepInEx, which needs neither. `image.py` managed the QEMU lab's
-disk image — installing the DLL, repairing guest kernel modules and reading the payload's output
-back — and is retired with the lab itself; the save reader and the game's own files replace that
-channel. `inbox_ocr.py` read the inbox from screenshots and was already unreliable (it mispaired a
+the `version.dll` slot) and then to BepInEx, which needs neither. `inbox_ocr.py` read the inbox from screenshots and was already unreliable (it mispaired a
 row and lost a timestamp digit); it is replaced by the bridge, with the save reader as the offline
 source. `unityfs.py` was a first attempt at decoding UnityFS layout bundles, never finished (it did
 not decode the blocks-info table), and is replaced by runtime inspection through BepInEx.
