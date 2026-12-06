@@ -2860,8 +2860,16 @@ mod coaches_manage {
     use crate::game::ui::{self, matches_any, open_panels};
 
     const COACHES_STEP: &str = "TrainingCoaches";
-    const COACHES_TAB_LABELS: [&str; 3] = ["Preparadores", "Treinadores", "Coaches"];
-    const COACHES_ANCHORS: [&str; 4] = [
+    const COACHES_TAB_LABELS: [&str; 5] = [
+        "Tarefas de Preparadores",
+        "Coach Assignments",
+        "Preparadores",
+        "Treinadores",
+        "Coaches",
+    ];
+    const COACHES_ANCHORS: [&str; 6] = [
+        "TrainingCoachAssignmentsTool",
+        "TrainingCoachAssignment",
         "CoachAssignments",
         "TrainingCoachesCard",
         "TrainingCoachesTool",
@@ -3362,7 +3370,9 @@ mod coaches_manage {
                 || el.under("staff-name-button-template")
                 || el.under("person-name-button-template")
                 || el.under("player-name-button-template")
-                || el.under("CoachName"))
+                || el.under("CoachName")
+                || (el.text.as_deref().is_some_and(|t| t.contains("<link="))
+                    && el.ancestors.iter().any(|a| a.contains("player_non-cell"))))
     }
 
     fn is_category_header_element(el: &Element) -> bool {
@@ -3370,6 +3380,7 @@ mod coaches_manage {
             && plain(el).is_some()
             && (el.under("CategoryHeader")
                 || el.under("ColumnHeader")
+                || el.under("TIFO-TableHeaderTemplate")
                 || el.ancestors.first().map(String::as_str) == Some("Header"))
     }
 
@@ -3386,18 +3397,30 @@ mod coaches_manage {
     ) -> (Vec<CoachRow>, Vec<CoachCategory>) {
         // Collect category headers from UI when bound category records are absent.
         if categories.is_empty() {
+            let mut ui_headers: Vec<String> = Vec::new();
             for el in texts.iter().filter(|el| is_category_header_element(el)) {
                 if let Some(name) = plain(el)
-                    && !categories
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case(&name))
+                    && !ui_headers.iter().any(|h| h.eq_ignore_ascii_case(&name))
                 {
-                    categories.push(CoachCategory {
-                        name,
-                        rating: None,
-                        workload: None,
-                    });
+                    ui_headers.push(name);
                 }
+            }
+            // On FM 27's TrainingCoachAssignmentsTool table, column 0 is "Preparador" / "Coach"
+            // before the 9 training category columns ("Táct At", "Técn At", ..., "TBP").
+            if ui_headers.len() >= 2
+                && ui_headers.first().is_some_and(|h| {
+                    let norm = h.trim().to_lowercase();
+                    norm == "preparador" || norm == "coach" || norm == "coaches" || norm == "staff"
+                })
+            {
+                ui_headers.remove(0);
+            }
+            for name in ui_headers {
+                categories.push(CoachCategory {
+                    name,
+                    rating: None,
+                    workload: None,
+                });
             }
         }
 
@@ -3613,8 +3636,36 @@ mod coaches_manage {
             }
         }
 
+        // Try the secondary navigation bar directly, or folded under "Mais" (`MoreText`).
+        if let Some(entry) = ui::nav_entry(&COACHES_TAB_LABELS)? {
+            press(&entry)?;
+            if let Some(path) = poll_for(MENU_TRIES, find_open_coaches_panel_path)? {
+                return Ok(path);
+            }
+        } else if let Some(more) = ui::more_tab()? {
+            press(&more)?;
+            if let Some(menu) = poll_for(MENU_TRIES, || {
+                Ok(find(json!({ "name": MENU, "limit": 3 }))?
+                    .into_iter()
+                    .find(|el| el.shown && el.children > 0))
+            })? && let Some(item) =
+                shown(json!({ "type": "SIText", "under": menu.path, "limit": 40 }))?
+                    .into_iter()
+                    .find(|el| {
+                        plain(el)
+                            .as_deref()
+                            .is_some_and(|t| matches_tab_candidates(t, &candidates))
+                    })
+            {
+                press(&item)?;
+                if let Some(path) = poll_for(MENU_TRIES, find_open_coaches_panel_path)? {
+                    return Ok(path);
+                }
+            }
+        }
+
         // First look for a direct secondary tab on TrainingScreen.
-        let direct_tab = shown(json!({ "type": "SIText", "limit": 80 }))?
+        let direct_tab = shown(json!({ "type": "SIText", "limit": 120 }))?
             .into_iter()
             .find(|el| {
                 (el.under(SECONDARY_TABS) || el.under("ButtonOrDropdownSwitch"))
@@ -3753,7 +3804,12 @@ mod coaches_manage {
 
         let texts = shown(json!({ "type": "SIText", "under": card, "limit": 200 }))?;
         let mut toggles = shown(json!({ "type": "Toggle", "under": card, "limit": 200 }))?;
-        for extra in shown(json!({ "type": "ExpandedToggle", "under": card, "limit": 200 }))? {
+        for extra in shown(json!({ "type": "ExpandedToggle", "under": card, "limit": 200 }))?
+            .into_iter()
+            .chain(shown(
+                json!({ "type": "SICheckBox", "under": card, "limit": 200 }),
+            )?)
+        {
             if !toggles.iter().any(|seen| seen.path == extra.path) {
                 toggles.push(extra);
             }
@@ -4468,12 +4524,42 @@ mod player_training {
         child_dd: &Element,
         min_children: usize,
     ) -> Result<Option<String>, ToolError> {
-        press(child_dd)?;
+        let before: Option<Vec<String>> = find(json!({ "name": MENU, "limit": 3 }))?
+            .into_iter()
+            .find(|el| el.shown && el.children >= min_children)
+            .map(|m| format!("{}/{}", m.path, m.children - 1))
+            .map(|p| {
+                dropdown_rows_under(&p).map(|rows| rows.into_iter().map(|(l, _, _)| l).collect())
+            })
+            .transpose()?;
+        match bridge::ui_hover(&child_dd.path, None) {
+            Ok(_) => {}
+            Err(err)
+                if err.code == Code::BackendError
+                    && err.message.contains("unknown op 'ui_hover'") =>
+            {
+                press(child_dd)?;
+            }
+            Err(_) => return Ok(None),
+        }
         poll_for(MENU_TRIES, || {
-            Ok(find(json!({ "name": MENU, "limit": 3 }))?
+            let Some(sub_path) = find(json!({ "name": MENU, "limit": 3 }))?
                 .into_iter()
                 .find(|el| el.shown && el.children >= min_children)
-                .map(|m| format!("{}/{}", m.path, m.children - 1)))
+                .map(|m| format!("{}/{}", m.path, m.children - 1))
+            else {
+                return Ok(None);
+            };
+            if let Some(ref prev) = before {
+                let now: Vec<String> = dropdown_rows_under(&sub_path)?
+                    .into_iter()
+                    .map(|(l, _, _)| l)
+                    .collect();
+                if now.is_empty() || now == *prev {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(sub_path))
         })
     }
 
@@ -4488,11 +4574,21 @@ mod player_training {
             "Dados Pessoais",
             "Personal Details",
         ];
-        let tabs: Vec<(String, Element)> = shown(json!({ "type": "SIText", "limit": 80 }))?
+        let tabs_root = shown(json!({ "name": SECONDARY_TABS, "limit": 5 }))?
             .into_iter()
-            .filter(|el| el.under(SECONDARY_TABS))
-            .filter_map(|el| plain(&el).map(|t| (t, el)))
-            .collect();
+            .next();
+        let tabs: Vec<(String, Element)> = if let Some(root) = tabs_root {
+            shown(json!({ "type": "SIText", "under": root.path, "limit": 80 }))?
+                .into_iter()
+                .filter_map(|el| plain(&el).map(|t| (t, el)))
+                .collect()
+        } else {
+            shown(json!({ "type": "SIText", "limit": 200 }))?
+                .into_iter()
+                .filter(|el| el.under(SECONDARY_TABS))
+                .filter_map(|el| plain(&el).map(|t| (t, el)))
+                .collect()
+        };
         let mut ranked: Vec<(u8, String, Element)> = tabs
             .into_iter()
             .map(|(label, el)| {
@@ -7238,7 +7334,7 @@ mod tests {
                     };
                     json!({ "matches": matches })
                 }
-                "ui_press" => {
+                "ui_press" | "ui_hover" => {
                     let p = req["path"].as_str().unwrap().to_owned();
                     st.pressed.push(p.clone());
                     match p.as_str() {
