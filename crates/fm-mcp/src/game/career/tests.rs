@@ -2344,18 +2344,18 @@ fn advance_moves_on_when_opening_inbox_clears_messages_state() {
 }
 
 #[test]
-fn club_vision_negotiation_is_not_routed_to_team_meeting() {
+fn club_vision_negotiation_routes_to_vision_negotiate_tool() {
     let panels = vec!["ClubVisionNegotiationCard".to_string()];
     assert_eq!(
         tool_for(
             &panels,
             &["Reunião de visão e expectativas do clube", "Negociar"]
         ),
-        None
+        Some("game_club_vision_negotiate")
     );
     assert_eq!(
         tool_for(&[], &["Reunião de visão e expectativas do clube"]),
-        None
+        Some("game_club_vision_negotiate")
     );
 }
 

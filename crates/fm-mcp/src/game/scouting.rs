@@ -3217,11 +3217,173 @@ fn parse_player_search_rows(texts: &[Element], limit: usize) -> Vec<Value> {
     out
 }
 
+/// Parse the lower bound of an FM wage cell (e.g. `"1,4m € - 1,7m € p/s"`, `"600 € - 700 € p/s"`,
+/// `"£2.5K p/w"`, `"120m € p/m"`) into approximate weekly currency units.
+pub(crate) fn parse_wage_lower_bound(wage: &str) -> Option<u64> {
+    let lower = wage.to_lowercase();
+    let is_monthly = lower.contains("p/m");
+    let first = wage.split('-').next().unwrap_or(wage);
+    let cleaned: String = first
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | 'm' | 'M' | 'k' | 'K'))
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let last = cleaned.chars().last().unwrap_or_default();
+    let (num_part, mult) = match last {
+        'k' | 'K' => (&cleaned[..cleaned.len() - 1], 1_000.0_f64),
+        // In Portuguese FM, `m` = mil (1,000) and `M` = milhão (1,000,000); in English `M` = million.
+        'm' => (&cleaned[..cleaned.len() - 1], 1_000.0_f64),
+        'M' => (&cleaned[..cleaned.len() - 1], 1_000_000.0_f64),
+        _ => (cleaned.as_str(), 1.0_f64),
+    };
+    let normalized = num_part.replace(',', ".");
+    let val: f64 = normalized.parse().ok()?;
+    let weekly = if is_monthly {
+        (val * mult) / 4.333
+    } else {
+        val * mult
+    };
+    Some(weekly.round() as u64)
+}
+
+/// Whether a player's `position` string (role or positional label) matches a filter query such as
+/// `"GK"`, `"DC"`, `"DL"`, `"DR"`, `"DM"`, `"MC"`, `"AM"`, `"ST"`, or a localized substring.
+pub(crate) fn position_matches_filter(position: Option<&str>, filter: &str) -> bool {
+    let Some(pos) = position else {
+        return false;
+    };
+    let p = pos.to_lowercase();
+    let q = filter.trim().to_lowercase();
+    if p.contains(&q) {
+        return true;
+    }
+    let tokens: &[&str] = match q.as_str() {
+        "gk" | "gr" | "goalkeeper" => &["guarda-redes", "goalkeeper", "gk", "gr"],
+        "cb" | "dc" | "defender" => &[
+            "central",
+            "stopper",
+            "centre-back",
+            "d (c)",
+            "d (dc)",
+            "d (ec)",
+        ],
+        "fb" | "wb" | "dl" | "dr" | "lb" | "rb" => &[
+            "lateral",
+            "ala",
+            "full-back",
+            "wing-back",
+            "d (d",
+            "d (e",
+            "da (",
+        ],
+        "dm" | "md" | "cdm" => &[
+            "pivô",
+            "médio defensivo",
+            "construtor de jogo recuado",
+            "defensive midfielder",
+            "anchor",
+            "half-back",
+            "md",
+        ],
+        "cm" | "mc" => &[
+            "médio",
+            "construtor de jogo",
+            "mezzala",
+            "box-to-box",
+            "midfielder",
+            "m (c)",
+        ],
+        "am" | "cam" | "w" | "lw" | "rw" | "winger" => &[
+            "médio ofensivo",
+            "extremo",
+            "avançado aberto",
+            "criador livre",
+            "winger",
+            "inside forward",
+            "attacking midfielder",
+            "mo (",
+        ],
+        "st" | "cf" | "fw" | "plc" | "striker" => &[
+            "avançado",
+            "ponta",
+            "striker",
+            "poacher",
+            "target forward",
+            "pl (c)",
+        ],
+        _ => &[],
+    };
+    tokens.iter().any(|tok| p.contains(tok))
+}
+
+#[derive(Default)]
+struct PlayerSearchFilter<'a> {
+    position: Option<&'a str>,
+    min_age: Option<u64>,
+    max_age: Option<u64>,
+    max_wage: Option<u64>,
+    min_recommendation: Option<u64>,
+    name: Option<&'a str>,
+}
+
+impl PlayerSearchFilter<'_> {
+    fn is_active(&self) -> bool {
+        self.position.is_some()
+            || self.min_age.is_some()
+            || self.max_age.is_some()
+            || self.max_wage.is_some()
+            || self.min_recommendation.is_some()
+            || self.name.is_some()
+    }
+
+    fn matches(&self, row: &Value) -> bool {
+        if let Some(q) = self.name {
+            let n = row["name"].as_str().unwrap_or_default().to_lowercase();
+            if !n.contains(&q.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(pos_q) = self.position
+            && !position_matches_filter(row["position"].as_str(), pos_q)
+        {
+            return false;
+        }
+        if let Some(min_a) = self.min_age {
+            match row["age"].as_u64() {
+                Some(a) if a >= min_a => {}
+                _ => return false,
+            }
+        }
+        if let Some(max_a) = self.max_age {
+            match row["age"].as_u64() {
+                Some(a) if a <= max_a => {}
+                _ => return false,
+            }
+        }
+        if let Some(min_r) = self.min_recommendation {
+            match row["recommendation"].as_u64() {
+                Some(r) if r >= min_r => {}
+                _ => return false,
+            }
+        }
+        if let Some(max_w) = self.max_wage {
+            match row["wage"].as_str().and_then(parse_wage_lower_bound) {
+                Some(w) if w <= max_w => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
 /// The `game_player_search` tool: open `PlayerSearchReport` (`RecruitmentScreen -> Base de dados
 /// de Jogadores`) via `SelectSubtabEvent`, optionally clear active filters and apply a built-in
 /// quick filter (`free_agents`/`expired_contract`, `loan_listed`, `transfer_listed`,
 /// `expiring_contract`, `unhappy`, `goalkeepers`, `defenders`, `midfielders`, `forwards`, etc.),
-/// and return the visible fog-of-war-safe player rows.
+/// scroll the virtualised `playertable`, and optionally combine position/age/wage/recommendation
+/// filters over the fog-of-war-safe rows.
 pub fn player_search(arguments: &Value) -> ToolResult {
     let quick_filter = arguments
         .get("quick_filter")
@@ -3249,6 +3411,22 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, 100))
         .unwrap_or(25);
+    let filter = PlayerSearchFilter {
+        position: arguments
+            .get("position")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        min_age: arguments.get("min_age").and_then(Value::as_u64),
+        max_age: arguments.get("max_age").and_then(Value::as_u64),
+        max_wage: arguments.get("max_wage").and_then(Value::as_u64),
+        min_recommendation: arguments.get("min_recommendation").and_then(Value::as_u64),
+        name: arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    };
 
     if !crate::game::secondary_tabs::open_by_event(RECRUITMENT_SCREEN, PLAYER_SEARCH_REPORT)? {
         bridge::open_tab(Some(RECRUITMENT_SCREEN))?;
@@ -3324,13 +3502,16 @@ pub fn player_search(arguments: &Value) -> ToolResult {
     let mut players: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<(String, Option<u64>, Option<String>)> =
         std::collections::HashSet::new();
+    // Returns `(new_unique_rows_seen, matched_rows_added)` so scrolling stops only when the
+    // viewport stops yielding *any* new rows, not just when one page happens to have 0 matches.
     let collect_page =
         |texts: &[Element],
          out: &mut Vec<Value>,
          seen: &mut std::collections::HashSet<(String, Option<u64>, Option<String>)>|
-         -> usize {
-            let mut added = 0usize;
-            for row in parse_player_search_rows(texts, limit) {
+         -> (usize, usize) {
+            let mut newly_seen = 0usize;
+            let mut matched = 0usize;
+            for row in parse_player_search_rows(texts, usize::MAX) {
                 if out.len() >= limit {
                     break;
                 }
@@ -3340,13 +3521,17 @@ pub fn player_search(arguments: &Value) -> ToolResult {
                     row["club"].as_str().map(str::to_lowercase),
                 );
                 if seen.insert(key) {
-                    out.push(row);
-                    added += 1;
+                    newly_seen += 1;
+                    if filter.matches(&row) {
+                        out.push(row);
+                        matched += 1;
+                    }
                 }
             }
-            added
+            (newly_seen, matched)
         };
 
+    let max_scroll_pages = if filter.is_active() { 40 } else { 20 };
     if let Some(scroll) = &table_scroll {
         let max = bridge::ui_set_value(&scroll.path, json!(0))
             .ok()
@@ -3358,7 +3543,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
 
         let mut offset = 0.0_f64;
         let mut stale_pages = 0usize;
-        for _ in 0..20 {
+        for _ in 0..max_scroll_pages {
             if players.len() >= limit || stale_pages >= 2 || offset >= max {
                 break;
             }
@@ -3368,7 +3553,8 @@ pub fn player_search(arguments: &Value) -> ToolResult {
             }
             pause();
             let page_texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
-            if collect_page(&page_texts, &mut players, &mut seen) == 0 {
+            let (newly_seen, _) = collect_page(&page_texts, &mut players, &mut seen);
+            if newly_seen == 0 {
                 stale_pages += 1;
             } else {
                 stale_pages = 0;
@@ -3384,6 +3570,7 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         "fog_of_war_safe": true,
         "quick_filter": applied_filter,
         "quick_filter_label": applied_label,
+        "scanned": seen.len(),
         "count": players.len(),
         "players": players,
     }))
@@ -3962,5 +4149,49 @@ mod tests {
         assert_eq!(rows[1]["age"], json!(22));
         assert_eq!(rows[1]["estimated_value"], json!("85m € - 850m €"));
         assert_eq!(rows[1]["wage"], json!("6,25m € p/s"));
+    }
+
+    #[test]
+    fn player_search_filter_parses_wages_and_combines_position_age_and_grade() {
+        assert_eq!(parse_wage_lower_bound("1,4m € - 1,7m € p/s"), Some(1400));
+        assert_eq!(parse_wage_lower_bound("600 € - 700 € p/s"), Some(600));
+        assert_eq!(parse_wage_lower_bound("£2.5K p/w"), Some(2500));
+        assert!(position_matches_filter(Some("Central Pragmático"), "CB"));
+        assert!(position_matches_filter(Some("Guarda-Redes"), "GK"));
+        assert!(position_matches_filter(
+            Some("Extremo De Apoio Interior"),
+            "W"
+        ));
+        assert!(!position_matches_filter(Some("Guarda-Redes"), "ST"));
+
+        let filter = PlayerSearchFilter {
+            position: Some("CB"),
+            min_age: Some(20),
+            max_age: Some(28),
+            max_wage: Some(3000),
+            min_recommendation: Some(15),
+            name: None,
+        };
+        assert!(filter.matches(&json!({
+            "name": "Atanas Chernev",
+            "position": "Central Pragmático",
+            "age": 26,
+            "wage": "1,7m € - 2,1m € p/s",
+            "recommendation": 18,
+        })));
+        assert!(!filter.matches(&json!({
+            "name": "Too Expensive",
+            "position": "Central Pragmático",
+            "age": 26,
+            "wage": "6m € - 8m € p/s",
+            "recommendation": 18,
+        })));
+        assert!(!filter.matches(&json!({
+            "name": "Wrong Position",
+            "position": "Guarda-Redes",
+            "age": 26,
+            "wage": "1,7m € - 2,1m € p/s",
+            "recommendation": 18,
+        })));
     }
 }

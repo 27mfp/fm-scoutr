@@ -192,6 +192,15 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       optional `choice` ([#124](https://github.com/27mfp/fm-scoutr/issues/124)), `game_advance`
       exclusion of `ClubVisionNegotiationCard` from `game_meeting` ([#125](https://github.com/27mfp/fm-scoutr/issues/125)),
       and `game_meeting` badge deduplication inside `StandardButton`.
+    - **Offseason & gap-closure wave (`feat/fix-season2-gaps`, closing #121, #122, #125, #126, #127, #130):**
+      `game_club_vision_negotiate` (2-stage `ClubVisionNegotiationCard` vision/5-year-plan + season
+      expectations negotiation), `game_season_expectations_set` (inbox `Expectativas da Época`
+      per-competition radios + live budget preview), `game_squad_bonuses_set` (inbox
+      `CollectiveWinBonusBlocks` league/cups/continental tiers), `game_save` native `FMMenuDropdown`
+      row 0 save + disk mtime verification, `game_player_search` combinable position/age/wage/grade
+      filters over virtualised scroll pagination, and `game_standings_read` look-ahead past
+      `LeagueFateShortText`/`LeagueFateCompetitionShortText` qualification/relegation badges (`18/18`
+      rows).
     - **Scope decision ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** matches
       are simulated via `game_match_play` (instant result), and further live match-engine UI
       controls are intentionally deferred until explicitly requested.
