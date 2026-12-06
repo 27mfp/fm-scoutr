@@ -1635,6 +1635,7 @@ fn buttons_by_event_from(
 ) -> (Vec<Element>, Vec<Element>) {
     let mut exact = Vec::new();
     let mut plugin_ctx = Vec::new();
+    let mut dialog_ctx = Vec::new();
     let Some(items) = reply.get("items").and_then(Value::as_array) else {
         return (exact, plugin_ctx);
     };
@@ -1659,6 +1660,17 @@ fn buttons_by_event_from(
             }
             continue;
         }
+        // On FM 27's RecruitmentScoutAssignmentsCard, each focus row's delete button emits
+        // `TriggerDialogEventContext` (which opens the native delete confirmation modal).
+        let has_dialog_ctx = events
+            .iter()
+            .any(|ev| ev.get("type").and_then(Value::as_str) == Some("TriggerDialogEventContext"));
+        if has_dialog_ctx {
+            if !dialog_ctx.iter().any(|b: &Element| b.path == btn.path) {
+                dialog_ctx.push(btn.clone());
+            }
+            continue;
+        }
         let has_untyped_plugin_ctx = events.iter().any(|ev| {
             ev.get("type").and_then(Value::as_str) == Some("EventToPluginContext")
                 && ev.get("event_name").and_then(Value::as_str).is_none()
@@ -1666,6 +1678,9 @@ fn buttons_by_event_from(
         if has_untyped_plugin_ctx && !plugin_ctx.iter().any(|b: &Element| b.path == btn.path) {
             plugin_ctx.push(btn.clone());
         }
+    }
+    if exact.is_empty() && !dialog_ctx.is_empty() {
+        exact = dialog_ctx;
     }
     (exact, plugin_ctx)
 }
@@ -1963,8 +1978,11 @@ fn delete_focus(arguments: &Value) -> ToolResult {
         crate::game::club::wait_for_modal_and_handle(true)?;
     let target_name = row.name.clone();
     let (gone, _) = read_until(
-        READ_BACK_TRIES,
+        MENU_TRIES,
         || {
+            if !panel_open(ASSIGNMENTS_CARD)? {
+                return Ok(false);
+            }
             let rows = read_assignment_focus_rows(&root)?;
             Ok(rows
                 .iter()
