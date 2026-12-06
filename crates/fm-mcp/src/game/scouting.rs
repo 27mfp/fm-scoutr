@@ -3310,8 +3310,76 @@ pub fn player_search(arguments: &Value) -> ToolResult {
         pause();
     }
 
-    let texts = shown(json!({ "type": "SIText", "under": root, "limit": 200 }))?;
-    let players = parse_player_search_rows(&texts, limit);
+    // Locate the virtualised `playertable` body scroll view (ignoring outer layout scroll views,
+    // `ScrollView_Headers`, and `footer-scrollview`) so we only query table cells and can scroll
+    // through pages when `limit` exceeds one viewport.
+    let table_scroll = find(json!({ "type": "SIScrollView", "under": root, "limit": 16 }))?
+        .into_iter()
+        .find(|el| el.shown && el.under("playertable") && el.name.is_none());
+    let text_scope = table_scroll
+        .as_ref()
+        .map(|el| el.path.as_str())
+        .unwrap_or(root.as_str());
+
+    let mut players: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, Option<u64>, Option<String>)> =
+        std::collections::HashSet::new();
+    let collect_page =
+        |texts: &[Element],
+         out: &mut Vec<Value>,
+         seen: &mut std::collections::HashSet<(String, Option<u64>, Option<String>)>|
+         -> usize {
+            let mut added = 0usize;
+            for row in parse_player_search_rows(texts, limit) {
+                if out.len() >= limit {
+                    break;
+                }
+                let key = (
+                    row["name"].as_str().unwrap_or_default().to_lowercase(),
+                    row["age"].as_u64(),
+                    row["club"].as_str().map(str::to_lowercase),
+                );
+                if seen.insert(key) {
+                    out.push(row);
+                    added += 1;
+                }
+            }
+            added
+        };
+
+    if let Some(scroll) = &table_scroll {
+        let max = bridge::ui_set_value(&scroll.path, json!(0))
+            .ok()
+            .and_then(|v| v["max"].as_f64())
+            .unwrap_or(0.0);
+        pause();
+        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+        collect_page(&texts, &mut players, &mut seen);
+
+        let mut offset = 0.0_f64;
+        let mut stale_pages = 0usize;
+        for _ in 0..20 {
+            if players.len() >= limit || stale_pages >= 2 || offset >= max {
+                break;
+            }
+            offset = (offset + 520.0).min(max);
+            if bridge::ui_set_value(&scroll.path, json!(offset)).is_err() {
+                break;
+            }
+            pause();
+            let page_texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+            if collect_page(&page_texts, &mut players, &mut seen) == 0 {
+                stale_pages += 1;
+            } else {
+                stale_pages = 0;
+            }
+        }
+        let _ = bridge::ui_set_value(&scroll.path, json!(0.0));
+    } else {
+        let texts = shown(json!({ "type": "SIText", "under": text_scope, "limit": 800 }))?;
+        collect_page(&texts, &mut players, &mut seen);
+    }
+
     Ok(json!({
         "fog_of_war_safe": true,
         "quick_filter": applied_filter,

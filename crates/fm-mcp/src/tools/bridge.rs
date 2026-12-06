@@ -221,12 +221,28 @@ pub fn event_log(arguments: &Value) -> ToolResult {
 }
 
 pub fn tactics_set(arguments: &Value) -> ToolResult {
+    let formation = text(arguments, "formation");
+    let mentality = text(arguments, "mentality");
+    let pressing_intensity = text(arguments, "pressing_intensity");
+    let passing_directness = text(arguments, "passing_directness");
+    let tempo = text(arguments, "tempo");
+    if formation.is_none()
+        && mentality.is_none()
+        && pressing_intensity.is_none()
+        && passing_directness.is_none()
+        && tempo.is_none()
+    {
+        return Err(ToolError::invalid(
+            "game_tactics_set requires at least one of formation, mentality, pressing_intensity, passing_directness, or tempo",
+            "Pass at least one tactical field to change and call game_tactics_set again.",
+        ));
+    }
     bridge::tactics_set(
-        text(arguments, "formation"),
-        text(arguments, "mentality"),
-        text(arguments, "pressing_intensity"),
-        text(arguments, "passing_directness"),
-        text(arguments, "tempo"),
+        formation,
+        mentality,
+        pressing_intensity,
+        passing_directness,
+        tempo,
     )
     .map_err(refused(
         "Open the tactics screen with game_open_panel, then retry.",
@@ -377,4 +393,31 @@ pub fn ui_set_value(arguments: &Value) -> ToolResult {
     .map_err(refused(
         "Call game_ui_find for the field's path (type TextField, SILongField, IntegerField, Slider, SliderInt, Toggle or a ScrollView) and retry.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tactics_set_requires_at_least_one_field() {
+        let err = tactics_set(&json!({})).unwrap_err();
+        assert_eq!(err.code, Code::InvalidArgument);
+        assert!(err.message.contains("at least one"), "{}", err.message);
+    }
+
+    #[test]
+    fn tactics_set_accepts_mentality_without_formation() {
+        use crate::game::bridge::tests::{BridgeEnv, ScriptedServer, id_of};
+        let server = ScriptedServer::start(|line| {
+            let req: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(req["op"], json!("tactics_set"));
+            assert!(req.get("formation").is_none() || req["formation"].is_null());
+            assert_eq!(req["mentality"], json!("positive"));
+            json!({"id": id_of(line), "ok": true, "result": {"verified": true}}).to_string()
+        });
+        let _env = BridgeEnv::set(server.addr());
+        let out = tactics_set(&json!({"mentality": "positive"})).unwrap();
+        assert_eq!(out["verified"], json!(true));
+    }
 }
