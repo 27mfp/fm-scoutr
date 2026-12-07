@@ -104,6 +104,7 @@ fm catalog-staff <catalog.sqlite> <save-id> [--name TEXT] [--limit N]
 fm catalog-staff-member <catalog.sqlite> <save-id> <uid>
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
+fm saves [--json] [--root DIR ...]
 fm backup <save.fm> [--keep N]
 fm backups [<save.fm>]
 fm restore <backup.fm> <save.fm> [--force]
@@ -150,7 +151,11 @@ order, keyed by the view's headers in snake case. A uid the snapshot does not ho
 names it.
 
 `saves.rs` finds saves in the platform's Documents folders, every Wine/Proton prefix, and
-`FM_SCOUTR_SAVES` for anything else.
+`FM_SCOUTR_SAVES` for anything else. `fm_core::saves::find` walks those folders, four deep with
+dot-folders skipped and each file listed once, for both the window and `fm saves`. `fm saves`
+lists every save it finds newest first, with the in-game date, game, name, size and path, or the
+reason a file would not open; `--json` prints one object per save, and `--root DIR` searches
+the named folders instead.
 
 `tools/harness/save_search.py` — the one walk both harnesses and the window use: the three save roots,
 four folders deep, dot-folders skipped, each save listed once. It replaced a top-of-folder

@@ -1,14 +1,12 @@
 //! Save discovery, identity reads, folder stamping, and Trash removal.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use fm_core::{Container, SaveInfo, backup};
-
-const MAX_DEPTH: usize = 4;
 
 #[derive(Clone)]
 pub struct SaveEntry {
@@ -121,32 +119,7 @@ pub fn stamps(roots: &[PathBuf]) -> Vec<Stamp> {
         .collect()
 }
 fn walk_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let (mut seen, mut paths) = (HashSet::new(), Vec::new());
-    for root in roots {
-        let mut here = Vec::new();
-        collect(root, 0, &mut here);
-        here.sort();
-        for p in here {
-            if seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())) {
-                paths.push(p);
-            }
-        }
-    }
-    paths
-}
-fn collect(folder: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if let Ok(entries) = fs::read_dir(folder) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if depth < MAX_DEPTH && !entry.file_name().to_string_lossy().starts_with('.') {
-                    collect(&p, depth + 1, out);
-                }
-            } else if p.extension() == Some(OsStr::new("fm")) {
-                out.push(p);
-            }
-        }
-    }
+    fm_core::saves::find(roots)
 }
 fn read(path: &Path) -> SaveEntry {
     let started = Instant::now();
