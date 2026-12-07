@@ -471,6 +471,12 @@ pub fn action(name: &str) -> Option<ActionSpec> {
     Some(build_spec(tool, &entry))
 }
 
+/// Whether these arguments select a write, including tools with both read and write modes.
+pub fn requires_apply(name: &str, arguments: &Value) -> bool {
+    tools::find(name).is_some_and(|tool| !tool.read_only)
+        && !write_guard::is_read_only_call(name, arguments)
+}
+
 /// Execute any engine action directly in-process, applying schema validation, fog-of-war policy
 /// and the unified write guard.
 pub fn execute(name: &str, arguments: &Value) -> ToolResult {

@@ -235,12 +235,6 @@ impl FmScoutr {
     ) {
         let _ = self.apply_struct(n, k, Err(ix), w, cx).then(|| cx.notify());
     }
-    pub(super) fn cancel_running_manage_action(&mut self, cx: &mut Cx<'_>) {
-        ret!(self.manage.running_action.take().is_none());
-        self.manage_active_run_id = None;
-        self.set_form_err(Some("Cancelled waiting for live action response.".into()));
-        cx.notify();
-    }
     pub(super) fn run_manage_action(&mut self, n: &str, args: Value, ok: bool, cx: &mut Cx<'_>) {
         ret!(self.manage.running_action.is_some());
         let spec = self.manage.catalog.iter().find(|s| s.name == n);
@@ -256,16 +250,21 @@ impl FmScoutr {
         });
     }
     pub(super) fn submit_manage_form(&mut self, apply: bool, cx: &mut Cx<'_>) {
-        let planned = self.manage.current_planned_count();
         let f = some!(self.manage.form.as_ref());
         let (name, ro) = (f.spec.name, f.spec.read_only);
+        let preview = self.manage.current_preview();
+        if apply && preview.is_none() {
+            self.set_form_err(Some(
+                "Preview the current arguments before applying.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        let planned = preview.and_then(|run| run.planned_count);
         match f.build_arguments(apply, planned) {
             Ok(args) => {
-                (
-                    self.set_form_err(None),
-                    self.run_manage_action(name, args, !ro && apply, cx),
-                )
-                    .1
+                self.set_form_err(None);
+                self.run_manage_action(name, args, !ro && apply, cx);
             }
             Err(err) => (self.set_form_err(Some(err)), cx.notify()).1,
         }
@@ -307,11 +306,13 @@ impl FmScoutr {
         self.open_load_stem(path, "edited", w, cx);
     }
     pub(super) fn save_bridge_addr_setting(&mut self, cx: &mut Cx<'_>) {
+        ret!(self.manage.running_action.is_some());
         let addr = inp_trim(&self.bridge_addr_input, cx);
         self.update_prefs(cx, |t| {
             t.display_preferences.bridge_addr = addr;
             sync_engine_preferences(&t.display_preferences);
             t.manage.live = None;
+            t.manage.preview_id = None;
         });
         self.probe_live_game(cx);
     }

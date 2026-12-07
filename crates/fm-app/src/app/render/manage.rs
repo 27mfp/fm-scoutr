@@ -70,10 +70,9 @@ impl FmScoutr {
         let mut ctrls = hrow(false).child(probe.disabled(probing || busy));
         ctrls = ctrls.child(tg("manage-autopoll-toggle", poll_b.tooltip(tip)));
         if let Some(rn) = &running {
-            let lbl = format!("{} ({rn})", self.tr("Cancel"));
-            let cb = on!(cx, |t, cx| t.cancel_running_manage_action(cx));
-            let btn = b("manage-cancel-action", lbl, D, cb);
-            ctrls = ctrls.child(tg("manage-cancel-action", btn));
+            let status = ui::muted_xs(format!("Waiting for {rn}…"), cx)
+                .debug_selector(|| "manage-action-pending".into());
+            ctrls = ctrls.child(status);
         }
         for (id, lbl, act) in [
             ("manage-quick-launch", "Launch", "game_launch"),
@@ -337,7 +336,9 @@ impl FmScoutr {
         };
         let sp = &form.spec;
         let running = self.manage.running_action.clone();
-        let (busy, planned) = (running.is_some(), self.manage.current_planned_count());
+        let busy = running.is_some();
+        let preview = self.manage.current_preview();
+        let planned = preview.and_then(|run| run.planned_count);
         let full = sp.description.clone();
         let sum = concise_action_summary(&full);
         let trunc = sum != full.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -384,7 +385,10 @@ impl FmScoutr {
             let al = pl.map_or_else(|| "Apply Change".into(), |c| format!("Apply ({c} planned)"));
             let a_cb = on!(cx, |t, cx| t.submit_manage_form(true, cx));
             let ab = b("manage-apply-action", al, yn(sp.destructive, D, P), a_cb);
-            btns = btns.child(tg("manage-apply-action", ab.disabled(busy)));
+            btns = btns.child(tg(
+                "manage-apply-action",
+                ab.disabled(busy || preview.is_none()),
+            ));
         }
         if !sp.params.is_empty() {
             let cb = on_w!(cx, |t, w, cx| {
@@ -394,12 +398,7 @@ impl FmScoutr {
             });
             btns = btns.child(b("manage-clear-form", self.tr("Clear"), G, cb).disabled(busy));
         }
-        let run_el = running.map(|lbl| {
-            let cb = on!(cx, |t, cx| t.cancel_running_manage_action(cx));
-            let c_b = b("manage-form-cancel-action", self.tr("Cancel"), O, cb);
-            let note = ui::muted_xs(format!("Running {lbl}…"), cx);
-            h2().child(note).child(c_b)
-        });
+        let run_el = running.map(|label| ui::muted_xs(format!("Waiting for {label}…"), cx));
         let card = card.children(err).child(btns).children(run_el);
         card.into_any_element()
     }
@@ -578,22 +577,21 @@ impl FmScoutr {
         let top = h2().justify_between().child(hdr).child(copy);
         let mut card = lg_card("manage-result", cx).gap_3().child(top);
         if run.is_dry_run() {
-            let mut args = run.arguments.clone();
-            if let Some(m) = args.as_object_mut() {
-                m.insert("apply".into(), json!(true));
-                if let Some(c) = run.planned_count {
-                    m.entry("expect").or_insert_with(|| json!(c));
-                }
-            }
-            let name = run.action_name.clone();
+            let current = self.manage.current_preview().is_some();
             let busy = self.manage.running_action.is_some();
-            let cb = on!(cx, move |t, cx| {
-                t.run_manage_action(&name, args.clone(), true, cx)
-            });
-            let ap = b("manage-apply-from-preview", "Apply Now", P, cb).disabled(busy);
-            let msg = "Dry-run preview — nothing changed yet. Review below, then apply.";
-            let ban = warn_banner("manage-dry-run-banner", cx);
-            card = card.child(ban.child(flex_el(ui::text_xs(msg))).child(ap));
+            let cb = on!(cx, |t, cx| t.submit_manage_form(true, cx));
+            let apply = b("manage-apply-from-preview", "Apply Now", P, cb).disabled(busy);
+            let msg = if current {
+                "Review this preview before applying."
+            } else {
+                "Run a new preview to apply the current form."
+            };
+            let banner = warn_banner("manage-dry-run-banner", cx);
+            card = card.child(
+                banner
+                    .child(flex_el(ui::text_xs(msg)))
+                    .children(current.then_some(apply)),
+            );
         }
         if !fmt.scalars.is_empty() {
             let f = |(k, v): &(String, String)| ui::metric_chip(labels::label(k), v.clone(), cx);
