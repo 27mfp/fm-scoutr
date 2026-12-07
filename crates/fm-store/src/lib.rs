@@ -9,9 +9,12 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 mod compare;
 pub mod filters;
 mod ingest;
+pub mod notes;
 mod players;
 mod prune;
+pub mod saved_filters;
 mod schema;
+pub mod shortlist;
 mod table_writer;
 mod views;
 
