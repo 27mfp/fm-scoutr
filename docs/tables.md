@@ -125,7 +125,14 @@ fm tool save_patch --args '{"save": "a.fm", "output": "b.fm", "journal": "b.json
         "edits": [{"uid": 7458280, "field": "condition", "value": 9000}]}' [--apply]
 fm live
 fm doctor [--game-dir DIR] [--json]
+fm help [<command>]
+fm --version
+fm completions bash|zsh|fish
 ```
+
+`fm help <command>` and `fm <command> --help` print that command's part of the usage text, and
+`fm completions` writes a shell script that completes the command names it lists, so a command
+documented there is also one the shell offers.
 
 `fm tools` lists the MCP server's tool registry and `fm tool` runs one tool through
 `fm_mcp::engine`, in process, as the window runs it: the input schema is checked, the fog of
