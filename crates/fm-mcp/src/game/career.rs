@@ -754,26 +754,21 @@ fn next_step_for(reason: &str, tool: Option<&str>, panels: &[String], index: i64
 /// The blocker with its index as the inbox lists it `now`. The index was read before the
 /// messages were answered and marked read, and a message arriving meanwhile shifts the list: live
 /// (2026-12-01) "Negócio de Lawrence Ennali cancelado" arrived at the top and the injury named as
-/// message 0 was message 1. The message's id finds it again; the id is not part of the reply.
+/// message 0 was message 1. The message's id finds it again and stays in the reply.
 fn reindexed(mut found: Value, now: &[Message], panels: &[String]) -> Value {
     if let Some(decisions) = found["decisions"].as_array_mut() {
         for decision in decisions {
-            let id = decision
-                .as_object_mut()
-                .and_then(|decision| decision.remove("id"));
+            // The id stays: it is the stable handle game_trade_offer's message_id takes.
+            let id = decision["id"].as_str().map(str::to_string);
             if let Some(message) = id
-                .as_ref()
-                .and_then(Value::as_str)
+                .as_deref()
                 .and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(id)))
             {
                 decision["index"] = json!(message.index);
             }
         }
     }
-    let id = found
-        .as_object_mut()
-        .and_then(|found| found.remove("id"))
-        .and_then(|id| id.as_str().map(str::to_string));
+    let id = found["id"].as_str().map(str::to_string);
     let Some(message) = id.and_then(|id| now.iter().find(|row| row.id.as_deref() == Some(&id)))
     else {
         return found;

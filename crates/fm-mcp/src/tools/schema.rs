@@ -3224,7 +3224,7 @@ pub fn output(name: &str) -> Value {
             "is_processing": {"type": "boolean"},
             "phase": {"type": "string"},
             "open_panels": {"type": "array"},
-            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back or the new decision the run stopped on: index, title, reason, options, tool, next_step, others (how many more blockers), decisions (index, title and options of every decision found)."},
+            "blocker": {"type": ["object", "null"], "description": "The message that holds the game back or the new decision the run stopped on: id (the inbox message id game_trade_offer takes as message_id; stable as messages arrive), index, title, reason, options, tool, next_step, others (how many more blockers), decisions (id, index, title and options of every decision found)."},
             "next_step": {"type": "string"}
         }),
         "game_inbox_open_action" => json!({
