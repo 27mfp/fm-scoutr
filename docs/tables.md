@@ -94,6 +94,7 @@ fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
 fm catalog-players <catalog.sqlite> <save-id> --club Benfica --position DC --min-pa 150
+fm catalog-players <catalog.sqlite> <save-id> --position ST --max-age 21 --sort pa --limit 20 --csv
 fm catalog-player <catalog.sqlite> <save-id> <uid>
 fm catalog-player-history <catalog.sqlite> <save-id> <uid>
 fm catalog-progression <catalog.sqlite> <save-id> <uid>
@@ -125,9 +126,15 @@ few seconds rather than two imports.
 
 `fm catalog-players` lists the players of one snapshot as the window's Players tab reads them:
 club name, natural positions, contract end, wage and transfer value (both in the raw units the
-catalog stores), one JSON object per line. `--name` goes through the catalog's name search,
-`--club` matches part of the club name and `--position` any natural position. The CA and PA
-bounds are inclusive, and a player whose PA was not recorded fails a PA bound. Each line carries
+catalog stores), one JSON object per line, or with `--csv` the tab's own CSV export. It filters
+with the tab's own rules, `fm_store::filters`, so the two cannot drift apart. `--name` goes
+through the catalog's name search. `--club` matches part of the club name and `--position` the
+start of a natural position, both ignoring case and accents, and `--min-familiarity` narrows
+the position to players rated at least that well there. Every bound is inclusive. A player with
+no value recorded for a bound (PA, age, wage, value, contract end) fails it. `--gender` keeps
+free agents, and `--my-club` reads the human manager's club from the snapshot's
+`managed-clubs` rows. `--sort` puts the largest numbers and the earliest name or contract end
+first, `--reverse` flips that, and rows without the key always sort last. Each JSON line carries
 its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
 read back by.
 
