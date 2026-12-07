@@ -1,9 +1,9 @@
-# Installing the agent
+# Installing the live bridge
 
-How to go from a fresh machine to an MCP client driving Football Manager 27 through `fm-mcp`. The
-save tools (`save_*`) need only the binary. The game tools (`game_*`) also need BepInEx and the
-`FmAgent` plugin inside the game. Both **Linux (Steam + Proton, including Flatpak Steam)** and
-**Windows (native Steam)** are covered by `fm-mcp setup` and `fm-mcp doctor`.
+Both the desktop app's **Manage** view and the MCP server use the FmAgent plugin inside
+Football Manager 27 for live actions. Save browsing and the MCP save tools work with local
+saves. `fm-mcp setup` and `fm-mcp doctor` support **Linux (Steam + Proton, including Flatpak
+Steam)** and **Windows (native Steam)**.
 
 ## What `fm-mcp` does for you
 
@@ -30,9 +30,10 @@ reporting every file it kept.
 
 ## Steps
 
-1. **Install the binaries** from a release or from source (root [`README.md`](../README.md)). When
-   a release includes a prebuilt `FmAgent.dll` (and optional `FmAgent.build` sidecar) beside
-   `fm-mcp` / `fm-mcp.exe`, no .NET SDK is needed on the target machine.
+1. **Install the binaries** from a [Linux x86_64 release or from source](../README.md#install).
+   The standard tarball contains the three Rust binaries. A separately supplied prebuilt
+   `FmAgent.dll` for your game build can be placed beside the executable or passed with
+   `--plugin`. A prebuilt DLL can be installed without the .NET SDK.
 2. **Run `fm-mcp setup`** (or `fm-mcp.exe setup` on Windows). It installs BepInEx, the skill, and
    the plugin when it finds one (`--plugin <FmAgent.dll>`, then `FmAgent.dll` beside the binary,
    then the source tree's `plugin/dist`).
@@ -48,37 +49,35 @@ reporting every file it kept.
    `launch_options` check. (On Linux, if no `localconfig.vdf` is readable, `doctor` warns instead
    of failing.)
 4. **Start the game once** and wait for the start screen. The first start with BepInEx generates
-   the interop assemblies (~45–105 seconds) and loads `FmAgent.dll` immediately on the same start.
-5. **Build the plugin only if step 2 had no prebuilt `FmAgent.dll`**: `plugin/build.sh` (needs the
-   .NET SDK and the assemblies from step 4). Close the game and run `fm-mcp setup` again.
-6. **Register the server** with your client. `setup` prints the command for Claude Code:
+   the interop assemblies and loads a compatible prebuilt `FmAgent.dll` if installed. Allow extra
+   time for this first launch.
+5. **Build the plugin if needed.** Follow the [plugin build instructions](../plugin/README.md#build).
+   Close the game and run `fm-mcp setup --plugin plugin/dist/FmAgent.dll` from the checkout.
+6. **For MCP clients, register the server.** `setup` prints the command for Claude Code:
 
    ```sh
    claude mcp add --scope user fm-scoutr -- /path/to/fm-mcp
    ```
 
-   Any other client: a stdio server whose command is the `fm-mcp` binary, with no arguments.
-7. **Start the game, load a career, run `fm-mcp doctor`.** Every line should read `ok`. If a game
-   update changes Steam's `buildid` from the plugin's `FmAgent.build` sidecar, `doctor` warns so
-   you know when to grab an updated plugin build.
+   For other clients, configure a stdio server whose command is the `fm-mcp` binary with no
+   arguments. See the [MCP guide](mcp.md).
+7. **Start the game, load a career, and run `fm-mcp doctor`.** The bridge check should report
+   `ok`. Follow the fix listed with each failure. A Steam build mismatch against an installed
+   `FmAgent.build` sidecar is reported as a warning.
 
-## The skill and the working rules
+## Setup from the desktop app
 
-Scoutr supports MCP `2026-07-28` over stdio, with per-request metadata and `server/discover`.
-Clients using `2025-06-18` use the `initialize` handshake. Both replies carry the working rules:
+Open **Settings → Live Game Bridge** and choose **Preview Plugin Setup** or **Install / Update
+Plugin**. The app searches for `FmAgent.dll` beside its own executable or in `plugin/dist` in
+the source tree it was built from. Use the CLI for an explicit plugin path or a local BepInEx
+archive. Copy the Steam launch option from Settings on Linux, then open a career and press
+**Check State** in **Manage**.
 
-- ask about the fog of war;
-- read before you assume;
-- change only after agreement, and read the change back;
-- name the source of every number.
+## Claude Code analysis skill
 
-On `2026-07-28`, pass the user's choice as `fog_of_war` on tools that declare it. On
-`2025-06-18`, record the choice for the session with `server_fog_of_war_set`.
-
-The `fm-scoutr-analysis` skill (`skills/fm-scoutr-analysis/SKILL.md`) is the longer method for
-Claude Code: the fog-of-war question at every invocation, the tools allowed in each mode, and
-recipes for squad, tactic, next-match and recruitment work. `setup` installs the copy compiled into
-the binary, and only when `~/.claude` exists.
+`fm-mcp setup` installs its bundled copy of the skill when `~/.claude` exists. The skill
+documents analysis, write previews and read-back, with recipes for scouting and planning.
+See [`fm-scoutr-analysis`](../skills/fm-scoutr-analysis/SKILL.md).
 
 ## Prebuilt plugin compatibility (verified 2026-12-05)
 

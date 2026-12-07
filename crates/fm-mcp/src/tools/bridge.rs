@@ -159,7 +159,7 @@ pub fn inbox_respond(arguments: &Value) -> ToolResult {
         flag(arguments, "accept_confirmation", false),
     )
     .map_err(refused(
-        "Call game_inbox_options for the message and pick an option it reports as silent; pass confirm=true.",
+        "Call game_inbox_options for the message and pick an option it reports as silent; pass apply: true.",
     ))
 }
 

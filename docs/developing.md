@@ -9,8 +9,7 @@ the real saves — each have an override, and `cargo build`/`cargo test` need ne
 
 ## Environment variables
 
-One table, one owner. Anything that starts with `FM_SCOUT_` is accepted as a fallback for the
-corresponding `FM_SCOUTR_` name.
+The `FM_SCOUTR_*` settings also accept their previous `FM_SCOUT_*` names as fallbacks.
 
 | Variable | What it changes | Default |
 |---|---|---|
@@ -18,18 +17,20 @@ corresponding `FM_SCOUTR_` name.
 | `FM_SCOUTR_CATALOG` | the app's catalog | `$XDG_DATA_HOME/fm-scoutr/catalog.sqlite3` |
 | `FM_SCOUTR_SAVES` | replace the save search with a `PATH`-separated list of directories | the probed roots below |
 | `FM_SCOUTR_GRAPHICS` | graphics folders, separated by `:` | the game's and the user's graphics folders |
-| `FM_SCOUTR_NATIONS` | a `database_id,name` CSV for nation names, joined through each snapshot's `nations` table | `nations.csv` in the app's data folder |
+| `FM_SCOUTR_NATIONS` | a `database_id,name` CSV that overrides or extends built-in nation names | `nations.csv` in the app's data folder when present |
 | `FM_SCOUTR_NAMES` | a `database_id,name` CSV for competition names | `names.csv` in the app's data folder |
 | `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
-| `FM_BRIDGE_ADDR` | the bridge's `host:port` | `127.0.0.1:27127` |
+| `FM_BRIDGE_ADDR` | the bridge address used by the Rust client. The app can override it in Settings. | `127.0.0.1:27127` |
+| `FM_BRIDGE_PORT` | the listener port read by FmAgent in the game's environment | `27127` |
 | `FM_UI_DRIVER` | path to `desktop/linux_ui.py` | the checkout's copy |
 | `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
 | `FM_GAME_DIR` | the game install, for the plugin build and `fm-mcp setup`/`doctor` | the folder Steam's app manifest names |
 | `FM_STEAM_APP_ID` | the Steam app `fm-mcp setup`/`doctor` and the live scripts look for | `4530370` |
 | `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak |
 
-`XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `HOME` are honoured as usual: data goes to
-`fm-scoutr/` under the first, settings to `fm-scoutr/` under the second.
+The app uses `fm-scoutr/` under the XDG data and config directories. The local artwork cache
+uses `${XDG_CACHE_HOME:-$HOME/.cache}/fm-scoutr/thumbs/`. The launcher installer honours
+`XDG_BIN_HOME` and defaults to `~/.local/bin`.
 
 ## Save roots
 
@@ -37,8 +38,9 @@ The app, MCP server, and both differential harnesses share one search order (`cr
 and `tools/harness/save_search.py`): Proton prefixes across the primary Steam roots and any secondary
 libraries in `steamapps/libraryfolders.vdf` (`Documents/Sports Interactive/<version>/{games, cloud/games}`
 and `AppData/Local/Sports Interactive/<version>/cloud/games`), plain Wine prefixes (`~/.wine`),
-native Linux (`~/Documents/Sports Interactive` and `~/.local/share/Sports Interactive`), macOS
-(`~/Library/Application Support/Sports Interactive`), and Windows (`$USERPROFILE/Documents`,
+native Linux (`~/Documents/Sports Interactive`, `~/.local/share/Sports Interactive` and
+`$XDG_DATA_HOME/Sports Interactive`), macOS (`~/Documents/Sports Interactive` and
+`~/Library/Application Support/Sports Interactive`), and Windows (`$USERPROFILE/Documents`,
 `OneDrive/Documents`, and `$USERPROFILE/AppData/Local/Sports Interactive/<version>/cloud/games`),
 walked four folders deep. The game defaults to Steam Cloud, so a save is often under `cloud/games`
 inside `AppData/Local` rather than under `Documents/`. Set `FM_SCOUTR_SAVES` to replace discovery
@@ -46,14 +48,9 @@ with an explicit `PATH`-separated list of directories.
 
 ## Build, test and lint
 
-`.github/workflows/ci.yml` is the source of truth for what runs and which crates it covers. The
-local equivalent is:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets
-cargo test --locked --workspace
-```
+For the full local checks, use the format, test, binary build and lint commands from
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Rust is pinned in
+[`rust-toolchain.toml`](../rust-toolchain.toml).
 
 The suite needs no game, no save and no display. Building `fm-app` needs the X11 development
 headers (`libxcb*`, `libxkbcommon*`, `libXau`, `libXdmcp`, `libx11-xcb`); its own tests mount a
@@ -61,10 +58,9 @@ headers (`libxcb*`, `libxkbcommon*`, `libXau`, `libXdmcp`, `libx11-xcb`); its ow
 the heaviest build in the workspace: on a small machine, `CARGO_BUILD_JOBS=3` trades time for
 headroom.
 
-`target/release/fm` links only libc, libm and libgcc; `target/release/fm-scoutr` additionally
-links `libxcb`, `libxcb-xkb`, `libxkbcommon`, `libxkbcommon-x11`, `libXau` and `libXdmcp`. This
-build's Linux backend is X11, so it runs under XWayland where a Wayland session is all that is
-installed.
+GPUI is built with its Wayland and X11 backends. The MCP and CLI binaries can be built
+on their own without the app's X11 headers. The stdio integration tests run the actual
+MCP binary against both protocol revisions without launching the game.
 
 ## The differential harnesses
 
@@ -91,13 +87,12 @@ difference from 27.0.0 is the club row's finance block, five bytes longer.
 
 ## The plugin
 
-The C# bridge host needs a .NET 6 or newer SDK on `PATH` (set `DOTNET_ROOT` too when it is a
-private install, e.g. from `dotnet-install.sh`) and the game install:
+The C# bridge host needs a .NET SDK targeting .NET 6, BepInEx and the interop assemblies
+generated on first launch. Set `DOTNET_ROOT` if needed for a private SDK installation:
 
 ```sh
-cd plugin
 FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" \
-  dotnet build -c Release -o dist
+  ./plugin/build.sh
 ```
 
 `docs/game/README.md` covers deploying it and the game's launch options; `tools/live/` holds the
@@ -112,8 +107,8 @@ Host state, not part of the build and not expected to be true elsewhere:
   and runs under Proton, with BepInEx 6.0.0-be.793 (IL2CPP) unpacked into that folder and the
   plugin in `BepInEx/plugins/FmAgent/`. Live tests run it in the isolated session that
   `tools/live/isolated-session.sh` starts.
-- The game client must be in Portuguese with the euro as currency: several tools match its
-  Portuguese labels and parse amounts such as `1,9M €`.
+- Live evidence covers Portuguese and English clients. Some paths still rely on labels or
+  locale-formatted values, so check the scope of each proof in the [coverage checklist](progress.md).
 - Player data, graphics and editor data:
   `~/.local/share/Steam/steamapps/compatdata/4530370/pfx/drive_c/users/steamuser/Documents/Sports Interactive/Football Manager 27/`
 - Saves: the careers in the Proton prefix's Steam Cloud folder

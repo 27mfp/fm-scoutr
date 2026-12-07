@@ -266,7 +266,7 @@ pub fn player_action(arguments: &Value) -> ToolResult {
         return Ok(json!({
             "player": shown_name,
             "actions": tree,
-            "note": "Run one with path set to its labels, e.g. [folder, action], and confirm: true.",
+            "note": "Run one with path set to its labels, e.g. [folder, action], and apply: true.",
         }));
     }
 
@@ -325,7 +325,7 @@ pub fn player_action(arguments: &Value) -> ToolResult {
                 "path": walked,
                 "offered": true,
                 "ran": false,
-                "note": "Dry run: the action is offered and enabled. Call again with confirm: true to run it.",
+                "note": "Dry run: the action is offered and enabled. Call again with apply: true to run it.",
             }));
         }
         let before = open_panels()?;
@@ -473,7 +473,7 @@ pub fn transfer_offer_withdraw(arguments: &Value) -> ToolResult {
             "entry": label,
             "offer_out": true,
             "withdrawn": false,
-            "note": "Dry run: an offer is out and can be withdrawn. Call again with confirm: true to withdraw it.",
+            "note": "Dry run: an offer is out and can be withdrawn. Call again with apply: true to withdraw it.",
         }));
     }
     let via = press(&entry)?["via"]
@@ -622,7 +622,7 @@ pub fn loan_recall(arguments: &Value) -> ToolResult {
             "entry": label,
             "recallable": true,
             "recalled": false,
-            "note": "Dry run: he is out on loan and can be recalled. Call again with confirm: true to end the loan.",
+            "note": "Dry run: he is out on loan and can be recalled. Call again with apply: true to end the loan.",
         }));
     }
     let via = press(&entry)?["via"]
@@ -982,7 +982,7 @@ pub fn player_release(arguments: &Value) -> ToolResult {
         } else if confirm {
             "The termination was offered to him; he answers later, in the inbox. Until then his contract stands."
         } else {
-            "Nothing was done: the question was answered no and the entry is still listed. Call again with confirm: true to release him."
+            "Nothing was done: the question was answered no and the entry is still listed. Call again with apply: true to release him."
         },
     }))
 }
@@ -1328,7 +1328,7 @@ pub fn clause_activate(arguments: &Value) -> ToolResult {
     }
     let next_step = match (clause, confirm) {
         (_, false) => {
-            "Nothing was done: the question was answered no and the entry is still listed. Call again with confirm true to use the clause."
+            "Nothing was done: the question was answered no and the entry is still listed. Call again with apply: true to use the clause."
         }
         (Clause::ContractExtension, true) => {
             "His contract now runs on by the years the question named; save_squad_list reads contract_end once the career is saved."

@@ -1,22 +1,26 @@
 # The window, in detail
 
-Scoutr is the desktop app. Its executable is `fm-scoutr` and its source is in `crates/fm-app`.
+Scoutr is the Linux desktop app for FM26 and FM27 saves and live FM27 career management.
+Its executable is `fm-scoutr` and its source is in `crates/fm-app`.
 
 ```sh
 cargo run --release -p fm-app      # the binary is target/release/fm-scoutr
 ./tools/dev/install-app.sh             # build it and put it in the desktop's launcher
 ```
 
-`tools/dev/install-app.sh` writes the binary to `~/.local/bin/fm-scoutr`, a `.desktop` entry and the
-icon under `~/.local/share`, and validates the entry, so an update after a build is one command
-rather than a sequence to remember. It writes nothing inside the repository.
+`tools/dev/install-app.sh` builds the app and installs it to `~/.local/bin/fm-scoutr` by default.
+It installs the launcher entry and icon under the XDG data directory and validates the entry
+when `desktop-file-validate` is available.
 
-It lists the saves it finds, recursively, **grouped by the career their container names** — the eight saves on this machine are three careers, and a backup named
-for a file rather than a club still joins its career's group. Each row carries two different
-facts: the in-game date the save holds, and when the game last wrote the file. Groups and the
-saves inside them run newest-written first. Selecting one shows its identity and import state; **Import** appends a
-snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports each of the 32 ported tables
-as it lands. `FM_SCOUTR_CATALOG` points the app at a custom catalog.
+## Discover and import saves
+
+The sidebar groups discovered saves by career. Each row shows the in-game date and file write
+time. Career groups start collapsed. Expand one to see its three most recent saves, then choose
+**Show … older saves** to see the rest. Selecting a save shows its identity and import state.
+**Import save** appends a snapshot to `~/.local/share/fm-scoutr/catalog.sqlite3` and reports progress
+per table. Set `FM_SCOUTR_CATALOG` to use a different catalog. See the [save roots](developing.md#save-roots).
+
+## Browse the catalog
 
 Three tables read that snapshot and seven further tabs work on comparisons, backups, raw tables,
 the squad, the live game, the manager overview and fixtures — ten tabs in total, switched by the
@@ -28,31 +32,28 @@ tab bar above them or by `Alt+1` through `Alt+0` (`Alt+1` Players, `Alt+2` Clubs
   subtle highlighting for the human manager's club, bidirectional live **shortlist** sync, and a CSV
   export of the filtered rows to `~/.local/share/fm-scoutr/exports/`. The rows are decoded through
   `fm-store`'s player reader, which resolves each club name once per snapshot.
-- **Clubs** — 34,246 rows of name, short name, nation and reputation, in name order.
+- **Clubs** lists name, short name, nation and reputation.
   Clicking a club opens a **profile drawer** over the still-mounted table: club details,
-  monthly finances, facilities, owned stadiums, sponsorships, affiliate groups, staff from the
+  monthly finances, facilities and stadiums, sponsorships, affiliate groups, staff from the
   selected snapshot, and per-career **Club Notes**. Related records are joined on their projected
   club UID; affiliate groups are matched by membership. A table absent from the snapshot says *Not
   imported in this snapshot*; an imported table with no matching records says *None recorded*.
-  Stadiums are matched by ownership, so a rented ground may not appear. **Back** or the backdrop
+  Stadiums are matched by ownership and recorded home clubs, which can include rented grounds.
+  **Back** or the backdrop
   closes the drawer; **View squad** opens that club in the Squad tab. Late profile reads for
   another club or snapshot are dropped.
-- **Staff** — 16,123 rows of name, club, job, age, CA and PA, in name order, with unnamed staff
+- **Staff** lists name, club, job, age, CA and PA, with unnamed staff
   last so the first screen is not a run of empty names. Clicking a row opens a read-only
   **profile drawer** with that staff member's archived row from the selected snapshot, grouped
   as Person, Club and job, Contract, then each object the reader wrote (ability, personality,
   attributes, preferences). Only that one row is decoded, on a worker, and a read that finishes
   after another row was clicked is dropped. **Back** or a click on the dimmed table closes it.
 
-**Nation names.** Saves hold save-local nation positions, not names. An optional UTF-8
-`database_id,name` CSV at `$FM_SCOUTR_NATIONS` (legacy `$FM_SCOUT_NATIONS`) or
-`$XDG_DATA_HOME/fm-scoutr/nations.csv` supplies names for Clubs and the staff/club drawers.
-The snapshot's imported `nations` table joins each local position to its database ID before the
-name lookup, so positions from different saves are never treated as the same country. Unknown
-IDs, absent maps and snapshots without a nation table keep the numeric ID with an explanatory
-note. The map is loaded once per app process; restart after editing it. Blank lines, a header and
-`#` comments are ignored. Names must match the installed database's IDs; no country names are guessed.
-The Players profile continues to display its nation IDs.
+**Nation names.** The app resolves each save-local nation position through the snapshot's
+`nations` table and the built-in name map. An optional UTF-8 `database_id,name` CSV at
+`$FM_SCOUTR_NATIONS` or `$XDG_DATA_HOME/fm-scoutr/nations.csv` can override or extend the map.
+Unmapped nations keep their numeric IDs. Restart the app after editing the CSV. Blank lines,
+a header and `#` comments are ignored.
 
 The club and staff views share one virtualized table whose cells are strings from the store, so
 a new browsable table is a query and a header list rather than another widget. Each tab keeps its
@@ -64,13 +65,12 @@ by hand, so no empty strip after the last column reads as a column of its own. E
 only the rows it holds: a short result ends at its last row instead of a run of blank striped
 rows that look like data.
 
-Measured on this machine: window open in ~110 ms, save list complete in ~190–220 ms (eight
-saves, ~10 ms of identity read each), 77,205 players decoded from the catalog in ~0.9 s, 34,246
-clubs in 108–116 ms and 16,123 staff in 199 ms, all on a worker thread. A fresh import of
-`current.fm` measures **35.3 s** from the CLI, with the app's own import running behind visible
-per-table progress instead of blocking the window.
+Imports, player view preparation and profile reads run on workers. The app preloads catalog
+views for the active snapshot and prepares the managed club's save-based views in the
+background. See [desktop verification](verification.md#the-window-without-a-display) for
+headless tests, synthetic benchmarks and app invariant checks.
 
-The save list watches the same three folders it read at launch: every three seconds it stamps
+Every three seconds the save watcher stamps
 each save with its path, size and write time — no container read — and only when that stamp
 differs does it pay for the identity read that refills the list. A save written in the game
 appears while the window is open, its row says it is newer than the snapshot it was imported as,
@@ -88,7 +88,7 @@ and leaves the explanation to the main pane. The width transitions smoothly over
 without jumping, and retargets if the responsive breakpoint changes. The selected save, active
 tab and filters persist while it is collapsed; the
 table's available width now accounts for the rail instead of an always-open sidebar.
-The selected save's **Import**, **Refresh data** or **Update data** action sits beside its identity.
+The selected save's **Import save**, **Refresh data** or **Update data** action sits beside its identity.
 Beside that action, **Remove** opens an inline confirmation naming the exact save path. Confirming
 **Move to Trash** invokes the system Trash/Recycle Bin on a worker thread. It checks the `.fm`
 extension, regular-file identity and recorded size/write time immediately before moving. A failed
@@ -96,8 +96,8 @@ operation leaves the save in place and displays the error; success removes the r
 next available save. Snapshot imports, backups, filters and other careers are never deleted by
 this operation. A save already moved out of the scanned directories is not reintroduced by a
 stale watcher result.
-The sidebar footer now contains only **Settings**; snapshot counts, the catalog path and graphics
-configuration live in that screen, with technical paths hidden behind **Show technical details**.
+The sidebar footer contains **Manage Game** and **Settings**. Settings shows snapshot counts,
+the catalog path and graphics configuration, with technical paths under **Show technical details**.
 The UI ships a small embedded Lucide SVG icon set, so tabs and actions have consistent iconography
 without extra installation or network requests.
 
@@ -198,10 +198,10 @@ visible rows via GPUI's image cache; loading, missing files and decode errors re
 initials badge so cell geometry remains stable. The badge takes two characters, digits included,
 so `Schalke 04` reads `S0` and `1860 München` reads `1M` rather than one letter or `?`. When several sources map the same club, the
 largest crest wins (read from the file header, never decoded at scan time), so installing a
-higher-resolution pack improves a badge even if a smaller pack is scanned first. Crests draw at
-26 px and portraits at 26 px, and a non-square crest is letterboxed rather than cropped. A native *Choose folder* dialog lets readers pick
-another pack folder and stores it in their XDG config directory. *Rescan* refreshes graphics
-without re-reading the saved game or discarding table sorting.
+higher-resolution pack improves a badge even if a smaller pack is scanned first. Large raster
+artwork is downsampled and cached under `${XDG_CACHE_HOME:-$HOME/.cache}/fm-scoutr/thumbs/`.
+Crests preserve their aspect ratio. **Choose folder** stores a pack location in the XDG config
+directory, and **Rescan** refreshes graphics.
 
 `~/.local/share/fm-scoutr/base-graphics/` is indexed before any downloaded pack, so artwork taken
 from the game itself wins where both exist. `tools/gen/import-base-graphics.py` fills it from the
@@ -423,10 +423,13 @@ window keeps the open player's phase for the edit panel. The CLI still calls `ap
 `apply_preset`, which report nothing. The result keeps its journal, offers the same undo, and
 offers **Load edited copy in Live Game**.
 
+## Settings
+
 **Settings** carries **Language** (English / Português), appearance, money, automatic imports,
 dates and time, and **Live Game Bridge** configuration. Theme
 (match system, light, dark) calls `Theme::change`; interface scale sets the window's rem size and
-the theme's font sizes, so rem-based spacing and pixel text move together. Money is display-only:
+the theme's font sizes from 75% to 200%, so rem-based spacing and pixel text move together.
+Money is display-only:
 a currency code and a divisor for raw values (1 as stored, 10, 100 or 1,000) format profile and
 comparison values, while CSV, backups and the catalog keep raw numbers. The wage period starts at
 *As stored*, which shows the raw figure with no period after it; choosing Weekly, Monthly or Yearly
@@ -437,9 +440,11 @@ colour, readable in both themes. Automatic import is opt-in and off by default; 
 a save the game has written since its snapshot is imported by the existing worker, and the
 revision it tried is remembered so a failed import does not loop. **Settings → Live Game Bridge**
 configures a custom bridge address (default `127.0.0.1:27127`), **Fog of War** mode, the opt-in
-**Auto-poll (5s)** live bridge toggle, copies the Steam launch option, runs the **Bridge Doctor**
-installation check (`Steam` → game folder → `BepInEx` → `FmAgent.dll` → bridge), and previews or
-installs BepInEx and the `FmAgent` plugin directly from the app.
+**Auto-poll (5s)** live bridge toggle, copies the Steam launch option and runs **Check Bridge
+Setup (Doctor)**. **Preview Plugin Setup** and **Install / Update Plugin** use the same installer
+as `fm-mcp setup`. For a custom plugin path, use the [CLI setup](install.md).
+The fog setting applies to save actions in **Manage**. The scouting tables and profile drawers
+display their imported save data.
 
 The window also names competitions, from the same two-column map `fm import --names` takes:
 `$FM_SCOUTR_NAMES` for an explicit file, else `names.csv` in the app's data directory. The map is
@@ -449,20 +454,22 @@ error, because an import that quietly leaves every competition unnamed is the wo
 window's editor writes only fixed-width fields to a new copy; variable-length edits remain the
 next boundary.
 
-**Manage** is the eighth tab (`Alt+8`), also reachable directly from **Manage Game** in the sidebar
-even before any `.fm` save is discovered or selected. It links directly against `fm_mcp::engine`
-in-process — zero external MCP server, stdio transport or AI client dependency — so the entire save
-and live career can be managed straight from the desktop window:
+## Manage the live game
+
+Open **Manage** with `Alt+8` or **Manage Game** in the sidebar, even before selecting a save.
+The app runs actions directly through `fm_mcp::engine`. Live actions require the
+[FmAgent plugin](install.md) inside FM27.
 
 - **Live game control bar & Blocker Alert Banner:** shows the **game bridge** connection state
   (`127.0.0.1:27127` by default), in-game `phase`, **continue flow state** (`flow_state`) and
   `Live match active` badge, with one-click shortcuts to **Check State**, **Launch**, **Load
   Career**, **Load Selected**, **Save**, **Continue**, **Advance**, an opt-in **Auto-poll (5s)**
-  toggle, a **Fog of War** toggle, and a **Cancel** button to abort a waiting in-flight action.
+  toggle, a **Fog of War** toggle, and a **Cancel** button to stop waiting for the result.
+  A request already sent to the game can still finish.
   Whenever the live game reports an active match or a non-`CanContinue` flow state, a **Blocker
   Alert Banner** surfaces the blocker with one-click recovery actions. When the bridge is offline,
   **Check Bridge Setup** runs the built-in **Bridge Doctor**.
-- **Twelve domain sub-tabs covering all 158 live and save actions:** **Career**, **Inbox**,
+- **Action groups.** **Career**, **Inbox**,
   **Tactics**, **Match Day**, **Squad**, **Recruitment**, **Club & Board**, **Staff**,
   **Training**, **Save Tools**, **Diagnostics**, and **All Actions** (a live searchable workbench
   over every registered action).
@@ -483,15 +490,17 @@ and live career can be managed straight from the desktop window:
   editors for array and object JSON parameters with a **Raw JSON** toggle). Mutating actions run
   behind the unified write guard: **Preview (Dry Run)** runs with `apply: false`, shows a
   structured preview banner with **Apply Now**, and automatically carries `planned_count` into
-  `expect` on batch writes (`game_squad_register`, `game_squad_numbers_set`, `game_career_manage`,
-  `game_advice_apply`) while refusing non-match-day writes during a live match.
+  `expect` on batch writes that return a count. Live writes use the shared
+  [match-state checks](mcp.md#preview-and-apply).
 - **Structured result viewer & session log:** responses render as KPI cards, striped tables for
   object arrays, lists, nested key-value blocks, and **Copy JSON**; recent runs stay clickable in
   **Recent Actions**.
 - **Cross-tab live shortcuts:** Player profiles, Staff profiles and the Squad tab carry **Live**
   action buttons that jump straight into **Manage** pre-filled with that person's name.
 
-**Home** is the ninth tab (`Alt+9`), a manager dashboard aggregating offline save tables
+## Home and Fixtures
+
+**Home** (`Alt+9`) is a manager dashboard aggregating offline save tables
 (`players`, `fixtures`, `finances`, `injuries`) alongside live **game bridge** status (and
 available even before a save is selected for checking the live game):
 
@@ -517,8 +526,10 @@ available even before a save is selected for checking the live game):
   entry/exit minutes, goals, assists and match rating.
 
 **Command Palette (`Ctrl+K`).** Pressing `Ctrl+K` anywhere in the window opens a keyboard-driven
-launcher overlay (`Escape` closes it) that searches and jumps straight to any of the 10 tabs,
-loaded players, clubs and staff from the active snapshot, and all 158 **Manage** actions.
+launcher overlay (`Escape` closes it) that searches tabs, Settings, loaded players, clubs and
+staff from the active snapshot, and registered **Manage** actions.
+
+## Window internals
 
 **The stack pair is pinned:** `gpui 0.2.2` with `gpui-component 0.5.1`. `gpui-component 0.10`
 resolves `gpui` to the `gpui-pre 0.3.12` line, whose types are unrelated to `gpui 0.2.2`, so

@@ -34,15 +34,9 @@ The checklist of what the agent surface covers in the live game, and its coverag
     progress; `fm catalog-prune` bounds the catalog's own growth. The window compares and manages
     saves too, as its fourth and fifth tabs.
 17. **Editing — the first writable fields.** `fm patch` writes a player's ability and attributes
-    into a copy, verifies every unedited section byte-identical, and reads the value back. **Still
-    open:** variable-length edits (names, contracts, transfers between clubs), the other entities
-    a save holds, and an edit surface in the window. The game loading a written save is no longer
-    an open question: it does.
-
-Disk was at 94% with about 24 GB free when that was measured; it is at 88% with 47 GB free
-now, with the `target` tree at 6.0 GB. The catalog's growth is now bounded by the retention
-policy above rather than by disk luck: the three snapshots the comparison was measured on are a
-1.2 GB catalog, and `fm catalog-prune --keep 1` takes it to 679 MB.
+    into a copy, verifies every unedited section byte-identical, and reads the value back.
+    Football Manager loaded a written copy during verification. The window gained an editor
+    in Wave 2.
 
 18. **Wave 1 — the everyday surface of a live editor, without the live attach.** Advanced player
     filters (age, wage, contract end, transfer value, familiarity, My club only), side-by-side
@@ -134,18 +128,11 @@ policy above rather than by disk luck: the three snapshots the comparison was me
 23. **Done — Standalone desktop career & save management (`fm-app` + `fm_mcp::engine`).** The
     desktop window (`fm-scoutr`) embeds the live-game and save-management engine directly
     in-process without requiring an MCP client or stdio transport. The eighth tab (**Manage**,
-    `Alt+8`, plus sidebar **Manage Game**) exposes all 158 registered live and save actions across
-    12 domain sub-tabs (Career, Inbox, Tactics, Match Day, Squad, Recruitment, Club & Board, Staff,
-    Training, Save Tools, Diagnostics and searchable All Actions), a live bridge lifecycle bar with
-    opt-in **Auto-poll (5s)**, **Blocker Alert Banner** and **Cancel** for waiting actions, a 2D
-    tactical pitch view, interactive domain boards (Inbox, Tactics, Team/Opposition Instructions,
-    Set Pieces, Match Day & Team Sheet, Squad, Recruitment/Transfers/Clauses/Scouting, Club Vision
-    & Standings, Data Hub, Opposition Report, Staff & Responsibilities, Training & Intensity),
-    schema-driven typed forms with structured array/object JSON editors (**Raw JSON** toggle) and
-    two-step **Preview (Dry Run)** → **Apply** with `expect` batch guards, structured result
-    tables, cross-tab live shortcuts, persistent **Edit History & Undo** in **Saves**, and
-    **Settings → Live Game Bridge** (custom address, Fog of War, Auto-poll 5s, Steam launch
-    helper, Bridge Doctor and BepInEx plugin preview/install).
+    `Alt+8`, plus sidebar **Manage Game**) exposes the registered actions in domain groups
+    and searchable **All Actions**. The app builds forms from the tool schemas, previews
+    writes before applying them and displays structured results. **Settings → Live Game
+    Bridge** includes bridge configuration, diagnostics and the plugin installer. See the
+    [desktop guide](app.md#manage-the-live-game).
 
 24. **Done — Desktop Wave 2 (dashboard, fixtures, tactical solver, notes & workflow polish).**
     Expanded `fm-app` to ten tabs (`Alt+1`–`Alt+0`) plus a window-wide **Command Palette**
@@ -165,12 +152,20 @@ policy above rather than by disk luck: the three snapshots the comparison was me
       (`custom-presets.json`), direct player stat edit, and post-edit **Load edited copy in Live
       Game** (plus **Load in Live Game** in **Saves**).
 
-25. **Still open:**
-    - **Remaining live game actions (6 `missing` rows in [`progress.md`](progress.md)):**
-      advanced career setup, changing or cancelling an existing friendly, deleting a recruitment
-      focus, setting international participation restrictions, editing the code of conduct /
-      applying sanctions, and managing full training schedules — each still needs verified UI
-      **locators** captured in the isolated live FM27 session.
-    - **Variable-length `.fm` binary writes (`fm-core`):** names, contracts and transfers between
-      clubs remain out of scope for the save **patch** writer, which writes only **fixed-width
-      edits** into verified copies.
+25. **Done — Desktop performance and regression coverage.** Player view preparation runs on
+    workers. The app caches palette matches and thumbnails, filters fixtures by club before
+    building display rows, and uses an exact assignment solver for Best XI. Synthetic
+    benchmarks and invariant tests are in the [verification guide](verification.md#the-window-without-a-display).
+
+26. **Done — Modern and legacy MCP over stdio.** The server implements `2026-07-28` with
+    per-request metadata and fog-of-war arguments, and keeps the `2025-06-18` handshake and
+    session fog-of-war tool. Binary-level tests exercise both revisions. See the [MCP guide](mcp.md).
+
+## Open work
+
+The [live capability checklist](progress.md) records the remaining gaps in career setup,
+friendlies, recruitment focuses, international participation, discipline and training schedules.
+It also records the limits of partially covered actions and their live evidence.
+
+The save patch writer handles fixed-width fields. Variable-length save edits include names,
+contracts and transfers between clubs.

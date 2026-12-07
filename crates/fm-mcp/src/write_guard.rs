@@ -2,8 +2,9 @@
 //!
 //! Every tool with `read_only: false` advertises `apply` (boolean, default `false`) and never
 //! exposes the old inconsistent `confirm` / `submit` flags:
-//! - Calling a write tool without `apply: true` dry-runs without mutating the game (except when a
-//!   dual read/write tool is invoked strictly in its read-only mode).
+//! - Calling a write tool without `apply: true` previews the action (except when a
+//!   dual read/write tool is invoked strictly in its read-only mode). A native preview can
+//!   stage uncommitted changes in an open game panel.
 //! - Calling a `Backend::GameBridge` write tool with `apply: true` checks `game_state.is_live_match`
 //!   first and **fails closed** during a live match or whenever live-match state cannot be read
 //!   (match-day, lifecycle and low-level UI tools are exempt).
@@ -57,7 +58,7 @@ pub fn stamp_schema(tool: &Tool, schema: &mut Value) {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Set true to apply the change; false (default) dry-runs without modifying game state."
+                "description": "Set true to apply the change. The default, false, previews the action."
             }),
         );
         if BATCH_COUNT_TOOLS.contains(&tool.name) {

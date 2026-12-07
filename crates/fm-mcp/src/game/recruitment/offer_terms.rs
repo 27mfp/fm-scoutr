@@ -169,7 +169,7 @@ pub(crate) fn parse_requests(
                     ToolError::invalid(
                         format!("every {key} entry needs a type"),
                         format!(
-                            "Pass type exactly as the card lists it in {} (call with submit false to read them).",
+                            "Pass type exactly as the card lists it in {} (call with apply: false to read them).",
                             section.types_key()
                         ),
                     )
@@ -520,7 +520,7 @@ fn locked(section: Section) -> ToolError {
             "the offer card's {} add dropdown is disabled, so no term can be added",
             section.key()
         ),
-        "Read the card with submit false: it may show a previous offer, with leaving as its only action; it opened this way after an offer for the player was withdrawn.",
+        "Read the card with apply: false: it may show a previous offer, with leaving as its only action; it opened this way after an offer for the player was withdrawn.",
     )
 }
 
@@ -598,7 +598,7 @@ fn validate_loan(request: &TermRequest, types: &Value) -> Result<(), ToolError> 
     if section == Section::LoanTerms || request.remove {
         return Err(ToolError::invalid(
             format!("the loan card shows no {key} row {:?}", request.kind),
-            "Pass type exactly as one of the rows listed in details (read them with submit false).",
+            "Pass type exactly as one of the rows listed in details (read them with apply: false).",
         )
         .with_details(json!({ "rows": labels })));
     }
@@ -885,7 +885,7 @@ pub(crate) fn restore(before: &Value) -> Result<u32, ToolError> {
                 Code::NotConfirmed,
                 Backend::GameBridge,
                 "the offer card's terms could not be undone to what they were",
-                "The card still holds edited terms, which its next submit would send: open it (game_transfer_offer with submit false) and check its terms before sending.",
+                "The card still holds edited terms, which its next submit would send: open it (game_transfer_offer with apply: false) and check its terms before sending.",
             )
             .with_details(json!({ "before": before["texts"], "now": now["texts"], "undone": presses })));
         }

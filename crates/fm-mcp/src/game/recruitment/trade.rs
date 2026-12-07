@@ -346,7 +346,7 @@ pub fn trade_offer(arguments: &Value) -> ToolResult {
                 "Call again with action accept or reject to answer, or advice to ask the Director of Football first."
             }
             Card::Transfer => {
-                "Call again with action accept or reject to answer, or counter with submit false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
+                "Call again with apply: true and action accept or reject to answer, or counter with apply: false to shape other terms; the Director of Football's advice is already in advice and notes. A club's reply to a counteroffer can show no accept on the card: answer it from its message (game_inbox_respond)."
             }
         });
         return Ok(reply);
@@ -448,7 +448,7 @@ pub(crate) fn counter_request(arguments: &Value) -> Result<CounterRequest, ToolE
         .ok_or_else(|| {
             ToolError::invalid(
                 "a counteroffer needs submit",
-                "Pass submit false to shape the terms and read them back with nothing sent, or true to send them.",
+                "Pass apply: false to shape the terms and read them back with nothing sent, or apply: true to send them.",
             )
         })?;
     let suggestion = arguments
@@ -710,7 +710,7 @@ fn counter(arguments: &Value) -> ToolResult {
         reply["undone"] = json!(undone);
         reply["actions_restored"] = json!(now);
         reply["next_step"] = json!(
-            "Nothing was sent: the card's terms are undone to the offer's and the card is still open. Call again with submit true to send the counteroffer."
+            "Nothing was sent: the card's terms are undone to the offer's and the card is still open. Call again with apply: true to send the counteroffer."
         );
         return Ok(reply);
     }
