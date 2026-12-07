@@ -1814,6 +1814,7 @@ name = "fm-cli"
 version = "0.1.0"
 dependencies = [
  "fm-core",
+ "fm-mcp",
  "fm-store",
  "serde_json",
  "sha2 0.10.9",
