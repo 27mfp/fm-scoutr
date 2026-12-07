@@ -318,7 +318,7 @@ impl FmScoutr {
                 ret!(!ok || !matches!(p.detail, PlayerProfileLoad::Loading));
                 let gone = "This player no longer exists in the imported snapshot.";
                 p.detail = match result {
-                    Ok(Some(j)) => PlayerProfileLoad::Ready(j),
+                    Ok(Some(j)) => PlayerProfileLoad::Ready(j.into()),
                     Ok(None) => PlayerProfileLoad::Failed(gone.into()),
                     Err(e) => PlayerProfileLoad::Failed(e),
                 };

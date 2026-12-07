@@ -103,16 +103,7 @@ impl FmScoutr {
     pub(crate) fn render_squad_overview(&mut self, cx: &Context<Self>) -> AnyElement {
         let info = self.selected_entry().and_then(|e| e.info.as_ref());
         let date = info.and_then(|i| i.game_date).map(|d| d.to_string());
-        let rows = self.squad.rows();
-        let key = (rows.as_ptr() as usize, rows.len(), date.clone());
-        let ov = match &self.squad_overview_cache {
-            Some((p, l, d, c)) if (*p, *l, d) == (key.0, key.1, &key.2) => c.clone(),
-            _ => {
-                let c = squad_view::analyze(rows, date.as_deref());
-                self.squad_overview_cache = Some((key.0, key.1, key.2, c.clone()));
-                c
-            }
-        };
+        let ov = self.squad.overview(date.as_deref()).clone();
         let (gk, df, md, fw, uk_n) = (ov.gk, ov.def, ov.mid, ov.fwd, ov.unknown_position);
         let uk = yn(uk_n > 0, format!(" · Unknown {uk_n}"), String::new());
         let lines = format!("GK {gk} · DEF {df} · MID {md} · FWD {fw}{uk}");

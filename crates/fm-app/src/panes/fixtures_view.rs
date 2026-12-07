@@ -116,26 +116,39 @@ fn competition_label(row: &Value, comps: &HashMap<u64, String>) -> String {
     }
 }
 
-fn raw_may_match(raw: &str, uid_needle: &str, club_name: &str, name_bytes: &[u8]) -> bool {
-    if raw.contains(uid_needle) {
+fn raw_may_match(raw: &str, uid: &str, name: &str) -> bool {
+    // Escaped JSON can encode either a key or a name differently from its decoded text.
+    if raw.contains('\\') {
         return true;
     }
-    if (raw.contains("\"home_club_uid\"") && raw.contains("\"away_club_uid\""))
-        || name_bytes.is_empty()
-    {
-        return false;
-    }
-    if !name_bytes.is_ascii() {
-        return true;
-    }
-    let (rb, lo, hi) = (
-        raw.as_bytes(),
-        name_bytes[0],
-        name_bytes[0].to_ascii_uppercase(),
-    );
-    rb.windows(name_bytes.len())
-        .any(|w| (w[0] == lo || w[0] == hi) && w.eq_ignore_ascii_case(name_bytes))
-        && !club_name.trim().is_empty()
+    // Check where the digits occur so a club ID shared by a date or score cannot defeat the filter.
+    let uid_found = raw.match_indices(uid).any(|(start, _)| {
+        let (prefix, rest) = raw.split_at(start);
+        if rest
+            .as_bytes()
+            .get(uid.len())
+            .is_some_and(u8::is_ascii_digit)
+        {
+            return false;
+        }
+        let Some(key) = prefix.trim_end().strip_suffix(':').map(str::trim_end) else {
+            return false;
+        };
+        key.ends_with("\"home_club_uid\"") || key.ends_with("\"away_club_uid\"")
+    });
+    let name_matches = |first: char| {
+        raw.match_indices(first).any(|(start, _)| {
+            raw.as_bytes()
+                .get(start..start + name.len())
+                .is_some_and(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()))
+        })
+    };
+    uid_found
+        || name.chars().next().is_some_and(|first| {
+            let lower = first.to_ascii_lowercase();
+            let upper = first.to_ascii_uppercase();
+            name_matches(lower) || (lower != upper && name_matches(upper))
+        })
 }
 
 fn sort_fixtures(rows: &mut [FixtureRow], desc: bool) {
@@ -161,12 +174,24 @@ pub fn parse_club_fixtures_with_competitions(
     save_date: Option<&str>,
     comps: &HashMap<u64, String>,
 ) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
-    let (uid_needle, name_lower) = (club_uid.to_string(), club_name.trim().to_ascii_lowercase());
+    let uid_needle = club_uid.to_string();
+    let name_needle = club_name.trim();
+    let candidates = jsons
+        .iter()
+        .map(String::as_str)
+        .filter(|raw| raw_may_match(raw, &uid_needle, name_needle));
+    parse_club_fixture_rows(candidates, club_uid, club_name, save_date, comps)
+}
+
+pub(crate) fn parse_club_fixture_rows<'a>(
+    rows: impl IntoIterator<Item = &'a str>,
+    club_uid: u32,
+    club_name: &str,
+    save_date: Option<&str>,
+    comps: &HashMap<u64, String>,
+) -> (Vec<FixtureRow>, Vec<FixtureRow>) {
     let mut tagged: Vec<(bool, FixtureRow)> = Vec::new();
-    for raw in jsons {
-        if !raw_may_match(raw, &uid_needle, club_name, name_lower.as_bytes()) {
-            continue;
-        }
+    for raw in rows {
         let Ok(v) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
@@ -436,6 +461,31 @@ impl FixturesView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fixture_club_matching_survives_json_encodings_and_unresolved_ids() {
+        for side in ["home", "away"] {
+            let other = if side == "home" { "away" } else { "home" };
+            for name in [r#""Benfica""#, r#""BENFICA""#, r#""\u0042enfica""#] {
+                for (id, matches) in [
+                    (None, true),
+                    (Some("null"), true),
+                    (Some(r#""unknown""#), true),
+                    (Some("27"), false),
+                    (Some("1487"), true),
+                ] {
+                    let id =
+                        id.map_or_else(String::new, |id| format!(r#", "{side}_club_uid": {id}"#));
+                    let raw = format!(
+                        r#"{{"fixture_uid": 1, "{side}_club_name": {name}, "{other}_club_uid": 30{id}}}"#
+                    );
+                    let (upcoming, played) =
+                        parse_club_fixtures(std::slice::from_ref(&raw), 1487, "Benfica", None);
+                    assert_eq!(!upcoming.is_empty() || !played.is_empty(), matches, "{raw}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn parse_club_fixtures_splits_sorts_and_computes_results() {

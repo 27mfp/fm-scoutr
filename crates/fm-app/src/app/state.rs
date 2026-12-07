@@ -184,7 +184,7 @@ pub(super) enum ProgressionLoad {
 #[derive(Clone)]
 pub(super) enum PlayerProfileLoad {
     Loading,
-    Ready(String),
+    Ready(Rc<str>),
     Failed(String),
 }
 

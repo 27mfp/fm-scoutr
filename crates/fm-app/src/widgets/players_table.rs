@@ -531,7 +531,7 @@ impl TableDelegate for PlayerTable {
         let (bg, fg, warn, ok) = (th.muted, th.muted_foreground, th.warning, th.success);
         let portrait = match kind {
             Some(C::Name) => {
-                let face = p.unique_id.and_then(|u| self.graphics.face(u));
+                let face = self.graphics.player_portrait(p);
                 Some(graphics::picture(face, &p.name, ART_SZ, bg, fg))
             }
             Some(C::Club) if p.club_uid.is_some() && p.club.is_some() => {

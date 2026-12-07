@@ -5,7 +5,7 @@ use gpui::{
     MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 
 use crate::app::FmScoutr;
 use crate::icons::Glyph;
@@ -363,29 +363,6 @@ impl FmScoutr {
                 this.select_manage_action(action, Some(&args), false, window, cx);
             }),
         )
-        .into_any_element()
-    }
-
-    pub(crate) fn manage_run_btn(
-        &self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        action: &'static str,
-        args: serde_json::Value,
-        primary: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let busy = self.manage.running_action.is_some();
-        btn(
-            id,
-            label,
-            Btn::toggle(primary),
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_manage_action(action, Some(&args), false, window, cx);
-                this.run_manage_action(action, args.clone(), false, cx);
-            }),
-        )
-        .disabled(busy)
         .into_any_element()
     }
 }

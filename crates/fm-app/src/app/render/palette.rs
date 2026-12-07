@@ -2,11 +2,19 @@
 
 use super::super::*;
 use super::ui::{Btn::*, *};
+use std::rc::Weak;
 
-/// Cached command palette search matches keyed by `(query, players_ptr, clubs_ptr, staff_ptr)`.
+struct PaletteQuery {
+    text: String,
+    players: Weak<Vec<PlayerView>>,
+    clubs: Weak<Vec<CatalogRow>>,
+    staff: Weak<Vec<CatalogRow>>,
+}
+
+/// Weak references keep the allocation identities reserved without keeping old catalogs loaded.
 #[derive(Default)]
 pub(crate) struct PaletteCache {
-    key: Option<(String, usize, usize, usize)>,
+    key: Option<PaletteQuery>,
     players: Vec<(usize, PlayerRow)>,
     clubs: Vec<CatalogRow>,
     staff: Vec<CatalogRow>,
@@ -19,17 +27,15 @@ impl PaletteCache {
         cs: &Rc<Vec<CatalogRow>>,
         ss: &Rc<Vec<CatalogRow>>,
     ) -> (&[(usize, PlayerRow)], &[CatalogRow], &[CatalogRow]) {
-        let ptr = |a: *const ()| a as usize;
-        let k = (
-            q.to_owned(),
-            ptr(Rc::as_ptr(ps).cast()),
-            ptr(Rc::as_ptr(cs).cast()),
-            ptr(Rc::as_ptr(ss).cast()),
-        );
-        if self.key.as_ref() != Some(&k) {
-            let f = crate::filters::fold(q);
+        let cached = self.key.as_ref().is_some_and(|key| {
+            key.text == q
+                && key.players.as_ptr() == Rc::as_ptr(ps)
+                && key.clubs.as_ptr() == Rc::as_ptr(cs)
+                && key.staff.as_ptr() == Rc::as_ptr(ss)
+        });
+        if !cached {
             let p_it = ps.iter().enumerate().filter(|(_, v)| {
-                f.is_empty() || v.name_key.contains(&f) || v.club_key.contains(&f)
+                mq(&v.row.name, q) || v.row.club.as_deref().is_some_and(|club| mq(club, q))
             });
             self.players = p_it.take(8).map(|(o, v)| (o, v.row.clone())).collect();
             let cat = |rs: &[CatalogRow]| -> Vec<CatalogRow> {
@@ -37,7 +43,13 @@ impl PaletteCache {
                     |r: &&CatalogRow| q.is_empty() || r.cells.iter().flatten().any(|c| mq(c, q));
                 rs.iter().filter(ok).take(5).cloned().collect()
             };
-            (self.clubs, self.staff, self.key) = (cat(cs), cat(ss), Some(k));
+            (self.clubs, self.staff) = (cat(cs), cat(ss));
+            self.key = Some(PaletteQuery {
+                text: q.to_owned(),
+                players: Rc::downgrade(ps),
+                clubs: Rc::downgrade(cs),
+                staff: Rc::downgrade(ss),
+            });
         }
         (&self.players, &self.clubs, &self.staff)
     }

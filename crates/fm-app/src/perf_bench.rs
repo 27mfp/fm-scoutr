@@ -3,13 +3,14 @@
 //! entries). Run with:
 //! `cargo test --release --locked -p fm-app perf_bench -- --ignored --nocapture`
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::hint::black_box;
 use std::rc::Rc;
 use std::time::Instant;
 
 use fm_store::{CatalogRow, PlayerRow};
 
-use crate::filters::{self, FilterFields, PlayerFilter, PlayerView};
+use crate::filters::{self, PlayerFilter, PlayerView};
 use crate::fixtures_view;
 use crate::graphics::Graphics;
 use crate::panes::Sort;
@@ -350,48 +351,32 @@ fn bench_all_hot_paths() {
 
     // 10. Command palette worst-case scan (no match across 77k players + 34k clubs) x 20 frames
     let q = "zzzz_no_match";
-    let empty_staff = Rc::new(Vec::new());
+    let staff = Rc::new(synthetic_clubs(16_123));
     let mut pal_cache = crate::app::render::palette::PaletteCache::default();
     let t = Instant::now();
     let mut pal_hits = 0usize;
     for _ in 0..20 {
-        let (p, c, s) = pal_cache.query(q, &players, &clubs, &empty_staff);
+        let (p, c, s) = pal_cache.query(q, &players, &clubs, &staff);
         pal_hits += p.len() + c.len() + s.len();
     }
     let palette_20f_ms = t.elapsed().as_secs_f64() * 1000.0;
 
     // Keep values live
-    let _ = (
+    black_box((
         fold_bytes,
         matched_len,
-        table.visible_order().len(),
-        sorted_name.len(),
-        sorted_ca.len(),
-        ctable.visible_order().len(),
-        sorted_clubs.len(),
+        table.visible_order(),
+        sorted_name,
+        sorted_ca,
+        ctable.visible_order(),
+        sorted_clubs,
         xi_score,
         eval_count,
-        up.len() + pl.len(),
+        up,
+        pl,
         g.summary(),
         pal_hits,
-        FilterFields {
-            search: "",
-            club: "",
-            position: "",
-            ca_min: "",
-            ca_max: "",
-            pa_min: "",
-            pa_max: "",
-            age_min: "",
-            age_max: "",
-            wage_max: "",
-            contract_before: "",
-            value_max: "",
-            familiarity_min: "",
-            my_club: false,
-        },
-        HashSet::<i64>::new(),
-    );
+    ));
 
     println!("=== FM-APP HOT PATH BENCHMARKS (RELEASE) ===");
     println!("1. fold (154k strings):           {:8.2} ms", fold_ms);
@@ -413,4 +398,49 @@ fn bench_all_hot_paths() {
         "10. Palette scan (20 frames):     {:8.2} ms",
         palette_20f_ms
     );
+}
+
+fn median_ms<T>(mut run: impl FnMut() -> T) -> f64 {
+    let mut samples: [f64; 9] = std::array::from_fn(|_| {
+        let start = Instant::now();
+        black_box(run());
+        start.elapsed().as_secs_f64() * 1_000.0
+    });
+    samples.sort_by(f64::total_cmp);
+    samples[samples.len() / 2]
+}
+
+#[test]
+#[ignore = "benchmark; run with cargo test --release --locked -p fm-app perf_bench -- --ignored --nocapture"]
+fn bench_fixture_prefilter_against_full_parse() {
+    let fixtures = synthetic_fixtures(30_000);
+    let names = HashMap::new();
+    // The second UID is also the year in every fixture date.
+    for uid in [1487, 2028] {
+        let parse_all = || {
+            fixtures_view::parse_club_fixture_rows(
+                black_box(&fixtures).iter().map(String::as_str),
+                uid,
+                "SL Benfica",
+                Some("2028-06-01"),
+                &names,
+            )
+        };
+        let prefilter = || {
+            fixtures_view::parse_club_fixtures_with_competitions(
+                black_box(&fixtures),
+                uid,
+                "SL Benfica",
+                Some("2028-06-01"),
+                &names,
+            )
+        };
+        assert_eq!(parse_all(), prefilter());
+        let baseline = median_ms(parse_all);
+        let optimized = median_ms(prefilter);
+        println!(
+            "30,000 fixtures, UID {uid}: {baseline:.2} ms full parse, {optimized:.2} ms prefiltered ({:.2}x)",
+            baseline / optimized,
+        );
+    }
 }

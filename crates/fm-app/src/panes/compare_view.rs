@@ -285,14 +285,19 @@ pub fn step_index(current: usize, other: usize, count: usize, delta: i32) -> usi
     if count < 3 {
         return current;
     }
-    let (count_i, mut index) = (count as i128, current);
-    for _ in 0..count {
-        index = (index as i128 + i128::from(delta)).rem_euclid(count_i) as usize;
-        if index != other {
-            return index;
-        }
+    let advance =
+        |index: usize| (index as i128 + i128::from(delta)).rem_euclid(count as i128) as usize;
+    let next = advance(current);
+    if next != other {
+        return next;
     }
-    current
+    let after_other = advance(other);
+    // If the blocked index advances to itself, every later step stays there too.
+    if after_other == other {
+        current
+    } else {
+        after_other
+    }
 }
 
 pub fn table_cells(t: &TableDiff) -> [String; 9] {
@@ -594,6 +599,32 @@ mod tests {
     fn two_snapshots_leave_both_pickers_where_they_are() {
         assert_eq!(step_index(0, 1, 2, 1), 0);
         assert_eq!(step_index(1, 0, 2, -1), 1);
+    }
+
+    #[test]
+    fn picker_step_agrees_with_the_full_walk() {
+        for count in 0..=12 {
+            for current in 0..=count {
+                for other in 0..=count {
+                    for delta in (-24..=24).chain([i32::MIN, i32::MAX]) {
+                        let expected = if count < 3 {
+                            current
+                        } else {
+                            (1..=count)
+                                .map(|steps| {
+                                    (current as i64 + steps as i64 * i64::from(delta))
+                                        .rem_euclid(count as i64)
+                                        as usize
+                                })
+                                .find(|&index| index != other)
+                                .unwrap_or(current)
+                        };
+                        assert_eq!(step_index(current, other, count, delta), expected);
+                    }
+                }
+            }
+        }
+        assert_eq!(step_index(usize::MAX, 0, usize::MAX, 0), usize::MAX);
     }
 
     #[test]

@@ -89,13 +89,10 @@ type Roots = fn() -> Vec<PathBuf>;
 type Inp = Entity<InputState>;
 type Sh = SharedString;
 type ProfileJsonCache = (
-    i64,
-    i64,
-    usize,
+    Rc<str>,
     Rc<serde_json::Value>,
     Rc<Vec<tactical_ai::RoleRating>>,
 );
-type SquadOverviewCache = (usize, usize, Option<String>, squad_view::SquadOverview);
 
 pub(super) fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -294,7 +291,6 @@ pub struct FmScoutr {
     palette_selected: usize,
     pub(super) palette_cache: render::palette::PaletteCache,
     pub(super) profile_json_cache: Option<ProfileJsonCache>,
-    pub(super) squad_overview_cache: Option<SquadOverviewCache>,
     live_poll_ticks: u16,
     inputs: Inputs,
     show_ability_filters: bool,
@@ -403,7 +399,7 @@ impl FmScoutr {
             manage_param_inputs, manage_struct_inputs, manage_raw_json_params, manage_param_subscriptions,
             edit_journals, journal_undo_running, journal_undo_outcome, notes_error, note_target,
             shortlist_sync_running, shortlist_sync_status, palette_open, palette_selected, palette_cache,
-            profile_json_cache, squad_overview_cache, live_poll_ticks, show_ability_filters, show_more_filters,
+            profile_json_cache, live_poll_ticks, show_ability_filters, show_more_filters,
             my_club_filter, shortlist_error, shortlist_filter, saved_filters_error, show_saved_filters, filter,
             filter_error, search_error, name_search, name_request, export, table_fit
         );

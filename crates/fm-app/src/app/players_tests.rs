@@ -575,7 +575,7 @@ fn season_history_loads_on_its_tab_and_a_late_reply_is_discarded(cx: &mut TestAp
     cx.update(|_, app| {
         view.update(app, |this, cx| {
             if let Some(profile) = this.player_profile.as_mut() {
-                profile.detail = super::PlayerProfileLoad::Ready(String::from(r#"{"uid":1}"#));
+                profile.detail = super::PlayerProfileLoad::Ready(r#"{"uid":1}"#.into());
             }
             cx.notify();
         })

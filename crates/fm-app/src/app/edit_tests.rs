@@ -294,9 +294,9 @@ fn a_player_edit_is_refused_before_the_worker_until_every_check_passes(cx: &mut 
                 transfer_value: None,
                 position_ratings: Vec::new(),
             },
-            detail: super::PlayerProfileLoad::Ready(String::from(
-                r#"{"uid":501,"ability":{"current":130,"potential":152}}"#,
-            )),
+            detail: super::PlayerProfileLoad::Ready(
+                r#"{"uid":501,"ability":{"current":130,"potential":152}}"#.into(),
+            ),
         });
         this.start_player_edit(cx);
         assert!(this.player_edit.is_none());

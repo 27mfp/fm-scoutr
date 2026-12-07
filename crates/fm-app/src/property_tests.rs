@@ -1,5 +1,4 @@
-//! Property-based regression suite covering every historical bug family in `crates/fm-app`,
-//! plus executable formal invariant proofs and counterexample regression pins.
+//! Property-based tests for selected desktop-app regressions and invariants.
 //!
 //! Uses a zero-dependency deterministic SplitMix64 PRNG with automatic shrinking so `Cargo.lock`
 //! stays untouched and every failure reproduces identically across runs.
@@ -1033,7 +1032,7 @@ fn prop_bug_f584a86_tactical_ai_distinct_and_bounded() {
         |rng| {
             let n = 11 + rng.usize(15);
             let form = rng.pick(FORMATIONS).name;
-            let players: Vec<String> = (0..n)
+            let mut players: Vec<String> = (0..n)
                 .map(|i| {
                     let pos = if i < 2 {
                         "GK"
@@ -1049,7 +1048,7 @@ fn prop_bug_f584a86_tactical_ai_distinct_and_bounded() {
                         "ability": {"current": ca},
                         "position": pos,
                         "team_slot": 0,
-                        "positions": [{"code": pos, "rating": 20}],
+                        "positions": {(pos): 20},
                         "attributes": {
                             "passing": a, "finishing": a, "tackling": a, "marking": a,
                             "positioning": a, "pace": a, "reflexes": a, "handling": a
@@ -1058,11 +1057,18 @@ fn prop_bug_f584a86_tactical_ai_distinct_and_bounded() {
                     .to_string()
                 })
                 .collect();
-            (form, players)
+            players.push(players[rng.usize(n)].clone());
+            (form, n, players)
         },
         |_| vec![],
-        |(form, players)| {
+        |(form, n, players)| {
             let res = solve_best_xi(form, players, true);
+            if res.considered_players != *n {
+                return Err(format!(
+                    "expected {n} distinct candidates, got {}",
+                    res.considered_players
+                ));
+            }
             if res.starters.len() != 11 {
                 return Err(format!("expected 11 starters, got {}", res.starters.len()));
             }
@@ -1140,9 +1146,9 @@ fn prop_bug_group_saves_partition_and_ordering() {
     );
 }
 
-/// Bug family 21 (82a7b1d / ffa43ce): Crest resolution picks largest pixel area independent of scan order.
+/// Bug family 21 (ffa43ce): Crest resolution picks largest pixel area independent of scan order.
 #[test]
-fn prop_bug_82a7b1d_graphics_crest_largest_area_order_independent() {
+fn prop_bug_ffa43ce_graphics_crest_largest_area_order_independent() {
     let dir = std::env::temp_dir().join(format!("fm-scoutr-prop-gfx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let a = dir.join("pack_a");
@@ -1167,15 +1173,49 @@ fn prop_bug_82a7b1d_graphics_crest_largest_area_order_independent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A pack can contain portraits for both IDs. Only the person UID identifies the player.
+#[test]
+fn prop_bug_82a7b1d_portraits_follow_person_uid() {
+    use std::fmt::Write as _;
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("fm-scoutr-prop-portraits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut xml = String::from("<list>");
+    for uid in 1..=16 {
+        for id in [uid, uid + 10_000] {
+            fs::write(dir.join(format!("{id}.png")), b"portrait").unwrap();
+            write!(
+                xml,
+                r#"<record from="{id}" to="graphics/pictures/person/{id}/portrait"/>"#
+            )
+            .unwrap();
+        }
+    }
+    xml.push_str("</list>");
+    fs::write(dir.join("config.xml"), xml).unwrap();
+    let graphics = Graphics::from_roots(std::slice::from_ref(&dir));
+
+    for uid in 1..=16 {
+        let mut player = mk_player(uid, "Player", None, None);
+        let portrait = dir.join(format!("{}.png", uid + 10_000));
+        assert_eq!(graphics.player_portrait(&player), Some(portrait.as_path()));
+        for missing in [None, Some(uid + 20_000)] {
+            player.unique_id = missing;
+            assert_eq!(graphics.player_portrait(&player), None);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // ---------------------------------------------------------------------------
-// PART 2: EXECUTABLE FORMAL INVARIANT PROOFS
+// PART 2: BOUNDED EXHAUSTIVE AND GENERATED INVARIANT CHECKS
 // ---------------------------------------------------------------------------
 
-/// FORMAL PROOF 1 (Exhaustive over all 256 Latin-1 code points + randomized Unicode):
-/// Proves `filters::fold` with its ASCII fast path and 64-byte `LATIN1_FOLD` table is
-/// bit-for-bit identical to the reference Unicode NFKD + combining-mark strip + lowercase spec.
+/// Check the fold against Unicode normalization for all Latin-1 scalars and generated strings.
 #[test]
-fn proof_filters_fold_exact_equivalence_to_nfkd_reference() {
+fn fold_matches_nfkd_reference_on_latin1_and_generated_strings() {
     fn reference_fold(text: &str) -> String {
         text.nfkd()
             .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
@@ -1210,12 +1250,9 @@ fn proof_filters_fold_exact_equivalence_to_nfkd_reference() {
     );
 }
 
-/// FORMAL PROOF 2 (Global Optimality Proof + Explicit Counterexamples for Old Local Search):
-/// Proves `tactical_ai::hungarian_max` achieves the EXACT global maximum over all injective
-/// assignments `S -> P` by verifying against exhaustive brute-force enumeration across 300 random
-/// matrices AND proves the old pairwise-swap local search failed on 3-cycles and 3-chains.
+/// Compare Hungarian assignments with exhaustive search on small generated matrices.
 #[test]
-fn proof_hungarian_max_exact_global_optimality_and_local_search_counterexamples() {
+fn hungarian_max_matches_brute_force_and_improves_on_greedy_traps() {
     fn brute_force_max(w: &[Vec<f64>]) -> f64 {
         fn rec(w: &[Vec<f64>], r: usize, used: u32, acc: f64, best: &mut f64) {
             if r == w.len() {
@@ -1235,15 +1272,11 @@ fn proof_hungarian_max_exact_global_optimality_and_local_search_counterexamples(
         best
     }
 
-    // Counterexample A: 3-cycle where greedy picks diagonal (10,10,10)=30 and no single swap improves,
-    // while the 3-cycle rotation achieves 100+100+100=300? Wait: even simpler, 3-cycle with tie/trap:
-    // Greedy assigns (0->0: 10), (1->1: 10), (2->2: 10) = 30.
-    // Swapping any 2 gives (0->1 + 1->0) = 19 + 0 = 19 < 20! So 2-opt is STUCK at 30!
-    // Optimal 3-cycle (0->1, 1->2, 2->0) gives 19 + 19 + 19 = 57!
+    // Greedy picks the diagonal for 46. No pairwise swap improves it. The cycle scores 62.
     let cycle3 = vec![
-        vec![10.0, 19.0, 0.0],
-        vec![0.0, 10.0, 19.0],
-        vec![19.0, 0.0, 10.0],
+        vec![25.0, 24.0, 0.0],
+        vec![0.0, 20.0, 19.0],
+        vec![19.0, 0.0, 1.0],
     ];
     let assign_c = hungarian_max(&cycle3);
     let score_c: f64 = assign_c
@@ -1251,16 +1284,14 @@ fn proof_hungarian_max_exact_global_optimality_and_local_search_counterexamples(
         .enumerate()
         .map(|(r, &c)| cycle3[r][c])
         .sum();
-    assert!((score_c - 57.0).abs() < 1e-9, "3-cycle got {score_c}");
+    assert_eq!(score_c, 62.0);
 
-    // Counterexample B: 3-step augmenting chain into an unassigned column (S=3, P=4):
-    // Greedy picks (0->0: 10), (1->1: 10), (2->2: 10) = 30.
-    // Any single swap or single replacement into col 3 gives <= 29, while
-    // (0->1: 18, 1->2: 18, 2->3: 18) = 54!
+    // Greedy's diagonal scores 55. Moving at most two players cannot improve it.
+    // Reassigning all three, including one to the spare column, scores 59.
     let chain3 = vec![
-        vec![10.0, 18.0, 0.0, 0.0],
-        vec![0.0, 10.0, 18.0, 0.0],
-        vec![0.0, 0.0, 10.0, 18.0],
+        vec![25.0, 0.0, 0.0, 16.0],
+        vec![24.0, 20.0, 0.0, 0.0],
+        vec![0.0, 19.0, 10.0, 0.0],
     ];
     let assign_ch = hungarian_max(&chain3);
     let score_ch: f64 = assign_ch
@@ -1268,7 +1299,7 @@ fn proof_hungarian_max_exact_global_optimality_and_local_search_counterexamples(
         .enumerate()
         .map(|(r, &c)| chain3[r][c])
         .sum();
-    assert!((score_ch - 54.0).abs() < 1e-9, "3-chain got {score_ch}");
+    assert_eq!(score_ch, 59.0);
 
     // Randomized exact optimality verification against brute-force over 300 matrices.
     check_prop(
@@ -1309,12 +1340,9 @@ fn proof_hungarian_max_exact_global_optimality_and_local_search_counterexamples(
     );
 }
 
-/// FORMAL PROOF 3 (`Sort` Z_3 group action, strict weak ordering, stability, & fast-path equivalence):
-/// Proves `order_by_cells` (with O(N+K) integer counting-sort fast path), `order_by_i64`, and
-/// `order_by_str_ref` are 100% equivalent to the `order_by_keys` reference specification!
+/// Check the heading cycle and compare the sorters on generated keys with exact f64 representations.
 #[test]
-fn proof_sort_z3_cycle_strict_weak_order_and_fast_path_equivalence() {
-    // Z_3 cycle proof for all column indices 0..32.
+fn sort_cycles_and_fast_paths_agree_on_small_keys() {
     for c in 0..32 {
         let s0 = Sort::default();
         let s1 = s0.cycle(c);
@@ -1420,11 +1448,21 @@ fn proof_sort_z3_cycle_strict_weak_order_and_fast_path_equivalence() {
     );
 }
 
-/// FORMAL PROOF 4 (Exact Saturation Early-Exit Equivalence for `CatalogTableDelegate::new`):
-/// Proves the early-exit width scanner in `CatalogTableDelegate::new` yields bit-for-bit identical
-/// widths to an un-short-circuited full scan over all rows.
 #[test]
-fn proof_catalog_table_width_saturation_equivalence() {
+fn integer_sort_keeps_precision_beyond_f64() {
+    let keys = [Some((1 << 53) + 1), Some(1 << 53), None, Some(i64::MIN)];
+    let visible = [0, 1, 2, 3];
+    let sort = Sort::default().cycle(0);
+    assert_eq!(order_by_i64(&visible, sort, |i| keys[i]), [3, 1, 0, 2]);
+    let rounded = order_by_keys(&visible, Some(sort), |i, _| {
+        keys[i].map_or(SortKey::Missing, |key| SortKey::Number(key as f64))
+    });
+    assert_eq!(rounded, [3, 0, 1, 2]);
+}
+
+/// Compare early-exit column widths with a full scan on generated catalogs.
+#[test]
+fn catalog_widths_match_full_scan_on_generated_rows() {
     check_prop(
         "catalog_width_saturation",
         0xca7a_1060,
