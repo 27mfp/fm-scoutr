@@ -22,11 +22,15 @@ The `FM_SCOUTR_*` settings also accept their previous `FM_SCOUT_*` names as fall
 | `FM_SCOUTR_BACKUPS` | where backup folders live | `$XDG_DATA_HOME/fm-scoutr/backups` |
 | `FM_BRIDGE_ADDR` | the bridge address used by the Rust client. The app can override it in Settings. | `127.0.0.1:27127` |
 | `FM_BRIDGE_PORT` | the listener port read by FmAgent in the game's environment | `27127` |
+| `FM_AGENT_SKIP_INTRO` | skip startup videos with `1` or `true` | off outside the isolated launcher |
 | `FM_UI_DRIVER` | path to `desktop/linux_ui.py` | the checkout's copy |
 | `FM_UI_PYTHON` | interpreter that runs the driver | `/usr/bin/python3` |
 | `FM_GAME_DIR` | the game install, for the plugin build and `fm-mcp setup`/`doctor` | the folder Steam's app manifest names |
 | `FM_STEAM_APP_ID` | the Steam app `fm-mcp setup`/`doctor` and the live scripts look for | `4530370` |
-| `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak |
+| `STEAM_DIR` | a Steam root the usual places miss | `~/.local/share/Steam`, `~/.steam/steam`, Flatpak Steam, and Windows `Program Files (x86)\Steam` / Steam registry |
+| `USERPROFILE` | Windows home folder, probed by `fm-core` save discovery (`Documents`, `OneDrive/Documents`) and `fm-mcp setup` | unset on Linux; set by Windows |
+| `FM_LIVE_DIR` | state directory for `tools/live/isolated-session.sh` (`session/mcp-env.sh`, logs) | `$XDG_STATE_HOME/fm-scoutr/live` (`~/.local/state/fm-scoutr/live`) |
+| `FM_REA_DIR` | cache directory for `tools/rea/` IL2CPP evidence and pickle index | `/tmp/fm-rea` |
 
 The app uses `fm-scoutr/` under the XDG data and config directories. The local artwork cache
 uses `${XDG_CACHE_HOME:-$HOME/.cache}/fm-scoutr/thumbs/`. The launcher installer honours
@@ -94,6 +98,14 @@ generated on first launch. Set `DOTNET_ROOT` if needed for a private SDK install
 FM_GAME_DIR="$HOME/.local/share/Steam/steamapps/common/Football Manager 27" \
   ./plugin/build.sh
 ```
+
+`fm-mcp setup` can also install a prebuilt `plugin/dist/FmAgent.dll` (and optional `FmAgent.build`
+sidecar recording the Steam `buildid` it was built against) without a .NET SDK on the target
+machine. Two marker files placed beside `FmAgent.dll` inside `BepInEx/plugins/FmAgent/` toggle
+plugin startup behaviour without touching game files:
+
+- `off` — disables the bridge completely on launch.
+- `skip-intro` — enables the opt-in startup intro skip (equivalent to `FM_AGENT_SKIP_INTRO=1`).
 
 `docs/game/README.md` covers deploying it and the game's launch options; `tools/live/` holds the
 scripts for live tests through MCP and `tools/rea/` the queries over the game's IL2CPP metadata.

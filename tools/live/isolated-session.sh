@@ -35,18 +35,31 @@ ENV
 chmod +x "$dir/write-env.sh"
 
 cat >"$dir/hyprland.conf" <<CONF
-monitor = , 1920x1080, auto, 1
+monitor = , 1920x1080@60, 0x0, 1
+general {
+    gaps_in = 0
+    gaps_out = 0
+    border_size = 0
+}
 xwayland {
     enabled = true
+    force_zero_scaling = true
 }
 misc {
     disable_hyprland_logo = true
     disable_splash_rendering = true
 }
+# Keep Steam and the BepInEx console off workspace 1 so Football Manager 27
+# always starts in true 1920x1080 fullscreen without being half-tiled.
+windowrule = match:class ^(steam)$, workspace 2 silent
+windowrule = match:title ^(BepInEx.*)$, workspace 2 silent
+windowrule = match:initial_title (.*fm\\.exe.*)$, workspace 2 silent
+windowrule = match:title ^(Football Manager.*)$, workspace 1
+windowrule = match:title ^(Football Manager.*)$, fullscreen on
 exec-once = $dir/write-env.sh
 CONF
 
-env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" >"$dir/hyprland.log" 2>&1 &
+setsid env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE Hyprland -c "$dir/hyprland.conf" </dev/null >"$dir/hyprland.log" 2>&1 &
 echo "$!" >"$dir/session/hyprland.pid"
 for _ in $(seq 1 300); do [ -f "$dir/session/mcp-env.sh" ] && break; sleep 0.1; done
 [ -f "$dir/session/mcp-env.sh" ] || {
@@ -63,7 +76,17 @@ if ! hyprctl clients -j | jq -e --argjson pid "$(cat "$dir/session/hyprland.pid"
     kill "$(cat "$dir/session/hyprland.pid")"
     exit 1
 fi
+# Ensure the host aquamarine window is fullscreen (1920x1080, zero gaps/borders)
+# and force the nested WAYLAND-1 output to exact 1920x1080@60 before Steam starts.
+hyprctl eval '
+for _, w in ipairs(hl.get_workspace_windows("name:fm-agent")) do
+  if w.class == "aquamarine" then
+    hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = w }))
+  end
+end
+' >/dev/null 2>&1 || true
 . "$dir/session/mcp-env.sh"
+hyprctl keyword monitor "WAYLAND-1,1920x1080@60,0x0,1" >/dev/null 2>&1 || true
 
 # Steam runs inside the nested session so the game opens there and inherits FM_BRIDGE_PORT;
 # WINEDLLOVERRIDES loads BepInEx (the winhttp proxy) only for this Steam, not the host's.

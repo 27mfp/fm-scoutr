@@ -15,6 +15,7 @@ use crate::fog::{self, FogOfWar};
 use crate::game::advice;
 use crate::game::career;
 use crate::game::club as game_club;
+use crate::game::feedback;
 use crate::game::lineup;
 use crate::game::match_day;
 use crate::game::opposition;
@@ -29,8 +30,10 @@ use crate::game::set_piece_priorities;
 use crate::game::set_piece_routines;
 use crate::game::tactic_effectiveness;
 use crate::game::tactics;
+use crate::game::tactics_advice;
 use crate::game::team_sheet;
 use crate::game::training;
+use crate::game::transferroom;
 use crate::game::youth;
 use crate::reply::{self, Backend, ToolResult};
 use crate::validate;
@@ -117,6 +120,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: profile::new_career,
+    },
+    Tool {
+        name: "game_new_career_advanced",
+        title: "Configure advanced career setup",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: profile::new_career_advanced,
     },
     Tool {
         name: "game_new_career_club",
@@ -223,6 +234,62 @@ pub const TOOLS: &[Tool] = &[
         run: scouting::shortlist_manage,
     },
     Tool {
+        name: "game_agent_offers_read",
+        title: "Read live agent and intermediary offers",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::agent_offers_read,
+    },
+    Tool {
+        name: "game_agent_offers_manage",
+        title: "Dismiss one or all agent offers",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: scouting::agent_offers_manage,
+    },
+    Tool {
+        name: "game_player_search",
+        title: "Search live player database",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: scouting::player_search,
+    },
+    Tool {
+        name: "game_transferroom_read",
+        title: "Read TransferRoom opportunities and requirements",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: transferroom::transferroom_read,
+    },
+    Tool {
+        name: "game_scout_reports_read",
+        title: "Read scout player recommendations",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: transferroom::scout_reports_read,
+    },
+    Tool {
+        name: "game_loans_read",
+        title: "Read squad loans and loan suggestions",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: feedback::loans_read,
+    },
+    Tool {
+        name: "game_feedback_read",
+        title: "Read board and supporters feedback",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: feedback::feedback_read,
+    },
+    Tool {
         name: "game_squad_planner_read",
         title: "Read live squad planner",
         backend: Backend::GameBridge,
@@ -325,6 +392,38 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: career::meeting,
+    },
+    Tool {
+        name: "game_job_interview",
+        title: "Attend or reject club job interview",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: career::job_interview,
+    },
+    Tool {
+        name: "game_tactics_advice_read",
+        title: "Read tactics Conselho advice cards",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactics_advice::tactics_advice_read,
+    },
+    Tool {
+        name: "game_tactics_advice_apply",
+        title: "Apply tactics Conselho suggested XI or staff advice",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: tactics_advice::tactics_advice_apply,
+    },
+    Tool {
+        name: "game_match_rules_read",
+        title: "Read matchday competition squad rules",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: tactics_advice::match_rules_read,
     },
     Tool {
         name: "game_tactic_create",
@@ -452,7 +551,7 @@ pub const TOOLS: &[Tool] = &[
         backend: Backend::GameBridge,
         read_only: false,
         destructive: true,
-        run: bridge::save_game,
+        run: save_load::save_game,
     },
     Tool {
         name: "game_save_as",
@@ -647,6 +746,38 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::club_vision_read,
     },
     Tool {
+        name: "game_club_vision_negotiate",
+        title: "Negotiate club vision with the board",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::club_vision_negotiate,
+    },
+    Tool {
+        name: "game_season_expectations_set",
+        title: "Read and set season expectations in inbox",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::season_expectations_set,
+    },
+    Tool {
+        name: "game_squad_bonuses_set",
+        title: "Read and set collective squad win bonuses in inbox",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::squad_bonuses_set,
+    },
+    Tool {
+        name: "game_finances_read",
+        title: "Read live club finances",
+        backend: Backend::GameBridge,
+        read_only: true,
+        destructive: false,
+        run: game_club::finances_read,
+    },
+    Tool {
         name: "game_club_facilities_read",
         title: "Read club facilities and affiliates",
         backend: Backend::GameBridge,
@@ -832,6 +963,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::medical_read,
     },
     Tool {
+        name: "game_medical_manage",
+        title: "Manage player medical and rest actions",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::medical_manage,
+    },
+    Tool {
         name: "game_standings_read",
         title: "Read league standings",
         backend: Backend::GameBridge,
@@ -864,12 +1003,28 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::internationals_read,
     },
     Tool {
+        name: "game_internationals_manage",
+        title: "Set international participation restrictions",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: game_club::internationals_manage,
+    },
+    Tool {
         name: "game_discipline_read",
         title: "Read squad discipline",
         backend: Backend::GameBridge,
         read_only: true,
         destructive: false,
         run: game_club::discipline_read,
+    },
+    Tool {
+        name: "game_discipline_manage",
+        title: "Manage code of conduct or sanction player",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::discipline_manage,
     },
     Tool {
         name: "game_holiday_go",
@@ -936,6 +1091,14 @@ pub const TOOLS: &[Tool] = &[
         run: game_club::friendly_arrange,
     },
     Tool {
+        name: "game_friendly_cancel",
+        title: "Cancel scheduled friendly",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: true,
+        run: game_club::friendly_cancel,
+    },
+    Tool {
         name: "game_training_intensity_read",
         title: "Read training intensity",
         backend: Backend::GameBridge,
@@ -958,6 +1121,14 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::training_schedule_set,
+    },
+    Tool {
+        name: "game_training_schedule_manage",
+        title: "Manage full weekly training schedules",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_schedule_manage,
     },
     Tool {
         name: "game_mentoring_manage",
@@ -990,6 +1161,22 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: training::individual_training_set,
+    },
+    Tool {
+        name: "game_training_coaches_manage",
+        title: "Manage training coach assignments",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::training_coaches_manage,
+    },
+    Tool {
+        name: "game_player_training_manage",
+        title: "Manage player position, traits, rest and courses",
+        backend: Backend::GameBridge,
+        read_only: false,
+        destructive: false,
+        run: training::player_training_manage,
     },
     Tool {
         name: "game_event_log",

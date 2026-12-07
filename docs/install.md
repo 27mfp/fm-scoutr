@@ -25,8 +25,8 @@ SHA-256 verification and ZIP extraction run natively inside `fm-mcp` (no `unzip`
 `shasum` required). `setup` only needs `curl` when downloading BepInEx (and needs no external
 tools at all when `--bepinex-zip` is passed). It extracts BepInEx in a private scratch folder, then
 copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.ini`, even with
-`--reinstall-bepinex`, and keeps any edited Claude Code `SKILL.md` unless you pass `--force-skill`,
-reporting every file it kept.
+`--reinstall-bepinex`, and keeps any edited Claude Code `SKILL.md` unless you pass `--force-skill`
+(or pass `--no-skill` to leave the skill untouched altogether), reporting every file it kept.
 
 ## Steps
 

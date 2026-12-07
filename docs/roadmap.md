@@ -121,11 +121,85 @@ The checklist of what the agent surface covers in the live game, and its coverag
     - **Still open outside the live MCP surface:** variable-length edits in the `.fm` save writer
       (`fm-core`: names, contracts, transfers between clubs).
 
-22. **Expand MCP coverage by action.** The updated [checklist](progress.md) records unimplemented
-    live actions separately. Offline MCP tools now also expose native tables, catalog snapshots
-    and comparison, backups, verified patches, presets and undo.
+22. **Done — Platform, safety, analysis & set-piece hardening.** Offline MCP tools expose native
+    tables, catalog snapshots and comparison, backups, verified patches, presets and undo. Merged
+    and live-verified on `master`:
+    - **Plugin bindings & startup (PR #109):** `ui_bindings` (subtab actions, response values,
+      bindings depth 3 and `limit` 1..500) and opt-in `SkipIntro` (`FM_AGENT_SKIP_INTRO=1|true`
+      or a `skip-intro` marker beside `FmAgent.dll`).
+    - **Server-enforced fog-of-war & unified write guard (PR #111 / #52):** `server_fog_of_war_set`
+      blocks full-truth `save_*` ability tools while fog is on or unset; `write_guard.rs` enforces
+      `apply: false` default dry-run across every `read_only: false` tool, `expect` count agreement
+      on batch writes, `dialog_accept` on `game_inbox_open_action`, and fail-closed `is_live_match`
+      write refusal.
+    - **Fog-on-safe analysis tools (PR #112 / #53):** `save_competition_rankings`,
+      `save_match_depth_read`, and `game_tactic_effectiveness_read`.
+    - **Plug-and-play setup across Linux & Windows (PR #113 / #54):** `fm-mcp setup`/`doctor`
+      cover Linux (Steam + Proton + Flatpak) and Windows (native Steam) with native Rust ZIP +
+      SHA-256 and verified prebuilt `plugin/dist/FmAgent.dll` + `FmAgent.build` sidecar.
+    - **Set-piece gaps (PR #110 & #114 / #85):** `category_order` reordering and
+      `action: "coach_assign"` in `game_set_piece_priorities`, `side: "left" | "right"` and
+      secondary `held_by` in `game_set_piece_routine`, independent taker check in
+      `game_set_piece_takers_manage`, and clean `precondition_failed` refusals for disabled
+      buttons.
 
-23. **Done — Standalone desktop career & save management (`fm-app` + `fm_mcp::engine`).** The
+23. **Live-verified — Non-match capability gaps & live career dogfooding (170 MCP tools:
+    `134 game_*`, `29 save_*`, `5 desktop_*`, `2 server_*`).**
+    - **Six previously missing capabilities:** `game_scouting_focus_manage` `action: "delete"`,
+      `game_friendly_cancel`, `game_internationals_manage`, `game_discipline_manage`
+      (`code_of_conduct` and `sanction`; sanction live-proven on `Mamadu Queta` via
+      `PersonDisciplinePlayer`), `game_training_schedule_manage` (full weekly schedule
+      management), and `game_new_career_advanced` (Advanced Career Setup with `game_mode`,
+      `database_version`, bilingual `database_size` `small` ↔ `Pequena`, playable nations, start
+      date and options).
+    - **Training & medical depth:** `game_training_coaches_manage` (coach assignments, assistant
+      assign, clear, ratings/workloads), `game_player_training_manage` (new position, player traits,
+      footedness, rest, coaching courses), and `game_medical_manage` (injury risk updates,
+      injury/rest conversations, training rest, MLS injury list).
+    - **Dogfooding discoveries (PR #117, #118 + full-season Liga Portugal career on
+      `scoutr-dogfood-small`):** `game_finances_read` (`ClubFinancesCard` balances, season
+      projection, transfer/wage/scouting budgets across small and 1920×1080 medium layouts, and
+      monthly income/expenditure tables), `game_agent_offers_read` and `game_agent_offers_manage`
+      (`RecruitmentAgentOffersCard` listing and single/`dismiss_all` dismissal),
+      `game_player_search` (fog-of-war-safe live `PlayerSearchReport` with all 15 quick-filter
+      slots), `game_budget_adjust` `kind: "scouting"` (scouting/transfer slider with clamped max
+      probing), 1920×1080 fullscreen isolated-session rule (`tools/live/isolated-session.sh`), and
+      8 live-caught fixes (`PortalScreen` `ResultContainer` score read-back beyond 12 ancestors and
+      stale-path skip during post-match UI rebind, `create-focus-small-res-button`, virtualised
+      `playertable` scroll in `open_squad_player_report`, `game_advance` `all_read_already`
+      re-check and `open_inbox_with_button` fallback, `game_data_hub_read` narrow-window `Mais`
+      overflow, and `game_finances_read` 1920×1080 medium-tile disambiguation).
+    - **Partial-gap upgrades:** virtualised table scrolling (`scan_list`) in
+      `game_mentoring_group_set`; optional `list_player` and `explore_offers` checkboxes in
+      `game_player_offer_to_clubs`; `EventToPluginContext` (`event_id`/`event_name`) in
+      `UiBindings.cs` plus `buttons_by_event` and `ActionID` resolution via `ui::subtab_action_label`
+      across residual player actions (`game_player_release`, `game_transfer_offer_withdraw`,
+      `game_loan_recall`, `game_clause_activate`, `game_player_offer_to_clubs`,
+      `game_contract_negotiate`).
+    - **Season 2 dogfooding & offseason fixes (`feat/season2-dogfood`):** `game_squad_register` and
+      `game_squad_numbers_set` self-navigation from any screen via `SelectSubtabEvent` plus clean
+      disabled-Confirm handling ([#120](https://github.com/27mfp/fm-scoutr/issues/120)),
+      `game_player_search` virtualised `playertable` scrolling pagination (40+ unique rows per
+      query, [#121](https://github.com/27mfp/fm-scoutr/issues/121)), `game_tactics_set` mentality /
+      instruction updates without requiring `formation` ([#123](https://github.com/27mfp/fm-scoutr/issues/123)),
+      `game_inbox_open_action` `GenericDropdown` (`SelectionField`) support in `ActionBar` with
+      optional `choice` ([#124](https://github.com/27mfp/fm-scoutr/issues/124)), `game_advance`
+      exclusion of `ClubVisionNegotiationCard` from `game_meeting` ([#125](https://github.com/27mfp/fm-scoutr/issues/125)),
+      and `game_meeting` badge deduplication inside `StandardButton`.
+    - **Offseason & gap-closure wave (`feat/fix-season2-gaps`, closing #121, #122, #125, #126, #127, #130):**
+      `game_club_vision_negotiate` (2-stage `ClubVisionNegotiationCard` vision/5-year-plan + season
+      expectations negotiation), `game_season_expectations_set` (inbox `Expectativas da Época`
+      per-competition radios + live budget preview), `game_squad_bonuses_set` (inbox
+      `CollectiveWinBonusBlocks` league/cups/continental tiers), `game_save` native `FMMenuDropdown`
+      row 0 save + disk mtime verification, `game_player_search` combinable position/age/wage/grade
+      filters over virtualised scroll pagination, and `game_standings_read` look-ahead past
+      `LeagueFateShortText`/`LeagueFateCompetitionShortText` qualification/relegation badges (`18/18`
+      rows).
+    - **Scope decision ([ADR 0014](adr/0014-simulate-matches-defer-live-match-ui.md)):** matches
+      are simulated via `game_match_play` (instant result), and further live match-engine UI
+      controls are intentionally deferred until explicitly requested.
+
+24. **Done — Standalone desktop career & save management (`fm-app` + `fm_mcp::engine`).** The
     desktop window (`fm-scoutr`) embeds the live-game and save-management engine directly
     in-process without requiring an MCP client or stdio transport. The eighth tab (**Manage**,
     `Alt+8`, plus sidebar **Manage Game**) exposes the registered actions in domain groups
@@ -134,7 +208,7 @@ The checklist of what the agent surface covers in the live game, and its coverag
     Bridge** includes bridge configuration, diagnostics and the plugin installer. See the
     [desktop guide](app.md#manage-the-live-game).
 
-24. **Done — Desktop Wave 2 (dashboard, fixtures, tactical solver, notes & workflow polish).**
+25. **Done — Desktop Wave 2 (dashboard, fixtures, tactical solver, notes & workflow polish).**
     Expanded `fm-app` to ten tabs (`Alt+1`–`Alt+0`) plus a window-wide **Command Palette**
     (`Ctrl+K`) and English / Português UI localization:
     - **Home (`Alt+9`):** manager dashboard with next match, recent results, squad health
@@ -152,20 +226,21 @@ The checklist of what the agent surface covers in the live game, and its coverag
       (`custom-presets.json`), direct player stat edit, and post-edit **Load edited copy in Live
       Game** (plus **Load in Live Game** in **Saves**).
 
-25. **Done — Desktop performance and regression coverage.** Player view preparation runs on
+26. **Done — Desktop performance and regression coverage.** Player view preparation runs on
     workers. The app caches palette matches and thumbnails, filters fixtures by club before
     building display rows, and uses an exact assignment solver for Best XI. Synthetic
     benchmarks and invariant tests are in the [verification guide](verification.md#the-window-without-a-display).
 
-26. **Done — Modern and legacy MCP over stdio.** The server implements `2026-07-28` with
+27. **Done — Modern and legacy MCP over stdio.** The server implements `2026-07-28` with
     per-request metadata and fog-of-war arguments, and keeps the `2025-06-18` handshake and
     session fog-of-war tool. Binary-level tests exercise both revisions. See the [MCP guide](mcp.md).
 
 ## Open work
 
-The [live capability checklist](progress.md) records the remaining gaps in career setup,
-friendlies, recruitment focuses, international participation, discipline and training schedules.
-It also records the limits of partially covered actions and their live evidence.
+The [live capability checklist](progress.md) records partial actions and their live evidence.
+International participation restrictions still need a confirmed write during a friendly
+call-up window. The [match scope decision](adr/0014-simulate-matches-defer-live-match-ui.md)
+keeps instant result as the default for career runs.
 
 The save patch writer handles fixed-width fields. Variable-length save edits include names,
 contracts and transfers between clubs.

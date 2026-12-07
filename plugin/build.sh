@@ -26,4 +26,4 @@ fi
 echo
 echo "built: $dll"
 echo "copy it to:"
-echo "  <Football Manager 27>/BepInEx/plugins/FmAgent.dll"
+echo "  <Football Manager 27>/BepInEx/plugins/FmAgent/FmAgent.dll"

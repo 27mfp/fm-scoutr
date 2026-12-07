@@ -26,7 +26,8 @@ conversation, and every change starts by reading the current value with the matc
 user's yes. Every writing tool (read_only: false) takes `apply` with default `false`: calling it \
 without `apply: true` previews the action. Match substitutions and tactical previews can stage pending \
 changes in the match panel. When a batch preview returns `planned_count`, pass it back as \
-`expect` with `apply: true`. Guarded live writes require a known non-match state. Saving, \
+`expect` with `apply: true`. On game_inbox_open_action, dialog_accept controls the response \
+to a dialog. Guarded live writes require a known non-match state. Saving, \
 continuing, playing a match, spending money and ending a \
 contract each need their own yes, unless the user gave a standing instruction that covers them \
 (\"play on until the window closes\"); stop at the first thing it does not cover.
