@@ -10,6 +10,7 @@ mod backups;
 mod catalog;
 mod catalog_players;
 mod catalog_views;
+mod help;
 mod patch;
 mod reader_lists;
 mod saves;
@@ -21,6 +22,10 @@ const USAGE: &str = "\
 fm inspects Football Manager saves.
 
 Usage:
+  fm help [<command>]             this text, or one command's part of it; `fm <command>
+                                  --help` is the same
+  fm --version                    the version of this build
+  fm completions bash|zsh|fish    a script that completes command names, then paths
   fm tools [--domain SLUG] [--json]
                                   the MCP server's tool registry: name, domain, backend,
                                   read or write, and title; --json adds each tool's
@@ -179,6 +184,9 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let rest = &args[1..];
+    if let Some(result) = help::run(USAGE, command, rest) {
+        return result;
+    }
     // A name map is read once, before any table: a file that does not read is a failure of the
     // run, never a table that quietly comes out without names.
     let names_path = rest
