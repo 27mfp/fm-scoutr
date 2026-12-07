@@ -93,6 +93,8 @@ pub(super) struct Request {
     pub(super) reverse: bool,
     pub(super) limit: Option<usize>,
     pub(super) csv: bool,
+    /// An aligned text table, for reading in a terminal.
+    pub(super) table: bool,
     /// Keep only the players starred in the snapshot's career.
     pub(super) shortlist: bool,
     /// A filter saved in the window, whose fields fill those the flags leave empty.
@@ -117,6 +119,7 @@ impl Request {
                 "--my-club" => request.my_club = true,
                 "--reverse" => request.reverse = true,
                 "--csv" => request.csv = true,
+                "--table" => request.table = true,
                 "--shortlist" => request.shortlist = true,
                 _ => {
                     let value = rest.next()?.clone();
@@ -149,7 +152,7 @@ impl Request {
                 }
             }
         }
-        if request.reverse && request.sort.is_none() {
+        if (request.reverse && request.sort.is_none()) || (request.csv && request.table) {
             return None;
         }
         Some(request)
@@ -305,6 +308,12 @@ fn list(
         sort(&mut shown, &players, key, request.reverse);
     }
     shown.truncate(request.limit.unwrap_or(usize::MAX));
+    if request.table {
+        for line in table_lines(&players, &shown) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     if request.csv {
         println!("{CSV_HEADER}");
     }
@@ -317,6 +326,43 @@ fn list(
         }
     }
     Ok(())
+}
+
+/// The kept players as an aligned table, with wage and value in the raw units JSON carries.
+pub(super) fn table_lines(players: &[PlayerView], shown: &[u32]) -> Vec<String> {
+    use super::table::{Column, render};
+    const COLUMNS: [Column; 10] = [
+        Column::number("UID"),
+        Column::text("Name", 28),
+        Column::text("Club", 24),
+        Column::number("Age"),
+        Column::number("CA"),
+        Column::number("PA"),
+        Column::text("Positions", 14),
+        Column::number("Wage"),
+        Column::number("Value"),
+        Column::text("Contract", 10),
+    ];
+    let number = |value: Option<i64>| value.map(|value| value.to_string());
+    let rows: Vec<Vec<Option<String>>> = shown
+        .iter()
+        .map(|&index| {
+            let row = &players[index as usize].row;
+            vec![
+                Some(row.uid.to_string()),
+                Some(row.name.clone()),
+                row.club.clone(),
+                number(row.age),
+                Some(row.current_ability.to_string()),
+                number(row.potential_ability),
+                (!row.positions.is_empty()).then(|| row.positions.join(",")),
+                number(row.wage),
+                number(row.transfer_value),
+                row.contract_end.clone(),
+            ]
+        })
+        .collect();
+    render(&COLUMNS, &rows)
 }
 
 /// Sort the kept indices by `key`, ties left in snapshot order, rows without the key last.
@@ -421,6 +467,8 @@ mod tests {
         assert!(Request::parse(&options(&["--sort", "speed"])).is_none());
         assert!(Request::parse(&options(&["--reverse"])).is_none());
         assert!(Request::parse(&options(&["--csv", "--csv"])).is_none());
+        assert!(Request::parse(&options(&["--csv", "--table"])).is_none());
+        assert!(Request::parse(&options(&["--table"])).is_some_and(|request| request.table));
     }
 
     #[test]
