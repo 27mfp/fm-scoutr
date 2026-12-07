@@ -93,6 +93,7 @@ fm catalog <catalog.sqlite>
 fm catalog-tables <catalog.sqlite> <save-id>
 fm catalog-table <catalog.sqlite> <save-id> players --limit 50 --offset 0
 fm search <catalog.sqlite> <save-id> "Benfica"
+fm catalog-players <catalog.sqlite> <save-id> --club Benfica --position DC --min-pa 150
 fm compare <catalog.sqlite> <old-id> <new-id> [--table NAME] [--limit N]
 fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
 fm backup <save.fm> [--keep N]
@@ -114,6 +115,14 @@ on a changed row it also names the fields that moved, with both values
 A table whose rows have no identity of their own is compared by row content alone, and says so.
 It never reads a save: both sides are what the catalog already holds, so a comparison costs a
 few seconds rather than two imports.
+
+`fm catalog-players` lists the players of one snapshot as the window's Players tab reads them:
+club name, natural positions, contract end, wage and transfer value (both in the raw units the
+catalog stores), one JSON object per line. `--name` goes through the catalog's name search,
+`--club` matches part of the club name and `--position` any natural position. The CA and PA
+bounds are inclusive, and a player whose PA was not recorded fails a PA bound. Each line carries
+its `ordinal`, the row's place in the snapshot, which is the key a player's archived profile is
+read back by.
 
 `saves.rs` finds saves in the platform's Documents folders, every Wine/Proton prefix, and
 `FM_SCOUTR_SAVES` for anything else.

@@ -1,4 +1,5 @@
-//! The catalog commands (`catalog`, `catalog-tables`, `catalog-table`, `search`, `compare`, `catalog-prune`).
+//! The catalog commands (`catalog`, `catalog-tables`, `catalog-table`, `catalog-players`,
+//! `search`, `compare`, `catalog-prune`).
 
 use std::process::ExitCode;
 
@@ -53,6 +54,14 @@ pub(super) fn run(
             };
             table_rows(database, id, table, offset, limit)
         }
+        ("catalog-players", [database, id, options @ ..]) => {
+            let (Ok(id), Some(filter)) =
+                (id.parse(), super::catalog_players::Filter::parse(options))
+            else {
+                return Some(super::usage_error());
+            };
+            super::catalog_players::run(database, id, &filter)
+        }
         ("search", [database, id, name, options @ ..]) => {
             let (Ok(id), Some((0, limit))) = (id.parse(), page(options, 20)) else {
                 return Some(super::usage_error());
@@ -60,7 +69,8 @@ pub(super) fn run(
             search(database, id, name, limit)
         }
         (
-            "catalog" | "catalog-tables" | "catalog-table" | "search" | "compare" | "catalog-prune",
+            "catalog" | "catalog-tables" | "catalog-table" | "catalog-players" | "search"
+            | "compare" | "catalog-prune",
             _,
         ) => {
             return Some(super::usage_error());
