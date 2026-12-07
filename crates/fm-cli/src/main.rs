@@ -8,6 +8,7 @@ use fm_core::{Container, SaveInfo, json_string};
 mod args;
 mod backups;
 mod catalog;
+mod catalog_players;
 mod patch;
 
 use args::{expand_option_values, options, positionals};
@@ -38,6 +39,14 @@ Usage:
                                   one JSON object per line, in table order
   fm search <catalog.sqlite> <save-id> <name> [--limit N]
                                   search player, staff, club and stadium names
+  fm catalog-players <catalog.sqlite> <save-id> [--name TEXT] [--club TEXT]
+          [--position CODE] [--min-ca N] [--max-ca N] [--min-pa N] [--max-pa N]
+          [--limit N]
+                                  one snapshot's players, one JSON object per line, with
+                                  club, positions, contract and value; --name searches
+                                  names, --club matches part of the club name, --position
+                                  any natural position, and the ability bounds are
+                                  inclusive
   fm catalog-prune <catalog.sqlite> [--keep N] [--source SAVE] [--dry-run]
                                   keep the newest N snapshots (3 by default) of each
                                   imported save and delete the rest, then reclaim the
