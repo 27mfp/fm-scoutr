@@ -16,6 +16,27 @@ def checked_call(mcp, tool, arguments=None):
     return result
 
 
+def advance_through_busy(mcp, advance_args, busy_retries=5):
+    """Apply Advance, resuming when a long day outlasts the server's wait.
+
+    A `busy` stop is not a decision: the reply asks the client to wait until `is_processing` is
+    false and advance again. Each retry advances only by the days the earlier passes left over.
+    """
+    remaining = advance_args["days_or_times"]
+    for _ in range(busy_retries + 1):
+        advanced = checked_call(mcp, "game_advance", advance_args | {"days_or_times": remaining, "apply": True})
+        remaining -= advanced.get("continues", 0)
+        if advanced.get("stopped") != "busy" or remaining < 1:
+            return advanced
+        wait_for(
+            lambda: checked_call(mcp, "game_state").get("is_processing") is False,
+            "the game to finish processing",
+            tries=180,
+            delay=1.0,
+        )
+    return advanced
+
+
 def run_smoke(mcp, save, days):
     state = checked_call(mcp, "game_state")
     if state.get("phase") != "in_game" or state.get("is_live_match") is not False:
@@ -26,7 +47,7 @@ def run_smoke(mcp, save, days):
     if preview.get("dry_run") is not True:
         raise RuntimeError("Advance did not return a dry-run preview.")
 
-    advanced = checked_call(mcp, "game_advance", advance_args | {"apply": True})
+    advanced = advance_through_busy(mcp, advance_args)
     blocker = advanced.get("blocker") or {}
     if (
         advanced.get("stopped") != "blocked"
