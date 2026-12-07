@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use fm_core::json_string;
 use fm_store::filters::{CSV_HEADER, FilterFields, PlayerFilter, PlayerView, csv_line};
-use fm_store::{Catalog, PlayerRow};
+use fm_store::saved_filters::{self, SavedFilter};
+use fm_store::{Catalog, PlayerRow, shortlist};
 
 /// What a player list is sorted by. Abilities, value, wage and age sort largest first, name and
 /// contract end earliest first; `--reverse` flips either. A player with no value for the key
@@ -92,6 +93,12 @@ pub(super) struct Request {
     pub(super) reverse: bool,
     pub(super) limit: Option<usize>,
     pub(super) csv: bool,
+    /// Keep only the players starred in the snapshot's career.
+    pub(super) shortlist: bool,
+    /// A filter saved in the window, whose fields fill those the flags leave empty.
+    pub(super) saved_filter: Option<String>,
+    /// Keep the managed club's gender, as a saved filter's Men only / Women only toggle asks.
+    pub(super) same_gender: bool,
 }
 
 impl Request {
@@ -110,6 +117,7 @@ impl Request {
                 "--my-club" => request.my_club = true,
                 "--reverse" => request.reverse = true,
                 "--csv" => request.csv = true,
+                "--shortlist" => request.shortlist = true,
                 _ => {
                     let value = rest.next()?.clone();
                     match flag.as_str() {
@@ -135,6 +143,7 @@ impl Request {
                         }
                         "--sort" => request.sort = Some(SortKey::parse(&value)?),
                         "--limit" => request.limit = Some(value.parse().ok()?),
+                        "--saved-filter" => request.saved_filter = Some(value),
                         _ => return None,
                     }
                 }
@@ -144,6 +153,39 @@ impl Request {
             return None;
         }
         Some(request)
+    }
+
+    /// The filter inputs in `fm_store::saved_filters::FIELDS` order.
+    fn fields_mut(&mut self) -> [&mut String; 13] {
+        [
+            &mut self.name,
+            &mut self.club,
+            &mut self.position,
+            &mut self.min_ca,
+            &mut self.max_ca,
+            &mut self.min_pa,
+            &mut self.max_pa,
+            &mut self.min_age,
+            &mut self.max_age,
+            &mut self.max_wage,
+            &mut self.contract_before,
+            &mut self.max_value,
+            &mut self.min_familiarity,
+        ]
+    }
+
+    /// Fill what the flags left empty from a saved filter; a flag always wins over the field
+    /// it names. Its toggles add to the flags', and its same-gender toggle stands aside for an
+    /// explicit `--gender`.
+    pub(super) fn merge_saved(&mut self, saved: &SavedFilter) {
+        for (field, text) in self.fields_mut().into_iter().zip(saved.texts()) {
+            if field.trim().is_empty() {
+                *field = text;
+            }
+        }
+        self.my_club |= saved.my_club;
+        self.shortlist |= saved.shortlist;
+        self.same_gender = saved.same_gender && self.gender.is_none();
     }
 
     /// The Players tab's filter for these flags, or what is wrong with them.
@@ -174,7 +216,19 @@ impl Request {
     }
 }
 
-pub(super) fn run(database: &str, id: i64, request: &Request) -> ExitCode {
+pub(super) fn run(database: &str, id: i64, mut request: Request) -> ExitCode {
+    if let Some(name) = request.saved_filter.clone() {
+        let path = saved_filters::config_path();
+        let Some(saved) = saved_filters::load_from(&path).get(&name).cloned() else {
+            eprintln!(
+                "fm: no saved filter is named {name:?} in {}",
+                path.display()
+            );
+            return ExitCode::FAILURE;
+        };
+        request.merge_saved(&saved);
+    }
+    let request = &request;
     let filter = match request.filter() {
         Ok(filter) => filter,
         Err(wrong) => {
@@ -182,7 +236,7 @@ pub(super) fn run(database: &str, id: i64, request: &Request) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match list(database, id, request, &filter) {
+    match list(database, id, request, filter) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("fm: {error}");
@@ -191,7 +245,12 @@ pub(super) fn run(database: &str, id: i64, request: &Request) -> ExitCode {
     }
 }
 
-fn list(database: &str, id: i64, request: &Request, filter: &PlayerFilter) -> Result<(), String> {
+fn list(
+    database: &str,
+    id: i64,
+    request: &Request,
+    mut filter: PlayerFilter,
+) -> Result<(), String> {
     let catalog = Catalog::open_read_only(database).map_err(|error| error.to_string())?;
     let players: Vec<PlayerView> = catalog
         .players(id)
@@ -213,18 +272,35 @@ fn list(database: &str, id: i64, request: &Request, filter: &PlayerFilter) -> Re
                 .collect(),
         )
     };
-    let my_club = if request.my_club {
-        let club = catalog
+    let managed = if request.my_club || request.same_gender {
+        catalog
             .managed_club(id)
-            .map_err(|error| error.to_string())?;
-        Some(
-            club.ok_or_else(|| format!("snapshot {id} records no club managed by a human"))?
-                .0,
-        )
+            .map_err(|error| error.to_string())?
+            .map(|(uid, _)| uid)
     } else {
         None
     };
+    if request.my_club && managed.is_none() {
+        return Err(format!("snapshot {id} records no club managed by a human"));
+    }
+    if request.same_gender {
+        // The managed club's gender, read off one of its players as the window reads it.
+        filter.club_gender = players
+            .iter()
+            .find(|view| managed.is_some() && view.row.club_uid == managed)
+            .and_then(|view| view.row.club_gender)
+            .filter(|gender| matches!(gender, 0 | 1));
+    }
+    let my_club = managed.filter(|_| request.my_club);
     let mut shown = filter.apply(&players, matched.as_ref(), my_club);
+    if request.shortlist {
+        let career = catalog
+            .snapshot(id)
+            .map_err(|error| error.to_string())?
+            .save_name;
+        let starred = shortlist::load_from(&shortlist::data_path()).players(&career);
+        shown.retain(|&index| starred.contains(&players[index as usize].row.uid));
+    }
     if let Some(key) = request.sort {
         sort(&mut shown, &players, key, request.reverse);
     }
@@ -430,5 +506,29 @@ mod tests {
              \"current_ability\":140,\"potential_ability\":165,\"positions\":[\"DC\",\"DM\"],\
              \"wage\":null,\"contract_end\":\"2029-06-30\",\"transfer_value\":12000000}"
         );
+    }
+
+    #[test]
+    fn a_saved_filter_fills_only_what_the_flags_leave_empty() {
+        let mut texts: [String; 13] = Default::default();
+        texts[1] = "Benfica".into();
+        texts[2] = "ST".into();
+        let saved = SavedFilter::new("Strikers", &texts, true, true);
+        let mut request = Request::parse(&options(&[
+            "--position",
+            "DC",
+            "--saved-filter",
+            "Strikers",
+        ]))
+        .unwrap();
+        request.merge_saved(&saved);
+        assert_eq!(request.club, "Benfica");
+        assert_eq!(request.position, "DC");
+        assert!(request.my_club && request.shortlist && request.same_gender);
+
+        let mut explicit = Request::parse(&options(&["--gender", "women"])).unwrap();
+        explicit.merge_saved(&saved);
+        assert!(!explicit.same_gender);
+        assert_eq!(explicit.gender, Some(1));
     }
 }

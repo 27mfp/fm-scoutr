@@ -60,6 +60,26 @@ impl Notes {
             .insert(uid, trimmed.to_owned());
     }
 
+    /// Every note of one career: players first, then clubs, each in uid order.
+    pub fn entries(&self, career: &str) -> Vec<(NoteKind, i64, &str)> {
+        self.careers
+            .get(career)
+            .into_iter()
+            .flat_map(|by_kind| {
+                by_kind.iter().flat_map(|(kind, notes)| {
+                    notes
+                        .iter()
+                        .map(move |(uid, text)| (*kind, *uid, text.as_str()))
+                })
+            })
+            .collect()
+    }
+
+    /// Every career with a note, in name order.
+    pub fn careers(&self) -> impl Iterator<Item = &str> {
+        self.careers.keys().map(String::as_str)
+    }
+
     /// Total number of player and club notes saved for `career`.
     #[cfg(test)]
     pub fn count_for_career(&self, career: &str) -> usize {
@@ -187,5 +207,24 @@ mod tests {
         assert_eq!(load_from(&path), Notes::default());
 
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn entries_list_players_then_clubs_in_uid_order() {
+        let mut notes = Notes::default();
+        notes.set("A", NoteKind::Club, 5, "club".into());
+        notes.set("A", NoteKind::Player, 9, "nine".into());
+        notes.set("A", NoteKind::Player, 2, "two".into());
+        notes.set("B", NoteKind::Player, 1, "other".into());
+        assert_eq!(
+            notes.entries("A"),
+            vec![
+                (NoteKind::Player, 2, "two"),
+                (NoteKind::Player, 9, "nine"),
+                (NoteKind::Club, 5, "club"),
+            ]
+        );
+        assert!(notes.entries("C").is_empty());
+        assert_eq!(notes.careers().collect::<Vec<_>>(), ["A", "B"]);
     }
 }
