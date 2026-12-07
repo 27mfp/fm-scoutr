@@ -54,6 +54,13 @@ writes the career with `game_save_as NAME`, which refuses a name already in use.
 NAME[:PRICE]` and `--loan-list NAME` invite offers first (Portuguese labels), and `--matches`
 caps the matches it plays (6).
 
+It has not yet written a fixture. Its run of 2026-12-07 22:04 reached a Sporting KC trade with
+Lawrence Ennali transfer-listed, after four matches, but an earlier version answered it. The two
+later runs ended in Advance errors (see `docs/progress.md`). Neither the decline-only answers nor
+the confirmation step has run live. Check the confirmation first on the next run: once Advance
+has read the offer, a later run stops on it only if the game is held on it, so the check may
+refuse a usable fixture.
+
 ```sh
 tools/live/experiment-session.py --languages portuguese \
   --games "$FM_LOCAL_GAMES" --preferences "$FM_PREFERENCES" "$FM_SOURCE_SAVE" \
