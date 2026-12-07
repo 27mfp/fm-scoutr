@@ -54,7 +54,7 @@ def_structs! {
     #[derive(Clone, Debug, Default)] pub struct FormattedResult { pub scalars: Vec<(String, String)>, pub tables: Vec<ResultTable>, pub lists: Vec<(String, Vec<String>)>, pub nested: Vec<(String, Vec<(String, String)>)>, pub raw_json: String }
     #[derive(Clone, Debug)] pub struct ActionForm { pub spec: ActionSpec, pub text_values: HashMap<String, String>, pub bool_values: HashMap<String, Option<bool>>, pub validation_error: Option<String> }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct JournalItem { pub path: PathBuf, pub file_name: String, pub timestamp: String, pub source_name: String, pub output_path: PathBuf, pub output_name: String, pub output_exists: bool, pub edit_count: usize, pub sample_fields: Vec<String> }
-    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
+    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub preview_id: Option<u64>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
 }
 
 impl QuickShortcut {
@@ -149,9 +149,9 @@ impl ActionRun {
         }
     }
     pub fn is_dry_run(&self) -> bool {
-        self.outcome
-            .as_ref()
-            .is_ok_and(|v| v["dry_run"] == true || v["applied"] == false)
+        self.outcome.is_ok()
+            && self.arguments["apply"] != true
+            && fm_mcp::engine::requires_apply(&self.action_name, &self.arguments)
     }
     pub fn summary_line(&self) -> String {
         let val = match &self.outcome {
@@ -161,7 +161,7 @@ impl ActionRun {
         let lead = if self.is_dry_run() {
             match self.planned_count {
                 Some(n) => format!("Preview (dry run) · {n} planned item(s)"),
-                None => "Preview (dry run) · nothing changed".into(),
+                None => "Preview (dry run)".into(),
             }
         } else if let Some(m) = first_str(val, "summary status flow_state phase") {
             m.into()
@@ -492,6 +492,7 @@ impl ManageView {
             running_action: None,
             next_run_id: 1,
             last_run: None,
+            preview_id: None,
             history: vec![],
             inbox_messages: vec![],
             selected_inbox: None,
@@ -564,15 +565,22 @@ impl ManageView {
                 _ => {}
             }
         }
+        self.preview_id = run.is_dry_run().then_some(run.id);
         self.last_run = Some(run.clone());
         self.history.insert(0, run);
         self.history.truncate(MAX_HISTORY);
     }
-    pub fn current_planned_count(&self) -> Option<u64> {
+    pub fn current_preview(&self) -> Option<&ActionRun> {
         let (form, last) = (self.form.as_ref()?, self.last_run.as_ref()?);
-        (last.action_name == form.spec.name && last.is_dry_run())
-            .then_some(last.planned_count)
-            .flatten()
+        if self.preview_id != Some(last.id) || last.action_name != form.spec.name {
+            return None;
+        }
+        let current = form.build_arguments(false, None).ok()?;
+        let mut previewed = last.arguments.clone();
+        previewed
+            .as_object_mut()?
+            .insert("apply".into(), json!(false));
+        (current == previewed).then_some(last)
     }
     pub fn connection_summary(&self) -> (String, bool) {
         if self.probing_live && self.live.is_none() {

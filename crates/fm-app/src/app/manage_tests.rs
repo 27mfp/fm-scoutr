@@ -169,6 +169,20 @@ fn manage_form_validates_and_runs_dry_run_preview_with_result_and_history(cx: &m
         "dry run should show preview banner with Apply Now"
     );
     assert!(cx.debug_bounds("manage-history").is_some());
+
+    // Applying a modified form must leave the previous result and the game untouched.
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            let form = this.manage.form.as_mut().unwrap();
+            form.set_text("mentality", "balanced".into());
+            assert!(this.manage.current_preview().is_none());
+            this.submit_manage_form(true, cx);
+            assert!(this.manage.running_action.is_none());
+            assert_eq!(this.manage.history.len(), 1);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("manage-apply-from-preview").is_none());
     let _ = std::fs::remove_file(&catalog);
 }
 
@@ -735,7 +749,7 @@ fn command_palette_opens_with_ctrl_k_and_closes_with_escape(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn manage_structured_forms_2d_pitch_all_new_boards_autopoll_and_cancel(cx: &mut TestAppContext) {
+fn manage_structured_forms_2d_pitch_all_new_boards_autopoll_and_pending(cx: &mut TestAppContext) {
     let catalog = scratch_catalog("manage-wave2-boards");
     let display_path = catalog.with_extension("display.json");
     let (view, cx) = open(cx, catalog.clone());
@@ -798,20 +812,22 @@ fn manage_structured_forms_2d_pitch_all_new_boards_autopoll_and_cancel(cx: &mut 
         "expected manage-blocker-banner for SubmitTeam flow_state"
     );
 
-    // Simulate a running action -> manage-cancel-action renders and clears running_action on click.
     cx.update(|_, app| {
         view.update(app, |this, cx| {
-            this.manage.running_action = Some(String::from("Testing"));
+            this.manage.running_action = Some("Testing".into());
+            this.run_manage_action("game_state", json!({}), false, cx);
+            assert_eq!(this.manage.running_action.as_deref(), Some("Testing"));
             cx.notify();
         });
     });
     cx.run_until_parked();
-    let cancel_btn = cx
-        .debug_bounds("manage-cancel-action")
-        .expect("manage-cancel-action button when running");
-    cx.simulate_click(cancel_btn.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.update(|_, app| view.read(app).manage.running_action.is_none()));
+    assert!(cx.debug_bounds("manage-action-pending").is_some());
+    cx.update(|_, app| {
+        view.update(app, |this, cx| {
+            this.manage.running_action = None;
+            cx.notify();
+        });
+    });
 
     // Structured JSON parameter form: game_squad_numbers_set (`numbers` KeyValueList).
     cx.update(|window, app| {
