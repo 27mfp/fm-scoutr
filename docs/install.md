@@ -31,9 +31,10 @@ copies the files in. It keeps your `BepInEx/config/*.cfg` and `doorstop_config.i
 ## Steps
 
 1. **Install the binaries** from a [Linux x86_64 release or from source](../README.md#install).
-   The standard tarball contains the three Rust binaries. A separately supplied prebuilt
-   `FmAgent.dll` for your game build can be placed beside the executable or passed with
-   `--plugin`. A prebuilt DLL can be installed without the .NET SDK.
+   The standard tarball contains the three Rust binaries. If the release has an
+   `fm-agent-steam-*.zip` companion for your Steam build, extract `FmAgent.dll` and
+   `FmAgent.build` beside the executable, or pass the DLL with `--plugin`. A prebuilt DLL
+   can be installed without the .NET SDK.
 2. **Run `fm-mcp setup`** (or `fm-mcp.exe setup` on Windows). It installs BepInEx, the skill, and
    the plugin when it finds one (`--plugin <FmAgent.dll>`, then `FmAgent.dll` beside the binary,
    then the source tree's `plugin/dist`).
@@ -93,10 +94,19 @@ containing the Steam `buildid` it was built against. `fm-mcp setup` installs bot
 binary, and `fm-mcp doctor` compares `FmAgent.build` against Steam's `appmanifest_4530370.acf`
 `buildid` and warns if a game patch bumped the build.
 
-## Remaining manual steps
+## Packaging the plugin for a release
 
-- **Linux Steam launch option**: set by hand once in Steam, because Steam owns `localconfig.vdf`
-  and overwrites it from memory while running.
-- **Release packaging**: attach the locally built `FmAgent.dll` + `FmAgent.build` (with the Steam
-  `buildid` noted in the release notes) when cutting a release, since CI runners do not have the
-  game files.
+Build the companion ZIP from the same commit as the Rust binaries on a machine with FM27
+and the generated BepInEx interop assemblies:
+
+```sh
+tools/dev/package-plugin.sh "$FM_GAME_DIR"
+```
+
+The script verifies the Steam manifest and writes a ZIP under `plugin/dist/` with the DLL,
+the Steam build ID, and the licence files. For releases built from a tag, upload this ZIP as a
+separate asset alongside the Rust tarball. Smoke-test installation with the extracted DLL and
+sidecar before attaching it.
+
+Set the Linux Steam launch option once in Steam. Steam owns `localconfig.vdf` and rewrites
+it from memory while running.

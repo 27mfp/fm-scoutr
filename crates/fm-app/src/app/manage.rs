@@ -269,6 +269,15 @@ impl FmScoutr {
             Err(err) => (self.set_form_err(Some(err)), cx.notify()).1,
         }
     }
+    pub(super) fn review_incoming_offer(&mut self, w: &mut W, cx: &mut Cx<'_>) {
+        ret!(self.manage.running_action.is_some());
+        let offer = some!(self.manage.incoming_offer.as_ref());
+        let args = json!({"message_id": offer.message_id, "action": "read"});
+        self.open_manage_view(cx);
+        self.select_manage_action("game_trade_offer", Some(&args), true, w, cx);
+        self.run_manage_action("game_trade_offer", args, false, cx);
+    }
+
     pub(super) fn select_inbox_message(&mut self, ix: i64, w: &mut W, cx: &mut Cx<'_>) {
         self.manage.selected_inbox = Some(ix);
         self.manage.inbox_options.clear();
@@ -313,6 +322,7 @@ impl FmScoutr {
             sync_engine_preferences(&t.display_preferences);
             t.manage.live = None;
             t.manage.preview_id = None;
+            t.manage.incoming_offer = None;
         });
         self.probe_live_game(cx);
     }

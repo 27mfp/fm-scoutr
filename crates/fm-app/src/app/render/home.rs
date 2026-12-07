@@ -27,6 +27,9 @@ impl FmScoutr {
 
         pane = pane.child(self.render_home_live_bar(cx));
 
+        if let Some(offer) = self.render_incoming_offer(cx) {
+            pane = pane.child(offer);
+        }
         if let Some(banner) = self.render_home_blocker_banner(cx) {
             pane = pane.child(banner);
         }

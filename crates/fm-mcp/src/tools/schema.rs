@@ -865,7 +865,8 @@ pub fn list() -> Vec<Value> {
              apply: false undoes every edit and keeps the card open with its original actions; \
              an edit that fails is undone the same way. A counteroffer cannot be taken back.",
             json!({
-                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Required with counter."},
+                "index": {"type": "integer", "minimum": 0, "description": "The inbox message holding the offer (game_inbox_list); omit when the offer is already open. Counter requires index or message_id."},
+                "message_id": {"type": "string", "minLength": 1, "description": "Stable ID from game_advance's blocker or the inbox. Resolves the current message even if its index moved. Takes precedence over index."},
                 "action": {"type": "string", "enum": ["read", "accept", "reject", "advice", "counter"], "description": "read (default), accept or reject the offer, advice to ask the Director of Football, or counter to send other terms back."},
                 "use_suggestion": {"type": "boolean", "description": "counter only: take the Director of Football's suggested terms; excludes fee."},
                 "fee": {"type": "integer", "minimum": 0, "description": "counter on a transfer only: the fee in euros, confirmed by the amount shown."},

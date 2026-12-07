@@ -48,13 +48,14 @@ def_structs! {
     #[derive(Clone, Debug)] pub struct QuickShortcut { pub label: &'static str, pub action: &'static str, pub run_immediately: bool, pub default_args: Value }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct ActionFailure { pub code: String, pub message: String, pub next_step: String, pub retryable: bool }
     #[derive(Clone, Debug)] pub struct ActionRun { pub id: u64, pub action_name: String, pub action_title: String, pub arguments: Value, pub applied: bool, pub ms: f64, pub outcome: Result<Value, ActionFailure>, pub planned_count: Option<u64> }
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct IncomingOfferBlocker { pub message_id: String, pub title: String }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxMessageRow { pub index: i64, pub title: String, pub sender: Option<String>, pub date: Option<String>, pub unread: bool, pub has_options: bool, pub is_blocker: bool }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct InboxOptionRow { pub index: i64, pub label: String, pub action_id: Option<i64>, pub requires_confirmation: bool }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct ResultTable { pub title: String, pub columns: Vec<String>, pub rows: Vec<Vec<String>>, pub total_rows: usize }
     #[derive(Clone, Debug, Default)] pub struct FormattedResult { pub scalars: Vec<(String, String)>, pub tables: Vec<ResultTable>, pub lists: Vec<(String, Vec<String>)>, pub nested: Vec<(String, Vec<(String, String)>)>, pub raw_json: String }
     #[derive(Clone, Debug)] pub struct ActionForm { pub spec: ActionSpec, pub text_values: HashMap<String, String>, pub bool_values: HashMap<String, Option<bool>>, pub validation_error: Option<String> }
     #[derive(Clone, Debug, PartialEq, Eq)] pub struct JournalItem { pub path: PathBuf, pub file_name: String, pub timestamp: String, pub source_name: String, pub output_path: PathBuf, pub output_name: String, pub output_exists: bool, pub edit_count: usize, pub sample_fields: Vec<String> }
-    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub preview_id: Option<u64>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
+    pub struct ManageView { pub tab: ManageTab, pub catalog: Vec<ActionSpec>, pub live: Option<LiveSnapshot>, pub probing_live: bool, pub form: Option<ActionForm>, pub running_action: Option<String>, pub next_run_id: u64, pub last_run: Option<ActionRun>, pub preview_id: Option<u64>, pub incoming_offer: Option<IncomingOfferBlocker>, pub history: Vec<ActionRun>, pub inbox_messages: Vec<InboxMessageRow>, pub selected_inbox: Option<i64>, pub inbox_options: Vec<InboxOptionRow>, pub boards: crate::manage_boards::DomainBoards, pub doctor_checks: Vec<Check>, pub doctor_running: bool, pub setup_running: bool, pub setup_outcome: Option<(bool, Result<Vec<fm_mcp::setup::Step>, String>)>, pub launch_option_copied: bool, pub copied_notice: bool, pub search_query: String }
 }
 
 impl QuickShortcut {
@@ -493,6 +494,7 @@ impl ManageView {
             next_run_id: 1,
             last_run: None,
             preview_id: None,
+            incoming_offer: None,
             history: vec![],
             inbox_messages: vec![],
             selected_inbox: None,
@@ -559,6 +561,32 @@ impl ManageView {
                         fm_mcp::game::bridge::addr(),
                         val,
                     ))
+                }
+                "game_advance" if run.applied => {
+                    let blocker = &val["blocker"];
+                    self.incoming_offer = (blocker["tool"] == "game_trade_offer")
+                        .then(|| {
+                            Some(IncomingOfferBlocker {
+                                message_id: blocker["id"].as_str()?.to_owned(),
+                                title: blocker["title"].as_str()?.to_owned(),
+                            })
+                        })
+                        .flatten();
+                }
+                "game_load_career" | "game_load_save" | "game_continue" if run.applied => {
+                    self.incoming_offer = None;
+                }
+                "game_trade_offer"
+                    if run.applied
+                        && matches!(
+                            run.arguments["action"].as_str(),
+                            Some("accept" | "reject" | "counter")
+                        )
+                        && self.incoming_offer.as_ref().is_some_and(|offer| {
+                            run.arguments["message_id"] == offer.message_id
+                        }) =>
+                {
+                    self.incoming_offer = None;
                 }
                 "game_inbox_list" => self.inbox_messages = parse_inbox_list(val),
                 "game_inbox_options" => self.inbox_options = parse_inbox_options(val),
@@ -636,8 +664,11 @@ mod tests {
     fn action_form_validates_types_enums_and_attaches_apply_and_expect() {
         let spec = engine::action("game_tactics_set").unwrap();
         let mut form = ActionForm::new(spec);
-        // formation is required
-        assert!(form.build_arguments(false, None).is_err());
+        // A mentality-only request leaves the formation out.
+        form.set_text("mentality", "attacking".into());
+        let mentality_only = form.build_arguments(false, None).unwrap();
+        assert_eq!(mentality_only["mentality"], "attacking");
+        assert!(mentality_only.get("formation").is_none());
 
         form.set_text("formation", String::from("4-3-3"));
         form.set_text("mentality", String::from("invalid_value"));

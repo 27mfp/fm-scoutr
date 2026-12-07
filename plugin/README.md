@@ -34,6 +34,10 @@ The structured-string helper has a dependency-free unit test suite:
 dotnet run -c Release --project tests/StructuredTextTests
 ```
 
+A maintainer can build the ZIP companion with
+[`tools/dev/package-plugin.sh`](../tools/dev/package-plugin.sh) from the checkout.
+See the [release packaging steps](../docs/install.md#packaging-the-plugin-for-a-release).
+
 ## Install
 
 From the checkout run `fm-mcp setup --plugin plugin/dist/FmAgent.dll` with the game closed.

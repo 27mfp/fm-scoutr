@@ -235,6 +235,15 @@ The checklist of what the agent surface covers in the live game, and its coverag
     per-request metadata and fog-of-war arguments, and keeps the `2025-06-18` handshake and
     session fog-of-war tool. Binary-level tests exercise both revisions. See the [MCP guide](mcp.md).
 
+28. **Done — Desktop write previews and incoming offers.** Apply matches the current form's
+    preview. The app keeps pending actions visible until they finish. An incoming offer that
+    blocks Advance opens directly from Home or Manage by its inbox message ID. The
+    [career smoke test](../tools/live/README.md#career-smoke-test) exercises the offer and
+    verifies the experiment save.
+
+29. **Done — Plugin release companion.** The [packaging command](install.md#packaging-the-plugin-for-a-release)
+    builds a ZIP with the DLL and Steam build ID for installation alongside the Rust binaries.
+
 ## Open work
 
 The [live capability checklist](progress.md) records partial actions and their live evidence.

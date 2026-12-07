@@ -1003,6 +1003,10 @@ override lives only in that Steam's environment, so the host's Steam launches th
 BepInEx and no launch option is needed. `tools/live/mcp-call.sh` finds the session through
 `/tmp/fm-scoutr-isolated-current`.
 
+The launcher also supports a nested window initially placed on Omarchy's hidden
+`special:ghost` workspace. It moves only the compositor it just launched to `fm-agent`
+and verifies its placement before starting Steam.
+
 Run live action proofs through `tools/live/experiment-session.py`. Give it the source save,
 the local Documents game directory and the active preference version directory. The source can
 come from Steam Cloud or another folder. The experiment save lives in the local game directory

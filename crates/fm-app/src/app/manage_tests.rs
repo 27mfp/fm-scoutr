@@ -118,10 +118,16 @@ fn manage_form_validates_and_runs_dry_run_preview_with_result_and_history(cx: &m
     cx.run_until_parked();
     assert_eq!(cx.update(|_, app| view.read(app).view), View::Manage);
 
-    // Select game_tactics_set and try Preview with missing required formation.
+    // An invalid mentality fails validation. Formation is optional for mentality-only changes.
     cx.update(|window, app| {
         view.update(app, |this, cx| {
-            this.select_manage_action("game_tactics_set", None, true, window, cx);
+            this.select_manage_action(
+                "game_tactics_set",
+                Some(&json!({"mentality": "unknown"})),
+                true,
+                window,
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -131,10 +137,7 @@ fn manage_form_validates_and_runs_dry_run_preview_with_result_and_history(cx: &m
         .expect("Preview (Dry Run) button");
     cx.simulate_click(preview_btn.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("manage-form-error").is_some(),
-        "missing required formation should show validation error"
-    );
+    assert!(cx.debug_bounds("manage-form-error").is_some());
 
     // Fill valid parameters and run dry-run preview.
     cx.update(|window, app| {
@@ -214,7 +217,21 @@ fn manage_connects_to_mock_live_bridge_and_renders_interactive_inbox(cx: &mut Te
                 }
             ]
         }),
-        "save_game" => json!({"dispatched": true, "status": "saved"}),
+        "ui_find" if req["type"] == "SIDropdown" => json!({"matches": [{
+            "path": "0/menu", "type": "SIDropdown", "shown": true, "enabled": true,
+            "ancestors": ["FMMenuDropdown"]
+        }]}),
+        "ui_find" if req["name"] == "FMMenuDropdownRowBody" => json!({"matches":
+            (0..3).map(|row| json!({
+                "path": format!("0/menu/{row}"), "name": "FMMenuDropdownRowBody",
+                "shown": true, "enabled": true
+            })).collect::<Vec<_>>()
+        }),
+        "ui_find" => json!({"matches": []}),
+        "ui_press" => {
+            assert!(matches!(req["path"].as_str(), Some("0/menu" | "0/menu/0")));
+            json!({"pressed": true})
+        }
         _ => json!({}),
     });
 
@@ -300,6 +317,85 @@ fn manage_connects_to_mock_live_bridge_and_renders_interactive_inbox(cx: &mut Te
     assert!(outcome.is_ok(), "apply game_save failed: {outcome:?}");
 
     fm_mcp::game::bridge::set_addr_override(None);
+    let _ = std::fs::remove_file(&catalog);
+}
+
+#[gpui::test]
+fn advance_offer_opens_review_by_message_id_from_home(cx: &mut TestAppContext) {
+    let _guard = BRIDGE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let addr = start_mock_bridge(|req| match req["op"].as_str().unwrap_or("") {
+        "game_state" => json!({
+            "phase": "in_game",
+            "flow_state": "CanContinue",
+            "is_live_match": false,
+            "open_panels": ["PortalScreen"]
+        }),
+        "inbox_list" => json!({"messages": []}),
+        op => panic!("unexpected bridge operation {op} during offer review"),
+    });
+
+    let catalog = scratch_catalog("manage-offer-blocker");
+    let (view, cx) = open(cx, catalog.clone());
+    cx.simulate_keystrokes("alt-9");
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.display_preferences_path = catalog.with_extension("display.json");
+            this.bridge_addr_input.update(cx, |input, cx| {
+                input.set_value(addr.clone(), window, cx);
+            });
+            this.save_bridge_addr_setting(cx);
+            let run = manage_view::ActionRun::from_result(
+                this.manage.take_run_id(),
+                "game_advance".into(),
+                "Advance".into(),
+                json!({"apply": true}),
+                true,
+                1.0,
+                Ok(json!({
+                    "stopped": "blocked",
+                    "blocker": {
+                        "id": "offer-42",
+                        "index": 2,
+                        "title": "Transfer offer",
+                        "tool": "game_trade_offer"
+                    }
+                })),
+            );
+            this.manage.record_run(run);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let review = cx
+        .debug_bounds("review-incoming-offer")
+        .expect("offer blocker on Home");
+    cx.simulate_click(review.center(), gpui::Modifiers::none());
+    drain_workers(&view, cx, |this| {
+        this.manage
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run.action_name == "game_trade_offer")
+    });
+    cx.update(|_, app| {
+        let this = view.read(app);
+        assert_eq!(this.view, View::Manage);
+        assert_eq!(this.manage.tab, ManageTab::Recruitment);
+        let run = this.manage.last_run.as_ref().unwrap();
+        assert_eq!(
+            run.arguments,
+            json!({"message_id": "offer-42", "action": "read"})
+        );
+        assert_eq!(
+            run.outcome.as_ref().unwrap_err().code,
+            "precondition_failed"
+        );
+        assert!(this.manage.current_preview().is_none());
+    });
+
+    fm_mcp::game::bridge::set_addr_override(None);
+    let _ = std::fs::remove_file(catalog.with_extension("display.json"));
     let _ = std::fs::remove_file(&catalog);
 }
 
