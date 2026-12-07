@@ -6,8 +6,12 @@
 //! [`schema`]; the work is in the per-domain modules beside this one. Every call is checked against
 //! its input schema before it runs, and every answer goes through [`crate::reply::render`].
 
+use std::sync::OnceLock;
+
 use serde_json::{Value, json};
 
+use crate::WireProtocol;
+use crate::fog::{self, FogOfWar};
 use crate::game::advice;
 use crate::game::career;
 use crate::game::club as game_club;
@@ -1330,20 +1334,40 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The input schema the registry advertises for `tool` (stamped with write-guard properties).
-fn input_schema(tool: &Tool) -> Value {
-    let mut schema = schema::list()
-        .into_iter()
-        .find(|entry| entry["name"] == tool.name)
-        .map(|entry| entry["inputSchema"].clone())
-        .unwrap_or_else(|| json!({"type": "object"}));
-    crate::write_guard::stamp_schema(tool, &mut schema);
-    schema
+/// The legacy catalog, also used by the desktop engine.
+pub fn describe() -> Vec<Value> {
+    describe_for(WireProtocol::Legacy).to_vec()
+}
+
+pub(crate) fn describe_for(protocol: WireProtocol) -> &'static [Value] {
+    static LEGACY: OnceLock<Vec<Value>> = OnceLock::new();
+    static MODERN: OnceLock<Vec<Value>> = OnceLock::new();
+    let legacy = LEGACY.get_or_init(build_descriptions);
+    match protocol {
+        WireProtocol::Legacy => legacy,
+        WireProtocol::Modern => MODERN.get_or_init(|| {
+            legacy.iter().filter_map(|tool| {
+                let name = tool["name"].as_str()?;
+                if name == "server_fog_of_war_set" {
+                    return None;
+                }
+                let mut tool = tool.clone();
+                if fog::applies_to(name) {
+                    tool["inputSchema"]["properties"]["fog_of_war"] = json!({
+                        "type": "string",
+                        "enum": ["on", "off"],
+                        "description": "Use the user's fog-of-war choice for this call. Full save data requires off."
+                    });
+                }
+                Some(tool)
+            }).collect()
+        }),
+    }
 }
 
 /// The registry in its own order (grouped by prefix), each schema stamped with its title, hints
 /// and output schema.
-pub fn describe() -> Vec<Value> {
+fn build_descriptions() -> Vec<Value> {
     let mut tools = schema::list();
     let rank = |tool: &Value| {
         TOOLS
@@ -1377,13 +1401,27 @@ pub fn describe() -> Vec<Value> {
 
 /// Run one tool call and return the structured [`ToolResult`], or `None` when no such tool exists.
 pub fn execute(name: &str, arguments: &Value) -> Option<ToolResult> {
+    execute_for(WireProtocol::Legacy, name, arguments)
+}
+
+fn execute_for(protocol: WireProtocol, name: &str, arguments: &Value) -> Option<ToolResult> {
     let tool = find(name)?;
-    let schema = input_schema(tool);
-    let result = validate::check(name, &schema, arguments)
-        .and_then(|()| crate::fog::enforce(name, arguments))
+    let description = describe_for(protocol)
+        .iter()
+        .find(|entry| entry["name"] == name)?;
+    let result = validate::check(name, &description["inputSchema"], arguments)
+        .and_then(|()| match protocol {
+            WireProtocol::Legacy => fog::enforce(name, arguments),
+            WireProtocol::Modern => fog::enforce_request(name, arguments),
+        })
         .and_then(
             |()| match crate::write_guard::enforce_and_prepare(tool, arguments)? {
                 crate::write_guard::GuardDecision::DryRun(preview) => Ok(preview),
+                crate::write_guard::GuardDecision::Run(_)
+                    if protocol == WireProtocol::Modern && name == "server_status" =>
+                {
+                    status::status(FogOfWar::Unset)
+                }
                 crate::write_guard::GuardDecision::Run(prepared) => (tool.run)(&prepared),
             },
         );
@@ -1393,7 +1431,11 @@ pub fn execute(name: &str, arguments: &Value) -> Option<ToolResult> {
 /// Run one tool call and return the MCP result object, or `None` when no such tool exists (a
 /// protocol fault the caller answers as JSON-RPC `-32602`).
 pub fn call(name: &str, arguments: &Value) -> Option<Value> {
-    execute(name, arguments).map(reply::render)
+    call_for(WireProtocol::Legacy, name, arguments)
+}
+
+pub(crate) fn call_for(protocol: WireProtocol, name: &str, arguments: &Value) -> Option<Value> {
+    execute_for(protocol, name, arguments).map(reply::render)
 }
 
 #[cfg(test)]

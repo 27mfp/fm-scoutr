@@ -64,12 +64,16 @@ reporting every file it kept.
 
 ## The skill and the working rules
 
-The server's `initialize` reply carries working rules that every MCP client receives:
+Scoutr supports MCP `2026-07-28` over stdio, with per-request metadata and `server/discover`.
+Clients using `2025-06-18` use the `initialize` handshake. Both replies carry the working rules:
 
 - ask about the fog of war;
 - read before you assume;
 - change only after agreement, and read the change back;
 - name the source of every number.
+
+On `2026-07-28`, pass the user's choice as `fog_of_war` on tools that declare it. On
+`2025-06-18`, record the choice for the session with `server_fog_of_war_set`.
 
 The `fm-scoutr-analysis` skill (`skills/fm-scoutr-analysis/SKILL.md`) is the longer method for
 Claude Code: the fog-of-war question at every invocation, the tools allowed in each mode, and

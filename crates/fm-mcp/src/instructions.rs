@@ -1,10 +1,10 @@
-//! What the server tells every client at `initialize`, and the skill it installs.
+//! What the server tells clients during discovery or initialization, and the skill it installs.
 //!
 //! `instructions` is the one channel that reaches any MCP client without installing anything, so
 //! the working rules live here. The skill (`skills/fm-scoutr-analysis/SKILL.md`) carries the
 //! longer method; `fm-mcp setup` installs the copy compiled into this binary.
 
-/// The `instructions` field of the `initialize` result.
+/// The MCP server's instructions for both protocol revisions.
 pub const INSTRUCTIONS: &str = "\
 fm-scoutr reads Football Manager saves (save_* tools: a snapshot with the database's full truth) \
 and drives the running game (game_* tools: live, as the game shows it).
@@ -12,10 +12,11 @@ and drives the running game (game_* tools: live, as the game shows it).
 Working rules:
 1. Fog of war: before the first analysis in a conversation, ask the user whether the fog of war \
 is on (only what the game shows: game_* reads, ranges, no current or potential ability) or off \
-(save_* player data as well), and record their answer with server_fog_of_war_set. save_squad_list, \
+(save_* player data as well). Pass their answer as fog_of_war on each tool that accepts it. \
+In the legacy protocol, record it for the session with server_fog_of_war_set. save_squad_list, \
 save_squad_analyze, save_transfers_search, save_squad_planner_read, save_staff_list, \
-save_staff_search and save_youth_and_loans_list return ability; the server refuses them until \
-server_fog_of_war_set is called and blocks them when mode is \"on\". With the fog on, \
+save_staff_search and save_youth_and_loans_list return ability and require the choice \"off\". \
+With the fog on, \
 save_tactics_read, save_finances_read and save_facilities_read read the managed club only: \
 another club's stored tactic is more than the game shows.
 2. Read before you assume: every claim about the user's career comes from a tool result in this \
@@ -82,7 +83,7 @@ mod tests {
 
     #[test]
     fn initialize_sends_the_instructions() {
-        let result = crate::initialize_result(None);
+        let result = crate::initialize_result();
         assert_eq!(result["instructions"], INSTRUCTIONS);
     }
 
